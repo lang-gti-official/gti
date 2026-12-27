@@ -29,7 +29,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->memberCompletionQuery = memberCompletionQuery;
   fresh->reuseConstantEvaluations = reuseConstantEvaluations;
   fresh->recordsLambdaSchemes = recordsLambdaSchemes;
-  fresh->onConstantProgram = onConstantProgram;
+  fresh->constantInstances = constantInstances;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
@@ -114,9 +114,17 @@ void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
   impl->reuseConstantEvaluations = reuse;
 }
 
-void SemanticVisitor::setConstantProgramObserver(
-    ConstantProgramObserver observer) {
-  impl->onConstantProgram = std::move(observer);
+void SemanticVisitor::setConstantInstanceRecording(bool record) {
+  impl->constantInstances =
+      record ? std::make_shared<HirConstantInstances>() : nullptr;
+}
+
+const HirConstantInstances *SemanticVisitor::constantInstances() const {
+  return impl->constantInstances.get();
+}
+
+std::vector<GenericBody> SemanticVisitor::genericBodies() const {
+  return impl->genericBodies();
 }
 
 void SemanticVisitor::setMacroUnitObserver(MacroUnitObserver observer) {

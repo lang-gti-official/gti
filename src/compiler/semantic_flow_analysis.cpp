@@ -895,11 +895,6 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     visit(visit,
           {.kind = ProgramEffectOwnerKind::Initializer, .id = step.symbol}, 0);
   }
-  for (const auto &step : plan.steps)
-    if (step.requiresSourceCleanup && !unitChecked(step.sourceUnit))
-      visit(visit,
-            {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol},
-            0);
   while (!selectedQueries.empty()) {
     const auto id = *selectedQueries.begin();
     selectedQueries.erase(selectedQueries.begin());
@@ -2165,11 +2160,6 @@ auto SemanticVisitor::Impl::collectProgramInitializationStatement(
        .symbol = binding->symbol,
        .ownerClass = enclosingClass.value_or(0),
        .requiresActiveCleanup = requiresActiveCleanupFor(binding->type),
-       .requiresNativeRetirement = !variable->isThreadLocal() &&
-                                   requiresActiveCleanupFor(binding->type) &&
-                                   !requiresSourceCleanupFor(binding->type),
-       .requiresSourceCleanup = !variable->isThreadLocal() &&
-                                requiresSourceCleanupFor(binding->type),
        .threadLocal = variable->isThreadLocal(),
        .ensureFailure =
            variable->isThreadLocal()
@@ -2446,69 +2436,135 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
   }
 }
 
-// A global destructor runs after later program roots and thread-local roots
-// have ended. Reuse the closed source call graph used for initialization;
-// representation and backend emission must not invent this lifetime proof.
-void SemanticVisitor::Impl::validateProgramCleanupEffects(
+auto SemanticVisitor::Impl::effectiveDestructor(
+    const SemanticType &type, std::vector<SemanticType> &active) const
+    -> EffectiveDestructor {
+  if (std::ranges::find(active, type) != active.end())
+    return {};
+  active.push_back(type);
+  EffectiveDestructor hidden;
+  // A destructor that surely runs decides; keep looking after a hidden one.
+  const auto certain = [&](const SemanticType &part) {
+    const EffectiveDestructor found = effectiveDestructor(part, active);
+    if (found.hidden && !hidden.hidden)
+      hidden = found;
+    return found.owner ? found : EffectiveDestructor{};
+  };
+  const auto behindOwner = [&](const SemanticType &object) {
+    const EffectiveDestructor found = certain(object);
+    const ClassInfo *owner =
+        object.kind == SemanticType::Class ? classInfo(object) : nullptr;
+    if (!found.owner && !hidden.hidden && owner &&
+        (owner->polymorphic || owner->kind == ClassKind::Interface))
+      hidden.hidden = object;
+    return found;
+  };
+  switch (type.kind) {
+  case SemanticType::UniqueOwner:
+  case SemanticType::SharedPointer:
+    if (const auto found = behindOwner(type.arguments.front()); found.owner)
+      return found;
+    break;
+  case SemanticType::Array:
+    if (const auto found = certain(type.arguments.front()); found.owner)
+      return found;
+    break;
+  case SemanticType::Enum:
+    if (const auto concrete = enumTypeFor(type))
+      for (const auto &enumerator : concrete->enumerators)
+        for (const auto &payload : enumerator.payloadTypes)
+          if (const auto found = certain(payload); found.owner)
+            return found;
+    break;
+  case SemanticType::Lambda:
+    if (type.hasLambdaShape()) {
+      for (const auto &capture : type.lambdaCaptureTypes())
+        if (const auto found = certain(capture); found.owner)
+          return found;
+    } else if (const auto *lambda = semanticModel.findLambda(type.lambdaId)) {
+      for (const auto &capture : lambda->captures)
+        if (const auto found = certain(capture.type); found.owner)
+          return found;
+    }
+    break;
+  case SemanticType::Class: {
+    const ClassInfo *owner = classInfo(type);
+    if (!owner)
+      break;
+    const bool destructor = hasSourceDestructorBody(*owner);
+    if (destructor && !owner->releasesMemoryOnly &&
+        !owner->destructor->declaration->body()->statements().empty())
+      return {.owner = owner};
+    // Elements that a marked class or a compiler-bound store destroys are its
+    // type arguments. Any other class destroys only its fields and base.
+    if (destructor ||
+        owner->compilerCapability != CompilerCapabilityTypeKind::None)
+      for (const SemanticType &argument : type.arguments)
+        if (const auto found = behindOwner(argument); found.owner)
+          return found;
+    const GenericSubstitution substitution = classSubstitution(type);
+    if (const ClassBaseTypeInfo *base = concreteBase(*owner))
+      if (const auto found = certain(substituteType(base->type, substitution));
+          found.owner)
+        return found;
+    for (const FieldInfo &field : owner->fields) {
+      if (!field.declaration)
+        continue;
+      const auto member = owner->members.find(field.declaration->name().lexeme);
+      if (member == owner->members.end())
+        continue;
+      if (const auto found = certain(substituteType(
+              field.typeForTraits(member->second.symbol.type), substitution));
+          found.owner)
+        return found;
+    }
+    break;
+  }
+  default:
+    break;
+  }
+  return hidden;
+}
+
+// Nothing destroys program-wide storage. That is silent for memory, which the
+// system takes back, but not for a destructor with another effect.
+void SemanticVisitor::Impl::warnGlobalsNeverDestroyed(
     const ProgramInitializationPlan &plan) {
-  std::unordered_map<SymbolId, ProgramInitializationStepId> stepForSymbol;
-  for (const auto &step : plan.steps)
-    stepForSymbol.emplace(step.symbol, step.id);
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
+    if (!step.requiresActiveCleanup || step.declaration->isConstexpr() ||
+        unitChecked(step.sourceUnit) ||
+        isCompilerTrustedRequester(step.declaration->name()))
       continue;
-    std::unordered_set<ProgramEffectOwner, ProgramEffectOwnerHash> visited;
-    const auto report = [&](SourceSpan span, const std::string &reason,
-                            const SymbolRecord *target) {
-      Diagnostic diagnostic = makeDiagnostic(
-          "GTI-S2061", DiagnosticPhase::Semantics, span,
-          "Cannot safely destroy namespace or static object '" +
-              step.declaration->name().lexeme + "': " + reason + ".");
+    const auto *binding = semanticModel.findBinding(*step.declaration);
+    if (!binding)
+      continue;
+    std::vector<SemanticType> active;
+    const auto found = effectiveDestructor(binding->type, active);
+    if (!found.owner && !found.hidden)
+      continue;
+    const std::string &name = step.declaration->name().lexeme;
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::GlobalNeverDestroyed, step.declarationSpan,
+        {name,
+         found.owner
+             ? "the destructor of '" + found.owner->name.lexeme + "' never runs"
+             : "a destructor behind '" + typeSpelling(*found.hidden) +
+                   "' may never run"});
+    if (found.owner)
       diagnostic.related.push_back(
-          {step.declarationSpan, "This object's program lifetime ends here in "
-                                 "reverse initialization order."});
-      if (target)
-        diagnostic.related.push_back(
-            {target->declarationSpan,
-             "The referenced storage is declared here."});
-      diagnostic.hints.emplace_back(
-          "Keep destructor dependencies in earlier program storage; do not "
-          "access thread-local storage during program shutdown.");
-      diagnostics.push_back(std::move(diagnostic));
-    };
-    const auto visit = [&](auto &&self, ProgramEffectOwner owner) -> bool {
-      if (!visited.insert(owner).second)
-        return false;
-      initializerEffectOwners.insert(owner);
-      needInitializerBody(owner);
-      const auto found = programEffects.find(owner);
-      if (found == programEffects.end())
-        return false;
-      const auto &summary = found->second;
-      if (!summary.unknown.empty()) {
-        const auto &unknown = summary.unknown.front();
-        report(unknown.span,
-               "its cleanup effects are not closed because " + unknown.reason,
-               nullptr);
-        return true;
-      }
-      for (const auto &use : summary.uses) {
-        const auto target = stepForSymbol.find(use.symbol);
-        if (isThreadLocalStorage(use.symbol) || target == stepForSymbol.end() ||
-            target->second >= step.id) {
-          report(use.span,
-                 "cleanup may access storage whose lifetime has already ended",
-                 semanticModel.database().findSymbol(use.symbol));
-          return true;
-        }
-      }
-      for (const auto &edge : summary.edges)
-        if (self(self, edge.target))
-          return true;
-      return false;
-    };
-    visit(visit,
-          {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol});
+          {tokenSpan(found.owner->destructor->declaration->tilde()),
+           "This destructor can have an effect that is lost."});
+    diagnostic.hints.push_back(
+        "Keep '" + name +
+        "' in 'main' and pass it on, or release it before 'main' returns.");
+    if (found.owner && !isCompilerTrustedRequester(found.owner->name))
+      diagnostic.hints.push_back(
+          "If the destructor only releases memory, write "
+          "'[[releases_memory_only]]' before the class '" +
+          found.owner->name.lexeme +
+          "'. You promise with it that nothing is lost when the destructor "
+          "never runs. A single global can't be marked.");
+    diagnostics.push_back(std::move(diagnostic));
   }
 }
 
@@ -2606,24 +2662,11 @@ auto SemanticVisitor::Impl::finalizeProgramInitialization(
   for (std::size_t index = 0; index < plan.steps.size(); ++index) {
     plan.steps[index].id = index + 1;
   }
-  const auto savedEffectOwner = currentProgramEffectOwner;
-  for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
-      continue;
-    const auto *binding = semanticModel.findBinding(*step.declaration);
-    if (!binding)
-      continue;
-    currentProgramEffectOwner = {.kind = ProgramEffectOwnerKind::ProgramCleanup,
-                                 .id = step.symbol};
-    programEffects[currentProgramEffectOwner] = {};
-    recordProgramCleanupEffects(binding->type, step.declarationSpan);
-  }
-  currentProgramEffectOwner = savedEffectOwner;
   closeConcreteProgramEffects(plan);
   closeConcreteProgramEffects(semanticModel.threadLocalInitializationPlan());
   finalizeDeferredProgramConstantSubstitutions(plan);
   validateProgramInitializationEffects(plan);
-  validateProgramCleanupEffects(plan);
+  warnGlobalsNeverDestroyed(plan);
   semanticModel.setProgramInitializationPlan(std::move(plan));
   finalizeHostedProgramEntry(program);
 }

@@ -49,10 +49,15 @@ struct GeneratedBody {
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   std::vector<MirInstructionId> loans;
+  // The names of the `thread_local` variables among the loans.
+  std::map<LoanIndex, std::string> threadLocals;
   std::vector<FlowOrigin> accesses;
   std::map<std::string, std::size_t> unsupported;
   // All that a called function without its body could need, by function.
   InferredTable missingNeeds;
+  // The functions it calls or converts whose needs were not known. A function
+  // that is judged and needs nothing is among them.
+  std::set<CalleeKey> withoutNeeds;
   // The body's own signature: a caller lifetime for each position.
   const SignatureShape *signature = nullptr;
   // Position of each caller lifetime that has one.

@@ -33,8 +33,8 @@ struct Runtime {
 };
 
 Runtime &runtime() {
-  static Runtime state;
-  return state;
+  static auto *state = new Runtime();
+  return *state;
 }
 
 struct Attachment {

@@ -125,8 +125,7 @@ void check(const std::filesystem::path &root) {
         std::tuple{RuntimeService::PublishThreadFailure, 1U, false},
         std::tuple{RuntimeService::ThreadCleanupFailureKind, 0U, true},
         std::tuple{RuntimeService::CopyThreadCleanupPrimary, 2U, true},
-        std::tuple{RuntimeService::QuarantineThread, 1U, false},
-        std::tuple{RuntimeService::ProgramStorageRetirementReady, 0U, true}}) {
+        std::tuple{RuntimeService::QuarantineThread, 1U, false}}) {
     const auto *function = declareRuntimeService(session, service);
     require(
         function->arg_size() == arguments && function->doesNotThrow() &&

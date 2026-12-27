@@ -30,4 +30,12 @@ struct OverrideResult {
 compareOverride(const MirProgram &program, TypeTable &types,
                 const MirFunctionInstance &function);
 
+// Whether a function or closure with the signature `target`, whose body needs
+// `needs`, does what calls through a callable with the signature `promised`
+// count on. Nobody calls it with more than that says.
+[[nodiscard]] OverrideResult compareCallable(TypeTable &types,
+                                             const SignatureShape &target,
+                                             const InferredRelations *needs,
+                                             const SignatureShape &promised);
+
 } // namespace lang::regions

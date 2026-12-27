@@ -641,8 +641,6 @@ enum class MirInstructionKind {
   EnsureThreadLocal,
   DrainThreadLocals,
   BeginThreadLocals,
-  RetireProgramStorage,
-  CleanupProgramStorage,
   // Draft RFC 0015: the running async frame's waker. Only an async body's
   // await lowering produces it.
   AsyncCurrentWaker,
@@ -2083,12 +2081,6 @@ struct MirProgramInitializationStep {
   SymbolId symbol = 0;
   HirClassInstanceId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  // Only infallible native retirement, never source destruction or release of
-  // owning payloads. The endpoint retires published roots in reverse order.
-  std::optional<MirDropType> nativeRetirement;
-  // Exact ordinary cleanup recipe, never treated as infallible native
-  // retirement.
-  std::optional<MirDropType> sourceCleanup;
   HirBindingId binding = 0;
   MirPlaceId storagePlace = 0;
   MirBlockId entryBlock = 0;
@@ -2179,8 +2171,6 @@ enum class MirHostedStartupOperationKind {
   EndCThreadRuntime,
   DrainThreadLocals,
   BeginThreadLocals,
-  RetireProgramStorage,
-  CleanupProgramStorage,
   Count,
 };
 

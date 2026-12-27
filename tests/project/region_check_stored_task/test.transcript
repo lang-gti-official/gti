@@ -1,0 +1,11 @@
+// A task of a stored asynchronous closure borrows the closure, and the type of
+// the callable does not say so (RFC 0021). This program is right. With a
+// `Job` by value, `start` would return a task whose closure has ended, and
+// `invoke` is what keeps the check from accepting that. It may be accepted only
+// in the change that lets the unwritten slot of a task mean the receiver's
+// borrow at every relation.
+env GTI_REGION_CHECK=all
+$ gti build
+stderr: region-check body move_function_model::invoke [
+stderr: 'this' must outlive lifetime #1, and the signature does not say so
+stderr: region-check reject: kind=relation-missing function=move_function_model::invoke

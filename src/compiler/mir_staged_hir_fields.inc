@@ -107,7 +107,7 @@ MIR_RECEIPT_FIELDS(HirNativeCallbackAdapter, id, target, type, cThreadCallback)
 MIR_RECEIPT_FIELDS(HirProgramInitializationPlan, unitOrder, steps)
 #define HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
   id, sourceUnit, kind, role, source, idOf(Symbol, symbol), ownerClass, \
-      requiresActiveCleanup, nativeRetirement, sourceCleanup, binding, \
+      requiresActiveCleanup, binding, \
       initializer, statement, dataConstant
 MIR_LABELED_RECORD(HirProgramInitializationStep, HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS)
 #undef HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS
