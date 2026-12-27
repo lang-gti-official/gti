@@ -1544,6 +1544,70 @@ int main() { return 0; }
        {"class Fixed", "field part: Part<int32_t&<'1>, string_view<'2>, '3>"}});
 }
 
+// Identical erased signatures can have different LC-7 destinations. Renaming
+// the binder cannot change which positions were supplied explicitly.
+GTI_UNIT_TEST(region_scheme_callable_written_positions) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+import std.functional;
+using Alias = std::function_ptr<for<lifetime q> void(int&<q>, int&)>;
+void example(Alias a,
+             std::function_ptr<for<lifetime b> void(int&<b>, int&)> b,
+             std::function_ptr<void(int&, int&)> c) {}
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const auto &scheme = semantics.regionScheme(*ownerNamed(
+            owners, SchemeOwner::Kind::Function, "example", semantics.model()));
+        if (scheme.incomplete || scheme.parameters.size() != 3) {
+          ++failures;
+          return;
+        }
+        const auto &alias = scheme.parameters.at(0).arguments.at(0);
+        const auto &named = scheme.parameters.at(1).arguments.at(0);
+        const auto &plain = scheme.parameters.at(2).arguments.at(0);
+        std::vector<std::pair<SchemeRegion, SchemeRegion>> differences;
+        failures += !pairRegions(alias, named, differences) ||
+                    !differences.empty();
+        failures += pairRegions(named, plain, differences);
+        failures += plain.binder.printable().written != 0;
+        SchemeRegion id = 200;
+        const auto generated =
+            semantics.freshRegionType(plain.erased, [&] { return id++; });
+        if (generated.incomplete || generated.types.size() != 1) {
+          ++failures;
+          return;
+        }
+        const auto &fresh = generated.types.front();
+        failures += fresh.binder.printable().written.has_value();
+        failures += pairRegions(fresh, plain, differences);
+        failures += pairRegions(plain, fresh, differences);
+        const auto &binding = named.binder.printable();
+        if (binding.written != 1 || binding.regions.size() != 2) {
+          ++failures;
+          return;
+        }
+        RegionSubstitution rename;
+        rename.regions = {{binding.regions.at(0), 77},
+                          {binding.regions.at(1), 50}};
+        SchemeRegion next = 100;
+        const auto applied = semantics.substituteRegionTypes(
+            {named}, rename, {}, [&] { return next++; });
+        if (applied.incomplete || applied.types.size() != 1) {
+          ++failures;
+          return;
+        }
+        const auto &mapped = applied.types.front().binder.printable();
+        failures += mapped.written != 1 ||
+                    mapped.regions != std::vector<SchemeRegion>{77, 50};
+        failures += !pairRegions(named, applied.types.front(), differences);
+      });
+  return failures;
+}
+
 GTI_UNIT_TEST(region_choice_callables) {
   return check(
       R"(

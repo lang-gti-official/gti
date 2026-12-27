@@ -74,6 +74,11 @@ public:
     // What each call requires of them, such as that every argument its result
     // may borrow outlives the result.
     std::vector<SchemeOutlives> bounds;
+    // Explicit for<...> parameters precede elided and pattern lifetimes.
+    // Keep the prefix length through substitutions, independent of the IDs.
+    // Zero means no explicit parameters. A generated signature or an
+    // unresolved specialization pattern has no lexical evidence here.
+    std::optional<std::size_t> written;
 
     friend bool operator==(const Description &, const Description &) = default;
   };

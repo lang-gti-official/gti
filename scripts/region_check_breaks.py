@@ -628,6 +628,11 @@ brk('callable: an ordinary slot can pretend to be nested', TYPES,
     '    if ((!BROKEN && std::ranges::find(part.regions, boundRegion) != part.regions.end()) ||')
 
 
+brk('callable: every destination allows inference', TYPES,
+    '        shape.unwritten.push_back(position >= written);',
+    '        shape.unwritten.push_back(BROKEN || position >= written);')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

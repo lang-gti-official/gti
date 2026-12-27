@@ -456,7 +456,8 @@ std::string spelled(const RegionType &signature) {
               };
           for (std::size_t i = 1; i < part.arguments.size(); ++i)
             names(part.arguments[i]);
-          const auto &[regions, bounds] = part.binder.printable();
+          const auto &regions = part.binder.printable().regions;
+          const auto &bounds = part.binder.printable().bounds;
           for (const Region region : regions) {
             const SchemeOutlives *only = nullptr;
             std::size_t count = 0;
@@ -1792,6 +1793,10 @@ TypeTable::boundCallable(const RegionType &source) {
   // Only flatten introduces boundRegion, for a slot inside another binder.
   // It is never a scheme ID, even if it would fit in a SchemeRegion.
   const auto wellFormed = [&](auto &&visit, const RegionType &part) -> bool {
+    const auto &binder = part.binder.printable();
+    if ((isSignature(part.erased.kind) && !binder.written) ||
+        binder.written.value_or(0) > binder.regions.size())
+      return false;
     if (std::ranges::find(part.regions, boundRegion) != part.regions.end() ||
         part.arguments.size() != part.erased.arguments.size())
       return false;
@@ -1836,7 +1841,9 @@ TypeTable::projectCallable(const RegionType &source) {
   const RegionType one = instantiateSignature(
       source,
       [&](SchemeRegion id) {
-        shape.unwritten.push_back(true);
+        const auto position = shape.unwritten.size();
+        const auto written = source.binder.printable().written.value_or(0);
+        shape.unwritten.push_back(position >= written);
         if (id == boundRegion ||
             !numbers.emplace(id, static_cast<Region>(shape.unwritten.size()))
                  .second)

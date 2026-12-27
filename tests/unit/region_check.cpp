@@ -9433,6 +9433,10 @@ int main() { return 0; }
           const auto &a = shape->parameters[0].regions;
           const auto &b = shape->parameters[1].regions;
           failures += a[0] == b[0] || a[0] == a[1] || b[0] == b[1];
+          failures += !shape->unwritten.at(a[0] - 1) ||
+                      !shape->unwritten.at(b[0] - 1) ||
+                      shape->unwritten.at(a[1] - 1) ||
+                      shape->unwritten.at(b[1] - 1);
           failures += (a[1] == b[1]) != (std::string_view(name) == "shared");
           if (std::string_view(name) == "shared") {
             shared = shape;
@@ -9458,6 +9462,11 @@ int main() { return 0; }
           failures += types.boundCallable(damaged).has_value();
           damaged = signature;
           auto &ids = contentsOf(damaged.binder).regions;
+          contentsOf(damaged.binder).written.reset();
+          failures += types.boundCallable(damaged).has_value();
+          contentsOf(damaged.binder).written = ids.size() + 1;
+          failures += types.boundCallable(damaged).has_value();
+          contentsOf(damaged.binder).written = 2;
           ids.at(1) = ids.at(0);
           failures += types.boundCallable(damaged).has_value();
           auto target = *shape;

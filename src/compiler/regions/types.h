@@ -395,8 +395,8 @@ public:
   [[nodiscard]] const SignatureShape *callable(const SemanticType &signature);
 
   // Closed binder projection from a producer-checked declaration, for shape
-  // comparison only. This keeps the plain callable conventions for unwritten
-  // flags and unlent results; it cannot authorize inference or a body call.
+  // comparison only. This keeps the plain convention for unlent results;
+  // the shape alone cannot authorize inference or a body call.
   // Never key this by erased type:
   // equal parameter types can bind different sets of lifetimes.
   [[nodiscard]] std::optional<SignatureShape>

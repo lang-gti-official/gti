@@ -66,8 +66,13 @@ introducing another store or a second set of invalidation rules.
 A callable comparison numbers the lifetimes of a closed binder once, so two
 mutable inputs can share a contents lifetime while their outer borrows remain
 independent. The lexical projection uses the declaration because the erased
-type loses that distinction. It is comparison evidence only. It still uses
-the plain callable conventions for unwritten slots and unlent results.
+type loses that distinction. Each signature records how many lifetimes its
+`for<...>` clause introduced before elision. Aliases and substitutions keep
+that count even when the lifetime numbers change. A generated signature or
+an unresolved pattern has no such evidence. The checker cannot substitute
+it for a lexical binder, even one with zero explicit lifetimes. This
+projection supports comparison only and retains the plain callable convention
+for unlent results.
 Construction and invocation through wrappers must carry the same contract
 before a related binder can authorize a call.
 
