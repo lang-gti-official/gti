@@ -112,22 +112,20 @@ brk('a callee without a body needs nothing', BODY, '    unsupported(std::string(
 brk('a callee without a body hides every error', CHECK, '    if (lacksCallee && report.unsupported.size() == 1 &&', '    if (!BROKEN && lacksCallee && report.unsupported.size() == 1 &&')
 brk('a callee without a body can undo no error', BODY, '    output.missingNeeds.insert_or_assign(key, shape.everyNeed());', '    if (!BROKEN) output.missingNeeds.insert_or_assign(key, shape.everyNeed());')
 brk('an unjudged callee can undo no error', CHECK, '    const std::set<Relation> provable = mostProvable(key, needs);', '    const std::set<Relation> provable = BROKEN ? std::set<Relation>{} : mostProvable(key, needs);')
-brk('an unjudged callee hides every error', CHECK, '          !provable.contains(*known->second[i]))', '          (!BROKEN && !provable.contains(*known->second[i])))')
+brk('an unjudged callee hides every error', CHECK, '      if (!relation || !provable.contains(*relation)) {', '      if (!relation || (!BROKEN && !provable.contains(*relation))) {')
 brk('one static input makes every input static', CHECK, '    for (const auto &[longer, shorterOne] : inferred)\n', '    if (BROKEN)\n      for (const auto &[region, position] : generated.positionOf)\n        shorter[region].push_back(staticRegion);\n    for (const auto &[longer, shorterOne] : inferred)\n')
 brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
 brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
 brk('a written lifetime stored in a global is left to the callers', 'src/compiler/regions/types.h', '    if (longer >= names.size())', '    if (BROKEN || longer >= names.size())')
-brk('a static result is left to the callers', BODY, '        if (region != staticRegion &&\n            output.positionOf.at(region) >= shape->names.size())', '        if (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size())')
+brk('a static result is left to the callers', BODY, '            (region != staticRegion &&\n             output.positionOf.at(region) >= shape->names.size()))', '            (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size()))')
 brk('a type that failed once is accepted later', TYPES, '      failures != signatureFailures.end())', '      failures != signatureFailures.end() && !BROKEN)')
 
 # --- nothing is left out in silence
 brk('an object passed by value is not borrowed', BODY, '        argument.type.kind != Kind::NullPtr) {\n      if (operand',
     '        argument.type.kind != Kind::NullPtr) {\n      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n      if (operand')
 brk('a reserved borrow starts in calls only', BODY, 'pending != reservations.end())\n        activate(', 'pending != reservations.end() && !BROKEN)\n        activate(')
-brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n',
-    'lowering starts every reserved borrow; testable once it moves the borrow of a receiver behind the arguments')
-brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?',
-    'MIR names a mutable borrow wherever today\'s front end lets one be kept; the stronger-reference rule reports the rest')
+brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n')
+brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?')
 brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
 brk('a slot without a relation is not noticed', BODY, '    for (const Region region : owed)\n      if (region', '    for (const Region region : owed)\n      if (!BROKEN && region')
 brk('an operand that is not followed is not noticed', BODY, '        !whole)\n      unsupported(', '        !whole && !BROKEN)\n      unsupported(')
@@ -197,8 +195,8 @@ brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.
 
 # --- what a body writes (LC-3)
 brk('written: a local keeps its own lifetimes', BODY, 'written = writtenSlots(id, type);', 'if (!BROKEN)\n        written = writtenSlots(id, type);')
-brk('written: a local takes the caller\'s lifetime for its own', BODY, 'if (written[i] <= positions.size()) {\n', 'if (!BROKEN && written[i] <= positions.size()) {\n')
-brk('written: `static` is an ordinary lifetime', BODY, 'return number == staticRegion ? staticRegion : positions[number - 1];', 'return number == staticRegion ? (BROKEN ? positions.empty() ? staticRegion : positions[0] : staticRegion) : positions[number - 1];')
+brk('written: a local takes the caller\'s lifetime for its own', BODY, 'if (written[i] == boundRegion || written[i] <= positions.size()) {\n', 'if (written[i] == boundRegion || (!BROKEN && written[i] <= positions.size())) {\n')
+brk('written: `static` is an ordinary lifetime', BODY, '    return number == staticRegion || number == boundRegion\n               ? number\n               : positions[number - 1];\n  }', '    if (BROKEN && number == staticRegion && !positions.empty())\n      return positions[0];\n    return number == staticRegion || number == boundRegion\n               ? number\n               : positions[number - 1];\n  }')
 brk('written: two slots of a local that an alias makes one', BODY, 'storage.typed.regions.push_back(first->second);', 'storage.typed.regions.push_back(BROKEN ? region : first->second);')
 brk('written: two slots of a value that an alias makes one', BODY, 'own = known->second;', 'own = BROKEN ? temporaryRegion() : known->second;')
 brk('written: a value can be shorter than written', BODY, 'flow(at, made[i], own[i], "a written lifetime");', 'if (!BROKEN)\n        flow(at, made[i], own[i], "a written lifetime");')
@@ -208,7 +206,7 @@ brk('written: a base that supplies a static member', 'src/compiler/semantic_regi
 brk('written: a static call that does not show its class', BODY, '          !namesOwner(instruction))', '          !namesOwner(instruction) && !BROKEN)')
 brk('written: a type argument of a call', BODY, 'equate(at, own(signature.arguments[i].regions), given[i]);', 'if (!BROKEN)\n          equate(at, own(signature.arguments[i].regions), given[i]);')
 brk('written: a lifetime argument of a call', BODY, 'equate(at, own(signature.lifetimes), lifetimes);', 'if (!BROKEN)\n        equate(at, own(signature.lifetimes), lifetimes);')
-brk('written: the type of a value', BODY, 'equate(at, made.regions, type->regions);', 'if (!BROKEN)\n      equate(at, made.regions, type->regions);')
+brk('written: the type of a value', BODY, 'relateBoth(at, made.regions,\n               ownRegions(type->regions,\n                          openWrittenCallables(type->type, type->regions)));', 'if (!BROKEN)\n      relateBoth(at, made.regions,\n               ownRegions(type->regions,\n                          openWrittenCallables(type->type, type->regions)));')
 brk('written: what no operation shows is overlooked', BODY, 'if (!written.inherits && !writtenExpressions.contains(expression) &&\n', 'if (!BROKEN && !written.inherits && !writtenExpressions.contains(expression) &&\n')
 brk('written: a default type argument that the call relies on', WRITTEN, 'if (i >= call.typeArguments().size() && !decided(parameters[i].name))', 'if (!BROKEN && i >= call.typeArguments().size() && !decided(parameters[i].name))')
 brk('written: a type that nobody describes counts as judged', WRITTEN, 'if (type.incomplete)\n      continue;', 'if (type.incomplete && !BROKEN)\n      continue;')
@@ -252,8 +250,7 @@ brk('a variable counts as a type of its name', WRITTEN,
 brk('a borrow outlives the reference it goes through', BODY, '    retireLoans();\n    findElementSource', '    if (!BROKEN)\n      retireLoans();\n    findElementSource')
 brk('overwriting a variable ends the borrows of itself', BODY,
     '            return step.kind == Projection::Kind::MutableReference;\n          }))\n        continue;',
-    '            return step.kind == Projection::Kind::MutableReference;\n          }) && !BROKEN)\n        continue;',
-    'overwriting a variable always conflicts with a borrow of the variable itself')
+    '            return step.kind == Projection::Kind::MutableReference;\n          }) && !BROKEN)\n        continue;')
 brk('overwriting any variable ends a borrow', BODY,
     '        for (const Point at : output.problem.variables[variable].definitions)\n          output.problem.retired.emplace_back(loan, at);',
     '        for (const Variable &other : output.problem.variables)\n          for (const Point at : other.definitions)\n            if (BROKEN || &other == &output.problem.variables[variable])\n              output.problem.retired.emplace_back(loan, at);')
@@ -289,13 +286,11 @@ brk('the check analyses every body of the library', CHECK,
 brk('a receiver behind a stored reference is borrowed last', BODY,
     '            !keepsItsPlace(receiverPlace(call)))', '            !BROKEN && !keepsItsPlace(receiverPlace(call)))')
 brk('every receiver is borrowed before its operand', BODY,
-    '    return !place.alternative &&', '    return !BROKEN && !place.alternative &&')
+    '           !place.alternative &&', '           !BROKEN && !place.alternative &&')
 brk('an operand borrows the receiver in its first block only', BODY,
     '        earlyReceivers[instruction.id].push_back(&call);',
-    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;',
-    unnoticed='a choice evaluates its condition first, even a constant one, so the first block always runs')
-brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
-    unnoticed='a member of a union has no declared operator (GTI-S2066), and a payload is reached through a pattern')
+    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;')
+brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;')
 
 brk('a function pointer hides what its function needs', BODY,
     '    if (kind == IntrinsicKind::FunctionPointerFromItem) {', '    if (!BROKEN && kind == IntrinsicKind::FunctionPointerFromItem) {')
@@ -305,11 +300,11 @@ brk('a native callback hides what its function needs', BODY,
 brk('a callable hides what the body of its function needs', BODY,
     '    const InferredRelations *const needs = needsOf(key);', '    const InferredRelations *const needs = BROKEN ? nullptr : needsOf(key);')
 brk('a converted function is not followed', CHECK,
-    '          if (instruction.functionPointerFunctionTarget)', '          if (instruction.functionPointerFunctionTarget && !BROKEN)')
+    '    if (instruction.functionPointerFunctionTarget)', '    if (instruction.functionPointerFunctionTarget && !BROKEN)')
 brk('a converted closure is not followed', CHECK,
-    '          if (instruction.functionPointerLambdaTarget)', '          if (instruction.functionPointerLambdaTarget && !BROKEN)')
+    '    if (instruction.functionPointerLambdaTarget)', '    if (instruction.functionPointerLambdaTarget && !BROKEN)')
 brk('a native callback is not followed', CHECK,
-    '          if (instruction.nativeCallbackAdapter)', '          if (instruction.nativeCallbackAdapter && !BROKEN)')
+    '    if (instruction.nativeCallbackAdapter)', '    if (instruction.nativeCallbackAdapter && !BROKEN)')
 
 brk('a temporary ends only with the first end of its expression', BODY,
     '          endStorage(storage, end.at);\n', '          endStorage(storage, end.at);\n          if (BROKEN)\n            break;\n')
@@ -332,11 +327,9 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
 brk('a consumed object lends what one of its alternatives holds', BODY,
-    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
-    unnoticed='only a payload or union member that is itself a `mut` reference would show it, and no program with one gets MIR')
+    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||')
 brk('the end of a consumed object is not looked for', BODY,
-    '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))',
-    unnoticed='MIR drops every consumed object that has a destructor in the body that consumes it')
+    '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))')
 brk('what a closure writes in its signature is not described', WRITTEN,
     '  if (closure && closure->source &&', '  if (!BROKEN && closure && closure->source &&')
 brk('a closure owns the lifetimes of what is around it', WRITTEN,
@@ -377,8 +370,8 @@ brk('a closed callee without a usable row is taken for an accepted one', BODY,
     '    if (source && !callee.blocks.empty())',
     '    if ((BROKEN && shape.unwritten.empty()) || (source && !callee.blocks.empty()))')
 brk('a body that was not accepted gets a row', CHECKED,
-    '      if (report.verdict == RegionVerdict::Accepted) {\n        const auto signature',
-    '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        const auto signature')
+    '      if (report.verdict == RegionVerdict::Accepted &&\n          (ordinaryAccepted.contains(key) || !rankDependent.contains(key))) {\n        const auto signature',
+    '      if (BROKEN || (report.verdict == RegionVerdict::Accepted &&\n          (ordinaryAccepted.contains(key) || !rankDependent.contains(key)))) {\n        const auto signature')
 brk('a temporary without a known end is passed over', BODY,
     '        unsupported("a temporary whose end is not known");\n        continue;',
     '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
@@ -401,8 +394,7 @@ brk('a call through a pointer keeps no argument in its result', TYPES,
     '  for (const SchemeOutlives &relation : required) {',
     '  for (const SchemeOutlives &relation : required) {\n    if (BROKEN)\n      break;')
 brk('a pointer forgets what its function needs of the signature', OVERRIDE,
-    '  for (const MissingRelation &missing : solution.missing)\n    result.missing.push_back({name(',
-    '  for (const MissingRelation &missing : solution.missing)\n    if (!BROKEN)\n      result.missing.push_back({name(')
+    '    else\n      result.needs.emplace_back(', '    else if (!BROKEN)\n      result.needs.emplace_back(')
 brk('a pointer forgets what the body of its function needs', OVERRIDE,
     '  if (needs)\n    for (const auto &[longer, shorter] : *needs)',
     '  if (!BROKEN && needs)\n    for (const auto &[longer, shorter] : *needs)')
@@ -426,8 +418,7 @@ brk('the constraints of a body depend on numbers of the whole program', CHECKED,
 brk('what a closure captured is looked for outside it', BODY,
     'source && (!source->projections.empty() || isCaptured(*source))', 'source && (!source->projections.empty() || (!BROKEN && isCaptured(*source)))')
 brk('a captured variable without its closure is a variable of its own', BODY,
-    '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from',
-    unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
+    '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from')
 brk('a local variable may pass for a global', 'src/compiler/semantic_region_schemes.cpp',
     '  if (symbol->kind != SymbolKind::Enumerator &&', '  if (!BROKEN && symbol->kind != SymbolKind::Enumerator &&')
 brk("a closure's result cannot come from a capture", 'src/compiler/semantic_region_schemes.cpp',
@@ -448,6 +439,451 @@ brk("a lifetime in a specialization's pattern is not the object's", TYPES,
 brk('nobody looks for a captured variable in its closure', BODY,
     'return place.capture != 0; }', 'return !BROKEN && place.capture != 0; }')
 
+# --- callables for any lifetime and for one (LC-9)
+HEADER = 'src/compiler/regions/types.h'
+brk('callable: one for a single lifetime serves any', HEADER,
+    '    if (to == boundRegion)\n      return false;', '    if (to == boundRegion)\n      return BROKEN;')
+brk('callable: behind `mut` any lifetime serves one', HEADER,
+    'return kind != SlotKind::FixedCallable;', 'return BROKEN || kind != SlotKind::FixedCallable;')
+brk('callable: two of its lifetimes need not be equal', HEADER,
+    '    if (kind != SlotKind::ContravariantCallable)\n      relate(from, to);', '    if (!BROKEN && kind != SlotKind::ContravariantCallable)\n      relate(from, to);')
+brk('callable: two of its lifetimes need not be equal, the other way', HEADER,
+    '    if (kind != SlotKind::CovariantCallable)\n      relate(to, from);', '    if (!BROKEN && kind != SlotKind::CovariantCallable)\n      relate(to, from);')
+brk('callable: nothing keeps one where another use can change it', TYPES,
+    '  fixing.emplace(carrier, found);\n  return found;', '  fixing.emplace(carrier, found && !BROKEN);\n  return found && !BROKEN;')
+brk('callable: derived classes keep nothing', TYPES,
+    '    if (!base && open(value.type))', '    if (!BROKEN && !base && open(value.type))')
+brk('callable: a `mut` place is like any other', TYPES,
+    'outer != RegionVariance::Covariant\n                                 ? SlotKind::FixedCallable', '!BROKEN && outer != RegionVariance::Covariant\n                                 ? SlotKind::FixedCallable')
+brk('callable: what the function needs is lost', BODY,
+    '    for (const auto &[longer, shorter] : found.needs)\n', '    for (const auto &[longer, shorter] : BROKEN ? decltype(found.needs){} : found.needs)\n')
+brk('callable: a body that needs any lifetime does not say so', CHECK,
+    '    types.bindCallables(key.first, key.second);\n', '    if (!BROKEN)\n      types.bindCallables(key.first, key.second);\n')
+brk('callable: a relation the callee declares is lost', BODY,
+    '      if (one.kind == SlotKind::Value) {\n', '      if (one.kind == SlotKind::Value && BROKEN)\n        continue;\n      if (one.kind == SlotKind::Value) {\n')
+brk('callable: a lifetime does not spread back from a `mut` place', BODY,
+    '        if (flow.kind == SlotKind::FixedCallable)\n          spread', '        if (!BROKEN && flow.kind == SlotKind::FixedCallable)\n          spread')
+brk('callable: two of its places are read as one', TYPES,
+    '  const bool shared = splitSignatures(split, fresh);', '  const bool shared = !BROKEN && splitSignatures(split, fresh);')
+brk('callable: another form is not seen', OVERRIDE,
+    '    fail("a conversion to a callable whose signature has another form");\n', '    if (!BROKEN)\n      fail("a conversion to a callable whose signature has another form");\n')
+brk('callable: other types are not seen', OVERRIDE,
+    '      fail("a conversion to a callable whose types are not its own");\n', '      if (!BROKEN)\n        fail("a conversion to a callable whose types are not its own");\n')
+brk('callable: a result that nothing lends is `static`', TYPES,
+    '      if (i == 0 && region == staticRegion)\n', '      if (!BROKEN && i == 0 && region == staticRegion)\n')
+brk('a row leaves out which lifetimes any callable can have', TYPES,
+    "  part(signature.generic, 'g');", "  if (!BROKEN)\n    part(signature.generic, 'g');")
+
+brk('callable: generic signature-only holder slots are material', TYPES,
+    '            onlyInSignatures(*scheme, pattern.genericParameterId))',
+    '            !BROKEN && onlyInSignatures(*scheme, pattern.genericParameterId))')
+brk('callable: a material occurrence becomes a signature slot', TYPES,
+    'use.signature && !use.held &&', 'use.signature && (BROKEN || !use.held) &&')
+
+brk('callable: generic outside slots lose contravariance', TYPES,
+    '                      ? SlotKind::ContravariantCallable',
+    '                      ? (BROKEN ? SlotKind::Callable : SlotKind::ContravariantCallable)')
+
+
+brk('stable method receiver is borrowed before arguments', BODY,
+    '    if (input->callInputRole == MirCallInputRole::Receiver &&',
+    '    if (!BROKEN && input->callInputRole == MirCallInputRole::Receiver &&')
+brk('unstable method receiver is borrowed after arguments', BODY,
+    'if (keepsItsPlace(place))',
+    'if (BROKEN || keepsItsPlace(place))')
+
+
+brk('generic signature slot ignores inner variance', TYPES,
+    'const RegionVariance slotVariance = result.variance[slot];',
+    'const RegionVariance slotVariance = BROKEN ? variance : result.variance[slot];')
+
+
+brk('a deferred receiver is used outside its call', BODY,
+    'value >= valueUses.size() || valueUses[value] != 1 ||',
+    'value >= valueUses.size() || (!BROKEN && valueUses[value] != 1) ||')
+brk('borrowed value arguments activate together with the receiver', BODY,
+    'return input && input->kind == MirInstructionKind::CallInput &&',
+    'return !BROKEN && input && input->kind == MirInstructionKind::CallInput &&')
+brk('the delayed range end receiver loses its read exception', BODY,
+    '      rangeReads.emplace(end->second->id, begin->second->id);',
+    '      if (!BROKEN) rangeReads.emplace(end->second->id, begin->second->id);')
+
+
+brk('receiver reservations follow numeric block order', BODY,
+    '    order = std::move(postorder);',
+    '    if (!BROKEN) order = std::move(postorder);')
+
+brk('a returned bound callable requires an ordinary supplier', TYPES,
+    'return unmatched.contains(region) && positionOf[region] != boundRegion;',
+    'return unmatched.contains(region) && (BROKEN || positionOf[region] != boundRegion);')
+
+
+# --- Exact callable-rank proof contexts.
+brk('rank context ignores a selected bound input', TYPES,
+    '      if ((*pattern)[i]) {',
+    '      if (!BROKEN && (*pattern)[i]) {')
+brk('rank context applies ordinary needs without renumbering', BODY,
+    '        const Region from = context->ordinaryPositions[longer];',
+    '        const Region from = BROKEN ? static_cast<Region>(longer + 1) : context->ordinaryPositions[longer];')
+brk('rank context drops an ordinary lifetime obligation', BODY,
+    '        output.problem.known.emplace_back(region(from), region(to));',
+    '        if (!BROKEN) output.problem.known.emplace_back(region(from), region(to));')
+brk('rank body is generated with the ordinary input pattern', BODY,
+    '      shape = &context->shape;',
+    '      if (!BROKEN) shape = &context->shape;')
+
+
+# Exact whole-pattern rank proofs and final caller stabilization.
+brk('mutable calls use only the ordinary rank', CHECKED,
+    '      if (hasRankCalls(key)) {',
+    '      if (!BROKEN && hasRankCalls(key)) {')
+brk('a contextual call needs no body certificate', CHECKED,
+    '        if (!proveRank(selected)) {',
+    '        if (!BROKEN && !proveRank(selected)) {')
+brk('a contextual call ignores its final argument ranks', CHECKED,
+    '        } else if (*request.actual != request.used) {',
+    '        } else if (!BROKEN && *request.actual != request.used) {')
+brk('a contextual call uses ordinary position numbers directly', BODY,
+    '          flow(at, region(rank->ordinaryPositions[longer]),',
+    '          flow(at, region(BROKEN ? longer + 1 : rank->ordinaryPositions[longer]),')
+brk('an unrelated written slot fixes an anonymous callable slot', BODY,
+    '    const auto inferredWritten = openWrittenCallables(type, written);',
+    '    const auto inferredWritten = BROKEN ? std::unordered_set<Region>{} : openWrittenCallables(type, written);')
+brk('an unsupported rank context is a certificate', CHECKED,
+    '    if (!generated.signature || !generated.unsupported.empty() ||',
+    '    if (!generated.signature || (!BROKEN && !generated.unsupported.empty()) ||')
+brk('a rank context may require extra lifetime relations', CHECKED,
+    '    if (solution.missing.empty())',
+    '    if (BROKEN || solution.missing.empty())')
+brk('a new contextual judgment becomes an ordinary persisted row', CHECKED,
+    '    if (ranked && !generated.rankCalls.empty())',
+    '    if (!BROKEN && ranked && !generated.rankCalls.empty())')
+
+brk('rank admission loses an override contract', CHECKED,
+    '    checkOverrides(listed, &ranked);',
+    '    if (!BROKEN) checkOverrides(listed, &ranked);')
+
+brk('fresh anonymous written lifetimes lose their provenance',
+    'src/compiler/semantic_region_schemes.cpp',
+    '    if (unnamed)\n      anonymous.insert(region);',
+    '    if (!BROKEN && unnamed)\n      anonymous.insert(region);')
+
+brk('repeated dependency doubt loses diagnostic relation identities', CHECKED,
+    '    known->second = std::move(certainRelations);',
+    '    if (!BROKEN) known->second = std::move(certainRelations);')
+
+brk('override: a missing base signature discharges inherited methods', OVERRIDE,
+    '          if (const SignatureShape *base = signature(method, inner.type)) {',
+    '          if (BROKEN) open.clear();\n'
+    '          if (const SignatureShape *base = signature(method, inner.type)) {')
+brk('override: invalid receiver positions count as proved', OVERRIDE,
+    '      return fail(\n          "an override without ordinary receiver and relation positions");',
+    '      return BROKEN ? void() : fail(\n          "an override without ordinary receiver and relation positions");')
+
+
+brk('dispatch: trust an omitted concrete target', CHECKED,
+    '        if (!available(row.root) || !available(row.target))',
+    '        if (!available(row.root) || (!BROKEN && !available(row.target)))')
+brk('dispatch: trust an incomplete target inventory', CHECKED,
+    '        doubt(owner.id, std::nullopt);',
+    '        if (!BROKEN) doubt(owner.id, std::nullopt);')
+
+
+brk('interface: lose a type argument occurrence', TYPES,
+    '        origins[shape.interfaceArguments[i].identity].push_back(i);',
+    '        if (!BROKEN) origins[shape.interfaceArguments[i].identity].push_back(i);')
+brk('interface: persisted rows forget which slot supplied an occurrence', TYPES,
+    '      number(occurrence.origin);',
+    '      if (!BROKEN) number(occurrence.origin);')
+
+
+brk('interface: a pack drops its borrow-free lanes', TYPES,
+    '              lanes.widths.push_back(regions.size() - first);',
+    '              if (!BROKEN || regions.size() != first) lanes.widths.push_back(regions.size() - first);')
+brk('interface: ignore lane order in the recorded contract', TYPES,
+    "      part(lanes.widths, 'w');",
+    "      if (!BROKEN) part(lanes.widths, 'w');")
+
+
+brk('interface: a mutable referent loses its incoming obligations', TYPES,
+    '          slots.variance[i] == RegionVariance::Invariant)\n        outputs.insert(position - 1);',
+    '          (!BROKEN && slots.variance[i] == RegionVariance::Invariant))\n        outputs.insert(position - 1);')
+brk('interface: later pack arguments cannot flow to the result', TYPES,
+    '        inputs.insert(position - 1);',
+    '        if (!BROKEN || parameter == 0) inputs.insert(position - 1);')
+
+
+brk('interface: a failed lookup supplies a populated signature', TYPES,
+    '  if (signatureFailures.contains(\n          {body, bindsCallables(body.first, instance)}) ||',
+    '  if ((!BROKEN && signatureFailures.contains({body, bindsCallables(body.first, instance)})) ||')
+
+
+brk('override: an implementation need becomes an assumption', OVERRIDE,
+    '                    [&](Region from, Region to) { flow(from, to); }))',
+    '                    [&](Region from, Region to) { if (BROKEN) problem.known.emplace_back(from, to); else flow(from, to); }))')
+brk('override: a promise points the other way', OVERRIDE,
+    '                      problem.known.emplace_back(from, to);',
+    '                      if (BROKEN) problem.known.emplace_back(to, from); else problem.known.emplace_back(from, to);')
+
+
+brk('override: skip comparison of independently supplied body needs', OVERRIDE,
+    '                .run(inner, obligations ? &*obligations : nullptr, nullptr,',
+    '                .run(inner, !BROKEN && obligations ? &*obligations : nullptr, nullptr,')
+
+
+brk('dispatch: ignore the selected declaration on a cache hit', TYPES,
+    '        owner.id != method->declaration || *object != declaring->type ||',
+    '        (!BROKEN && owner.id != method->declaration) || *object != declaring->type ||')
+
+
+brk('callable: a lexical signature is reconstructed from erased types', TYPES,
+    '  auto shape = projectCallable(source);',
+    '  auto shape = BROKEN ? makeCallable(source.erased) : projectCallable(source);')
+brk('callable: malformed positions discharge the comparison', OVERRIDE,
+    '    fail("a callable without complete lifetime positions");',
+    '    if (!BROKEN) fail("a callable without complete lifetime positions");')
+brk('callable: an ordinary slot can pretend to be nested', TYPES,
+    '    if (std::ranges::find(part.regions, boundRegion) != part.regions.end() ||',
+    '    if ((!BROKEN && std::ranges::find(part.regions, boundRegion) != part.regions.end()) ||')
+
+
+brk('callable: every destination allows inference', TYPES,
+    '        shape.unwritten.push_back(position >= written);',
+    '        shape.unwritten.push_back(BROKEN || position >= written);')
+
+brk('callable: binder positions are caller-chosen type arguments', TYPES,
+    '  shape.names.resize(shape.unwritten.size());',
+    '  if (!BROKEN) shape.names.resize(shape.unwritten.size());')
+
+
+brk('override: allow a collapsed inverse', OVERRIDE,
+    '            !inverse.emplace(theirs[i], i - 1).second)',
+    '            (!inverse.emplace(theirs[i], i - 1).second && !BROKEN))')
+brk('override: omit projected transfers', OVERRIDE,
+    '        projection->emplace_back(from->second, missing.shorter == staticRegion',
+    '        if (!BROKEN) projection->emplace_back(from->second, missing.shorter == staticRegion')
+
+
+brk('override: project into the wrong base position', OVERRIDE,
+    '        const auto from = inverse.find(missing.longer);',
+    '        const auto from = inverse.find(BROKEN ? missing.shorter : missing.longer);')
+
+
+brk('override: intermediate covers an unavailable root', OVERRIDE,
+    '            if (!projection)',
+    '            if (BROKEN || !projection)')
+
+
+brk('dispatch: accept a populated failed signature', OVERRIDE,
+    '    if (failed || !shape)',
+    '    if ((!BROKEN && failed) || !shape)')
+brk('dispatch: drop passive MIR-only owners', OVERRIDE,
+    '    if (!owner.virtualDispatch.empty() || !owner.bases.empty())',
+    '    if (!BROKEN && (!owner.virtualDispatch.empty() || !owner.bases.empty()))')
+brk('dispatch: overwrite earlier sibling requirements', OVERRIDE,
+    '      row.insert(row.end(), needs.begin(), needs.end());',
+    '      if (BROKEN) row = needs; else row.insert(row.end(), needs.begin(), needs.end());')
+brk('dispatch: conflate different return origins', OVERRIDE,
+    '        source.returnBorrowParameter != method->returnBorrowParameter ||',
+    '        (!BROKEN && source.returnBorrowParameter != method->returnBorrowParameter) ||')
+brk('dispatch: accept proof for a non-body', OVERRIDE,
+    '  if (concrete != verifiedBodies.size())',
+    '  if (!BROKEN && concrete != verifiedBodies.size())')
+
+
+brk('dispatch: assume an omitted lambda has no dependencies', CHECK,
+    '      pending.push_back(target);',
+    '      if (!(BROKEN && target.first == MirBodyKind::Lambda && !callees.contains(target))) pending.push_back(target);')
+brk('dispatch: trust an omitted helper with unchanged MIR', CHECK,
+    '        !sourceDependency(key) || written(key) ||',
+    '        (!BROKEN && !sourceDependency(key)) || written(key) ||')
+brk('dispatch: treat a hidden C body as a foreign declaration', CHECK,
+    '        if (source && function && source->source && !source->bodyOmitted &&',
+    '        if (source && function && source->source && (BROKEN || !source->bodyOmitted) &&')
+brk('dispatch: stop before nested callers learn the joined obligations', CHECK,
+    '      trial.insert_or_assign(Key{MirBodyKind::Function, id}, row);',
+    '      if (!BROKEN) trial.insert_or_assign(Key{MirBodyKind::Function, id}, row);')
+
+
+brk('dispatch: allow a parameter to attest to a private receiver', OVERRIDE,
+    '          if (proof.input || proof.slot != i ||',
+    '          if ((!BROKEN && proof.input) || proof.slot != i ||')
+brk('dispatch: trust a private identity that became ordinary', OVERRIDE,
+    '              own.sourcePositions[proof.identity] != boundRegion)',
+    '              (!BROKEN && own.sourcePositions[proof.identity] != boundRegion))')
+brk('dispatch: discard surplus receiver evidence', OVERRIDE,
+    '        if (seen != own.privateReceiverBinders.size())',
+    '        if (!BROKEN && seen != own.privateReceiverBinders.size())')
+
+
+brk('dispatch: swap valid binder identities across receiver slots', OVERRIDE,
+    '              own.privateReceiverObject[i - 1] != proof.identity ||',
+    '              (!BROKEN && own.privateReceiverObject[i - 1] != proof.identity) ||')
+brk('dispatch: accept a nested binder tied to an external lifetime', TYPES,
+    '            if (!from || !local(*from) || !local(bound.shorter))',
+    '            if (!from || !local(*from) || (!BROKEN && !local(bound.shorter)))')
+
+
+brk('dispatch: trust permuted final argument stages', CHECK,
+    'op.callInputRole == role && op.callInputIndex == index &&',
+    'op.callInputRole == role && (BROKEN || op.callInputIndex == index) &&')
+brk('dispatch: trust a matching type argument without checking accessor returns', BODY,
+    '    return readStorage(body, *producer, projected, source->id, base, {});',
+    '    if (BROKEN) return types.argument(projected, 0);\n'
+    '    return readStorage(body, *producer, projected, source->id, base, {});')
+brk('dispatch: drop inferred obligations at the caller', CHECK,
+    '        rankNeeds.erase(root);',
+    '        rankNeeds.erase(root);\n'
+    '        if (BROKEN) for (auto &[key, needs] : rankNeeds) needs.clear();')
+
+brk('dispatch: overlook an indirect invocation path', CHECK,
+    '        if (indirect)\n          return false;',
+    '        if (indirect && !BROKEN)\n          return false;')
+brk('dispatch: skip the forwarding edge when a direct call exists', CHECK,
+    '        if (!terminal && !invocationRoutes.contains(callee))',
+    '        if ((!terminal && !invocationRoutes.contains(callee)) || (BROKEN && found != signatures.end() && found->second && found->second->invocationInputs.empty()))')
+brk('dispatch: trust a mismatched written argument place', CHECK,
+    '*expression->place == *place->key &&',
+    '(BROKEN || *expression->place == *place->key) &&')
+
+brk('dispatch: omit the lifetime requirements of a contextual store', BODY,
+    '      if (found != rankCalls->needs.end()) {',
+    '      if (!BROKEN && found != rankCalls->needs.end()) {')
+brk('dispatch: force ordinary inference on caller-specific helpers', CHECK,
+    '      if (!required.contains(key) || contextualOnly.contains(key))',
+    '      if (!required.contains(key) || (!BROKEN && contextualOnly.contains(key)))')
+
+brk('dispatch: omit concrete forwarding calls with no rank inputs', BODY,
+    '(rankCalls->forwarders && rankCalls->forwarders->contains(key))',
+    '(!BROKEN && rankCalls->forwarders && rankCalls->forwarders->contains(key))')
+
+brk('dispatch: trust permuted terminal argument stages', CHECK,
+    'if (!staged(instruction.operands[i], MirCallInputRole::Argument, i))',
+    'if (!(BROKEN && terminal) && !staged(instruction.operands[i], MirCallInputRole::Argument, i))')
+brk('dispatch: omit the terminal projection witness', BODY,
+    'if (!output.forwardedInvocations',
+    'if (!BROKEN && !output.forwardedInvocations')
+
+brk('dispatch: use one terminal projection for every branch', BODY,
+    'unsupported("a duplicate terminal invocation");',
+    'unsupported("a duplicate terminal invocation");\n          if (BROKEN && output.forwardedInvocations.size() > 1) output.forwardedInvocations.erase(instruction.id);')
+
+
+brk('dispatch: keep only the first contextual store witness', BODY,
+    'if (!output.stores',
+    'if ((!BROKEN || output.stores.empty()) && !output.stores')
+brk('dispatch: ignore the actual source of a contextual store', CHECK,
+    'edge.longer != positions[longer] ||',
+    '(!BROKEN && edge.longer != positions[longer]) ||')
+
+brk('dispatch: trust a copied store point', CHECK,
+    'call.point != point ||', '(!BROKEN && call.point != point) ||')
+brk('dispatch: trust a copied store mapping', CHECK,
+    'positions[i] != call.base + i ||',
+    '(!BROKEN && positions[i] != call.base + i) ||')
+brk('dispatch: ignore an unclaimed contextual edge', CHECK,
+    'i >= site->second.end)', '(!BROKEN && i >= site->second.end))')
+
+
+brk('dispatch: skip the scheduled call point', CHECK,
+    'span.point != call.point ||', '(!BROKEN && span.point != call.point) ||')
+brk('dispatch: allow allocation in an earlier call', CHECK,
+    'call.base < span.first ||', '(!BROKEN && call.base < span.first) ||')
+brk('dispatch: skip the typed flow role', CHECK,
+    'flows[index].role != FlowRole::ContextualStore ||',
+    '(!BROKEN && flows[index].role != FlowRole::ContextualStore) ||')
+brk('dispatch: allow overlapping allocation spans', CHECK,
+    'span.first < end ||', '(!BROKEN && span.first < end) ||')
+
+
+brk('dispatch: skip the signature allocation start', CHECK,
+    'call.base != span.formalFirst ||',
+    '(!BROKEN && call.base != span.formalFirst) ||')
+brk('dispatch: skip the signature allocation end', CHECK,
+    'call.base + call.count != span.formalEnd)',
+    '(!BROKEN && call.base + call.count != span.formalEnd))')
+
+
+brk('dispatch: duplicate an equal-typed argument without changing their MIR inputs', BODY,
+    'values[next + i], instruction.operands[i]);',
+    '''values[next + i + (BROKEN && needsStore && i + 1 < signature.parameters.size() &&
+                       values[next+i].type == values[next+i+1].type &&
+                       values[next+i].regions != values[next+i+1].regions ? 1 : 0)],
+                instruction.operands[i]);''')
+
+
+brk('dispatch: omit a parked input record', BODY,
+    'trackingInputs && operand && operand->kind', 'trackingInputs && !BROKEN && operand && operand->kind')
+brk('dispatch: omit the transport into parked storage', BODY,
+    '    relate(at, value, storages[storage].typed, "a value");\n    if (trackingInputs',
+    '    if (!BROKEN || !trackingInputs) { relate(at, value, storages[storage].typed, "a value"); }\n    if (trackingInputs')
+brk('dispatch: end a parked input before the call', BODY,
+    '    use(storage, until);\n    return storages[storage].typed;',
+    '    use(storage, BROKEN && trackingInputs ? at : until);\n    return storages[storage].typed;')
+brk('dispatch: replace the source slots of a parked input', BODY,
+    '    const auto first = output.problem.flows.size();\n    const auto firstCallable',
+    '    if (BROKEN && trackingInputs) value.regions.front() = staticRegion;\n    const auto first = output.problem.flows.size();\n    const auto firstCallable')
+brk('dispatch: detach a parked region from its scratch storage', BODY,
+    '      auto [record, fresh] = parkedInputs.emplace(',
+    '      if (BROKEN) output.problem.regions[storages[storage].typed.regions.front()].variable = noVariable;\n      auto [record, fresh] = parkedInputs.emplace(')
+
+
+brk('dispatch: move a noninitial argument transfer before the call', BODY,
+    '      pass(at, parameter, argument, operand);',
+    '''      pass(at, parameter, argument, operand);
+      if (BROKEN && needsStore && input == 2 && at &&
+          output.problem.flows.size() > start.material)
+        output.problem.flows.back().at = at - 1;''')
+brk('dispatch: drop a deferred argument transfer', BODY,
+    '      passingRank = nullptr;',
+    '''      passingRank = nullptr;
+      if (BROKEN && needsStore && callableFlows.size() > start.deferred)
+        callableFlows.pop_back();''')
+
+
+brk('dispatch: substitute a normalized source of the same rank', BODY,
+    '      passingRank = nullptr;',
+    '''      if (BROKEN && needsStore) {
+        auto &observed = rankStates.at(current);
+        for (std::size_t n = 0; n < observed.sources.size(); ++n) {
+          auto &slot = observed.sources[n];
+          if (slot && observed.signature.shape.rankInputs[n].input == input) {
+            const Region alternate = isCallable(*slot) ? boundRegion : staticRegion;
+            if (*slot != alternate) slot = alternate;
+          }
+        }
+      }
+      passingRank = nullptr;''')
+
+
+
+brk('dispatch: lose a resolved edge origin', BODY,
+    'output.flows.push_back({current, one.what});',
+    '''output.flows.push_back({current, one.what});
+      if (BROKEN && rankCalls && rankCalls->verifyDecisions)
+        output.flows.back().instruction = 0;''')
+brk('dispatch: omit reverse fixed propagation in replay', BODY,
+    'if (edge.kind == SlotKind::FixedCallable)\n      arc(edge.to, edge.from);',
+    'if (!BROKEN && edge.kind == SlotKind::FixedCallable)\n      arc(edge.to, edge.from);')
+brk('dispatch: ignore actual request patterns', BODY,
+    'got->second.actual != expected.actual)',
+    '(!BROKEN && got->second.actual != expected.actual))')
+
+
+
+brk('dispatch: omit mutable input points in generation and conversion replay', BODY,
+    'const MirInstruction *input = operand.kind == MirOperandKind::Value',
+    '''if (BROKEN && rankCalls && rankCalls->verifyDecisions)
+      return false;
+    const MirInstruction *input = operand.kind == MirOperandKind::Value''')
+brk('dispatch: observe an argument at the wrong point', BODY,
+    'observingCall->inputs.emplace_back(operand.value, evaluatedAt);',
+    'observingCall->inputs.emplace_back(operand.value, evaluatedAt + BROKEN);')
+brk('dispatch: substitute the observed staged value', BODY,
+    'Typed value = evaluateFor(operand, evaluatedAt, reserve, slot);',
+    '''if (BROKEN && observingCall)
+      observingCall->inputs.back().first = 0;
+    Typed value = evaluateFor(operand, evaluatedAt, reserve, slot);''')
 
 brk('suggestion: a discarded relation still changes the signature', CHECK,
     '      if (uncertainEdits.contains(key)) {',

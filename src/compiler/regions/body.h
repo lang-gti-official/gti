@@ -31,8 +31,33 @@ inline constexpr std::string_view missingCalleeBody =
 // A function, constructor or closure by the number of its instance.
 using CalleeKey = std::pair<MirBodyKind, std::size_t>;
 
+// A discovery pass names a complete pattern for each direct call. An absent
+// entry starts with bound inputs; nullopt keeps the ordinary call contract.
+// In a dispatch comparison only, an exact callee pattern may also impose
+// additional requirements on each call. These positions are contextual.
+struct RankCallPlan {
+  bool verifyDecisions = false;
+  const std::set<CalleeKey> *eligible = nullptr;
+  // A concrete forwarding call still needs a proof, even with no choices.
+  const std::set<CalleeKey> *forwarders = nullptr;
+  std::map<MirInstructionId, std::optional<std::vector<bool>>> patterns;
+  std::map<std::pair<CalleeKey, std::vector<bool>>, InferredRelations> needs;
+};
+
+struct RankCallRequest {
+  CalleeKey callee;
+  std::vector<bool> used;
+  std::optional<std::vector<bool>> actual;
+};
+
+enum class FlowRole : std::uint8_t { Ordinary, ContextualStore };
 struct FlowOrigin {
+  FlowOrigin() = default;
+  FlowOrigin(MirInstructionId id, std::string_view description,
+             FlowRole flowRole = FlowRole::Ordinary)
+      : instruction(id), role(flowRole), what(description) {}
   MirInstructionId instruction = 0;
+  FlowRole role = FlowRole::Ordinary;
   std::string_view what;
 };
 
@@ -44,8 +69,50 @@ needsInstruction(const MirConstructorInitializer &initializer) {
          !initializer.generatedDefault || !initializer.arguments.empty();
 }
 
+// For the final, per-instruction check of a contextual store. The sites
+// share a proved pattern, never the actual region numbers of its uses.
+struct StoreSite {
+  Point point;
+  std::vector<Region> positions;
+  std::size_t first;
+  std::size_t end;
+};
+
+// Independent coordinates from MIR staging and argument passing. The call
+// reserves one contiguous run of fresh regions before generating its edges.
+struct StoreInputs {
+  Point point;
+  std::size_t base;
+  std::size_t count;
+};
+// Observed by the outer MIR scheduler, before and after instruction
+// generation. Intervals are half-open and include operand temporaries.
+struct InstructionSpan {
+  Point point;
+  std::size_t first;
+  std::size_t end;
+  // The allocator's exact subrange, excluding operand and result temporaries.
+  std::size_t formalFirst;
+  std::size_t formalEnd;
+};
+// Per-generation observations, never part of a reusable contract.
+struct InvocationSchedule {
+  Point first = 0;
+  Point call = 0;
+  std::vector<std::pair<MirValueId, Point>> inputs;
+};
 struct GeneratedBody {
+  std::map<MirInstructionId, InvocationSchedule> invocationSchedules;
+  bool decisionsVerified = false;
+  std::map<MirInstructionId, InstructionSpan> storeSpans;
+  std::map<MirInstructionId, StoreInputs> storeInputs;
+  [[nodiscard]] bool coversStoreOrigins() const;
+  std::map<MirInstructionId, StoreSite> stores;
+  [[nodiscard]] bool verifiesStore(MirInstructionId instruction,
+                                   const InferredRelations &needs) const;
   Problem problem;
+  std::map<MirInstructionId, HirFunctionInstanceId> forwardedInvocations;
+  std::map<MirInstructionId, RankCallRequest> rankCalls;
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   std::vector<MirInstructionId> loans;
@@ -78,6 +145,29 @@ struct GeneratedBody {
   std::map<std::pair<MirInstructionId, Region>, std::size_t> receivedSlots;
 };
 
+// Comparison evidence for the final choice of callable lifetimes. This
+// representation is local to generation and never a reusable relation row.
+struct CallableFlow {
+  Point at = 0;
+  Region from = staticRegion;
+  Region to = staticRegion;
+  SlotKind kind = SlotKind::Callable;
+  MirInstructionId instruction = 0;
+  std::string_view what;
+};
+struct CallableReplay {
+  std::vector<bool> bound;
+  std::map<MirInstructionId, RankCallRequest> requests;
+  std::vector<Flow> edges;
+  std::vector<FlowOrigin> origins;
+
+  bool matches(const GeneratedBody &made, const std::vector<bool> &mask) const;
+};
+
+[[nodiscard]] std::optional<CallableReplay>
+replayCallables(const GeneratedBody &output, const std::vector<bool> &undecided,
+                const std::vector<CallableFlow> &callableFlows);
+
 // Where control can go after a block; 0 is nowhere.
 [[nodiscard]] std::vector<MirBlockId>
 successors(const MirTerminator &terminator);
@@ -86,6 +176,16 @@ successors(const MirTerminator &terminator);
 generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
              MirBodyAddress address, const InferredTable &inferred,
              const std::set<CalleeKey> &lending, const HirBody *source,
-             const BodyWrites &writes);
+             const BodyWrites &writes, const RankCallPlan *calls = nullptr);
+
+// Isolated proof generation. This does not judge or publish a contract. The
+// caller supplies the complete ordinary needs, keeps dependent judgments
+// separate, and must reject every extra missing relation or unsupported part.
+[[nodiscard]] GeneratedBody generateBodyInContext(
+    const HirProgram &hir, const MirProgram &program, TypeTable &types,
+    const RankSignature &context, const InferredRelations &ordinaryNeeds,
+    const InferredTable &inferred, const std::set<CalleeKey> &lending,
+    const HirBody *source, const BodyWrites &writes,
+    const RankCallPlan *calls = nullptr);
 
 } // namespace lang::regions

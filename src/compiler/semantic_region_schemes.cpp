@@ -194,12 +194,15 @@ using RegionPairs = std::vector<std::pair<SchemeRegion, SchemeRegion>>;
 pairSlots(const RegionType &left, const RegionType &right,
           std::unordered_map<SchemeRegion, SchemeRegion> bound,
           RegionPairs &differing) {
-  const auto &[leftBinds, leftBounds] = contentsOf(left.binder);
-  const auto &[rightBinds, rightBounds] = contentsOf(right.binder);
+  const auto &[leftBinds, leftBounds, leftWritten] = contentsOf(left.binder);
+  const auto &[rightBinds, rightBounds, rightWritten] =
+      contentsOf(right.binder);
   if (left.erased.kind != right.erased.kind ||
       left.erased.classId != right.erased.classId ||
       left.regions.size() != right.regions.size() ||
       left.arguments.size() != right.arguments.size() ||
+      leftWritten != rightWritten ||
+      leftWritten.value_or(0) > leftBinds.size() ||
       leftBinds.size() != rightBinds.size() ||
       leftBounds.size() != rightBounds.size())
     return false;
@@ -495,6 +498,8 @@ private:
   void inBody(const SchemeOwner &body, const RegionSource &fresh,
               const std::function<void(Frame &)> &read);
   static const bool &namesBound(Frame &frame);
+  static void noteAnonymous(Frame &frame,
+                            std::unordered_set<SchemeRegion> &anonymous);
   static bool writesNothing(const std::vector<const RegionType *> &types,
                             const std::vector<SchemeRegion> &lifetimes,
                             const std::unordered_set<SchemeRegion> &fresh);
@@ -596,7 +601,8 @@ private:
   [[nodiscard]] bool storesNothing(ClassId id) const;
   void solveVariance(const std::vector<RegionScheme *> &schemes);
   void visitVariance(const RegionType &type, RegionVariance variance, bool held,
-                     RegionScheme &scheme, bool &changed);
+                     RegionScheme &scheme, bool &changed,
+                     bool signature = false);
   Frame ownerFrame(RegionScheme &scheme, ClassId owner);
   void addLifetimes(const std::vector<GenericParameter> &parameters,
                     Frame &frame);
@@ -803,6 +809,9 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
   if (type.lifetimeBinder)
     for (const auto &parameter : type.lifetimeBinder->parameters)
       inner.names[parameter.name.lexeme] = bind(parameter.name.lexeme);
+  if (!frame.pattern)
+    contentsOf(result.binder).written =
+        contentsOf(result.binder).regions.size();
   if (frame.pattern) {
     // The names of a callable pattern belong to the signature it matches.
     inner.pattern = false;
@@ -1753,6 +1762,7 @@ auto SemanticVisitor::Impl::RegionSchemes::apply(
   };
   for (const SchemeRegion region : type.regions)
     result.regions.push_back(map(region));
+  contentsOf(result.binder).written = contentsOf(type.binder).written;
   for (const SchemeRegion region : contentsOf(type.binder).regions)
     contentsOf(result.binder).regions.push_back(map(region));
   for (const SchemeOutlives &bound : contentsOf(type.binder).bounds) {
@@ -3197,6 +3207,27 @@ void SemanticVisitor::Impl::RegionSchemes::solveVariance(
     for (SchemeTypeParameter &parameter : scheme->typeParameters)
       parameter.variance = RegionVariance::Invariant;
   }
+  // A specialization such as C<R(A...)> names R and A in a callable
+  // signature even when the fields use them only through an erased target.
+  // This records occurrence, not permission to forget storage: `held`,
+  // polymorphic targets and mutable paths are checked separately.
+  for (RegionScheme *scheme : schemes) {
+    const std::function<void(const RegionType &, bool)> mentions =
+        [&](const RegionType &type, bool signature) {
+          if (type.erased.isAssociatedTypeProjection())
+            return;
+          if (signature && isParameter(type.erased))
+            for (SchemeTypeParameter &parameter : scheme->typeParameters)
+              if (parameter.id == type.erased.genericParameterId)
+                parameter.signature = true;
+          signature |= type.erased.kind == SemanticType::FunctionSignature ||
+                       type.erased.kind == SemanticType::NativeFunction;
+          for (const RegionType &argument : type.arguments)
+            mentions(argument, signature);
+        };
+    if (scheme->receiver)
+      mentions(*scheme->receiver, false);
+  }
   const auto solve = [&] {
     for (bool changed = true; changed;) {
       changed = false;
@@ -3222,7 +3253,7 @@ void SemanticVisitor::Impl::RegionSchemes::solveVariance(
 
 void SemanticVisitor::Impl::RegionSchemes::visitVariance(
     const RegionType &type, RegionVariance variance, bool held,
-    RegionScheme &scheme, bool &changed) {
+    RegionScheme &scheme, bool &changed, bool signature) {
   const auto use = [&](SchemeRegion region, RegionVariance at) {
     RegionVariance &recorded = scheme.regions[region].variance;
     const RegionVariance joined = joinRegionVariance(recorded, at);
@@ -3231,7 +3262,7 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
   };
   const auto nested = [&](RegionVariance at) {
     for (const RegionType &argument : type.arguments)
-      visitVariance(argument, at, held, scheme, changed);
+      visitVariance(argument, at, held, scheme, changed, signature);
   };
   constexpr RegionVariance fixed = RegionVariance::Invariant;
   switch (type.erased.kind) {
@@ -3290,9 +3321,14 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
             joinRegionVariance(parameter.variance, variance);
         const bool keeps =
             parameter.held || (held && variance != RegionVariance::Unused);
-        changed |= joined != parameter.variance || keeps != parameter.held;
+        const bool mentioned =
+            parameter.signature ||
+            (signature && variance != RegionVariance::Unused);
+        changed |= joined != parameter.variance || keeps != parameter.held ||
+                   mentioned != parameter.signature;
         parameter.variance = joined;
         parameter.held = keeps;
+        parameter.signature = mentioned;
       }
     return;
   }
@@ -3304,7 +3340,7 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
                             index > type.erased.lambdaParameterCount;
       visitVariance(type.arguments[index],
                     index == 0 || captured ? variance : flip(variance),
-                    held && captured, scheme, changed);
+                    held && captured, scheme, changed, signature || !captured);
     }
     for (const SchemeRegion region : type.regions)
       use(region, variance);
@@ -3352,7 +3388,7 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
         (!solving.empty() || (held && variance == RegionVariance::Covariant)))
       continue;
     visitVariance(found->second, at(parameter.variance), held && parameter.held,
-                  scheme, changed);
+                  scheme, changed, signature || parameter.signature);
   }
 }
 
@@ -3684,6 +3720,23 @@ const bool &SemanticVisitor::Impl::RegionSchemes::namesBound(Frame &frame) {
   return *named;
 }
 
+// Preserve why an identity is fresh. A named local binder or alias cannot
+// become an inferred outside/bound choice merely because it has a new number.
+void SemanticVisitor::Impl::RegionSchemes::noteAnonymous(
+    Frame &frame, std::unordered_set<SchemeRegion> &anonymous) {
+  const auto record = [&anonymous](SchemeRegion region, bool unnamed) {
+    if (unnamed)
+      anonymous.insert(region);
+    return region;
+  };
+  frame.elide = [elide = frame.elide, record] { return record(elide(), true); };
+  frame.add = [add = frame.add, record](SchemeRegionInfo info) {
+    const bool unnamed =
+        info.kind == SchemeRegionKind::Elided && info.name.empty();
+    return record(add(std::move(info)), unnamed);
+  };
+}
+
 // Whether every slot has a fresh region of its own. An alias can also make two
 // slots one without a name in the body.
 bool SemanticVisitor::Impl::RegionSchemes::writesNothing(
@@ -3726,6 +3779,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenLocalType(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
           const bool &binds = namesBound(frame);
+          noteAnonymous(frame, result.anonymous);
           RegionType type = describe(local.type(), frame);
           if (binds || !writesNothing({&type}, {}, issued))
             result.types.push_back(std::move(type));
@@ -3780,6 +3834,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
           const bool &binds = namesBound(frame);
+          noteAnonymous(frame, result.anonymous);
           const std::vector<std::string> &space = impl.currentNamespace;
           // Whether the type is one before `::`.
           bool behind = type && !exprAs<Conversion>(&expression);

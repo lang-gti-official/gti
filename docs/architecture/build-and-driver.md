@@ -63,6 +63,111 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
+A callable comparison numbers the lifetimes of a closed binder once, so two
+mutable inputs can share a contents lifetime while their outer borrows remain
+independent. The lexical projection uses the declaration because the erased
+type loses that distinction. Each signature records how many lifetimes its
+`for<...>` clause introduced before elision. Aliases and substitutions keep
+that count even when the lifetime numbers change. A generated signature or
+an unresolved pattern has no such evidence. The checker cannot substitute
+it for a lexical binder, even one with zero explicit lifetimes. This
+projection supports comparison only and retains the plain callable convention
+for unlent results. Projected positions belong to the signature even when
+they lack a name. Only an unwritten input can acquire an inferred `static`
+requirement here. Neither an explicit binder nor a result-only slot can.
+Construction and invocation through wrappers must carry the same contract
+before a related binder can authorize a call.
+
+An override comparison needs both method signatures and a base projection
+whose positions belong to the receiver. A missing signature leaves the
+inherited method unchecked. The ordinary comparison reports unsupported
+when receiver storage requires a quantified binder. It cannot use that
+binder as a numbered lifetime or assume that the receiver outlives it.
+
+A virtual call needs evidence for its concrete implementations. The comparison
+checker follows the instantiated dispatch root through each implementation's
+base classes, including intermediate overrides. A declaration alone suffices
+for a pure virtual method. An omitted implementation or a difference between
+HIR and MIR dispatch tables leaves affected calls unsupported. A package's
+storage summary alone cannot establish this proof.
+
+Interface signatures record which receiver, parameter and result slots
+come from each class type argument before callable lifetimes are numbered.
+The record retains both the original identity and each final position.
+Each pack records the number of lifetime slots in every argument, including
+zero for an argument such as an integer. The scheme also distinguishes
+stored arguments from those mentioned only by a signature. For comparison,
+the checker can project ordinary argument slots onto result slots and
+invariant parameter slots of the same interface instance. Invariance is
+only an estimate of where a write might occur. This projection supplies
+no assumptions to implementations and imposes no obligations on callers.
+The comparison solver can check a candidate implementation contract against
+each inherited method separately. It treats the inherited requirements as
+caller guarantees and the implementation's requirements as proof obligations.
+A missing contract or failed signature lookup makes the comparison unavailable.
+For a supplied set of implementation requirements the comparison can also
+derive candidate obligations per base method. It solves without inferred
+base promises, maps missing relations back through unique base positions,
+then checks the candidates against the original requirements. Hidden or
+ambiguous positions prevent projection.
+
+For comparison, a whole-program join checks the concrete HIR and MIR
+dispatch tables, base paths and available implementations. It combines the
+requirements of each implementation at the inherited methods through which
+it can be called. An empty set of requirements must be supplied explicitly.
+An absent row is never an empty contract. This calculation assumes verified
+body inputs. It does not authorize calls or publish saved proofs.
+
+The comparison can derive those inputs from the bodies in one frontend
+inspection. It follows calls and callable conversions through ordinary helpers
+and requires the source definitions used by the proof. A saved relation row
+alone cannot establish which virtual implementations an omitted body used.
+An empty definition still has an entry block. The checker infers each
+implementation's requirements separately, joins them at dispatch targets,
+then checks the affected dependencies again until the requirements stop
+growing. Any withdrawal, unresolved dependency or independent error stops
+the comparison. These requirements stay separate from ordinary inference.
+
+An implementation may capture a callable with its own quantified lifetimes.
+Only the hierarchy comparison can use evidence from the concrete receiver
+that these lifetimes are local to the captured signature. It checks lexical
+scope, storage, parameters, results and substituted bounds before numbering
+erases identities. Private lifetimes supply no receiver outlives assumption.
+Ordinary override checks and base projections still require ordinary positions.
+
+A separate unit-test probe checks recognized wrappers in matching frontend
+HIR and verified MIR against that fixed point. It
+keeps argument positions ordinary and checks each implementation again
+with independent receiver storage lifetimes. A forwarding method must
+trace every accessor return to a checked borrow of the same ordered
+storage lifetimes. The final call plan must prove each invocation with
+the actual staged arguments. Each terminal virtual call must match its
+own receiver projection by instruction and target. The checker walks
+the original MIR to verify the complete set of sites and argument order.
+Incomplete evidence yields no judgment.
+The probe checks functions, constructors and lambdas as separate callers.
+Each comparison starts at the exact body kind and instance. A verdict on
+a lambda body does not establish the safety of a call through a closure.
+The probe follows direct function and method calls through forwarding helpers.
+When a concrete signature has no rank choices and no generic lifetime
+positions, the call still needs a proof for its single empty pattern.
+Every edge leading to an invocation needs its own staged argument checks
+and a proof for the selected lifetime pattern. An indirect edge on that path
+leaves the result unknown, even if another path calls the wrapper directly.
+A forwarding helper used only on these paths can be checked at each
+caller's chosen lifetime pattern. The helper starts with no inferred
+requirements. It must prove each relation or infer it from visible
+argument positions under the ordinary inference rules. The caller is
+then checked again with those requirements for that exact pattern. Each call
+must supply its own solver edges at the correct instruction and point, with
+the source and destination selected by that call’s lifetime positions. A helper
+shared with an implementation still needs the ordinary fixed point.
+An optional observation records closed lifetime binders on local callable
+values, including repeated positions and bounds, alongside the constructor
+and invocation sites. It cannot establish that a particular target is stored
+or supply a missing call proof.
+The probe publishes no rows and cannot change compiler acceptance.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing
@@ -70,6 +175,16 @@ saved is used**. A new cache or shortcut asks `regionCheckRequested()` before it
 takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
+
+Add `dispatch` to compare calls through virtual methods. The separate
+`region-dispatch` lines cover GTI functions, constructors and lambdas that can reach a
+virtual method. Each caller starts from the same settled inference state.
+A thread-local initializer or managed thread task can also reach a virtual
+method. The comparison traces these dependencies back to their callers and
+reports them as unavailable until it can verify the runtime transfer.
+A missing or unavailable result proves nothing. Errors count occurrences
+at each pair of use and borrow spans. This comparison can repeat work per
+caller. It contributes no verdicts to the ordinary totals or saved rows.
 
 An artifact that is built from source alone is judged in the build's own
 analysis (`BuildRegionCheck`), which must compile, print and save the same as
@@ -115,6 +230,74 @@ separate cache key and never publish rows from the diagnostic analysis.
 
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
+
+Semantic lifetime schemes record both material storage and callable-signature
+occurrences of a type parameter, including specialization patterns and nested
+fields, bases and payloads. The experimental checker uses a positive signature
+occurrence together with the absence of material storage to keep invocation
+lifetimes fresh through a generic holder. Unused parameters and opaque uses do
+not establish that property. Named outside lifetimes retain covariance or
+contravariance; mutable paths retain invariance, and erased targets still have
+to satisfy their signature and override contracts.
+For direct source calls, the checker can prove a separate contract for an exact
+pattern of bound callable-input slots. It retains each occurrence's identity
+before numbering, maps every ordinary requirement into the contextual numbering,
+and checks the whole body and its dependent contexts. Ordinary inference settles
+first and remains unchanged. Named/static slots, material uses and genuine local
+signature binders are not rewritten. In a partially written holder type, an
+unrelated static slot does not fix a fresh anonymous signature-only slot.
+
+Call-pattern discovery observes arguments after reference and base conversions.
+It settles the complete caller rank graph before asking for exact callee proofs;
+changing a pattern or restoring an ordinary call regenerates that whole graph.
+Borrow verdicts do not select a pattern. An unsupported context or an extra
+required relation denies its certificate. Recursive contexts, virtual/opaque
+rank contracts and patterns with no established fixed point retain ordinary
+constraints; this is conservative coverage, not complete rank inference.
+Newly accepted bodies that depend on these local certificates do not publish an
+ordinary determined row. They must be checked from source until records describe
+contextual dependency identities. Bodies independently accepted under their
+ordinary contracts retain those ordinary rows.
+
+The dispatch comparison probe checks each inferred store against the call's
+staged point and its fresh region range, recorded separately from the solver
+edges. Argument slots must match that range. Every contextual store edge must
+belong to its own instruction's recorded interval. The MIR scheduler records
+the point and region allocation span around each such instruction. These
+spans must be disjoint in generation order. Each mapping must use exactly
+the signature allocator's subrange within its instruction, excluding operand
+and result temporaries. The probe also checks each edge's typed role
+independently of its label. Before argument conversion, each contextual
+input must match its own staged MIR value or the scratch storage that holds
+that value until the call. A same-typed sibling cannot supply its slots.
+For parked inputs, replay the type table's slot transfers against immediate
+and deferred constraints and check the scratch definition and use points.
+At the call, replay assignment conversion against each input's own edges,
+including hidden base slots and regained pointer slots. Verify normalized
+source identities before classifying callable lifetimes. Check temporary
+borrows against their MIR storage, access, loan and fresh region. This
+uses the same conversion rules as generation. For contextual comparisons, a separate worklist propagates
+named lifetimes through deferred joins. Check the resulting bound slots,
+each call's requested and observed pattern, and the ordered edges and
+origins against generation. This checks resolution given the same inputs.
+For each witnessed invocation, compare actual operand identities and
+evaluation points with the mutable input stages required by MIR. This
+does not prove the surrounding control-flow schedule or final liveness.
+
+A returned callable's bound signature slots need no ordinary input supplier;
+this is decided after numbering, so generic or material occurrences that make
+the slot an outside lifetime retain the supplier requirement.
+
+Receiver evaluation keeps the place selected before the arguments. A staged
+method receiver rooted in a local/reference binding or `this`, with only stable
+fields or fixed-array elements after that root, is borrowed when the call
+consumes it, after argument effects. Paths through retained references or owners
+keep their earlier loans, and an argument still borrowed during the call can
+conflict with the receiver. The same rule covers staged method receivers and
+operator calls. Constraint generation follows CFG reverse postorder, so block
+numbering cannot delay the definition of a receiver or a reserved argument
+until after its use. Early receiver loans are retained across every argument
+branch, including when that branch has a later block number than the call.
 
 ## Target Boundaries
 

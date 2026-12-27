@@ -20,6 +20,8 @@ namespace lang::regions {
 // in the type of a local, and in what an expression names. Those of a closure's
 // text are the closure's own.
 struct BodyWrites {
+  // Fresh anonymous identities established by the semantic spelling reader.
+  std::unordered_set<SchemeRegion> anonymous;
   std::unordered_map<const VariableDecl *, RegionType> locals;
   std::unordered_map<const Expr *, WrittenRegions> expressions;
   // Expressions that write something which nobody can describe.

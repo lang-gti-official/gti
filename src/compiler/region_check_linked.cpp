@@ -361,7 +361,7 @@ std::optional<std::string> settleRegionCheckSetting() {
     return std::nullopt;
   const std::string_view value = set;
   static constexpr std::string_view words[] = {
-      "all", "beside-errors", "past-refusals", "records", "second"};
+      "all", "beside-errors", "dispatch", "past-refusals", "records", "second"};
   const auto known = [&] {
     std::string_view rest = value;
     while (true) {
@@ -381,7 +381,8 @@ std::optional<std::string> settleRegionCheckSetting() {
   }
   return "unknown value '" + std::string(value) +
          "' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, "
-         "past-refusals, records and second with commas between them, or 0 or "
+         "dispatch, past-refusals, records and second with commas between "
+         "them, or 0 or "
          "off for "
          "no check";
 }
