@@ -33,10 +33,12 @@ using CalleeKey = std::pair<MirBodyKind, std::size_t>;
 
 // A discovery pass names a complete pattern for each direct call. An absent
 // entry starts with bound inputs; nullopt keeps the ordinary call contract.
-// Only already proved ordinary bodies may be considered.
+// In a dispatch comparison only, an exact callee pattern may also impose
+// additional requirements on each call. These positions are contextual.
 struct RankCallPlan {
   const std::set<CalleeKey> *eligible = nullptr;
   std::map<MirInstructionId, std::optional<std::vector<bool>>> patterns;
+  std::map<std::pair<CalleeKey, std::vector<bool>>, InferredRelations> needs;
 };
 
 struct RankCallRequest {

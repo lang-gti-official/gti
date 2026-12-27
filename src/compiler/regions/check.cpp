@@ -279,6 +279,8 @@ private:
   std::set<Key> rankDependent;
   InferredTable rankNeeds;
   std::map<RankKey, bool> rankProofs;
+  std::map<RankKey, InferredRelations> contextualNeeds;
+  std::set<Key> contextualOnly;
   std::set<RankKey> rankChecking;
   std::set<HirFunctionInstanceId> independentTargets;
   // Direct invocations and every source body that can reach one.
@@ -406,7 +408,7 @@ private:
   GeneratedBody generateRanked(const Key &key,
                                const RankSignature *context = nullptr) {
     RankCallPlan plan{.eligible = &rankEligible};
-    std::set<decltype(plan.patterns)> seen;
+    std::set<std::pair<decltype(plan.patterns), decltype(plan.needs)>> seen;
     const auto generate = [&](const RankCallPlan *calls) {
       if (context)
         return generateBodyInContext(hir, program, types, *context,
@@ -416,7 +418,7 @@ private:
                           {.kind = key.first, .owner = key.second}, rankNeeds,
                           lending, sourceBody(key), writesOf(key), calls);
     };
-    while (seen.insert(plan.patterns).second) {
+    while (seen.emplace(plan.patterns, plan.needs).second) {
       GeneratedBody generated = generate(&plan);
       bool changed = false;
       for (const auto &[instruction, request] : generated.rankCalls) {
@@ -432,11 +434,19 @@ private:
         continue;
       // No borrow verdict is inspected while discovering a pattern. Prove
       // each complete tuple only after the entire body rank graph settles.
-      for (const auto &[instruction, request] : generated.rankCalls)
-        if (!proveRank({request.callee, request.used})) {
+      for (const auto &[instruction, request] : generated.rankCalls) {
+        const RankKey selected{request.callee, request.used};
+        if (!proveRank(selected)) {
           plan.patterns.insert_or_assign(instruction, std::nullopt);
           changed = true;
+        } else if (const auto found = contextualNeeds.find(selected);
+                   found != contextualNeeds.end()) {
+          // Rebuild every use with the proved requirements. A changed
+          // pattern cannot inherit a different pattern's obligations.
+          if (plan.needs.emplace(selected, found->second).second)
+            changed = true;
         }
+      }
       if (!changed)
         return generated;
       // A fallback changes reverse writable edges and can change ranks at
@@ -495,8 +505,42 @@ private:
         (lending.contains(key.first) && !generated.lends))
       return remember(false);
     const Solution solution = solve(generated.problem);
-    return remember(solution.conflicts.empty() && solution.missing.empty() &&
-                    !verifySolution(generated.problem, solution));
+    if (!solution.conflicts.empty() ||
+        verifySolution(generated.problem, solution))
+      return remember(false);
+    if (solution.missing.empty())
+      return remember(true);
+    // Infer from the premise-free helper proof. Only real, visible argument
+    // positions may carry a requirement back to the exact contextual call.
+    if (!contextualOnly.contains(key.first))
+      return remember(false);
+    InferredRelations needs;
+    for (const auto &missing : solution.missing)
+      inferRequirement(generated, missing, needs);
+    const auto visible = [&](std::size_t index) {
+      const auto contains = [&](const Typed &typed) {
+        const auto layout = types.layout(typed.type);
+        if (layout.kinds.size() != typed.regions.size())
+          return false;
+        for (std::size_t i = 0; i < typed.regions.size(); ++i)
+          if (layout.kinds[i] == SlotKind::Value &&
+              typed.regions[i] == index + 1)
+            return true;
+        return false;
+      };
+      return (context->shape.receiver && contains(*context->shape.receiver)) ||
+             std::ranges::any_of(context->shape.parameters, contains);
+    };
+    for (const auto &[longer, shorter] : needs)
+      if (!visible(longer) ||
+          (shorter != staticSlotPosition && !visible(shorter)))
+        return remember(false);
+    const auto proven = closure(generated, needs);
+    for (const auto &missing : solution.missing)
+      if (!proven.contains({missing.longer, missing.shorter}))
+        return remember(false);
+    contextualNeeds.emplace(key, std::move(needs));
+    return remember(true);
   }
 
   // A generic body that calls a callable of its type argument with a borrow of
@@ -869,8 +913,7 @@ private:
       visit(MirBodyKind::Constructor, *instruction.constructorTarget);
     // What a function needs also counts where it becomes a callable.
     if (instruction.functionPointerFunctionTarget)
-      visit(MirBodyKind::Function,
-            *instruction.functionPointerFunctionTarget);
+      visit(MirBodyKind::Function, *instruction.functionPointerFunctionTarget);
     if (instruction.functionPointerLambdaTarget)
       visit(MirBodyKind::Lambda, *instruction.functionPointerLambdaTarget);
     if (instruction.nativeCallbackAdapter)
@@ -1711,6 +1754,48 @@ ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
       pending.push_back(target);
     }
   }
+  // A caller-only forwarding helper can have a writable signature whose
+  // lifetime choices are known only at the call. Keep it out of ordinary
+  // inference only when every use must be proved by completeInvocations.
+  // Implementation bodies, invocation targets and all their dependencies
+  // still require the ordinary fixed point, even when shared with the caller.
+  if (caller) {
+    std::vector<Key> routes;
+    for (const auto &key : visited) {
+      const auto found = signatures.find(key);
+      if (found != signatures.end() && found->second &&
+          !found->second->invocationInputs.empty())
+        routes.push_back(key);
+    }
+    while (!routes.empty()) {
+      const auto key = routes.back();
+      routes.pop_back();
+      if (invocationRoutes.insert(key).second)
+        for (const auto &parent : callers[key])
+          if (visited.contains(parent))
+            routes.push_back(parent);
+    }
+
+    for (const Key &key : required) {
+      const auto found = signatures.find(key);
+      if (invocationRoutes.contains(key) && !dispatched(key) &&
+          key.first == MirBodyKind::Function && found != signatures.end() &&
+          found->second && found->second->invocationInputs.empty() &&
+          !found->second->rankInputs.empty())
+        contextualOnly.insert(key);
+    }
+    for (const Key &key : visited)
+      if (key != root && !contextualOnly.contains(key))
+        pending.push_back(key);
+    while (!pending.empty()) {
+      const Key key = pending.back();
+      pending.pop_back();
+      if (const auto found = callees.find(key); found != callees.end())
+        for (const Key &child : found->second)
+          if (contextualOnly.erase(child))
+            pending.push_back(child);
+    }
+  }
   InferredTable trial;
   std::set<Key> lends;
   for (const Key &key : visited) {
@@ -1731,7 +1816,10 @@ ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
   for (;;) {
     bool changed = false;
     for (const Key &key : order) {
-      if (!required.contains(key))
+      // The empty row for a contextual helper supplies no premises.
+      // Each use must independently solve its exact pattern without
+      // conflicts and pass every inferred requirement to its own caller.
+      if (!required.contains(key) || contextualOnly.contains(key))
         continue;
       const auto generated =
           generateBody(hir, program, types, {key.first, key.second}, trial,
@@ -1770,6 +1858,7 @@ ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
       if (caller) {
         rankNeeds = std::move(trial);
         rankNeeds.erase(root);
+        rankProofs.clear();
         rankEligible = required;
         lending = std::move(lends);
         for (const auto &[id, obligations] : implementations) {
@@ -1804,21 +1893,6 @@ ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
           const auto *method = program.findFunctionInstance(id);
           if (method && method->pureVirtual)
             independentTargets.insert(id);
-        }
-        std::vector<Key> routes;
-        for (const auto &key : visited) {
-          const auto found = signatures.find(key);
-          if (found != signatures.end() && found->second &&
-              !found->second->invocationInputs.empty())
-            routes.push_back(key);
-        }
-        while (!routes.empty()) {
-          const auto key = routes.back();
-          routes.pop_back();
-          if (invocationRoutes.insert(key).second)
-            for (const auto &parent : callers[key])
-              if (visited.contains(parent))
-                routes.push_back(parent);
         }
         check(root, *caller, true);
         if (!witnessedCaller || caller->verification ||

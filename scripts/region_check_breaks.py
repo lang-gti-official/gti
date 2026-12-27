@@ -519,8 +519,8 @@ brk('mutable calls use only the ordinary rank', CHECKED,
     '      if (hasRankCalls(key)) {',
     '      if (!BROKEN && hasRankCalls(key)) {')
 brk('a contextual call needs no body certificate', CHECKED,
-    '        if (!proveRank({request.callee, request.used})) {',
-    '        if (!BROKEN && !proveRank({request.callee, request.used})) {')
+    '        if (!proveRank(selected)) {',
+    '        if (!BROKEN && !proveRank(selected)) {')
 brk('a contextual call ignores its final argument ranks', CHECKED,
     '        } else if (*request.actual != request.used) {',
     '        } else if (!BROKEN && *request.actual != request.used) {')
@@ -534,8 +534,8 @@ brk('an unsupported rank context is a certificate', CHECKED,
     '    if (!generated.signature || !generated.unsupported.empty() ||',
     '    if (!generated.signature || (!BROKEN && !generated.unsupported.empty()) ||')
 brk('a rank context may require extra lifetime relations', CHECKED,
-    '    return remember(solution.conflicts.empty() && solution.missing.empty() &&',
-    '    return remember(solution.conflicts.empty() && (BROKEN || solution.missing.empty()) &&')
+    '    if (solution.missing.empty())',
+    '    if (BROKEN || solution.missing.empty())')
 brk('a new contextual judgment becomes an ordinary persisted row', CHECKED,
     '    if (ranked && !generated.rankCalls.empty())',
     '    if (!BROKEN && ranked && !generated.rankCalls.empty())')
@@ -726,6 +726,13 @@ brk('dispatch: skip the forwarding edge when a direct call exists', CHECK,
 brk('dispatch: trust a mismatched written argument place', CHECK,
     '*expression->place == *place->key &&',
     '(BROKEN || *expression->place == *place->key) &&')
+
+brk('dispatch: omit the lifetime requirements of a contextual store', BODY,
+    '      if (found != rankCalls->needs.end())',
+    '      if (!BROKEN && found != rankCalls->needs.end())')
+brk('dispatch: force ordinary inference on caller-specific helpers', CHECK,
+    '      if (!required.contains(key) || contextualOnly.contains(key))',
+    '      if (!required.contains(key) || (!BROKEN && contextualOnly.contains(key)))')
 
 
 def broken_sources():

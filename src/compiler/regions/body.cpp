@@ -3365,6 +3365,21 @@ private:
                                              : positions[shorter],
                "a store in the callee");
       }
+    if (rank && rankCalls && !rankCalls->needs.empty()) {
+      const auto found = rankCalls->needs.find({callee, rank->pattern});
+      if (found != rankCalls->needs.end())
+        for (const auto &[longer, shorter] : found->second) {
+          if (longer >= positions.size() ||
+              (shorter != staticSlotPosition && shorter >= positions.size())) {
+            unsupported("a contextual requirement without a call position");
+            continue;
+          }
+          flow(at, positions[longer],
+               shorter == staticSlotPosition ? staticRegion
+                                             : positions[shorter],
+               "a store in the contextual callee");
+        }
+    }
     return positions;
   }
 

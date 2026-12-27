@@ -146,6 +146,12 @@ The probe follows direct function and method calls through generic helpers.
 Every edge leading to an invocation needs its own staged argument checks
 and a proof for the selected lifetime pattern. An indirect edge on that path
 leaves the result unknown, even if another path calls the wrapper directly.
+A forwarding helper used only on these paths can be checked at each
+caller's chosen lifetime pattern. The helper starts with no inferred
+requirements. It must prove each relation or infer it from visible
+argument positions under the ordinary inference rules. The caller is
+then checked again with those requirements for that exact pattern. A helper
+shared with an implementation still needs the ordinary fixed point.
 An optional observation records closed lifetime binders on local callable
 values, including repeated positions and bounds, alongside the constructor
 and invocation sites. It cannot establish that a particular target is stored

@@ -184,8 +184,8 @@ GTI_UNIT_TEST(region_check_override_omitted_target) {
         if (method.virtualMethod && !method.pureVirtual)
           proofs[method.id] = {};
       regions::TypeTable table(program, schemes);
-      const auto joined = regions::projectDispatchRequirements(
-          source, program, table, proofs);
+      const auto joined =
+          regions::projectDispatchRequirements(source, program, table, proofs);
       if (joined.has_value() != (expected == RegionVerdict::Accepted)) {
         std::cerr << "unexpected coverage for dispatch contract join\n";
         ++failures;
@@ -311,8 +311,9 @@ GTI_UNIT_TEST(region_check_override_independent_promises) {
                               right->typeArguments, right->parameterTypes,
                               &right->returnType),
         "a mismatched cold lookup cannot seed a dispatch proof");
-    require(mismatched.interfaceRelations(right->id) == contracts.at(right->id),
-            "a rejected cold request must leave the canonical lookup available");
+    require(
+        mismatched.interfaceRelations(right->id) == contracts.at(right->id),
+        "a rejected cold request must leave the canonical lookup available");
     TypeTable cached(mir, schemes);
     require(cached.interfaceRelations(right->id).has_value(),
             "ordinary projection primes this exact instance");
@@ -1071,7 +1072,7 @@ int checkDerivedErased(const std::string &source,
                        bool checkHelper = false, bool expired = false) {
   using namespace lang;
   using namespace lang::regions;
-  unsigned failures=0, inspected=0;
+  unsigned failures = 0, inspected = 0;
   const auto require = [&](bool ok, const char *why) {
     if (!ok) {
       ++failures;
@@ -1438,8 +1439,7 @@ int checkDerivedErased(const std::string &source,
         std::cerr << d.code << " " << d.message << '\n';
       require(d.code == "GTI-S2017", "only original erased-call refusals");
     }
-  require(errors == families,
-          "retain every ordinary refusal");
+  require(errors == families, "retain every ordinary refusal");
   if (!expired) {
     auto twin = source;
     const std::string owner = "  std::string owner{\"text\"};\n";
@@ -1784,41 +1784,11 @@ int main() {
 // Each forwarding edge must preserve the final argument staging and the
 // obligations of the complete erased dispatch family.
 namespace {
-int forwardingCaller(bool member, bool expired) {
+int checkForwardingCaller(const std::string &source, bool member, bool expired,
+                          unsigned expectedErrors,
+                          bool independentStore = false) {
   using namespace lang;
   using namespace lang::regions;
-  const std::string source =
-      std::string(R"(
-import std.functional;
-import std.string;
-import std.vector;
-using List = std::vector<std::string_view>;
-void swap(mut List& a, mut List& b) { a.swap(b); }
-)") +
-      (member ? R"(
-class Runner<X> {
-  std::function<void(mut X&, mut X&)> exchange;
-public:
-  Runner(std::function<void(mut X&, mut X&)> f) : exchange(std::move(f)) {}
-  void run(mut X& a, mut X& b) { this.exchange(a, b); }
-};
-)"
-              : R"(
-void forward<X>(std::function<void(mut X&, mut X&)>& f,
-                mut X& a, mut X& b) { f(a, b); }
-void outer<X>(std::function<void(mut X&, mut X&)>& f,
-              mut X& a, mut X& b) { forward(f, a, b); }
-)") + R"(
-int main() {
-  std::function<void(mut List&, mut List&)> exchange{swap};
-)" + (expired ? "" : "  std::string owner{\"text\"};\n") +
-      (member ? "  Runner<List> runner{std::move(exchange)};\n"
-              : "  mut List a{}; mut List b{}; exchange(a, b);\n") +
-      "  mut List out{};\n  {\n" +
-      (expired ? "    std::string owner{\"text\"};\n" : "") +
-      "    mut List in{};\n    in.push_back(owner.view());\n" +
-      (member ? "    runner.run(out, in);" : "    outer(exchange, out, in);") +
-      "\n  }\n  return out[0u64] == \"text\" ? 0 : 1;\n}\n";
   int failures = 0, inspected = 0;
   const auto require = [&](bool ok, const char *why) {
     if (!ok) {
@@ -1841,7 +1811,8 @@ int main() {
                                               : RegionVerdict::Accepted),
               "missing or incorrect comparison verdict");
       if (expired) {
-        const auto use = source.find("owner.view()");
+        const auto use =
+            source.find(independentStore ? "more.view()" : "owner.view()");
         require(report && std::ranges::any_of(
                               report->errors,
                               [&](const auto &e) {
@@ -1852,6 +1823,8 @@ int main() {
                 "lost the conflict at the borrowed owner");
         continue;
       }
+      if (independentStore)
+        continue;
       for (const std::string_view name : {"main", "run", "outer", "forward"}) {
         if (name != "main" && (name == "run") != member)
           continue;
@@ -1900,8 +1873,82 @@ int main() {
       ++errors;
       require(d.code == "GTI-S2017", "unexpected ordinary diagnostic");
     }
-  require(errors == 1, "preserve the original refusal");
+  require(errors == expectedErrors, "preserve the original refusal");
   return failures;
+}
+int forwardingCaller(bool member, bool expired) {
+  const std::string source =
+      std::string(R"(
+import std.functional;
+import std.string;
+import std.vector;
+using List = std::vector<std::string_view>;
+void swap(mut List& a, mut List& b) { a.swap(b); }
+)") +
+      (member ? R"(
+class Runner<X> {
+  std::function<void(mut X&, mut X&)> exchange;
+public:
+  Runner(std::function<void(mut X&, mut X&)> f) : exchange(std::move(f)) {}
+  void run(mut X& a, mut X& b) { this.exchange(a, b); }
+};
+)"
+              : R"(
+void forward<X>(std::function<void(mut X&, mut X&)>& f,
+                mut X& a, mut X& b) { f(a, b); }
+void outer<X>(std::function<void(mut X&, mut X&)>& f,
+              mut X& a, mut X& b) { forward(f, a, b); }
+)") + R"(
+int main() {
+  std::function<void(mut List&, mut List&)> exchange{swap};
+)" + (expired ? "" : "  std::string owner{\"text\"};\n") +
+      (member ? "  Runner<List> runner{std::move(exchange)};\n"
+              : "  mut List a{}; mut List b{}; exchange(a, b);\n") +
+      "  mut List out{};\n  {\n" +
+      (expired ? "    std::string owner{\"text\"};\n" : "") +
+      "    mut List in{};\n    in.push_back(owner.view());\n" +
+      (member ? "    runner.run(out, in);" : "    outer(exchange, out, in);") +
+      "\n  }\n  return out[0u64] == \"text\" ? 0 : 1;\n}\n";
+  return checkForwardingCaller(source, member, expired, 1);
+}
+
+// A writable wrapper requires a separate choice of lifetimes at each call.
+// The owner of the contained view must still cover the final read.
+int mutableForwardingCaller(bool member, bool expired) {
+  const auto source =
+      std::string(R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+)") +
+      (member ? R"(
+class Runner<X> {
+  mut std::move_only_function<void(mut X&, mut X&) mut> exchange;
+public:
+  Runner(std::move_only_function<void(mut X&, mut X&) mut> f)
+      : exchange(std::move(f)) {}
+  void run(mut X& a, mut X& b) mut { this.exchange(a, b); }
+};
+)"
+              : R"(
+void forward<X>(mut std::move_only_function<void(mut X&, mut X&) mut>& f,
+                mut X& a, mut X& b) { f(a, b); }
+void outer<X>(mut std::move_only_function<void(mut X&, mut X&) mut>& f,
+              mut X& a, mut X& b) { forward(f, a, b); }
+)") + R"(
+int main() {
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+      [](mut List& a, mut List& b) { a.swap(b); unsafe { free(nullptr); } }};
+)" + (expired ? "" : "  std::string owner{\"text\"};\n") +
+      (member ? "  mut Runner<List> runner{std::move(exchange)};\n" : "") +
+      "  mut List out{};\n  {\n" +
+      (expired ? "    std::string owner{\"text\"};\n" : "") +
+      "    mut List in{};\n    in.push_back(owner.view());\n" +
+      (member ? "    runner.run(out, in);" : "    outer(exchange, out, in);") +
+      "\n  }\n  return out[0u64] == \"text\" ? 0 : 1;\n}\n";
+  return checkForwardingCaller(source, member, expired, member ? 2 : 3);
 }
 } // namespace
 
@@ -1911,4 +1958,86 @@ GTI_UNIT_TEST(region_check_dispatch_forwarding_chain) {
 
 GTI_UNIT_TEST(region_check_dispatch_forwarding_member) {
   return forwardingCaller(true, false) + forwardingCaller(true, true);
+}
+
+GTI_UNIT_TEST(region_check_dispatch_mutable_forwarding_chain) {
+  return mutableForwardingCaller(false, false) +
+         mutableForwardingCaller(false, true);
+}
+
+GTI_UNIT_TEST(region_check_dispatch_mutable_forwarding_member) {
+  return mutableForwardingCaller(true, false) +
+         mutableForwardingCaller(true, true);
+}
+
+namespace {
+// The borrow stored by the helper has no connection to the callable. Even
+// when the callable's own lifetimes are bound, this obligation must reach
+// the caller's actual destination and source.
+int forwardingStore(bool writable, bool expired) {
+  std::string source = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+void swap(mut List& a, mut List& b) { a.swap(b); }
+)";
+  const std::string parameters =
+      writable ? "(mut std::move_only_function<void(mut X&, mut X&) mut>& f,"
+               : "(std::function<void(mut X&, mut X&)>& f,";
+  const auto signature =
+      parameters +
+      " mut X& a, mut X& b, mut List& dest, std::string_view extra)";
+  source += "void forward<X>" + signature + R"( {
+  f(a, b);
+  dest.push_back(extra);
+}
+)";
+  source += "void outer<X>" + signature + R"( {
+  forward(f, a, b, dest, extra);
+}
+int main() {
+)";
+  source += writable ? R"(
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+      [](mut List& a, mut List& b) { a.swap(b); unsafe { free(nullptr); } }};
+)"
+                     : R"(
+  std::function<void(mut List&, mut List&)> exchange{swap};
+)";
+  source += "  std::string owner{\"text\"};\n";
+  const std::string more = "  std::string more{\"more\"};\n";
+  if (!expired)
+    source += more;
+  source += R"(
+  mut List first{};
+  mut List a{};
+  mut List b{};
+  outer(exchange, a, b, first, owner.view());
+  mut List dest{};
+  mut List out{};
+  {
+)";
+  if (expired)
+    source += more;
+  source += R"(
+    mut List in{};
+    in.push_back(owner.view());
+    outer(exchange, out, in, dest, more.view());
+  }
+  return dest[0u64] == "more" ? 0 : 1;
+}
+)";
+  return checkForwardingCaller(source, false, expired,
+                               writable && !expired ? 3 : 1, true);
+}
+} // namespace
+
+GTI_UNIT_TEST(region_check_dispatch_mutable_store) {
+  return forwardingStore(true, false) + forwardingStore(true, true);
+}
+
+GTI_UNIT_TEST(region_check_dispatch_shared_store) {
+  return forwardingStore(false, false) + forwardingStore(false, true);
 }
