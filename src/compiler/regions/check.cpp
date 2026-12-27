@@ -411,8 +411,9 @@ private:
   bool completeInvocations(const Key &key, const GeneratedBody &generated,
                            bool root) const {
     const auto *body = findMirBody(program, {key.first, key.second});
-    if (!body || !generated.signature || !generated.missingNeeds.empty() ||
-        !generated.withoutNeeds.empty() || generated.problem.blocks.empty())
+    if (!body || !generated.decisionsVerified || !generated.signature ||
+        !generated.missingNeeds.empty() || !generated.withoutNeeds.empty() ||
+        generated.problem.blocks.empty())
       return false;
     std::unordered_map<MirInstructionId, const MirInstruction *> stages;
     for (const auto &block : body->blocks)
@@ -517,7 +518,8 @@ private:
 
   GeneratedBody generateRanked(const Key &key,
                                const RankSignature *context = nullptr) {
-    RankCallPlan plan{.eligible = &rankEligible,
+    RankCallPlan plan{.verifyDecisions = !independentTargets.empty(),
+                      .eligible = &rankEligible,
                       .forwarders =
                           contextualOnly.empty() ? nullptr : &contextualOnly};
     std::set<std::pair<decltype(plan.patterns), decltype(plan.needs)>> seen;

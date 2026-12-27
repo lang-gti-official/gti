@@ -2270,3 +2270,84 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
   damage([](auto &b) { b.problem.flows[3].shorter = 2; });
   return failures;
 }
+
+// Callable decisions use only named seeds. A bound cycle stays fresh,
+// a fixed join spreads both ways, and each emitted edge keeps its origin.
+GTI_UNIT_TEST(region_check_dispatch_deferred_replay) {
+  using namespace lang;
+  using namespace lang::regions;
+  GeneratedBody body;
+  body.problem.regions.resize(9);
+  body.problem.pointCount = 4;
+  body.problem.flows.push_back({0, 8, 1});
+  body.flows.emplace_back(10, "existing");
+  const std::vector<bool> seeds{false, true, true, true,
+                                true,  true, true, true};
+  const std::vector<CallableFlow> rows{
+      {1, 1, 2, SlotKind::Callable, 11, "cycle"},
+      {1, 2, 1, SlotKind::Callable, 11, "cycle"},
+      {1, 3, 4, SlotKind::CovariantCallable, 12, "forward"},
+      {1, 4, 3, SlotKind::ContravariantCallable, 13, "reverse"},
+      {2, 3, 8, SlotKind::FixedCallable, 14, "fixed"},
+      {2, 0, 5, SlotKind::Callable, 15, "static"},
+      {2, 6, 5, SlotKind::Value, 16, "bound source"},
+      {2, boundRegion, 7, SlotKind::Callable, 17, "explicit binder"},
+      {3, 4, 3, SlotKind::ContravariantCallable, 18, "duplicate"}};
+  auto plan = replayCallables(body, seeds, rows);
+  const std::vector<bool> mask{false, true,  true, false,
+                               false, false, true, true};
+  if (!plan || plan->bound != mask)
+    return 1;
+  body.problem.flows = {{0, 8, 1}, {1, 3, 4}, {1, 3, 4}, {2, 3, 8},
+                        {2, 8, 3}, {2, 5, 0}, {3, 3, 4}};
+  body.flows = {{10, "existing"}, {12, "forward"}, {13, "reverse"},
+                {14, "fixed"},    {14, "fixed"},   {15, "static"},
+                {18, "duplicate"}};
+  plan->requests.emplace(20, RankCallRequest{{MirBodyKind::Function, 1},
+                                             {true, false},
+                                             std::vector<bool>{false, true}});
+  plan->requests.emplace(21, RankCallRequest{{MirBodyKind::Function, 2},
+                                             {false, true},
+                                             std::vector<bool>{true, false}});
+  plan->requests.emplace(
+      22, RankCallRequest{{MirBodyKind::Function, 3}, {}, std::nullopt});
+  body.rankCalls = plan->requests;
+  if (!plan->matches(body, mask) || plan->matches(body, seeds))
+    return 2;
+  int failures = 0;
+  const auto damage = [&](auto edit) {
+    auto copy = body;
+    edit(copy);
+    if (plan->matches(copy, mask))
+      ++failures;
+  };
+  damage([](auto &b) {
+    std::swap(b.rankCalls.at(20).callee, b.rankCalls.at(21).callee);
+  });
+  damage([](auto &b) {
+    std::swap(b.rankCalls.at(20).used, b.rankCalls.at(21).used);
+  });
+  damage([](auto &b) {
+    std::swap(b.rankCalls.at(20).actual, b.rankCalls.at(21).actual);
+  });
+  damage([](auto &b) { b.rankCalls.at(22).actual.emplace(); });
+  damage([](auto &b) { b.flows[0].role = FlowRole::ContextualStore; });
+  damage([](auto &b) { b.problem.flows[0].longer = 1; });
+  damage([](auto &b) { b.flows[2].instruction = 12; });
+  damage([](auto &b) { b.problem.flows[4].at = 3; });
+  damage([](auto &b) {
+    b.problem.flows.pop_back();
+    b.flows.pop_back();
+  });
+  damage([](auto &b) {
+    b.problem.flows.push_back({3, 3, 4});
+    b.flows.emplace_back(18, "duplicate");
+  });
+  if (replayCallables(body, seeds, {{2, 8, boundRegion, SlotKind::Callable}}) ||
+      replayCallables(body, seeds,
+                      {{2, boundRegion, 8, SlotKind::FixedCallable}}) ||
+      replayCallables(body, seeds, {{2, 8, 1, SlotKind::Value}}) ||
+      replayCallables(body, seeds, {{2, 9, 1, SlotKind::Callable}}))
+    ++failures;
+  return failures;
+}

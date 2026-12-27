@@ -837,6 +837,20 @@ brk('dispatch: substitute a normalized source of the same rank', BODY,
       passingRank = nullptr;''')
 
 
+
+brk('dispatch: lose a resolved edge origin', BODY,
+    'output.flows.push_back({current, one.what});',
+    '''output.flows.push_back({current, one.what});
+      if (BROKEN && rankCalls && rankCalls->verifyDecisions)
+        output.flows.back().instruction = 0;''')
+brk('dispatch: omit reverse fixed propagation in replay', BODY,
+    'if (edge.kind == SlotKind::FixedCallable)\n      arc(edge.to, edge.from);',
+    'if (!BROKEN && edge.kind == SlotKind::FixedCallable)\n      arc(edge.to, edge.from);')
+brk('dispatch: ignore actual request patterns', BODY,
+    'got->second.actual != expected.actual)',
+    '(!BROKEN && got->second.actual != expected.actual))')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

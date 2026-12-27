@@ -11,6 +11,116 @@
 #include <unordered_set>
 
 namespace lang::regions {
+// The comparison proof needs the least solution, not just any closed set:
+// a cycle with no incoming named lifetime must stay bound. Reconstruct the
+// solution by reachability before the iterative solver changes its seeds.
+bool CallableReplay::matches(const GeneratedBody &made,
+                             const std::vector<bool> &mask) const {
+  if (edges.size() != origins.size() || mask != bound ||
+      requests.size() != made.rankCalls.size() ||
+      edges.size() != made.problem.flows.size() ||
+      origins.size() != made.flows.size())
+    return false;
+  for (const auto &[id, expected] : requests) {
+    const auto got = made.rankCalls.find(id);
+    if (got == made.rankCalls.end() || got->second.callee != expected.callee ||
+        got->second.used != expected.used ||
+        got->second.actual != expected.actual)
+      return false;
+  }
+  for (std::size_t i = 0; i < edges.size(); ++i) {
+    const auto &got = made.problem.flows[i];
+    if (got.at != edges[i].at || got.longer != edges[i].longer ||
+        got.shorter != edges[i].shorter ||
+        made.flows[i].instruction != origins[i].instruction ||
+        made.flows[i].role != origins[i].role ||
+        made.flows[i].what != origins[i].what)
+      return false;
+  }
+  return true;
+}
+
+std::optional<CallableReplay>
+replayCallables(const GeneratedBody &output, const std::vector<bool> &undecided,
+                const std::vector<CallableFlow> &callableFlows) {
+  const auto &problem = output.problem;
+  if (!output.rankCalls.empty() ||
+      problem.flows.size() != output.flows.size() ||
+      undecided.size() > problem.regions.size() ||
+      (!undecided.empty() && undecided[staticRegion]))
+    return std::nullopt;
+  CallableReplay plan{
+      .bound = undecided, .edges = problem.flows, .origins = output.flows};
+  const auto valid = [&](Region r) {
+    return r == boundRegion || r < problem.regions.size();
+  };
+  const auto bound = [&](Region r) {
+    return r == boundRegion || (r < plan.bound.size() && plan.bound[r]);
+  };
+  std::vector<std::vector<Region>> successors(undecided.size());
+  std::vector<Region> work;
+  const auto arc = [&](Region from, Region to) {
+    if (from == boundRegion || to == boundRegion || !bound(to))
+      return;
+    if (bound(from))
+      successors[from].push_back(to);
+    else
+      work.push_back(to);
+  };
+  for (const auto &edge : callableFlows) {
+    if (!valid(edge.from) || !valid(edge.to) || edge.at >= problem.pointCount)
+      return std::nullopt;
+    if (edge.kind == SlotKind::Value)
+      continue;
+    arc(edge.from, edge.to);
+    if (edge.kind == SlotKind::FixedCallable)
+      arc(edge.to, edge.from);
+  }
+  while (!work.empty()) {
+    const auto r = work.back();
+    work.pop_back();
+    if (!plan.bound[r])
+      continue;
+    plan.bound[r] = false;
+    for (const auto next : successors[r])
+      work.push_back(next);
+  }
+  // Expansion is directional even when the decision to keep a slot
+  // outside propagates in both directions. Preserve duplicate occurrences.
+  for (const auto &edge : callableFlows) {
+    const auto emit = [&](Region longer, Region shorter) {
+      if (longer != staticRegion) {
+        plan.edges.push_back({edge.at, longer, shorter});
+        plan.origins.emplace_back(edge.instruction, edge.what);
+      }
+    };
+    if (edge.from == edge.to)
+      continue;
+    if (bound(edge.from)) {
+      if (!bound(edge.to) && edge.kind == SlotKind::FixedCallable)
+        return std::nullopt;
+      continue;
+    }
+    if (bound(edge.to))
+      return std::nullopt;
+    switch (edge.kind) {
+    case SlotKind::Value:
+    case SlotKind::CovariantCallable:
+      emit(edge.from, edge.to);
+      break;
+    case SlotKind::ContravariantCallable:
+      emit(edge.to, edge.from);
+      break;
+    case SlotKind::FixedCallable:
+    case SlotKind::Callable:
+      emit(edge.from, edge.to);
+      emit(edge.to, edge.from);
+      break;
+    }
+  }
+  return plan;
+}
+
 namespace {
 
 using Kind = SemanticType::Kind;
@@ -645,14 +755,6 @@ private:
   // Such a callable is for any lifetime if all that it can be are; the choice
   // is made last, and then checked.
   std::vector<bool> undecided;
-  struct CallableFlow {
-    Point at = 0;
-    Region from = staticRegion;
-    Region to = staticRegion;
-    SlotKind kind = SlotKind::Callable;
-    MirInstructionId instruction = 0;
-    std::string_view what;
-  };
   std::vector<CallableFlow> callableFlows;
 
   [[nodiscard]] bool isUndecided(Region region) const {
@@ -673,6 +775,40 @@ private:
     if (from != to)
       callableFlows.push_back({at, from, to, kind, current, what});
   }
+  bool replayRequests(CallableReplay &plan) const {
+    for (const auto &[id, state] : rankStates) {
+      RankCallRequest expected{state.callee, state.signature.pattern,
+                               std::vector<bool>{}};
+      if (state.sources.size() != expected.used.size())
+        return false;
+      for (auto source : state.sources) {
+        if (!source) {
+          expected.actual.reset();
+          break;
+        }
+        if (*source != boundRegion && *source >= output.problem.regions.size())
+          return false;
+        expected.actual->push_back(
+            *source == boundRegion ||
+            (*source < plan.bound.size() && plan.bound[*source]));
+      }
+      plan.requests.emplace(id, std::move(expected));
+    }
+    return true;
+  }
+
+  void resolveCallables() {
+    if (!rankCalls || !rankCalls->verifyDecisions)
+      return decideCallables();
+    auto expected = replayCallables(output, undecided, callableFlows);
+    if (expected && !replayRequests(*expected))
+      expected.reset();
+    decideCallables();
+    output.decisionsVerified = expected && expected->matches(output, undecided);
+    if (output.unsupported.empty() && !output.decisionsVerified)
+      unsupported("unverified deferred callable decisions");
+  }
+
   void decideCallables() {
     std::vector<bool> outside(undecided.size());
     const auto named = [&](Region region) {
@@ -3260,7 +3396,7 @@ private:
     }
     if (body.kind == MirBodyKind::Constructor)
       checkInitializers();
-    decideCallables();
+    resolveCallables();
     checkRegained();
     checkEnded();
     retireLoans();

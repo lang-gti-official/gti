@@ -36,6 +36,7 @@ using CalleeKey = std::pair<MirBodyKind, std::size_t>;
 // In a dispatch comparison only, an exact callee pattern may also impose
 // additional requirements on each call. These positions are contextual.
 struct RankCallPlan {
+  bool verifyDecisions = false;
   const std::set<CalleeKey> *eligible = nullptr;
   // A concrete forwarding call still needs a proof, even with no choices.
   const std::set<CalleeKey> *forwarders = nullptr;
@@ -95,6 +96,7 @@ struct InstructionSpan {
   std::size_t formalEnd;
 };
 struct GeneratedBody {
+  bool decisionsVerified = false;
   std::map<MirInstructionId, InstructionSpan> storeSpans;
   std::map<MirInstructionId, StoreInputs> storeInputs;
   [[nodiscard]] bool coversStoreOrigins() const;
@@ -129,6 +131,29 @@ struct GeneratedBody {
   // a written lifetime that the `mut` reference to the cursor doesn't outlive.
   std::optional<std::pair<Region, Region>> excused;
 };
+
+// Comparison evidence for the final choice of callable lifetimes. This
+// representation is local to generation and never a reusable relation row.
+struct CallableFlow {
+  Point at = 0;
+  Region from = staticRegion;
+  Region to = staticRegion;
+  SlotKind kind = SlotKind::Callable;
+  MirInstructionId instruction = 0;
+  std::string_view what;
+};
+struct CallableReplay {
+  std::vector<bool> bound;
+  std::map<MirInstructionId, RankCallRequest> requests;
+  std::vector<Flow> edges;
+  std::vector<FlowOrigin> origins;
+
+  bool matches(const GeneratedBody &made, const std::vector<bool> &mask) const;
+};
+
+[[nodiscard]] std::optional<CallableReplay>
+replayCallables(const GeneratedBody &output, const std::vector<bool> &undecided,
+                const std::vector<CallableFlow> &callableFlows);
 
 // Where control can go after a block; 0 is nowhere.
 [[nodiscard]] std::vector<MirBlockId>

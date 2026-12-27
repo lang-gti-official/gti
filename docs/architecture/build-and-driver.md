@@ -263,8 +263,11 @@ At the call, replay assignment conversion against each input's own edges,
 including hidden base slots and regained pointer slots. Verify normalized
 source identities before classifying callable lifetimes. Check temporary
 borrows against their MIR storage, access, loan and fresh region. This
-uses the same conversion rules as generation. The final resolution of
-deferred constraints still needs independent verification.
+uses the same conversion rules as generation. For contextual comparisons, a separate worklist propagates
+named lifetimes through deferred joins. Check the resulting bound slots,
+each call's requested and observed pattern, and the ordered edges and
+origins against generation. This checks resolution given the same inputs.
+It cannot establish that the input schedule or final liveness is complete.
 
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make
