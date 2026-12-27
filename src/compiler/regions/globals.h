@@ -10,6 +10,8 @@
 #include <string_view>
 #include <utility>
 
+namespace lang { struct RegionCheckReport; }
+
 namespace lang::mir_detail {
 class MirInvocationQueries;
 }
@@ -62,6 +64,13 @@ struct GlobalAccessOrigins {
                                                     TypeTable &,
                                                     const HirProgram &);
 using GlobalEffectsTable = std::map<CalleeKey, RegionGlobalEffects>;
+// Diagnostic projection over one live MIR generation. The ordinal sites in
+// this table are local to this invocation and must never be persisted.
+[[nodiscard]] RegionCheckReport
+checkWithCallbackEffects(const HirProgram &, const MirProgram &,
+                         RegionSchemeProvider &, bool digests,
+                         std::string_view unit, GlobalEffectsTable &effects);
+
 // Add actual known invocation accesses to a fresh generated problem. Direct
 // ambient loans and accesses share one complete canonical place set; local
 // alias authority is unchanged. A false result leaves the body unchanged.

@@ -3,6 +3,7 @@
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/regions/globals.h"
 #include "gti/frontend.h"
+#include "gti/region_check.h"
 #include "gti/hir.h"
 #include "gti/region_global_effects.h"
 #include "unit_test.h"
@@ -1094,4 +1095,81 @@ int branchDead(bool choose) { int& kept = number;
 int main() { return 0; }
 )");
   return failures + (seen.size() != 9);
+}
+
+// An ambient borrower imposes a condition on all its callers, including
+// callers without loans and mutually recursive call paths.
+GTI_UNIT_TEST(region_global_callback_comparison) {
+  using namespace lang;
+  using namespace lang::regions;
+  int failures = 0;
+  bool inspected = false;
+  FrontendOptions options;
+  options.overlook = [](const Diagnostic &error) {
+    return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+           error.code == "GTI-S2045";
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    inspected = true;
+    const auto ordinary = checkRegions(hir, mir, schemes, true);
+    GlobalEffectsTable effects, repeat, other, invalid;
+    auto report = checkWithCallbackEffects(hir, mir, schemes, true, "one", effects);
+    (void)checkWithCallbackEffects(hir, mir, schemes, true, "one", repeat);
+    (void)checkWithCallbackEffects(hir, mir, schemes, true, "two", other);
+    (void)checkWithCallbackEffects(hir, mir, schemes, true, "", invalid);
+    if (effects != repeat || ordinary.bodies.size() != report.bodies.size()) {
+      ++failures;
+      return;
+    }
+    for (std::size_t i = 0; i < ordinary.bodies.size(); ++i) {
+      const auto &a = ordinary.bodies[i];
+      const auto &b = report.bodies[i];
+      if (a.verdict != b.verdict || a.constraints != b.constraints ||
+          a.row != b.row || a.inferred != b.inferred ||
+          a.unsupported != b.unsupported || a.errors.size() != b.errors.size())
+        ++failures;
+    }
+    std::map<std::string, RegionGlobalEffects> rows;
+    for (const auto &f : hir.functionInstances()) {
+      if (!f.source)
+        continue;
+      const auto name = std::string(f.source->name().lexeme);
+      const CalleeKey key{MirBodyKind::Function, f.id};
+      if (!effects.contains(key))
+        continue;
+      const auto &row = effects.at(key);
+      rows.emplace(name, row);
+      if (!row.obligations.empty() &&
+          (invalid.at(key).known || !other.at(key).known ||
+           other.at(key).obligations == row.obligations))
+        ++failures;
+    }
+    for (const auto name : {"live", "same", "left", "right", "outer", "dead"}) {
+      const auto &row = rows[name];
+      const auto count = std::string_view(name) == "dead" ? 0u :
+                         std::string_view(name) == "outer" ? 2u : 1u;
+      if (!row.known || !row.invokesNativeCallbacks ||
+          row.obligations.size() != count) {
+        std::cerr << name << " known=" << row.known << " conditions="
+                  << row.obligations.size() << '\n';
+        ++failures;
+      }
+    }
+    failures += rows["live"].obligations == rows["same"].obligations;
+    failures += rows["live"].obligations != rows["left"].obligations;
+    failures += rows["live"].obligations != rows["right"].obligations;
+  };
+  (void)Frontend(options).analyze("callback-comparison.gti", R"(
+mut int number = 1;
+extern "C" { void boundary(); }
+int live() { int& kept = number; unsafe { boundary(); } return kept; }
+int same() { int& kept = number; unsafe { boundary(); } return kept; }
+int dead() { int& kept = number; int copy = kept; unsafe { boundary(); } return copy; }
+int left(bool stop) { if (stop) { return live(); } return right(true); }
+int right(bool stop) { return left(stop); }
+int outer() { int& kept = number; int value = right(true); return kept + value; }
+int main() { return outer() + same() + dead(); }
+)");
+  return failures + !inspected;
 }

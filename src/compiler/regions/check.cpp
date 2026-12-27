@@ -132,8 +132,9 @@ public:
     initializing = findInitializing();
   }
 
-  RegionCheckReport run() {
-    if (auto result = runAttempt())
+  RegionCheckReport run(GlobalEffectsTable *comparison = nullptr,
+                        std::string_view unit = {}) {
+    if (auto result = runAttempt(comparison, unit))
       return std::move(*result);
     auto blocked = std::move(blockedGlobalProofs);
     for (;;) {
@@ -141,14 +142,15 @@ public:
       // inferred from an abandoned global proof must not reach any caller.
       ProgramCheck fresh(hir, program, schemes, digests);
       fresh.blockedGlobalProofs = std::move(blocked);
-      if (auto result = fresh.runAttempt())
+      if (auto result = fresh.runAttempt(comparison, unit))
         return std::move(*result);
       blocked = std::move(fresh.blockedGlobalProofs);
     }
   }
 
 private:
-  std::optional<RegionCheckReport> runAttempt() {
+  std::optional<RegionCheckReport> runAttempt(GlobalEffectsTable *comparison,
+                                               std::string_view unit) {
     const std::vector<Key> order = calleesFirst();
     std::deque<Key> pending(order.begin(), order.end());
     std::set<Key> queued(order.begin(), order.end());
@@ -211,6 +213,10 @@ private:
     // An empty override is listed only for its signature.
     if (listed.size() != order.size())
       result.skipped["empty"] -= listed.size() - order.size();
+    if (comparison) {
+      settleRegionBodies(hir, program, schemes, result, digests);
+      *comparison = compareCallbacks(result, unit);
+    }
     return result;
   }
 
@@ -755,6 +761,70 @@ private:
     return steps;
   }
 
+  // The ordinary worklist has converged. Recreate one body at a time with
+  // its final inputs, before any ambient loan augmentation. No provisional
+  // round, abandoned attempt or foreign solver result can supply a witness.
+  GlobalEffectsTable compareCallbacks(const RegionCheckReport &report,
+                                     std::string_view unit) {
+    auto local = localGlobals;
+    std::map<std::string, unsigned> counts;
+    for (const auto &[key, name] : report.names)
+      ++counts[name.instance];
+    const auto field = [](std::string_view text) {
+      return std::to_string(text.size()) + ":" + std::string(text);
+    };
+    for (auto &[key, row] : local) {
+      if (!row.known)
+        continue;
+      const auto owner = report.names.find(key);
+      if (unit.empty() || unit.find('\0') != unit.npos ||
+          owner == report.names.end() || owner->second.instance.empty() ||
+          counts.at(owner->second.instance) != 1 ||
+          owner->second.coverage != RegionCheckReport::Name::Coverage::Judged ||
+          owner->second.omitted) {
+        row = {};
+        continue;
+      }
+      if (!globalCandidates.contains(key))
+        continue;
+      const MirBodyAddress address{key.first, key.second};
+      const auto *body = findMirBody(program, address);
+      if (!body || incomplete.contains(body)) {
+        row = {};
+        continue;
+      }
+      const auto generated = generateBody(hir, program, types, address, inferred,
+                                          lending, sourceBody(key), writesOf(key));
+      const auto solution = solve(generated.problem);
+      if (verifySolution(generated.problem, solution) ||
+          bodyGlobalEffects(generated, solution, types, hir) != row) {
+        row = {};
+        continue;
+      }
+      const auto prefix = field(unit) + field(owner->second.instance);
+      std::map<MirInstructionId, std::string> sites;
+      for (const auto &block : body->blocks)
+        for (const auto &instruction : block.instructions)
+          if (!instruction.tombstone)
+            sites.emplace(instruction.id, prefix + std::to_string(sites.size()));
+      const auto calls = bodyGlobalCallEffects(*body, hir, program, types, globalRows);
+      const auto extra = bodyGlobalCallbackObligations(
+          generated, solution, calls, types, hir, *body, program, globalRows, sites);
+      if (!extra) {
+        row = {};
+        continue;
+      }
+      row.obligations.insert(row.obligations.end(), extra->obligations.begin(),
+                             extra->obligations.end());
+      row.invokesNativeCallbacks |= extra->invokesNativeCallbacks;
+      row.invokesFunctionPointers |= extra->invokesFunctionPointers;
+    }
+    // Invocation families already reached their fixed point in globalRows.
+    // Adding obligations cannot create new invocations. Propagate through
+    // every caller, including recursive components with no ambient loans.
+    return programGlobalEffects(hir, program, types, local);
+  }
+
   void check(const Key &key, RegionBodyReport &report) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     const MirBody &body = *findMirBody(program, address);
@@ -1292,6 +1362,16 @@ RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
   return report;
 }
 
+RegionCheckReport regions::checkWithCallbackEffects(
+    const HirProgram &hir, const MirProgram &mir, RegionSchemeProvider &schemes,
+    bool digests, std::string_view unit, GlobalEffectsTable &effects) {
+  const auto start = Clock::now();
+  auto report = ProgramCheck(hir, mir, schemes, digests).run(&effects, unit);
+  report.hasMir = true;
+  report.microseconds = since(start);
+  return report;
+}
+
 std::string formatRegionSummary(const RegionCheckReport &report) {
   std::size_t counts[3] = {};
   std::size_t errors = 0;
@@ -1640,6 +1720,7 @@ struct BuildRegionCheck::State {
   std::optional<RegionCheckReport> report;
   std::string text;
   bool keepsText = false;
+  std::string callbackSummary;
   std::vector<Diagnostic> overlooked;
 
   bool asks(std::string_view name) const { return hasWord(setting, name); }
@@ -1655,6 +1736,21 @@ struct BuildRegionCheck::State {
         text = MirPrinter().print(mir);
       const PhaseTimeScope timeScope("region-check");
       const UncountedWork uncounted;
+      if (asks("callbacks")) {
+        regions::GlobalEffectsTable effects;
+        report = regions::checkWithCallbackEffects(
+            hir, mir, schemes, asks("records"), "live", effects);
+        std::size_t unknown = 0, obligations = 0;
+        for (const auto &[key, row] : effects) {
+          unknown += !row.known;
+          obligations += row.obligations.size();
+        }
+        callbackSummary = "region-check callback comparison: rows=" +
+                          std::to_string(effects.size()) +
+                          " unknown=" + std::to_string(unknown) +
+                          " obligations=" + std::to_string(obligations) + "\n";
+        return;
+      }
       report = checkRegions(hir, mir, schemes, asks("records"));
       settleRegionBodies(hir, mir, schemes, *report, asks("records"));
     };
@@ -1672,6 +1768,10 @@ struct BuildRegionCheck::State {
       message = formatPastRefusal(overlooked, message);
     std::cerr << message;
     const bool judged = !message.starts_with("region-check NOT JUDGED");
+    if (judged && overlooked.empty() && result.inspectionGap.empty() &&
+        result.hirValid && result.mirValid && !result.cancelled &&
+        !result.hadSuppressedDiagnostics && checked && checked->hasMir)
+      std::cerr << callbackSummary;
     if (judged && !result.inspectionGap.empty())
       std::cerr
           << "region-check NOT JUDGED: what nothing calls or only a constant "

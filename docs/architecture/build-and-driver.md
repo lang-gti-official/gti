@@ -64,6 +64,13 @@ introducing another store or a second set of invalidation rules.
 ### Reuse and the borrow check of RFC 0021
 
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
+The optional `callbacks` comparison reports how many global effect rows
+remain unknown and how many callback obligations they carry in total.
+A requirement inherited by two callers counts in both rows. This pass
+reconstructs borrowers after inference settles, derives conditions at
+invocation and propagates them through recursive calls. Its instruction
+sites belong only to the inspected MIR generation. The comparison never
+changes a verdict or supplies a saved judgment.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing
 saved is used**. A new cache or shortcut asks `regionCheckRequested()` before it

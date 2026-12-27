@@ -564,6 +564,20 @@ brk('startup: allow a target output without acquisition proof', LINKED,
     'if (!from.known || (!BROKEN && !from.outputs.empty()))')
 
 
+brk('callbacks: erase the borrower identity', CHECKED,
+    'field(unit) + field(owner->second.instance);',
+    'field(unit) + (BROKEN ? std::string() : field(owner->second.instance));')
+brk('callbacks: confuse two source units', CHECKED,
+    'const auto prefix = field(unit) +',
+    'const auto prefix = (BROKEN ? std::string() : field(unit)) +')
+brk('callbacks: omit recursive propagation', CHECKED,
+    'return programGlobalEffects(hir, program, types, local);',
+    'return BROKEN ? local : programGlobalEffects(hir, program, types, local);')
+brk('callbacks: drop conditions for an outer borrower', CHECKED,
+    'row.obligations.insert(row.obligations.end(), extra->obligations.begin(),',
+    'if (!BROKEN) row.obligations.insert(row.obligations.end(), extra->obligations.begin(),')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
