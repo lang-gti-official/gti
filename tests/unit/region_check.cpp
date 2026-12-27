@@ -4335,6 +4335,35 @@ int main() { return 0; }
                 {"Fine::constructor", accepted}}) != 0;
 }
 
+// Reconstructing the class pattern cannot invent a static result, or
+// remove the requirement when the caller actually writes static.
+GTI_UNIT_TEST(region_check_specialized_result) {
+  return check("specialized result", R"(
+struct Callback<R&<environment>(Args...), lifetime environment> {
+  R&<environment> value;
+  Callback(R&<environment> input) : value(input) {}
+};
+int read<lifetime a>(int&<a> input) {
+  Callback<int&<a>(), a> value{input};
+  return value.value;
+}
+int fixed(int&<static> input) {
+  Callback<int&<static>(), static> value{input};
+  return value.value;
+}
+int wrong<lifetime a>(int&<a> input) {
+  Callback<int&<static>(), static> value{input};
+  return value.value;
+}
+int main(){return 0;}
+)",
+               {{"read", accepted},
+                {"fixed", accepted},
+                {"wrong", rejected, "must outlive static"},
+                {"Callback::constructor", accepted}},
+               {}, {}, true);
+}
+
 // LC-7: a constructor with an unwritten parameter lifetime says by its body
 // that the object keeps it. With a lifetime of its own it has to write that.
 GTI_UNIT_TEST(region_check_constructor_lifetimes) {

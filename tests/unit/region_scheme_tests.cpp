@@ -1606,6 +1606,159 @@ int main() { return 0; }
       {{"variable word", "type: string_view<'static>"}});
 }
 
+// A specialized signature's explicit result belongs to the enclosing object.
+// Only an ordinary, unwritten nullary result is implicitly static.
+GTI_UNIT_TEST(region_choice_specialized_result) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+struct Callback<R&<environment>(Args...), lifetime environment> {
+  R&<environment> value;
+  Callback(R&<environment> input) : value(input) {}
+};
+void zero<lifetime a>(Callback<int&<a>(), a> input) {}
+void one<lifetime a>(Callback<int&<a>(int&), a> input) {}
+void many<lifetime a>(Callback<int&<a>(int&, bool&), a> input) {}
+struct Wrapper<R(Args...)> { int marker = 0; };
+void plainZero(Wrapper<int&()> input) {}
+void plainOne(Wrapper<int&(int&)> input) {}
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const RegionScheme &owner = semantics.regionScheme(*ownerNamed(
+            owners, SchemeOwner::Kind::Class, "Callback", semantics.model()));
+        SchemeRegion next = 100;
+        const RegionSource fresh = [&] { return next++; };
+        std::set<SchemeRegion> seen;
+        for (const auto name : {"zero", "one", "many"}) {
+          const auto &use = semantics.regionScheme(*ownerNamed(
+              owners, SchemeOwner::Kind::Function, name, semantics.model()));
+          const auto &type = use.parameters.at(0).erased;
+          for (int i = 0; i < 2; ++i) {
+            const auto value = semantics.freshRegionType(type, fresh);
+            if (value.incomplete || value.types.size() != 1) {
+              std::cerr << name << ": " << value.incomplete.value_or("no type")
+                        << '\n';
+              ++failures;
+              continue;
+            }
+            const auto &self = value.types.front();
+            const auto environment = self.regions.at(0);
+            const auto &signature = self.arguments.at(0);
+            std::vector<SchemeOutlives> required;
+            const auto instantiate = [&] {
+              return instantiateSignature(
+                  signature, [&](SchemeRegion) { return next++; }, required);
+            };
+            const auto first = instantiate(), second = instantiate();
+            if (first.arguments.at(0).regions.at(0) != environment ||
+                second.arguments.at(0).regions.at(0) != environment)
+              ++failures;
+            for (std::size_t j = 1; j < signature.arguments.size(); ++j) {
+              for (const auto *instance : {&first, &second}) {
+                auto slot = instance->arguments.at(j).regions.at(0);
+                if (slot == staticSchemeRegion || slot == environment ||
+                    !seen.insert(slot).second) {
+                  std::cerr << name
+                            << " input lifetime escaped its invocation\n";
+                  ++failures;
+                }
+              }
+            }
+            RegionSubstitution substitution;
+            RegionBindingRemainder remainder;
+            if (environment == staticSchemeRegion ||
+                !seen.insert(environment).second ||
+                signature.arguments.at(0).regions.at(0) != environment ||
+                !bindRegionType(*owner.receiver, self, substitution,
+                                remainder) ||
+                !remainder.differing.empty()) {
+              std::cerr << name << " lost the enclosing lifetime\n";
+              ++failures;
+              continue;
+            }
+            const auto member = semantics.substituteRegionTypes(
+                {owner.members.at(0).type}, substitution, {}, fresh);
+            if (member.incomplete ||
+                member.types.at(0).regions.at(0) != environment)
+              ++failures;
+            if (signature.arguments.size() == 1) {
+              const auto plain =
+                  semantics.freshRegionType(signature.erased, fresh);
+              if (plain.incomplete ||
+                  plain.types.at(0).arguments.at(0).regions.at(0) !=
+                      staticSchemeRegion)
+                ++failures;
+            }
+          }
+        }
+        for (const auto name : {"plainZero", "plainOne"}) {
+          const auto &use = semantics.regionScheme(*ownerNamed(
+              owners, SchemeOwner::Kind::Function, name, semantics.model()));
+          const auto value =
+              semantics.freshRegionType(use.parameters.at(0).erased, fresh);
+          std::vector<std::pair<SchemeRegion, SchemeRegion>> differing;
+          if (value.incomplete ||
+              !pairRegions(value.types.at(0).arguments.at(0),
+                           use.parameters.at(0).arguments.at(0), differing) ||
+              !differing.empty()) {
+            std::cerr << name << " changed ordinary result elision\n";
+            ++failures;
+          }
+        }
+      });
+  return failures;
+}
+
+// An outer class can tie a callable's nominal result to its own lifetime,
+// including through another specialization.
+GTI_UNIT_TEST(region_choice_nested_specialized_result) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+namespace api { struct View<lifetime a> { int&<a> n; View(int&<a> x):n(x){} }; }
+struct Lens<R&<environment>(),api::View<environment>(Args...), lifetime environment> {
+  int&<environment> n;
+  Lens(int&<environment> x):n(x){}
+};
+struct Outer<T&<environment>(), Lens<R&<environment>(),api::View<environment>(Args...),environment>,lifetime environment> {
+  int&<environment> n;
+  Outer(int&<environment> x):n(x){}
+};
+void direct<lifetime a>(Lens<int&<a>(),api::View<a>(),a> input){}
+void nested<lifetime a>(Outer<int&<a>(), Lens<int&<a>(),api::View<a>(),a>,a> input){}
+int main(){return 0;}
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        SchemeRegion next = 100;
+        for (const std::string name : {"direct", "nested"}) {
+          const auto &use = semantics.regionScheme(*ownerNamed(
+              owners, SchemeOwner::Kind::Function, name, semantics.model()));
+          const auto value = semantics.freshRegionType(
+              use.parameters.at(0).erased, [&] { return next++; });
+          if (value.incomplete) {
+            std::cerr << *value.incomplete << '\n';
+            ++failures;
+            continue;
+          }
+          const auto &object = value.types.at(0);
+          const auto &lens = name == "nested" ? object.arguments.at(1) : object;
+          const auto &view = lens.arguments.at(1).arguments.at(0);
+          const auto region = object.regions.at(0);
+          if (region == staticSchemeRegion || lens.regions.at(0) != region ||
+              view.regions.at(0) != region) {
+            std::cerr << name << " lost the outer lifetime\n";
+            ++failures;
+          }
+        }
+      });
+  return failures;
+}
+
 // Applying a scheme moves each lifetime to the place it names and nowhere else.
 GTI_UNIT_TEST(region_choice_application) {
   int failures = 0;

@@ -328,6 +328,11 @@ brk('signature occurrence in a specialization pattern is lost',
     'parameter.signature = true;', 'parameter.signature = !BROKEN;')
 
 
+brk('fresh type: ignore the enclosing specialization and elide its result',
+    'if (!isComputed(type.classId) && !type.arguments.empty()',
+    'if (!BROKEN && !isComputed(type.classId) && !type.arguments.empty()')
+
+
 def broken_sources():
     """The text of each source with every break in it."""
     texts = {}

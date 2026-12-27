@@ -146,6 +146,10 @@ lifetimes fresh through a generic holder. Unused parameters and opaque uses do
 not establish that property. Named outside lifetimes retain covariance or
 contravariance; mutable paths retain invariance, and erased targets still have
 to satisfy their signature and override contracts.
+When reconstructing a specialized class from an erased type, the declaration
+supplies its lifetime pattern. A callable result tied to the enclosing object
+keeps that lifetime even with no arguments. An unwritten nullary result still
+defaults to static. Each reconstruction freshens local binders independently.
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make
 the slot an outside lifetime retain the supplier requirement.
