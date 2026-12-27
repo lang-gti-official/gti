@@ -1479,6 +1479,104 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     fail("a result with a lifetime that nothing else has");
     return std::nullopt;
   }
+  // A nested signature can bind lifetimes used only in the implementation's
+  // receiver. They are not storage lifetimes, and the caller of the base
+  // method never supplies them. Record only identities whose entire scope
+  // is known here, before finish() replaces them by a shared sentinel.
+  if (shape.receiver && shape.receiver->type.kind == Kind::Reference && whole &&
+      !closure && !pattern && !constructor && !scheme.written && objectScheme &&
+      !objectScheme->written && !perCall.empty() &&
+      scheme.owner.kind == SchemeOwner::Kind::Function) {
+    const auto &receiver = *shape.receiver;
+    const auto &kinds = layout(receiver.type).kinds;
+    std::unordered_set<Region> excluded;
+    const auto exclude = [&](const Typed &value) {
+      excluded.insert(value.regions.begin(), value.regions.end());
+    };
+    for (const auto &parameter : shape.parameters)
+      exclude(parameter);
+    if (shape.result)
+      exclude(*shape.result);
+    for (const auto &[a, b] : bounds) {
+      excluded.insert(a);
+      excluded.insert(b);
+    }
+    // An implied T:borrow speaks only about storage in T. Resolve
+    // substitutions before removing identities local to each signature.
+    const auto independent = [&](const RegionScheme &decl,
+                                 const RegionSubstitution &use, bool lanes) {
+      const auto external = [&](SchemeRegion id) {
+        if (id == staticSchemeRegion)
+          return true;
+        if (lanes && laneRegions.contains(id)) {
+          const auto &values = laneRegions.at(id);
+          excluded.insert(values.begin(), values.end());
+          return !values.empty();
+        }
+        const auto it = use.regions.find(id);
+        if (it == use.regions.end())
+          return false;
+        excluded.insert(it->second);
+        return true;
+      };
+      for (const auto &bound : decl.declared) {
+        if (!external(bound.shorter))
+          return false;
+        if (const auto *id = std::get_if<SchemeRegion>(&bound.longer)) {
+          if (!external(*id))
+            return false;
+        } else {
+          const auto value =
+              use.types.find(std::get<GenericParameterId>(bound.longer));
+          if (value == use.types.end())
+            return false;
+          std::vector<Region> storage;
+          flatten(value->second, storage, false);
+          excluded.insert(storage.begin(), storage.end());
+        }
+      }
+      return true;
+    };
+    RegionSubstitution ownerUse;
+    RegionBindingRemainder ownerRest;
+    std::unordered_set<Region> binders;
+    const std::function<bool(const RegionType &)> closed =
+        [&](const RegionType &type) {
+          const auto &scope = type.binder.printable();
+          for (Region q : scope.regions)
+            if (!binders.insert(q).second)
+              return false;
+          const auto local = [&](Region q) {
+            return std::ranges::find(scope.regions, q) != scope.regions.end();
+          };
+          for (const auto &bound : scope.bounds) {
+            const auto *from = std::get_if<SchemeRegion>(&bound.longer);
+            if (!from || !local(*from) || !local(bound.shorter))
+              return false;
+          }
+          return std::ranges::all_of(type.arguments, closed);
+        };
+    std::vector<Region> storage;
+    flatten(*whole, storage, false);
+    if (kinds.size() == receiver.regions.size() &&
+        storage.size() + 1 == kinds.size() && closed(*whole) &&
+        objectScheme->receiver &&
+        bindRegionType(*objectScheme->receiver, *whole, ownerUse, ownerRest) &&
+        ownerRest.differing.empty() && ownerRest.bounds.empty() &&
+        independent(*objectScheme, ownerUse, false) &&
+        independent(scheme, substitution, true))
+      for (std::size_t slot = 1; slot < kinds.size(); ++slot) {
+        const Region q = receiver.regions[slot];
+        if (storage[slot - 1] == boundRegion && q != staticRegion &&
+            q != boundRegion && q < positionOf.size() &&
+            positionOf[q] == boundRegion && perCall.contains(q) &&
+            binders.contains(q) && !excluded.contains(q) &&
+            !ordinary.contains(q) && !eligible.contains(q) &&
+            kinds[slot] != SlotKind::Value)
+          shape.privateReceiverBinders.push_back({0, slot, q});
+      }
+  }
+
   const auto finish = [&](Typed &value) {
     for (Region &region : value.regions) {
       // A lifetime of a callable's signature that reaches a parameter.

@@ -608,8 +608,8 @@ brk('override: a promise points the other way', OVERRIDE,
 
 
 brk('override: skip comparison of independently supplied body needs', OVERRIDE,
-    '                                      obligations ? &*obligations : nullptr);',
-    '                                      !BROKEN && obligations ? &*obligations : nullptr);')
+    '                .run(inner, obligations ? &*obligations : nullptr, nullptr,',
+    '                .run(inner, !BROKEN && obligations ? &*obligations : nullptr, nullptr,')
 
 
 brk('dispatch: ignore the selected declaration on a cache hit', TYPES,
@@ -684,6 +684,17 @@ brk('dispatch: treat a hidden C body as a foreign declaration', CHECK,
 brk('dispatch: stop before nested callers learn the joined obligations', CHECK,
     '      trial.insert_or_assign(Key{MirBodyKind::Function, id}, row);',
     '      if (!BROKEN) trial.insert_or_assign(Key{MirBodyKind::Function, id}, row);')
+
+
+brk('dispatch: allow a parameter to attest to a private receiver', OVERRIDE,
+    '          if (proof.input || proof.slot != i ||',
+    '          if ((!BROKEN && proof.input) || proof.slot != i ||')
+brk('dispatch: trust a private identity that became ordinary', OVERRIDE,
+    '              own.sourcePositions[proof.identity] != boundRegion)',
+    '              (!BROKEN && own.sourcePositions[proof.identity] != boundRegion))')
+brk('dispatch: discard surplus receiver evidence', OVERRIDE,
+    '        if (seen != own.privateReceiverBinders.size())',
+    '        if (!BROKEN && seen != own.privateReceiverBinders.size())')
 
 
 def broken_sources():

@@ -30,7 +30,7 @@ public:
   // `inner` is the base as the object of the override's class has it, with
   // that object's positions.
   void run(const Typed &inner, const OverrideRelations *relations,
-           InferredRelations *projection = nullptr) {
+           InferredRelations *projection = nullptr, bool hierarchy = false) {
     if (!own.receiver || !base.receiver ||
         own.receiver->type.kind != base.receiver->type.kind ||
         own.parameters.size() != base.parameters.size() ||
@@ -49,7 +49,35 @@ public:
                  numbered(shape, position);
         });
       };
-      if (!typed(*shape.receiver, false) ||
+      // A raw shape alone cannot attest to a binder. Only a concrete
+      // implementation from the hierarchy walk may supply this evidence.
+      const bool privateSlots = hierarchy && relations && &shape == &own &&
+                                &own != &base &&
+                                !own.privateReceiverBinders.empty();
+      if (privateSlots) {
+        const auto &slots = shape.receiver->regions;
+        const auto &kinds = types.layout(shape.receiver->type).kinds;
+        if (shape.receiver->type.kind != Kind::Reference ||
+            kinds.size() != slots.size())
+          return false;
+        std::size_t seen = 0;
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+          if (slots[i] != boundRegion)
+            continue;
+          if (!i || kinds[i] == SlotKind::Value ||
+              seen >= own.privateReceiverBinders.size())
+            return false;
+          const auto &proof = own.privateReceiverBinders[seen++];
+          if (proof.input || proof.slot != i ||
+              proof.identity == staticRegion ||
+              proof.identity >= own.sourcePositions.size() ||
+              own.sourcePositions[proof.identity] != boundRegion)
+            return false;
+        }
+        if (seen != own.privateReceiverBinders.size())
+          return false;
+      }
+      if (!typed(*shape.receiver, privateSlots) ||
           (shape.receiver->type.kind == Kind::Reference &&
            shape.receiver->regions.empty()))
         return false;
@@ -75,14 +103,16 @@ public:
     // The object's lifetimes and the borrow of it are the caller's too.
     mine.assign(own.unwritten.size() + 1, staticRegion);
     for (const Region position : own.receiver->regions)
-      if (position != staticRegion && mine[position] == staticRegion)
+      if (position != staticRegion && position != boundRegion &&
+          mine[position] == staticRegion)
         mine[position] = caller(own, position);
     const bool reference = own.receiver->type.kind == Kind::Reference;
     const Typed object = renamed(
         reference ? types.referent(*own.receiver) : *own.receiver, numbers());
     if (reference)
       for (const Region region : object.regions)
-        problem.known.emplace_back(region, mine[own.receiver->regions[0]]);
+        if (region != boundRegion)
+          problem.known.emplace_back(region, mine[own.receiver->regions[0]]);
     for (const auto &relation : types.bounds(object))
       problem.known.push_back(relation);
 
@@ -319,7 +349,7 @@ static OverrideResult compareHierarchy(
                 const InferredRelations none;
                 const OverrideRelations query{required->second, none};
                 Comparison(types, *own, *base, method.id, result)
-                    .run(inner, &query, &(*projection)[method.id]);
+                    .run(inner, &query, &(*projection)[method.id], true);
                 continue;
               }
               if (required == contracts->end() ||
@@ -331,9 +361,10 @@ static OverrideResult compareHierarchy(
               obligations.emplace(
                   OverrideRelations{required->second, promised->second});
             }
-            auto compared =
-                compareOverrideShapes(types, *own, *base, inner, method.id,
-                                      obligations ? &*obligations : nullptr);
+            OverrideResult compared;
+            Comparison(types, *own, *base, method.id, compared)
+                .run(inner, obligations ? &*obligations : nullptr, nullptr,
+                     true);
             result.missing.insert(result.missing.end(),
                                   compared.missing.begin(),
                                   compared.missing.end());

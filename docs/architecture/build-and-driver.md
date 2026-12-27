@@ -128,6 +128,13 @@ then checks the affected dependencies again until the requirements stop
 growing. Any withdrawal, unresolved dependency or independent error stops
 the comparison. These requirements stay separate from ordinary inference.
 
+An implementation may capture a callable with its own quantified lifetimes.
+Only the hierarchy comparison can use evidence from the concrete receiver
+that these lifetimes are local to the captured signature. It checks lexical
+scope, storage, parameters, results and substituted bounds before numbering
+erases identities. Private lifetimes supply no receiver outlives assumption.
+Ordinary override checks and base projections still require ordinary positions.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing

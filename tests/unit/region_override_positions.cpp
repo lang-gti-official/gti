@@ -1066,7 +1066,7 @@ int main() { Left left{}; Right right{}; Passive passive{}; int value=1;
 
 namespace {
 int checkDerivedErased(const std::string &source,
-    const lang::regions::InferredRelations &expected, bool unresolved,
+    const lang::regions::InferredRelations &expected, bool captured,
     bool removeLambda, unsigned families=1, bool checkHelper=false) {
   using namespace lang;
   using namespace lang::regions;
@@ -1102,9 +1102,100 @@ int checkDerivedErased(const std::string &source,
     const auto warm = deriveDispatchRequirements(hir, mir, schemes);
     unchanged();
     require(cold == warm, "cold and provider-warm derivation agree");
-    if (unresolved) {
-      require(!cold && !warm, "captured receiver binder remains unproved");
-      return;
+    if (captured) {
+      unsigned proved = 0;
+      TypeTable types(mir, schemes);
+      for (const auto &method : mir.functionInstances()) {
+        if (!method.overrideMethod || method.pureVirtual || !method.owner)
+          continue;
+        const auto *owner = mir.findClassInstance(*method.owner);
+        if (!owner)
+          continue;
+        const auto *shape = types.signature(
+            {SchemeOwner::Kind::Function, method.declaration},
+            MirBodyKind::Function, method.id, &owner->type,
+            method.typeArguments, method.parameterTypes, &method.returnType);
+        if (!shape || shape->privateReceiverBinders.empty())
+          continue;
+        ++proved;
+        require(shape->receiver &&
+                    shape->receiver->type.kind == SemanticType::Kind::Reference,
+                "real captured receiver supplies quantified evidence");
+        if (!shape->receiver ||
+            shape->receiver->type.kind != SemanticType::Kind::Reference)
+          continue;
+        const SignatureShape saved = *shape;
+        const InferredRelations none;
+        const OverrideRelations relations{none, none};
+        const auto raw = compareOverrideShapes(types, *shape, *shape,
+                                               types.referent(*shape->receiver),
+                                               method.id, &relations);
+        require(!raw.unsupported.empty() && !raw.verification,
+                "raw shape comparison cannot authenticate private receiver "
+                "binders");
+        const auto baseline =
+            projectOverrideRequirements(mir, types, method, none);
+        require(baseline.has_value(),
+                "real hierarchy accepts valid private-binder evidence");
+        const auto repeat =
+            projectOverrideRequirements(mir, types, method, none);
+        require(repeat == baseline,
+                "repeat hierarchy comparison preserves exact result");
+        // TypeTable returns const pointers in production; controlled malformed
+        // input tests alter only this test-owned cache and restore it each
+        // time.
+        auto &mutableShape = *const_cast<SignatureShape *>(shape);
+        const auto damaged = [&](auto change, const char *why) {
+          mutableShape = saved;
+          change(mutableShape);
+          require(!projectOverrideRequirements(mir, types, method, none), why);
+          mutableShape = saved;
+          require(projectOverrideRequirements(mir, types, method, none) ==
+                      baseline,
+                  "restored producer evidence works after a failed comparison");
+        };
+        damaged([](auto &s) { s.privateReceiverBinders.clear(); },
+                "absent proof refuses");
+        damaged([](auto &s) { s.privateReceiverBinders.front().input = 1; },
+                "parameter proof cannot attest receiver");
+        damaged([](auto &s) { s.privateReceiverBinders.front().slot = 0; },
+                "outer receiver borrow is not a private binder");
+        damaged(
+            [](auto &s) {
+              s.privateReceiverBinders.front().identity = staticRegion;
+            },
+            "static identity is not quantified");
+        damaged(
+            [](auto &s) {
+              s.privateReceiverBinders.front().identity =
+                  s.sourcePositions.size();
+            },
+            "out-of-range identity refuses before indexing");
+        damaged(
+            [](auto &s) {
+              s.sourcePositions[s.privateReceiverBinders.front().identity] =
+                  staticRegion;
+            },
+            "identity must still map to bound region");
+        damaged(
+            [](auto &s) {
+              s.privateReceiverBinders.push_back(
+                  s.privateReceiverBinders.front());
+            },
+            "extra proof cannot be silently ignored");
+        mutableShape = saved;
+      }
+      require(proved == 1, "one implementation with private receiver binders");
+      const auto ordinary = checkRegions(hir, mir, schemes);
+      unsigned guarded = 0;
+      for (const auto &body : ordinary.bodies)
+        if (body.name == "mut_move_function_model::invoke" &&
+            body.verdict == RegionVerdict::Unsupported &&
+            !body.row.determined &&
+            body.unsupported.contains(
+                "an override without ordinary receiver and relation positions"))
+          ++guarded;
+      require(guarded == 1, "comparison cannot admit a captured override");
     }
     require(cold.has_value(), "complete ordinary erased derivation exists");
     if (!cold)
@@ -1234,7 +1325,7 @@ int checkDerivedErased(const std::string &source,
         std::cerr << d.code << " " << d.message << '\n';
       require(d.code == "GTI-S2017", "only original erased-call refusals");
     }
-  require(errors == (unresolved ? 2u : families),
+  require(errors == families,
           "retain every ordinary refusal");
   return static_cast<int>(failures);
 }
@@ -1339,5 +1430,5 @@ int main() {
   return out[0u64] == "text" ? 0 : 1;
 }
 )fixture",
-                            {}, true, false);
+                            {{2, 4}, {4, 2}}, true, false, 2);
 }
