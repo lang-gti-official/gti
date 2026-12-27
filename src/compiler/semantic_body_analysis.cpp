@@ -7986,10 +7986,11 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
   struct WrittenRegions {
     Impl &impl;
     const VariableDecl &stmt;
+    bool failedBinding = false;
     ~WrittenRegions() {
       const std::size_t before = impl.diagnostics.size();
       impl.validateWrittenConstructionRegions(stmt);
-      if (impl.diagnostics.size() == before)
+      if (!failedBinding && impl.diagnostics.size() == before)
         impl.validateWrittenDeclarationRegions(stmt);
     }
   } writtenRegions{*this, stmt};
@@ -8317,7 +8318,13 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     currentProgramEffectOwner = enclosingEffectOwner;
     // A written region the local's type gives what it holds must be
     // outlived by what the initializer supplies for it.
+    const auto beforeBinding = diagnostics.size();
     validateBoundRegions(stmt);
+    writtenRegions.failedBinding =
+        std::any_of(diagnostics.begin() + beforeBinding, diagnostics.end(),
+                    [](const auto &diagnostic) {
+                      return diagnostic.code == "GTI-S2127";
+                    });
   }
 
   const ExpressionInfo *initializerInfo =

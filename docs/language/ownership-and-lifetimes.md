@@ -537,8 +537,15 @@ instead (GTI-S2045).
 `std::vector<View<a>>` field, and `View<a> v = View<a>(y);` are each GTI-S2127
 unless `requires outlives<b, a>` says so. A by-value parameter's parts keep
 their written regions: in `f(Pair<a, b> q)`, both `q.second` and
-`q.get_second()` are in `b`, so `Pair<a, b>(q.second, z)` is GTI-S2127. A
-region the source does not spell out (elided, `_`, `auto`, a function value or
+`q.get_second()` are in `b`, so `Pair<a, b>(q.second, z)` is GTI-S2127.
+
+For nested fields, substitute each enclosing type's lifetime arguments.
+If `q.second` is a `View<b>` whose
+`value` field holds a reference in `b`, storing `View<_>(q.second.value)` in
+a `View<a>` requires `b` to outlive `a`. An intermediate local with an
+inferred lifetime carries the same requirement.
+
+A region the source does not spell out (elided, `_`, `auto`, a function value or
 a parameter pack) is left to the borrow checker.
 
 For the same reason, returning a local reference returns whatever its
