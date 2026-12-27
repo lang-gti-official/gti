@@ -655,6 +655,23 @@ brk('override: intermediate covers an unavailable root', OVERRIDE,
     '            if (BROKEN || !projection)')
 
 
+brk('dispatch: accept a populated failed signature', OVERRIDE,
+    '    if (failed || !shape)',
+    '    if ((!BROKEN && failed) || !shape)')
+brk('dispatch: drop passive MIR-only owners', OVERRIDE,
+    '    if (!owner.virtualDispatch.empty() || !owner.bases.empty())',
+    '    if (!BROKEN && (!owner.virtualDispatch.empty() || !owner.bases.empty()))')
+brk('dispatch: overwrite earlier sibling requirements', OVERRIDE,
+    '      row.insert(row.end(), needs.begin(), needs.end());',
+    '      if (BROKEN) row = needs; else row.insert(row.end(), needs.begin(), needs.end());')
+brk('dispatch: conflate different return origins', OVERRIDE,
+    '        source.returnBorrowParameter != method->returnBorrowParameter ||',
+    '        (!BROKEN && source.returnBorrowParameter != method->returnBorrowParameter) ||')
+brk('dispatch: accept proof for a non-body', OVERRIDE,
+    '  if (concrete != verifiedBodies.size())',
+    '  if (!BROKEN && concrete != verifiedBodies.size())')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

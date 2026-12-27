@@ -62,6 +62,12 @@ compareOverride(const MirProgram &program, TypeTable &types,
     const MirProgram &program, TypeTable &types,
     const MirFunctionInstance &function, const InferredRelations &required);
 
+// Join verified concrete requirements across a complete inspection program.
+// Comparison only. No result permits a missing implementation proof.
+[[nodiscard]] std::optional<DispatchContracts> projectDispatchRequirements(
+    const HirProgram &hir, const MirProgram &program, TypeTable &types,
+    const DispatchContracts &verifiedBodies);
+
 // Whether a function or closure with the signature `target`, whose body needs
 // `needs`, does what calls through a callable with the signature `promised`
 // count on. Nobody calls it with more than that says.

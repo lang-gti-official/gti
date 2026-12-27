@@ -109,8 +109,14 @@ For a supplied set of implementation requirements the comparison can also
 derive candidate obligations per base method. It solves without inferred
 base promises, maps missing relations back through unique base positions,
 then checks the candidates against the original requirements. Hidden or
-ambiguous positions prevent projection. This comparison neither establishes
-dispatch coverage nor changes the contracts used at calls.
+ambiguous positions prevent projection.
+
+For comparison, a whole-program join checks the concrete HIR and MIR
+dispatch tables, base paths and available implementations. It combines the
+requirements of each implementation at the inherited methods through which
+it can be called. An empty set of requirements must be supplied explicitly.
+An absent row is never an empty contract. This calculation assumes verified
+body inputs. It does not authorize calls or publish saved proofs.
 
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A

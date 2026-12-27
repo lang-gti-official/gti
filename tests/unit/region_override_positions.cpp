@@ -179,6 +179,17 @@ GTI_UNIT_TEST(region_check_override_omitted_target) {
                            const MirProgram &mir) {
     const auto expect = [&](const HirProgram &source, const MirProgram &program,
                             RegionVerdict expected) {
+      regions::DispatchContracts proofs;
+      for (const auto &method : mir.functionInstances())
+        if (method.virtualMethod && !method.pureVirtual)
+          proofs[method.id] = {};
+      regions::TypeTable table(program, schemes);
+      const auto joined = regions::projectDispatchRequirements(
+          source, program, table, proofs);
+      if (joined.has_value() != (expected == RegionVerdict::Accepted)) {
+        std::cerr << "unexpected coverage for dispatch contract join\n";
+        ++failures;
+      }
       const auto report = checkRegions(source, program, schemes);
       unsigned found = 0;
       for (const auto &body : report.bodies) {
@@ -722,5 +733,333 @@ int main() { Leaf object{}; int a=1; int b=2;
     require(diagnostic.severity != DiagnosticSeverity::Error,
             diagnostic.message.c_str());
   require(result.mirValid && inspected == 1, "one verified real hierarchy");
+  return static_cast<int>(failures);
+}
+
+// Complete siblings contribute a
+// union at the interface; a known-empty row is different from missing proof.
+GTI_UNIT_TEST(region_check_dispatch_requirement_sibling_union) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures = 0, inspected = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      ++failures;
+      std::cerr << why << '\n';
+    }
+  };
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    ++inspected;
+    HirClassInstanceId rootOwner = 0, leftOwner = 0, rightOwner = 0;
+    for (const auto &instance : hir.classInstances()) {
+      if (!instance.source)
+        continue;
+      const auto name = instance.source->name().lexeme;
+      if (name == "Root")
+        rootOwner = instance.id;
+      if (name == "Left")
+        leftOwner = instance.id;
+      if (name == "Right")
+        rightOwner = instance.id;
+    }
+    const MirFunctionInstance *root = nullptr, *left = nullptr,
+                              *right = nullptr;
+    for (const auto &method : mir.functionInstances()) {
+      if (!method.owner || method.parameterTypes.size() != 2)
+        continue;
+      if (*method.owner == rootOwner)
+        root = &method;
+      if (*method.owner == leftOwner)
+        left = &method;
+      if (*method.owner == rightOwner)
+        right = &method;
+    }
+    require(root && left && right, "actual root and both sibling instances");
+    if (!root || !left || !right)
+      return;
+    TypeTable types(mir, schemes);
+    const auto needs = [&](const MirFunctionInstance &method, bool reverse) {
+      const auto *owner = mir.findClassInstance(*method.owner);
+      if (!owner) {
+        require(false, "missing owner");
+        return InferredRelations{};
+      }
+      const auto *shape = types.signature(
+          {SchemeOwner::Kind::Function, method.declaration},
+          MirBodyKind::Function, method.id, &owner->type, method.typeArguments,
+          method.parameterTypes, &method.returnType);
+      InferredRelations result;
+      require(shape && shape->parameters.size() == 2 &&
+                  shape->parameters[0].regions.size() == 2 &&
+                  shape->parameters[1].regions.size() == 2,
+              "outer mutable reference plus independent inner View slots");
+      if (!shape || shape->parameters.size() != 2 ||
+          shape->parameters[0].regions.size() != 2 ||
+          shape->parameters[1].regions.size() != 2)
+        return result;
+      const auto a = shape->parameters[0].regions[1];
+      const auto b = shape->parameters[1].regions[1];
+      require(a != staticRegion && b != staticRegion && a != b,
+              "inner slots must be ordinary and distinct");
+      if (a == staticRegion || b == staticRegion || a == b)
+        return result;
+      result.emplace_back(static_cast<std::size_t>((reverse ? b : a) - 1),
+                          static_cast<std::size_t>((reverse ? a : b) - 1));
+      return result;
+    };
+    const auto leftNeeds = needs(*left, false),
+               rightNeeds = needs(*right, true);
+    auto rootNeeds = needs(*root, false);
+    const auto rootReverse = needs(*root, true);
+    if (leftNeeds.empty() || rightNeeds.empty() || rootNeeds.empty() ||
+        rootReverse.empty())
+      return;
+    rootNeeds.insert(rootNeeds.end(), rootReverse.begin(), rootReverse.end());
+    std::ranges::sort(rootNeeds);
+    DispatchContracts verified{{left->id, leftNeeds}, {right->id, rightNeeds}};
+    const auto projected =
+        projectDispatchRequirements(hir, mir, types, verified);
+    require(projected && projected->contains(root->id) &&
+                projected->contains(left->id) && projected->contains(right->id),
+            "root and both sibling contracts are retained");
+    if (projected && projected->contains(root->id) &&
+        projected->contains(left->id) && projected->contains(right->id)) {
+      require(projected->at(root->id) == rootNeeds,
+              "root unions both independent directions");
+      require(projected->at(left->id) == leftNeeds &&
+                  projected->at(right->id) == rightNeeds,
+              "siblings retain only their own requirements");
+    }
+    auto copy = mir;
+    require(!projectDispatchRequirements(hir, copy, types, verified),
+            "table belongs to the original program");
+    auto stale = verified;
+    stale[root->id] = {};
+    require(!projectDispatchRequirements(hir, mir, types, stale),
+            "a pure method cannot supply a body proof");
+    // Keep MIR internally consistent. The discrepancy must be caught
+    // against HIR, not by the root/target ABI comparison inside MIR.
+    for (const auto &method : copy.functionInstances())
+      if (method.virtualMethod)
+        ++const_cast<MirFunctionInstance &>(method).returnBorrowParameter;
+    TypeTable changed(copy, schemes);
+    require(!projectDispatchRequirements(hir, copy, changed, verified),
+            "same parameter types do not establish the return contract");
+    // Empty is affirmative verification evidence and contributes no relation.
+    verified[right->id].clear();
+    TypeTable emptyTypes(mir, schemes);
+    const auto empty =
+        projectDispatchRequirements(hir, mir, emptyTypes, verified);
+    require(empty && empty->contains(root->id) && empty->contains(right->id) &&
+                empty->at(root->id) == needs(*root, false) &&
+                empty->at(right->id).empty(),
+            "verified empty sibling remains present");
+    // Removing either proof must refuse, including when the remaining proof
+    // is empty. Neither one sibling nor absence can authorize an empty family.
+    verified.erase(left->id);
+    TypeTable missingLeft(mir, schemes);
+    require(!projectDispatchRequirements(hir, mir, missingLeft, verified),
+            "empty right proof does not excuse missing left proof");
+    verified = {{left->id, leftNeeds}};
+    TypeTable missingRight(mir, schemes);
+    require(!projectDispatchRequirements(hir, mir, missingRight, verified),
+            "nonempty left proof does not excuse missing right proof");
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "dispatch-sibling-union.gti", R"(
+struct View { int& value; View(int& value) : value(value) {} };
+interface Root { void mix(mut View& a, mut View& b) mut; };
+struct Left : public Root {
+  Left() = default;
+  void mix(mut View& a, mut View& b) mut override {}
+};
+struct Right : public Root {
+  Right() = default;
+  void mix(mut View& a, mut View& b) mut override {}
+};
+void send(mut Root& object, mut View& a, mut View& b) { object.mix(a,b); }
+int main() { int x=1; int y=2; mut View a{x}; mut View b{y};
+  mut Left left{}; mut Right right{}; send(left,a,b); send(right,a,b); return 0; }
+)");
+  for (const auto &diagnostic : result.diagnostics)
+    require(diagnostic.severity != DiagnosticSeverity::Error,
+            diagnostic.message.c_str());
+  require(result.mirValid && inspected == 1, "one verified sibling hierarchy");
+  return static_cast<int>(failures);
+}
+
+// Generic root instances keep separate contracts; inspection-only ancestry is
+// not proof.
+GTI_UNIT_TEST(region_check_dispatch_generic_root_inventory) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures = 0, inspected = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      ++failures;
+      std::cerr << why << '\n';
+    }
+  };
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    ++inspected;
+    HirClassInstanceId leftId = 0, rightId = 0, passiveId = 0;
+    for (const auto &owner : hir.classInstances()) {
+      if (!owner.source)
+        continue;
+      const auto name = owner.source->name().lexeme;
+      if (name == "Left")
+        leftId = owner.id;
+      if (name == "Right")
+        rightId = owner.id;
+      if (name == "Passive")
+        passiveId = owner.id;
+    }
+    const auto *left = mir.findClassInstance(leftId);
+    const auto *right = mir.findClassInstance(rightId);
+    const auto *passive = mir.findClassInstance(passiveId);
+    require(left && right && passive && left->virtualDispatch.size() == 1 &&
+                right->virtualDispatch.size() == 1 && passive->bases.empty() &&
+                passive->virtualDispatch.empty(),
+            "actual concrete owner inventory");
+    if (!left || !right || !passive || left->virtualDispatch.size() != 1 ||
+        right->virtualDispatch.size() != 1)
+      return;
+    const auto l = left->virtualDispatch.front(),
+               r = right->virtualDispatch.front();
+    const auto *rootL = mir.findFunctionInstance(l.root);
+    const auto *rootR = mir.findFunctionInstance(r.root);
+    const auto *rootOwnerL = mir.findClassInstance(l.rootOwner);
+    const auto *rootOwnerR = mir.findClassInstance(r.rootOwner);
+    require(rootL && rootR && rootOwnerL && rootOwnerR && l.root != r.root &&
+                l.rootOwner != r.rootOwner &&
+                rootL->declaration == rootR->declaration &&
+                rootOwnerL->type != rootOwnerR->type,
+            "one generic declaration has two distinct concrete roots");
+    if (!rootL || !rootR)
+      return;
+    TypeTable types(mir, schemes);
+    const auto receiverNeed = [&](HirFunctionInstanceId id) {
+      InferredRelations need;
+      const auto *method = mir.findFunctionInstance(id);
+      if (!method || !method->owner)
+        return need;
+      const auto *owner = mir.findClassInstance(*method->owner);
+      if (!owner)
+        return need;
+      const auto *shape = types.signature(
+          {SchemeOwner::Kind::Function, method->declaration},
+          MirBodyKind::Function, id, &owner->type, method->typeArguments,
+          method->parameterTypes, &method->returnType);
+      if (shape && shape->receiver && !shape->receiver->regions.empty()) {
+        const auto slot = shape->receiver->regions.front();
+        if (slot != staticRegion && slot != boundRegion)
+          need.emplace_back(slot - 1, staticSlotPosition);
+      }
+      return need;
+    };
+    const auto leftNeed = receiverNeed(l.target),
+               rootNeed = receiverNeed(l.root);
+    require(!leftNeed.empty() && !rootNeed.empty(), "ordinary receiver slots");
+    if (leftNeed.empty() || rootNeed.empty())
+      return;
+    // Supply the projector's body-contract premise explicitly; this is a
+    // contract-transfer unit test, not a claim these bodies infer it.
+    const DispatchContracts bodies{{l.target, leftNeed}, {r.target, {}}};
+    const auto full = projectDispatchRequirements(hir, mir, types, bodies);
+    require(full && full->size() == 4 && full->contains(l.root) &&
+                full->contains(r.root) && full->contains(l.target) &&
+                full->contains(r.target),
+            "all concrete methods have rows");
+    if (full && full->contains(l.root) && full->contains(r.root) &&
+        full->contains(l.target) && full->contains(r.target))
+      require(full->at(l.root) == rootNeed && full->at(l.target) == leftNeed &&
+                  full->at(r.root).empty() && full->at(r.target).empty(),
+              "one generic instance cannot donate or erase the other's need");
+    auto missingProof = bodies;
+    missingProof.erase(l.target);
+    TypeTable missingProofTypes(mir, schemes);
+    require(
+        !projectDispatchRequirements(hir, mir, missingProofTypes, missingProof),
+        "known-empty sibling cannot excuse a missing generic implementation");
+    auto missing = mir;
+    auto *lost =
+        const_cast<MirClassInstance *>(missing.findClassInstance(l.rootOwner));
+    require(lost != nullptr, "copied concrete root owner");
+    if (!lost)
+      return;
+    lost->virtualDispatch.clear();
+    TypeTable missingTypes(missing, schemes);
+    require(!projectDispatchRequirements(hir, missing, missingTypes, bodies),
+            "sibling declaration cannot replace a missing concrete root row");
+    // Both snapshots agree on this forged row. The sibling generic owner is
+    // not a direct base of Left, so independent path verification must refuse.
+    auto changedHir = hir;
+    auto changedMir = mir;
+    HirClassInstance *h = nullptr;
+    for (const auto &owner : changedHir.classInstances())
+      if (owner.id == leftId)
+        h = const_cast<HirClassInstance *>(&owner);
+    auto *m =
+        const_cast<MirClassInstance *>(changedMir.findClassInstance(leftId));
+    require(h && m, "copied changed dispatch owner");
+    if (!h || !m)
+      return;
+    h->virtualDispatch.front().root = r.root;
+    h->virtualDispatch.front().rootOwner = r.rootOwner;
+    h->virtualDispatch.front().rootPath = {r.rootOwner};
+    m->virtualDispatch = h->virtualDispatch;
+    TypeTable changedTypes(changedMir, schemes);
+    require(!projectDispatchRequirements(changedHir, changedMir, changedTypes,
+                                         bodies),
+            "matching declarations and snapshots cannot repair a wrong generic "
+            "path");
+    // This otherwise coherent derived class has no local virtual member.
+    // Only MIR gains its ancestry; the independent HIR inventory remains empty.
+    auto extra = mir;
+    auto *derived =
+        const_cast<MirClassInstance *>(extra.findClassInstance(passiveId));
+    require(derived != nullptr, "copied passive owner");
+    if (!derived)
+      return;
+    derived->bases = {{leftId, left->type, false}};
+    derived->virtualDispatch = left->virtualDispatch;
+    for (auto &row : derived->virtualDispatch) {
+      row.rootPath.insert(row.rootPath.begin(), leftId);
+      row.targetPath.insert(row.targetPath.begin(), leftId);
+    }
+    TypeTable extraTypes(extra, schemes);
+    require(!projectDispatchRequirements(hir, extra, extraTypes, bodies),
+            "MIR-only passive ancestry cannot skip the HIR comparison");
+    TypeTable restored(mir, schemes);
+    require(projectDispatchRequirements(hir, mir, restored, bodies) == full,
+            "malformed copies do not poison the original concrete inventory");
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "dispatch-generic-root-inventory.gti",
+      R"(
+interface Root<T> { int get(int& value); };
+struct Left : public Root<int> {
+  Left() = default;
+  int get(int& value) override { return value; }
+};
+struct Right : public Root<bool> {
+  Right() = default;
+  int get(int& value) override { return value; }
+};
+struct Passive { Passive() = default; };
+int viaLeft(Root<int>& object, int& value) { return object.get(value); }
+int viaRight(Root<bool>& object, int& value) { return object.get(value); }
+int main() { Left left{}; Right right{}; Passive passive{}; int value=1;
+  return viaLeft(left,value) + viaRight(right,value); }
+)");
+  for (const auto &diagnostic : result.diagnostics)
+    require(diagnostic.severity != DiagnosticSeverity::Error,
+            diagnostic.message.c_str());
+  require(result.mirValid && inspected == 1,
+          "one verified generic hierarchy fixture");
   return static_cast<int>(failures);
 }

@@ -619,3 +619,114 @@ int main() { Impl value{}; return send(value); }
   require(hooks == 1 && compared == 1, "one actual inherited method compared");
   return static_cast<int>(failures);
 }
+
+// A populated signature is not proof when constructing it reported failure.
+GTI_UNIT_TEST(region_check_dispatch_standalone_signature_failure) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures = 0, inspected = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      ++failures;
+      std::cerr << why << '\n';
+    }
+  };
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    ++inspected;
+    const MirFunctionInstance *target = nullptr;
+    for (const auto &method : mir.functionInstances()) {
+      if (!method.virtualMethod || method.pureVirtual)
+        continue;
+      require(!target, "exactly one concrete virtual method");
+      target = &method;
+    }
+    require(target && target->owner && !target->overrideMethod,
+            "real standalone virtual method without override path");
+    if (!target || !target->owner)
+      return;
+    const auto *owner = mir.findClassInstance(*target->owner);
+    require(owner && owner->bases.empty(), "standalone owner has no bases");
+    if (!owner)
+      return;
+    const SchemeOwner declaration{SchemeOwner::Kind::Function,
+                                  target->declaration};
+    const DispatchContracts verified{{target->id, {}}};
+    const auto lookup = [&](TypeTable &types) {
+      return types.signature(declaration, MirBodyKind::Function, target->id,
+                             &owner->type, target->typeArguments,
+                             target->parameterTypes, &target->returnType);
+    };
+    const auto restored = [&](TypeTable &types,
+                              std::vector<std::string> &reports) {
+      const auto before = reports.size();
+      types.defect("dispatch fixture callback marker");
+      require(reports.size() == before + 1 &&
+                  reports.back().find("dispatch fixture callback marker") !=
+                      std::string::npos,
+              "helper restores caller's TypeTable reporting callback");
+    };
+    {
+      TypeTable clean(mir, schemes);
+      std::vector<std::string> reports;
+      clean.setReport(
+          [&](std::string reason) { reports.push_back(std::move(reason)); });
+      const auto first = projectDispatchRequirements(hir, mir, clean, verified);
+      const auto second =
+          projectDispatchRequirements(hir, mir, clean, verified);
+      require(first && *first == verified && second == first && reports.empty(),
+              "clean standalone signature works cold and warm");
+      restored(clean, reports);
+    }
+    for (const bool prime : {false, true}) {
+      ChangedMethod broken(schemes, declaration);
+      auto &scheme = broken.replacement();
+      const auto bound = static_cast<SchemeRegion>(scheme.regions.size());
+      scheme.regions.push_back({.kind = SchemeRegionKind::Bound, .name = {}});
+      scheme.declared.push_back({bound, staticSchemeRegion});
+      TypeTable damaged(mir, broken);
+      std::vector<std::string> reports;
+      damaged.setReport(
+          [&](std::string reason) { reports.push_back(std::move(reason)); });
+      if (prime) {
+        const auto *shape = lookup(damaged);
+        require(shape && !reports.empty(),
+                "warm setup caches populated shape with a reported failure");
+        reports.clear();
+      }
+      require(!projectDispatchRequirements(hir, mir, damaged, verified),
+              prime ? "warm failed shape is refused"
+                    : "cold failed shape is refused");
+      // Direct lookup establishes that refusal was not just an absent shape.
+      reports.clear();
+      const auto *shape = lookup(damaged);
+      require(shape && !reports.empty() &&
+                  std::ranges::any_of(
+                      reports,
+                      [](const std::string &reason) {
+                        return reason.find("a relation between a lifetime") !=
+                               std::string::npos;
+                      }),
+              "damaged shape stays populated and replays its binder failure");
+      require(!projectDispatchRequirements(hir, mir, damaged, verified),
+              "repeated projection cannot turn cached failure into success");
+      restored(damaged, reports);
+    }
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "dispatch-standalone-failure.gti", R"(
+class Alone {
+public:
+  Alone() {}
+  virtual int get(int& value) { return value; }
+};
+int main() { Alone object{}; int value=7; return object.get(value); }
+)");
+  for (const auto &diagnostic : result.diagnostics)
+    require(diagnostic.severity != DiagnosticSeverity::Error,
+            diagnostic.message.c_str());
+  require(result.mirValid && inspected == 1,
+          "one real standalone virtual fixture");
+  return static_cast<int>(failures);
+}

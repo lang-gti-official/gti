@@ -267,7 +267,13 @@ public:
 
   TypeTable(const MirProgram &program, RegionSchemeProvider &schemes);
 
-  void setReport(Report value) { report = std::move(value); }
+  [[nodiscard]] bool belongsTo(const MirProgram &candidate) const {
+    return &candidate == &program;
+  }
+
+  Report setReport(Report value) {
+    return std::exchange(report, std::move(value));
+  }
 
   [[nodiscard]] const RegionScheme *scheme(SchemeOwner::Kind kind,
                                            std::size_t id);

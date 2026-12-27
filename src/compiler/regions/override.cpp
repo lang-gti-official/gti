@@ -1,5 +1,8 @@
 #include "override.h"
 
+#include "../mir_verification_support.h"
+#include "gti/hir.h"
+
 #include <algorithm>
 #include <map>
 #include <set>
@@ -261,7 +264,7 @@ static OverrideResult compareHierarchy(
     result.unsupported.push_back("an override without its owning class");
     return result;
   }
-  types.setReport([&](std::string reason) {
+  auto previous = types.setReport([&](std::string reason) {
     result.unsupported.push_back(std::move(reason));
   });
   const auto signature = [&](const MirFunctionInstance &method,
@@ -349,7 +352,7 @@ static OverrideResult compareHierarchy(
   }
   if (!open.empty())
     result.unsupported.push_back("an override without the method it overrides");
-  types.setReport({});
+  types.setReport(std::move(previous));
   return result;
 }
 
@@ -363,7 +366,8 @@ std::optional<DispatchContracts>
 projectOverrideRequirements(const MirProgram &program, TypeTable &types,
                             const MirFunctionInstance &function,
                             const InferredRelations &required) {
-  if (program.findFunctionInstance(function.id) != &function ||
+  if (!types.belongsTo(program) ||
+      program.findFunctionInstance(function.id) != &function ||
       function.virtualRoots.empty())
     return std::nullopt;
   DispatchContracts inputs{{function.id, required}}, projection;
@@ -384,6 +388,172 @@ projectOverrideRequirements(const MirProgram &program, TypeTable &types,
       !proof.missing.empty())
     return std::nullopt;
   return projection;
+}
+
+// Build the inventory independently of the lifetime layout walk. Each
+// selected concrete method has a row even when its body needs nothing.
+std::optional<DispatchContracts>
+projectDispatchRequirements(const HirProgram &hir, const MirProgram &program,
+                            TypeTable &types,
+                            const DispatchContracts &verifiedBodies) {
+  if (!types.belongsTo(program))
+    return std::nullopt;
+  using Id = HirFunctionInstanceId;
+  std::map<HirClassInstanceId, const HirClassInstance *> owners;
+  for (const auto &owner : hir.classInstances())
+    if (!owners.emplace(owner.id, &owner).second)
+      return std::nullopt;
+  std::set<Id> incomplete;
+  for (const auto &body : program.incompleteBodies())
+    if (body.kind == MirBodyKind::Function)
+      incomplete.insert(body.owner);
+  const auto members = mir_detail::indexVirtualMembers(program);
+  // Include passive derived classes on both sides. A class with no
+  // declaration of its own can still change the implementation a call runs.
+  std::set<HirClassInstanceId> relevant;
+  for (const auto &[id, _] : members)
+    relevant.insert(id);
+  for (const auto &[id, source] : owners)
+    if (!source->bases.empty() || !source->virtualDispatch.empty())
+      relevant.insert(id);
+  for (const auto &owner : program.classInstances()) {
+    if (program.findClassInstance(owner.id) != &owner)
+      return std::nullopt;
+    if (!owner.virtualDispatch.empty() || !owner.bases.empty())
+      relevant.insert(owner.id);
+  }
+  for (const auto id : relevant) {
+    const auto *owner = program.findClassInstance(id);
+    if (!owner || !owners.contains(id))
+      return std::nullopt;
+    const auto *source = owners.at(id);
+    if (owner->id != id || owner->declaration != source->declaration ||
+        owner->kind != source->kind || owner->type != source->type ||
+        owner->abstract != source->abstract || owner->bases != source->bases ||
+        owner->virtualDispatch != source->virtualDispatch)
+      return std::nullopt;
+    MirVerificationResult checked;
+    mir_detail::verifyDispatch(program, members, *owner, checked);
+    if (!checked.errors.empty())
+      return std::nullopt;
+    // Source inheritance has a single path to every ancestor declaration.
+    // Verify that invariant even for a class with only inherited methods.
+    std::set<ClassId> seen;
+    std::vector<HirClassInstanceId> pending{id};
+    while (!pending.empty()) {
+      const auto *base = program.findClassInstance(pending.back());
+      pending.pop_back();
+      if (!base || !seen.insert(base->declaration).second)
+        return std::nullopt;
+      for (const auto &edge : base->bases) {
+        const auto *parent = program.findClassInstance(edge.instance);
+        if (!parent || parent->type != edge.type ||
+            !owners.contains(edge.instance))
+          return std::nullopt;
+        pending.push_back(edge.instance);
+      }
+    }
+  }
+  std::set<Id> methods;
+  for (const auto &source : hir.functionInstances()) {
+    if (!source.virtualMethod && !source.overrideMethod && !source.pureVirtual)
+      continue;
+    const auto *method = program.findFunctionInstance(source.id);
+    if (!methods.insert(source.id).second || !method ||
+        method->id != source.id || !source.owner ||
+        !owners.contains(*source.owner) || source.owner != method->owner ||
+        source.declaration != method->declaration || !source.virtualMethod ||
+        !method->virtualMethod ||
+        source.overrideMethod != method->overrideMethod ||
+        source.pureVirtual != method->pureVirtual ||
+        source.virtualRoots != method->virtualRoots ||
+        source.parameterTypes != method->parameterTypes ||
+        source.returnType != method->returnType ||
+        source.staticMember || method->staticMember ||
+        source.linkage != method->linkage ||
+        source.overloadedOperator != method->overloadedOperator ||
+        source.returnBorrowOrigin != method->returnBorrowOrigin ||
+        source.returnBorrowAccess != method->returnBorrowAccess ||
+        source.returnBorrowParameter != method->returnBorrowParameter ||
+        source.returnBorrowParameters != method->returnBorrowParameters ||
+        source.declaredStores != method->declaredStores ||
+        source.receiverMutability != method->receiverMutability ||
+        source.typeArguments != method->typeArguments ||
+        source.valueArguments != method->valueArguments || source.bodyOmitted ||
+        incomplete.contains(source.id))
+      return std::nullopt;
+  }
+  DispatchContracts result;
+  std::size_t concrete = 0;
+  for (const auto &method : program.functionInstances()) {
+    if (!method.virtualMethod && !method.overrideMethod && !method.pureVirtual)
+      continue;
+    if (!methods.contains(method.id) ||
+        program.findFunctionInstance(method.id) != &method)
+      return std::nullopt;
+    if (method.pureVirtual)
+      continue;
+    ++concrete;
+    const auto proof = verifiedBodies.find(method.id);
+    if (proof == verifiedBodies.end() ||
+        method.definitionKind != MirDefinitionKind::Source ||
+        method.linkage != LanguageLinkage::Gti || method.body.blocks.empty())
+      return std::nullopt;
+    const auto *owner = owners.at(*method.owner);
+    bool failed = false;
+    auto previous = types.setReport([&](std::string) { failed = true; });
+    const auto *shape = types.signature(
+        {SchemeOwner::Kind::Function, method.declaration},
+        MirBodyKind::Function, method.id, &owner->type, method.typeArguments,
+        method.parameterTypes, &method.returnType);
+    types.setReport(std::move(previous));
+    if (failed || !shape)
+      return std::nullopt;
+    for (auto [from, to] : proof->second)
+      if (from >= shape->unwritten.size() ||
+          (to != staticSlotPosition && to >= shape->unwritten.size()))
+        return std::nullopt;
+    auto &own = result[method.id];
+    own.insert(own.end(), proof->second.begin(), proof->second.end());
+    if (!method.overrideMethod)
+      continue;
+    std::set<Id> roots, expected;
+    for (const auto &row : owner->virtualDispatch)
+      if (row.target == method.id)
+        roots.insert(row.root);
+    if (roots.empty())
+      return std::nullopt;
+    // Every intermediate selected through these exact roots also has
+    // callers. Do not substitute a different instance of a generic root.
+    std::vector<HirClassInstanceId> pending{owner->id};
+    while (!pending.empty()) {
+      const auto id = pending.back();
+      pending.pop_back();
+      const auto *base = owners.at(id);
+      for (const auto &edge : base->bases)
+        pending.push_back(edge.instance);
+      for (const auto &row : base->virtualDispatch)
+        if (roots.contains(row.root) && row.target != method.id)
+          expected.insert(row.target);
+    }
+    const auto projected =
+        projectOverrideRequirements(program, types, method, proof->second);
+    if (!projected || projected->size() != expected.size())
+      return std::nullopt;
+    for (const auto &[id, needs] : *projected) {
+      if (!expected.contains(id))
+        return std::nullopt;
+      auto &row = result[id];
+      row.insert(row.end(), needs.begin(), needs.end());
+    }
+  }
+  if (concrete != verifiedBodies.size())
+    return std::nullopt;
+  for (auto &[id, row] : result) {
+    std::ranges::sort(row);
+    row.erase(std::unique(row.begin(), row.end()), row.end());
+  }
+  return result;
 }
 
 OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
