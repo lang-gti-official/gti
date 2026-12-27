@@ -71,7 +71,16 @@ struct StoreSite {
   std::size_t end;
 };
 
+// Independent coordinates from MIR staging and argument passing. The call
+// reserves one contiguous run of fresh regions before generating its edges.
+struct StoreInputs {
+  Point point;
+  std::size_t base;
+  std::size_t count;
+};
 struct GeneratedBody {
+  std::map<MirInstructionId, StoreInputs> storeInputs;
+  [[nodiscard]] bool coversStoreOrigins() const;
   std::map<MirInstructionId, StoreSite> stores;
   [[nodiscard]] bool verifiesStore(MirInstructionId instruction,
                                    const InferredRelations &needs) const;

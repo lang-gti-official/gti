@@ -3852,11 +3852,36 @@ private:
                  std::pair<MirBodyKind, std::size_t> callee,
                  const SemanticType &returned, Point at,
                  const RankSignature *rank = nullptr) {
+    const auto base = output.problem.regions.size();
     const std::vector<Region> positions =
         applySignature(signature, callee, at, rank);
+    const bool needsStore =
+        rank && rankCalls && rankCalls->needs.contains({callee, rank->pattern});
+    if (needsStore) {
+      if (!output.storeInputs
+               .emplace(instruction.id, StoreInputs{stagedEnd, base,
+                                                    signature.unwritten.size()})
+               .second)
+        unsupported("duplicate contextual call inputs");
+    }
     const auto passInput = [&](std::size_t input, const Typed &parameter,
                                const Typed &argument,
                                const MirOperand &operand) {
+      if (needsStore) {
+        const Typed *formal =
+            input == 0 ? (signature.receiver ? &*signature.receiver : nullptr)
+                       : &signature.parameters.at(input - 1);
+        if (!formal || formal->regions.size() != parameter.regions.size())
+          return unsupported("a contextual input without its formal slots");
+        for (std::size_t i = 0; i < formal->regions.size(); ++i) {
+          const auto slot = formal->regions[i];
+          if (slot != staticRegion && slot != boundRegion &&
+              (slot > signature.unwritten.size() ||
+               parameter.regions[i] != base + slot - 1))
+            return unsupported(
+                "a contextual input without its own call position");
+        }
+      }
       passingRank = rank ? &rankStates.at(current) : nullptr;
       passingInput = input;
       pass(at, parameter, argument, operand);

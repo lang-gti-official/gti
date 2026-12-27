@@ -246,6 +246,11 @@ ordinary determined row. They must be checked from source until records describe
 contextual dependency identities. Bodies independently accepted under their
 ordinary contracts retain those ordinary rows.
 
+The dispatch comparison probe checks each inferred store against the call's
+staged point and its fresh region range, recorded separately from the solver
+edges. Argument slots must match that range. Every contextual store edge must
+belong to its own instruction's recorded interval.
+
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make
 the slot an outside lifetime retain the supplier requirement.

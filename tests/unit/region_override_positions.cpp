@@ -2177,6 +2177,10 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
   using namespace lang::regions;
   GeneratedBody body;
   const InferredRelations needs{{0, 1}, {1, staticSlotPosition}};
+  body.problem.regions.resize(5);
+  body.problem.pointCount = 6;
+  body.storeInputs.emplace(7, StoreInputs{3, 1, 2});
+  body.storeInputs.emplace(9, StoreInputs{5, 3, 2});
   body.stores.emplace(7, StoreSite{3, {1, 2}, 0, 2});
   body.stores.emplace(9, StoreSite{5, {3, 4}, 2, 4});
   body.problem.flows = {
@@ -2194,8 +2198,28 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
     if (!copy.verifiesStore(7, needs) || copy.verifiesStore(9, needs))
       ++failures;
   };
+  if (!body.coversStoreOrigins())
+    ++failures;
+  auto extra = body;
+  extra.problem.flows.push_back({5, 3, 4});
+  extra.flows.push_back({9, "a store in the contextual callee"});
+  if (extra.coversStoreOrigins())
+    ++failures;
+  damage([](auto &b) { b.storeInputs.erase(9); });
+  damage([](auto &b) { b.problem.regions[3].universal = true; });
   damage([](auto &b) { b.stores.at(9) = b.stores.at(7); });
   damage([](auto &b) { b.stores.at(9).positions = {1, 2}; });
+  // A coherent but stale copy of both the mapping and its edges must
+  // still disagree with the actual point or arguments of the second call.
+  damage([](auto &b) {
+    b.stores.at(9).point = 3;
+    b.problem.flows[2].at = b.problem.flows[3].at = 3;
+  });
+  damage([](auto &b) {
+    b.stores.at(9).positions = {1, 2};
+    b.problem.flows[2].longer = 1;
+    b.problem.flows[2].shorter = b.problem.flows[3].longer = 2;
+  });
   damage([](auto &b) { b.stores.at(9).first = 5; });
   damage([](auto &b) { b.problem.flows.pop_back(); });
   damage([](auto &b) { b.flows.pop_back(); });

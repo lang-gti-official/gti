@@ -31,12 +31,39 @@
 #include <sstream>
 
 namespace lang {
+bool regions::GeneratedBody::coversStoreOrigins() const {
+  if (stores.size() != storeInputs.size() ||
+      flows.size() != problem.flows.size())
+    return false;
+  for (std::size_t i = 0; i < flows.size(); ++i) {
+    const auto &origin = flows[i];
+    if (origin.what != "a store in the contextual callee")
+      continue;
+    const auto site = stores.find(origin.instruction);
+    if (site == stores.end() || i < site->second.first || i >= site->second.end)
+      return false;
+  }
+  return true;
+}
+
 bool regions::GeneratedBody::verifiesStore(
     MirInstructionId instruction, const InferredRelations &needs) const {
   const auto site = stores.find(instruction);
   if (site == stores.end())
     return false;
   const auto &[point, positions, first, end] = site->second;
+  const auto input = storeInputs.find(instruction);
+  if (input == storeInputs.end())
+    return false;
+  const auto &call = input->second;
+  if (call.point != point || point >= problem.pointCount || !call.base ||
+      call.count != positions.size() || call.base > problem.regions.size() ||
+      call.count > problem.regions.size() - call.base)
+    return false;
+  for (std::size_t i = 0; i < positions.size(); ++i)
+    if (positions[i] != call.base + i ||
+        problem.regions[positions[i]].universal)
+      return false;
   if (first > end || end > problem.flows.size() || end > flows.size() ||
       end - first != needs.size())
     return false;
@@ -454,7 +481,7 @@ private:
         witnessed = true;
       }
     if (terminals != generated.forwardedInvocations.size() ||
-        stores != generated.stores.size())
+        stores != generated.stores.size() || !generated.coversStoreOrigins())
       return false;
     if (root)
       return witnessed;

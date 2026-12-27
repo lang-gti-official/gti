@@ -757,6 +757,14 @@ brk('dispatch: ignore the actual source of a contextual store', CHECK,
     'edge.longer != positions[longer] ||',
     '(!BROKEN && edge.longer != positions[longer]) ||')
 
+brk('dispatch: trust a copied store point', CHECK,
+    'call.point != point ||', '(!BROKEN && call.point != point) ||')
+brk('dispatch: trust a copied store mapping', CHECK,
+    'positions[i] != call.base + i ||',
+    '(!BROKEN && positions[i] != call.base + i) ||')
+brk('dispatch: ignore an unclaimed contextual edge', CHECK,
+    'i >= site->second.end)', '(!BROKEN && i >= site->second.end))')
+
 
 def broken_sources():
     texts = {}
