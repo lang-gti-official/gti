@@ -24,10 +24,28 @@ $ gti main.gti --emit-mir -o out.mir
 env GTI_REGION_CHECK=no
 $ gti main.gti --emit-mir -o out.mir
 ? 64
-stderr: gti: unknown value 'no' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, past-refusals, records and second with commas between them, or 0 or off for no check
+stderr: gti: unknown value 'no' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, dispatch, past-refusals, records and second with commas between them, or 0 or off for no check
 !stderr: region-check
 env GTI_REGION_CHECK=all,
 $ gti main.gti --emit-mir -o out.mir
 ? 64
 stderr: gti: unknown value 'all,' of GTI_REGION_CHECK
 !stderr: region-check
+// Contextual comparison never replaces the ordinary refusal or saved rows.
+env GTI_REGION_CHECK=all,past-refusals,beside-errors,records
+$ gti callers.gti --emit-mir -o out.mir
+? 65
+stderr: GTI-S2017
+stderr: region-check record: unsupported live
+!stderr: region-dispatch
+env GTI_REGION_CHECK=all,past-refusals,beside-errors,records,dispatch
+$ gti callers.gti --emit-mir -o out.mir
+? 65
+stderr: GTI-S2017
+stderr: region-check record: unsupported live
+stderr: region-check record: unsupported expired
+stderr: region-dispatch caller live: accepted
+stderr: region-dispatch caller expired: rejected
+stderr: region-dispatch caller run: unavailable
+stderr: region-dispatch error destroyed-while-borrowed function=expired line=10 borrow-line=10
+!stderr: region-dispatch error destroyed-while-borrowed function=live

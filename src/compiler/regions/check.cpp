@@ -21,10 +21,12 @@
 #include <cstdlib>
 #include <ctime>
 #include <deque>
+#include <iomanip>
 #include <iostream>
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/BLAKE3.h>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -203,7 +205,8 @@ public:
                bool compareCalls = false)
       : hir(hir), program(program), schemes(schemes), digests(digests),
         types(program, schemes, compareCalls),
-        writtenTypes(schemes.declarations(), hir.module(), program.target()) {
+        writtenTypes(std::make_shared<const WrittenTypes>(
+            schemes.declarations(), hir.module(), program.target())) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
     initializing = findInitializing();
@@ -245,8 +248,13 @@ public:
 
   std::optional<DispatchContracts>
   deriveDispatch(RegionBodyReport *caller = nullptr);
+  std::string compareDispatch();
 
 private:
+  std::set<Key> dispatchClosure() const;
+  std::optional<DispatchContracts> deriveSettled(RegionBodyReport *caller,
+                                                 const std::vector<Key> &order,
+                                                 const std::set<Key> &affected);
   // A stored relation row has no proof of the dispatch inventory its body
   // used. Even ordinary helpers in this comparison need their dependencies.
   bool sourceDependency(const Key &key) const {
@@ -457,6 +465,23 @@ private:
         // Final MIR operands must still be staged at this site in their
         // original roles. Source-level permutation is fine: it produces a
         // new set of correctly ordered argument stages.
+        const auto foundSchedule =
+            generated.invocationSchedules.find(instruction.id);
+        if (foundSchedule == generated.invocationSchedules.end())
+          return false;
+        const auto &schedule = foundSchedule->second;
+        const auto inputCount =
+            instruction.operands.size() + instruction.receiver.has_value();
+        if (schedule.first > schedule.call ||
+            schedule.call >= generated.problem.pointCount ||
+            schedule.inputs.size() != inputCount)
+          return false;
+        if (const auto store = generated.storeSpans.find(instruction.id);
+            store != generated.storeSpans.end() &&
+            store->second.point != schedule.call)
+          return false;
+        Point cursor = schedule.first;
+        std::size_t observed = 0;
         const auto staged = [&](const MirOperand &arg, MirCallInputRole role,
                                 std::size_t index) {
           if (arg.kind != MirOperandKind::Value)
@@ -468,6 +493,21 @@ private:
           if (stage == stages.end())
             return false;
           const auto &op = *stage->second;
+          // Read the exact producer kind from MIR independently of the
+          // generator's decision to create a temporary operand point.
+          const bool exclusive =
+              op.callInputKind == HirCallInputKind::MutableBorrow ||
+              op.callInputKind == HirCallInputKind::MutableTemporaryBorrow;
+          Point expected = schedule.call;
+          if (role == MirCallInputRole::Argument && inputCount > 1 &&
+              exclusive) {
+            if (cursor >= schedule.call)
+              return false;
+            expected = cursor++;
+          }
+          if (observed >= schedule.inputs.size() ||
+              schedule.inputs[observed++] != std::pair{arg.value, expected})
+            return false;
           return op.kind == MirInstructionKind::CallInput &&
                  op.callSite == instruction.hirValue &&
                  op.callInputRole == role && op.callInputIndex == index &&
@@ -479,6 +519,8 @@ private:
         for (std::size_t i = 0; i < instruction.operands.size(); ++i)
           if (!staged(instruction.operands[i], MirCallInputRole::Argument, i))
             return false;
+        if (cursor != schedule.call || observed != schedule.inputs.size())
+          return false;
         if (terminal) {
           const auto evidence =
               generated.forwardedInvocations.find(instruction.id);
@@ -674,7 +716,7 @@ private:
   // For each error of a body, the missing relation it is about, if any.
   using Relation = std::pair<Region, Region>;
   std::map<Key, std::vector<std::optional<Relation>>> errorRelations;
-  const WrittenTypes writtenTypes;
+  const std::shared_ptr<const WrittenTypes> writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   std::map<Key, BodyWrites> writes;
   // Bodies that lack a part of their source.
@@ -1661,13 +1703,13 @@ private:
     const auto search = [&](const auto *instance) {
       WrittenTypes::Judged judged;
       addJudged(key, judged);
-      result = instance ? writtenTypes.reason(instance->source,
-                                              owner(instance->owner),
-                                              instance->body, judged)
+      result = instance ? writtenTypes->reason(instance->source,
+                                               owner(instance->owner),
+                                               instance->body, judged)
                         : "a body without its source";
     };
     const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
-      result = writtenTypes.initializerReason(type, body);
+      result = writtenTypes->initializerReason(type, body);
     };
     if (key.first == MirBodyKind::Function)
       search(hir.findFunctionInstance(key.second));
@@ -1780,10 +1822,10 @@ std::optional<DispatchContracts>
 ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
   std::vector<Key> listed;
   const auto order = settleOrdinary(listed);
-  if (!uncovered.empty())
-    return std::nullopt;
+  return deriveSettled(caller, order, dispatchClosure());
+}
 
-  DispatchContracts implementations;
+std::set<Key> ProgramCheck::dispatchClosure() const {
   std::set<Key> affected;
   std::vector<Key> pending;
   for (const auto &method : program.functionInstances()) {
@@ -1792,22 +1834,86 @@ ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
     const Key key{MirBodyKind::Function, method.id};
     affected.insert(key);
     pending.push_back(key);
-    if (!method.pureVirtual)
-      implementations.try_emplace(method.id);
   }
-  // Validate inventory before treating a declaration as a dispatch target.
+  while (!pending.empty()) {
+    const Key key = pending.back();
+    pending.pop_back();
+    if (const auto found = callers.find(key); found != callers.end())
+      for (const auto &caller : found->second)
+        if (affected.insert(caller).second)
+          pending.push_back(caller);
+  }
+  return affected;
+}
+
+// Opt-in observation only. Never supply rows or verdicts to ordinary checking.
+std::string ProgramCheck::compareDispatch() {
+  std::vector<Key> listed;
+  const auto order = settleOrdinary(listed);
+  const auto affected = dispatchClosure();
+  std::ostringstream out;
+  for (const auto &key : order) {
+    if (key.first != MirBodyKind::Function || !publishes(key) ||
+        !affected.contains(key))
+      continue;
+    // Signatures refer to this settled table, which outlives every trial.
+    // No contextual needs or proofs can flow from one caller to the next.
+    auto trial = *this;
+    RegionBodyReport caller;
+    caller.address = {key.first, key.second};
+    const bool available =
+        trial.deriveSettled(&caller, order, affected).has_value();
+    const auto verdict =
+        available ? caller.verdict : RegionVerdict::Unsupported;
+    out << "region-dispatch caller " << describe(key) << ": "
+        << (verdict == RegionVerdict::Accepted   ? "accepted"
+            : verdict == RegionVerdict::Rejected ? "rejected"
+                                                 : "unavailable")
+        << " instance=" << key.second << '\n';
+    if (!available)
+      continue;
+    // Several destruction accesses can refer to the same source pair.
+    // Group identical locations here only, preserving every solver error.
+    std::map<std::string, std::size_t> locations;
+    for (const auto &error : caller.errors) {
+      std::ostringstream location;
+      location << "region-dispatch error " << error.kind
+               << " function=" << describe(key)
+               << " line=" << (error.source ? error.source->line : 0)
+               << " borrow-line=" << (error.borrow ? error.borrow->line : 0)
+               << " instance=" << key.second;
+      const auto span = [&](const std::optional<SourceSpan> &site) {
+        if (!site)
+          location << " none";
+        else
+          location << ' ' << std::quoted(site->source) << ' ' << site->start
+                   << '-' << site->end;
+      };
+      span(error.source);
+      span(error.borrow);
+      ++locations[location.str()];
+    }
+    for (const auto &[location, count] : locations)
+      out << location << " occurrences=" << count << '\n';
+  }
+  return out.str();
+}
+
+std::optional<DispatchContracts>
+ProgramCheck::deriveSettled(RegionBodyReport *caller,
+                            const std::vector<Key> &order,
+                            const std::set<Key> &affected) {
+  if (!uncovered.empty())
+    return std::nullopt;
+  DispatchContracts implementations;
+  for (const auto &method : program.functionInstances())
+    if ((method.virtualMethod || method.overrideMethod) && !method.pureVirtual)
+      implementations.try_emplace(method.id);
   auto joined =
       projectDispatchRequirements(hir, program, types, implementations);
   if (!joined)
     return std::nullopt;
-  while (!pending.empty()) {
-    const Key key = pending.back();
-    pending.pop_back();
-    for (const auto &caller : callers[key])
-      if (affected.insert(caller).second)
-        pending.push_back(caller);
-  }
-
+  std::vector<Key> pending;
   // Only implementation dependencies need new proofs. Reuse settled ordinary
   // proofs outside the reverse closure, never a prior contextual judgment.
   std::set<Key> required, visited;
@@ -2547,6 +2653,7 @@ struct BuildRegionCheck::State {
   // One analysis can lower a program again; the last MIR counts.
   std::optional<RegionCheckReport> report;
   std::string text;
+  std::string dispatch;
   bool keepsText = false;
   std::vector<Diagnostic> overlooked;
 
@@ -2565,6 +2672,9 @@ struct BuildRegionCheck::State {
       const UncountedWork uncounted;
       report = checkRegions(hir, mir, schemes, asks("records"));
       settleRegionBodies(hir, mir, schemes, *report);
+      if (asks("dispatch"))
+        dispatch =
+            ProgramCheck(hir, mir, schemes, false, true).compareDispatch();
     };
   }
 
@@ -2580,6 +2690,8 @@ struct BuildRegionCheck::State {
       message = formatPastRefusal(overlooked, message);
     std::cerr << message;
     const bool judged = !message.starts_with("region-check NOT JUDGED");
+    if (judged && result.hirValid)
+      std::cerr << dispatch;
     if (judged && !result.inspectionGap.empty())
       std::cerr
           << "region-check NOT JUDGED: what nothing calls or only a constant "

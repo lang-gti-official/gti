@@ -851,6 +851,21 @@ brk('dispatch: ignore actual request patterns', BODY,
     '(!BROKEN && got->second.actual != expected.actual))')
 
 
+
+brk('dispatch: omit mutable input points in generation and conversion replay', BODY,
+    'const MirInstruction *input = operand.kind == MirOperandKind::Value',
+    '''if (BROKEN && rankCalls && rankCalls->verifyDecisions)
+      return false;
+    const MirInstruction *input = operand.kind == MirOperandKind::Value''')
+brk('dispatch: observe an argument at the wrong point', BODY,
+    'observingCall->inputs.emplace_back(operand.value, evaluatedAt);',
+    'observingCall->inputs.emplace_back(operand.value, evaluatedAt + BROKEN);')
+brk('dispatch: substitute the observed staged value', BODY,
+    'Typed value = evaluateFor(operand, evaluatedAt, reserve, slot);',
+    '''if (BROKEN && observingCall)
+      observingCall->inputs.back().first = 0;
+    Typed value = evaluateFor(operand, evaluatedAt, reserve, slot);''')
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

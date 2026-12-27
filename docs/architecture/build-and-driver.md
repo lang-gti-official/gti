@@ -173,6 +173,13 @@ takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
 
+Add `dispatch` to compare calls through virtual methods. The separate
+`region-dispatch` lines cover ordinary GTI function bodies that can reach a
+virtual method. Each caller starts from the same settled inference state.
+A missing or unavailable result proves nothing. Errors count occurrences
+at each pair of use and borrow spans. This comparison can repeat work per
+caller. It contributes no verdicts to the ordinary totals or saved rows.
+
 An artifact that is built from source alone is judged in the build's own
 analysis (`BuildRegionCheck`), which must compile, print and save the same as
 without the check. Constructors that nothing calls are lowered apart for it.
@@ -267,7 +274,9 @@ uses the same conversion rules as generation. For contextual comparisons, a sepa
 named lifetimes through deferred joins. Check the resulting bound slots,
 each call's requested and observed pattern, and the ordered edges and
 origins against generation. This checks resolution given the same inputs.
-It cannot establish that the input schedule or final liveness is complete.
+For each witnessed invocation, compare actual operand identities and
+evaluation points with the mutable input stages required by MIR. This
+does not prove the surrounding control-flow schedule or final liveness.
 
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make

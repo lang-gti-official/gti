@@ -250,14 +250,24 @@ public:
               instruction.kind == MirInstructionKind::InitializeBase)
             stagedInitializers.insert(instruction.constructorInitializer);
           stagedAt = output.problem.pointCount;
+          const Point operandStart = stagedAt;
           output.problem.pointCount += stagedOperands(instruction);
           const Point at = nextPoint();
           stagedEnd = at;
+          if (rankCalls && rankCalls->verifyDecisions &&
+              instruction.kind == MirInstructionKind::Call &&
+              instruction.functionTarget) {
+            auto &trace = output.invocationSchedules[instruction.id];
+            trace.first = operandStart;
+            trace.call = at;
+            observingCall = &trace;
+          }
           receiverOperand =
               instruction.receiver ? &*instruction.receiver : nullptr;
           const auto firstRegion = output.problem.regions.size();
           formalRange.reset();
           generate(instruction, at);
+          observingCall = nullptr;
           if (formalRange)
             output.storeSpans.emplace(
                 instruction.id,
@@ -496,6 +506,7 @@ private:
   // borrowed last, like the two-phase borrow of a call whose arguments have
   // instructions of their own. What was made in an earlier instruction is
   // there already.
+  InvocationSchedule *observingCall = nullptr;
   Point stagedAt = 0;
   Point stagedEnd = 0;
   const MirOperand *receiverOperand = nullptr;
@@ -2352,7 +2363,10 @@ private:
     evaluation = ++evaluations;
     const bool staged = stagedAt < stagedEnd && needsOperandPoint(operand) &&
                         &operand != receiverOperand;
-    Typed value = evaluateFor(operand, staged ? stagedAt : at, reserve, slot);
+    const auto evaluatedAt = staged ? stagedAt : at;
+    if (observingCall)
+      observingCall->inputs.emplace_back(operand.value, evaluatedAt);
+    Typed value = evaluateFor(operand, evaluatedAt, reserve, slot);
     evaluation = 0;
     owe(value);
     if (staged) {
@@ -3708,6 +3722,7 @@ private:
     std::vector<Typed> values =
         arguments(instruction, at, twoPhase ? &reservation : nullptr,
                   callee ? &callee->parameterTypes : nullptr);
+    observingCall = nullptr;
     trackingInputs = false;
     if (instruction.intrinsic != IntrinsicKind::None) {
       intrinsic(instruction, values, at);

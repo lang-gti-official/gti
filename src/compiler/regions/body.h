@@ -95,7 +95,14 @@ struct InstructionSpan {
   std::size_t formalFirst;
   std::size_t formalEnd;
 };
+// Per-generation observations, never part of a reusable contract.
+struct InvocationSchedule {
+  Point first = 0;
+  Point call = 0;
+  std::vector<std::pair<MirValueId, Point>> inputs;
+};
 struct GeneratedBody {
+  std::map<MirInstructionId, InvocationSchedule> invocationSchedules;
   bool decisionsVerified = false;
   std::map<MirInstructionId, InstructionSpan> storeSpans;
   std::map<MirInstructionId, StoreInputs> storeInputs;
