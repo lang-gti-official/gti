@@ -182,7 +182,8 @@ public:
   // `report` receives why a type or scheme is not supported (LC-10).
   using Report = std::function<void(std::string)>;
 
-  TypeTable(const MirProgram &program, RegionSchemeProvider &schemes);
+  TypeTable(const HirProgram &source, const MirProgram &program,
+            RegionSchemeProvider &schemes);
 
   void setReport(Report value) { report = std::move(value); }
 
@@ -293,6 +294,7 @@ private:
 
   using Members = std::vector<std::pair<SchemeMember, Typed>>;
 
+  const HirProgram &source;
   const MirProgram &program;
   RegionSchemeProvider &schemes;
   Report report;
