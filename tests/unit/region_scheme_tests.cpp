@@ -420,6 +420,23 @@ int main() { return 0; }
   return failures;
 }
 
+// Test the operation itself before using it in a fixed point. An operation
+// that forgets an earlier constraint could otherwise run forever.
+GTI_UNIT_TEST(region_algebra_variance_join) {
+  using V = lang::RegionVariance;
+  constexpr V values[]{V::Unused, V::Covariant, V::Contravariant, V::Invariant};
+  // Each direction is an independent constraint, so a join retains both.
+  for (unsigned left = 0; left != 4; ++left)
+    for (unsigned right = 0; right != 4; ++right)
+      if (lang::joinRegionVariance(values[left], values[right]) !=
+          values[left | right]) {
+        std::cerr << "incorrect variance join of " << left << " and " << right
+                  << '\n';
+        return 1;
+      }
+  return 0;
+}
+
 // A parameter that fields use in opposite directions allows no change, in
 // whatever order the fields come and however deep the uses are.
 GTI_UNIT_TEST(region_scheme_joined_variance) {
