@@ -143,7 +143,11 @@ public:
       const std::size_t before = report.inferred.size();
       const bool lent = lending.contains(key);
       check(key, report);
-      if (report.inferred.size() == before && lent == lending.contains(key))
+      const bool binds = bindCallables(key, report);
+      if (binds)
+        check(key, report);
+      if (!binds && report.inferred.size() == before &&
+          lent == lending.contains(key))
         continue;
       inferred[key] = report.inferred;
       for (const Key &caller : callers[key])
@@ -197,6 +201,22 @@ private:
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
   std::map<Key, const SignatureShape *> signatures;
+  // A generic body that calls a callable of its type argument with a borrow of
+  // its own needs one for any lifetime. Such a body shows by its verdict.
+  bool bindCallables(const Key &key, RegionBodyReport &report) {
+    const auto signature = signatures.find(key);
+    if (report.verdict == RegionVerdict::Accepted ||
+        signature == signatures.end() || !signature->second ||
+        !signature->second->passesCallables ||
+        types.bindsCallables(key.first, key.second))
+      return false;
+    types.bindCallables(key.first, key.second);
+    report.inferred.clear();
+    inferred.erase(key);
+    keeping.erase(key);
+    return true;
+  }
+
   // For each error of a body, the missing relation it is about, if any.
   using Relation = std::pair<Region, Region>;
   std::map<Key, std::vector<std::optional<Relation>>> errorRelations;
@@ -231,15 +251,33 @@ private:
   // not accepted. One with errors stays rejected if one of them stands whatever
   // the callee needs. Callers of a signature that leaves nothing open
   // (`relating`) keep their verdict.
+  // Only rejected bodies with a receiver tie need an alternate diagnostic
+  // proof. Keep the exact final problem, including all rank decisions.
+  struct DiagnosticProblem {
+    GeneratedBody body;
+    std::vector<std::pair<LoanIndex, std::uint32_t>> conflicts;
+  };
+  std::map<Key, DiagnosticProblem> diagnosticProblems;
+
   void doubtCallers() {
     // A call through a base may run any override of the method.
     std::map<FunctionId, std::vector<Key>> dispatchedFrom;
     for (const MirFunctionInstance &function : program.functionInstances())
       for (const FunctionId root : function.virtualRoots)
         dispatchedFrom[root].emplace_back(MirBodyKind::Function, function.id);
+    std::set<Key> uncertainTargets;
     std::vector<Key> doubted;
     for (const auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Unsupported)
+        doubted.push_back(key);
+    // A missing definition has no report of its own. A provisional
+    // rejection may disappear below, so visit its callers before deriving
+    // upper bounds or deciding which inferred rows are determined.
+    for (const auto &[key, problem] : diagnosticProblems)
+      if (std::ranges::any_of(
+              problem.body.invocationTies, [&](const auto &tie) {
+                return problem.body.missingNeeds.contains(tie.second);
+              }))
         doubted.push_back(key);
     std::set<Key> seen(doubted.begin(), doubted.end());
     while (!doubted.empty()) {
@@ -253,6 +291,7 @@ private:
              program.findFunctionInstance(key.second)->virtualRoots)
           called.insert(dispatchedFrom[root].begin(),
                         dispatchedFrom[root].end());
+      uncertainTargets.insert(called.begin(), called.end());
       for (const Key &target : called)
         for (const Key &caller : callers[target]) {
           RegionBodyReport &report = reports.at(caller);
@@ -271,29 +310,101 @@ private:
           relating.contains(key) && publishes(key))
         needs.insert_or_assign(key, signature->second->everyNeed());
     for (const Key &key : seen)
-      if (reports.at(key).verdict == RegionVerdict::Rejected)
-        keepCertainErrors(key, needs);
+      if (reports.at(key).verdict == RegionVerdict::Rejected) {
+        keepCertainErrors(key, needs, uncertainTargets);
+        diagnosticProblems.erase(key);
+      }
+    diagnosticProblems.clear();
   }
 
-  void keepCertainErrors(const Key &key, const InferredTable &needs) {
+  void keepCertainErrors(const Key &key, const InferredTable &needs,
+                         const std::set<Key> &uncertainTargets) {
     RegionBodyReport &report = reports.at(key);
     const auto known = errorRelations.find(key);
-    if (known == errorRelations.end() ||
-        std::ranges::none_of(
-            known->second, [](const auto &about) { return about.has_value(); }))
+    if (known == errorRelations.end())
       return;
-    const std::set<Relation> provable = mostProvable(key, needs);
+    const auto &about = known->second;
+    const bool relations = std::ranges::any_of(
+        about, [](const auto &item) { return item.has_value(); });
+    const auto provable =
+        relations ? mostProvable(key, needs) : std::set<Relation>{};
+    // This second solve can only withdraw a rejection. It never feeds
+    // inference, lends, stored rows, or an accepted verdict. Freeze the
+    // original classification of callable slots and all other constraints.
+    DiagnosticProblem *trial = nullptr;
+    std::optional<Solution> independent;
+    if (auto it = diagnosticProblems.find(key);
+        it != diagnosticProblems.end()) {
+      auto &body = it->second.body;
+      auto &flows = body.problem.flows;
+      auto tie = body.invocationTies.begin();
+      std::size_t out = 0;
+      for (std::size_t i = 0; i < flows.size(); ++i) {
+        if (tie != body.invocationTies.end() && tie->first == i) {
+          const Key target = (tie++)->second;
+          if (uncertainTargets.contains(target) ||
+              body.missingNeeds.contains(target))
+            continue;
+        }
+        flows[out] = flows[i];
+        body.flows[out++] = body.flows[i];
+      }
+      if (out < flows.size()) {
+        flows.resize(out);
+        body.flows.resize(out);
+        trial = &it->second;
+        independent = solve(body.problem);
+        if (auto wrong = verifySolution(body.problem, *independent)) {
+          report.verification = std::move(wrong);
+          independent.reset();
+        }
+        uncertainEdits.insert(key);
+      }
+    }
+    if (!trial && !relations)
+      return;
+    std::map<Relation, const MissingRelation *> missing;
+    std::map<std::pair<LoanIndex, std::uint32_t>, const Conflict *> conflicts;
+    if (independent) {
+      for (const auto &m : independent->missing)
+        missing.emplace(Relation{m.longer, m.shorter}, &m);
+      for (const auto &c : independent->conflicts)
+        conflicts.emplace(std::pair{c.loan, c.access}, &c);
+    }
     std::vector<RegionCheckError> certain;
-    for (std::size_t i = 0; i < report.errors.size(); ++i)
-      if (i >= known->second.size() || !known->second[i] ||
-          !provable.contains(*known->second[i]))
-        certain.push_back(std::move(report.errors[i]));
+    for (std::size_t i = 0; i < report.errors.size(); ++i) {
+      auto &error = report.errors[i];
+      if (i < about.size()) {
+        if (about[i] && provable.contains(*about[i]))
+          continue;
+        if (trial) {
+          if (!independent)
+            continue;
+          if (about[i]) {
+            const auto found = missing.find(*about[i]);
+            if (found == missing.end())
+              continue;
+            RegionBodyReport rebuilt;
+            relationError(key, trial->body, *found->second, rebuilt);
+            error = std::move(rebuilt.errors.back());
+          } else {
+            const auto found = conflicts.find(trial->conflicts.at(i));
+            if (found == conflicts.end())
+              continue;
+            error.kind = kindOf(trial->body, *found->second);
+            error.path = explain(trial->body, found->second->path);
+          }
+        }
+      }
+      certain.push_back(std::move(error));
+    }
     if (certain.size() != report.errors.size())
       uncertainEdits.insert(key);
     report.errors = std::move(certain);
     if (!report.errors.empty())
       return;
     report.verdict = RegionVerdict::Unsupported;
+    report.inferred.clear();
     ++report.unsupported["a call of a body that is not covered"];
   }
 
@@ -715,10 +826,11 @@ private:
       report.instructions = body.instructionCount();
     }
     report.errors.clear();
+    diagnosticProblems.erase(key);
     uncertainEdits.erase(key);
 
     auto start = Clock::now();
-    const GeneratedBody generated =
+    GeneratedBody generated =
         generateBody(hir, program, types, address, inferred, lending,
                      sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
@@ -870,6 +982,14 @@ private:
       lending.erase(key);
     else
       lending.insert(key);
+    if (report.verdict == RegionVerdict::Rejected &&
+        !generated.invocationTies.empty() && !report.verification) {
+      auto &saved = diagnosticProblems[key];
+      saved.body = std::move(generated);
+      saved.conflicts.reserve(solution.conflicts.size());
+      for (const Conflict &conflict : solution.conflicts)
+        saved.conflicts.emplace_back(conflict.loan, conflict.access);
+    }
   }
 
   bool consumes(const Key &key) const {

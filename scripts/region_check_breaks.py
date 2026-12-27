@@ -111,23 +111,21 @@ brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrow
 brk('a callee without a body needs nothing', BODY, '    unsupported(std::string(missingCalleeBody));', '    if (!BROKEN) unsupported(std::string(missingCalleeBody));')
 brk('a callee without a body hides every error', CHECK, '    if (lacksCallee && report.unsupported.size() == 1 &&', '    if (!BROKEN && lacksCallee && report.unsupported.size() == 1 &&')
 brk('a callee without a body can undo no error', BODY, '    output.missingNeeds.insert_or_assign(key, shape.everyNeed());', '    if (!BROKEN) output.missingNeeds.insert_or_assign(key, shape.everyNeed());')
-brk('an unjudged callee can undo no error', CHECK, '    const std::set<Relation> provable = mostProvable(key, needs);', '    const std::set<Relation> provable = BROKEN ? std::set<Relation>{} : mostProvable(key, needs);')
-brk('an unjudged callee hides every error', CHECK, '          !provable.contains(*known->second[i]))', '          (!BROKEN && !provable.contains(*known->second[i])))')
+brk('an unjudged callee can undo no error', CHECK, '    const bool relations = std::ranges::any_of(', '    const bool relations = !BROKEN && std::ranges::any_of(')
+brk('an unjudged callee hides every error', CHECK, '        if (about[i] && provable.contains(*about[i]))', '        if (about[i] && (BROKEN || provable.contains(*about[i])))')
 brk('one static input makes every input static', CHECK, '    for (const auto &[longer, shorterOne] : inferred)\n', '    if (BROKEN)\n      for (const auto &[region, position] : generated.positionOf)\n        shorter[region].push_back(staticRegion);\n    for (const auto &[longer, shorterOne] : inferred)\n')
 brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
 brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
 brk('a written lifetime stored in a global is left to the callers', 'src/compiler/regions/types.h', '    if (longer >= names.size())', '    if (BROKEN || longer >= names.size())')
-brk('a static result is left to the callers', BODY, '        if (region != staticRegion &&\n            output.positionOf.at(region) >= shape->names.size())', '        if (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size())')
+brk('a static result is left to the callers', BODY, '            (region != staticRegion &&\n             output.positionOf.at(region) >= shape->names.size()))', '            (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size()))')
 brk('a type that failed once is accepted later', TYPES, '      failures != signatureFailures.end())', '      failures != signatureFailures.end() && !BROKEN)')
 
 # --- nothing is left out in silence
 brk('an object passed by value is not borrowed', BODY, '        argument.type.kind != Kind::NullPtr) {\n      if (operand',
     '        argument.type.kind != Kind::NullPtr) {\n      if (BROKEN) return assign(at, types.referent(parameter), argument, "an argument");\n      if (operand')
 brk('a reserved borrow starts in calls only', BODY, 'pending != reservations.end())\n        activate(', 'pending != reservations.end() && !BROKEN)\n        activate(')
-brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n',
-    'lowering starts every reserved borrow; testable once it moves the borrow of a receiver behind the arguments')
-brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?',
-    'MIR names a mutable borrow wherever today\'s front end lets one be kept; the stronger-reference rule reports the rest')
+brk('a reserved borrow that never starts is not noticed', BODY, '    if (waiting)\n', '    if (waiting && !BROKEN)\n')
+brk('a slot does not decide what its reference allows', BODY, 'return slot && slot->kind == Kind::Reference ?', 'return !BROKEN && slot && slot->kind == Kind::Reference ?')
 brk('a read-only reference becomes a `mut` one', BODY, '    if (strengthens(from.type, to.type))', '    if (!BROKEN && strengthens(from.type, to.type))')
 brk('a slot without a relation is not noticed', BODY, '    for (const Region region : owed)\n      if (region', '    for (const Region region : owed)\n      if (!BROKEN && region')
 brk('an operand that is not followed is not noticed', BODY, '        !whole)\n      unsupported(', '        !whole && !BROKEN)\n      unsupported(')
@@ -197,8 +195,8 @@ brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.
 
 # --- what a body writes (LC-3)
 brk('written: a local keeps its own lifetimes', BODY, 'written = writtenSlots(id, type);', 'if (!BROKEN)\n        written = writtenSlots(id, type);')
-brk('written: a local takes the caller\'s lifetime for its own', BODY, 'if (written[i] <= positions.size()) {\n', 'if (!BROKEN && written[i] <= positions.size()) {\n')
-brk('written: `static` is an ordinary lifetime', BODY, 'return number == staticRegion ? staticRegion : positions[number - 1];', 'return number == staticRegion ? (BROKEN ? positions.empty() ? staticRegion : positions[0] : staticRegion) : positions[number - 1];')
+brk('written: a local takes the caller\'s lifetime for its own', BODY, 'if (written[i] == boundRegion || written[i] <= positions.size()) {\n', 'if (written[i] == boundRegion || (!BROKEN && written[i] <= positions.size())) {\n')
+brk('written: `static` is an ordinary lifetime', BODY, '    return number == staticRegion || number == boundRegion\n               ? number\n               : positions[number - 1];\n  }', '    if (BROKEN && number == staticRegion && !positions.empty())\n      return positions[0];\n    return number == staticRegion || number == boundRegion\n               ? number\n               : positions[number - 1];\n  }')
 brk('written: two slots of a local that an alias makes one', BODY, 'storage.typed.regions.push_back(first->second);', 'storage.typed.regions.push_back(BROKEN ? region : first->second);')
 brk('written: two slots of a value that an alias makes one', BODY, 'own = known->second;', 'own = BROKEN ? temporaryRegion() : known->second;')
 brk('written: a value can be shorter than written', BODY, 'flow(at, made[i], own[i], "a written lifetime");', 'if (!BROKEN)\n        flow(at, made[i], own[i], "a written lifetime");')
@@ -252,8 +250,7 @@ brk('a variable counts as a type of its name', WRITTEN,
 brk('a borrow outlives the reference it goes through', BODY, '    retireLoans();\n    findElementSource', '    if (!BROKEN)\n      retireLoans();\n    findElementSource')
 brk('overwriting a variable ends the borrows of itself', BODY,
     '            return step.kind == Projection::Kind::MutableReference;\n          }))\n        continue;',
-    '            return step.kind == Projection::Kind::MutableReference;\n          }) && !BROKEN)\n        continue;',
-    'overwriting a variable always conflicts with a borrow of the variable itself')
+    '            return step.kind == Projection::Kind::MutableReference;\n          }) && !BROKEN)\n        continue;')
 brk('overwriting any variable ends a borrow', BODY,
     '        for (const Point at : output.problem.variables[variable].definitions)\n          output.problem.retired.emplace_back(loan, at);',
     '        for (const Variable &other : output.problem.variables)\n          for (const Point at : other.definitions)\n            if (BROKEN || &other == &output.problem.variables[variable])\n              output.problem.retired.emplace_back(loan, at);')
@@ -289,13 +286,11 @@ brk('the check analyses every body of the library', CHECK,
 brk('a receiver behind a stored reference is borrowed last', BODY,
     '            !keepsItsPlace(receiverPlace(call)))', '            !BROKEN && !keepsItsPlace(receiverPlace(call)))')
 brk('every receiver is borrowed before its operand', BODY,
-    '    return !place.alternative &&', '    return !BROKEN && !place.alternative &&')
+    '           !place.alternative &&', '           !BROKEN && !place.alternative &&')
 brk('an operand borrows the receiver in its first block only', BODY,
     '        earlyReceivers[instruction.id].push_back(&call);',
-    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;',
-    unnoticed='a choice evaluates its condition first, even a constant one, so the first block always runs')
-brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
-    unnoticed='a member of a union has no declared operator (GTI-S2066), and a payload is reached through a pattern')
+    '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;')
+brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;')
 
 brk('a function pointer hides what its function needs', BODY,
     '    if (kind == IntrinsicKind::FunctionPointerFromItem) {', '    if (!BROKEN && kind == IntrinsicKind::FunctionPointerFromItem) {')
@@ -332,11 +327,9 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
 brk('a consumed object lends what one of its alternatives holds', BODY,
-    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
-    unnoticed='only a payload or union member that is itself a `mut` reference would show it, and no program with one gets MIR')
+    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||')
 brk('the end of a consumed object is not looked for', BODY,
-    '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))',
-    unnoticed='MIR drops every consumed object that has a destructor in the body that consumes it')
+    '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))')
 brk('what a closure writes in its signature is not described', WRITTEN,
     '  if (closure && closure->source &&', '  if (!BROKEN && closure && closure->source &&')
 brk('a closure owns the lifetimes of what is around it', WRITTEN,
@@ -401,8 +394,7 @@ brk('a call through a pointer keeps no argument in its result', TYPES,
     '  for (const SchemeOutlives &relation : required) {',
     '  for (const SchemeOutlives &relation : required) {\n    if (BROKEN)\n      break;')
 brk('a pointer forgets what its function needs of the signature', OVERRIDE,
-    '  for (const MissingRelation &missing : solution.missing)\n    result.missing.push_back({name(',
-    '  for (const MissingRelation &missing : solution.missing)\n    if (!BROKEN)\n      result.missing.push_back({name(')
+    '    else\n      result.needs.emplace_back(', '    else if (!BROKEN)\n      result.needs.emplace_back(')
 brk('a pointer forgets what the body of its function needs', OVERRIDE,
     '  if (needs)\n    for (const auto &[longer, shorter] : *needs)',
     '  if (!BROKEN && needs)\n    for (const auto &[longer, shorter] : *needs)')
@@ -426,8 +418,7 @@ brk('the constraints of a body depend on numbers of the whole program', CHECKED,
 brk('what a closure captured is looked for outside it', BODY,
     'source && (!source->projections.empty() || isCaptured(*source))', 'source && (!source->projections.empty() || (!BROKEN && isCaptured(*source)))')
 brk('a captured variable without its closure is a variable of its own', BODY,
-    '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from',
-    unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
+    '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from')
 brk('a local variable may pass for a global', 'src/compiler/semantic_region_schemes.cpp',
     '  if (symbol->kind != SymbolKind::Enumerator &&', '  if (!BROKEN && symbol->kind != SymbolKind::Enumerator &&')
 brk("a closure's result cannot come from a capture", 'src/compiler/semantic_region_schemes.cpp',
@@ -448,10 +439,126 @@ brk("a lifetime in a specialization's pattern is not the object's", TYPES,
 brk('nobody looks for a captured variable in its closure', BODY,
     'return place.capture != 0; }', 'return !BROKEN && place.capture != 0; }')
 
+# --- callables for any lifetime and for one (LC-9)
+HEADER = 'src/compiler/regions/types.h'
+brk('callable: one for a single lifetime serves any', HEADER,
+    '    if (to == boundRegion)\n      return false;', '    if (to == boundRegion)\n      return BROKEN;')
+brk('callable: behind `mut` any lifetime serves one', HEADER,
+    'return kind != SlotKind::FixedCallable;', 'return BROKEN || kind != SlotKind::FixedCallable;')
+brk('callable: two of its lifetimes need not be equal', HEADER,
+    '    if (kind != SlotKind::ContravariantCallable)\n      relate(from, to);', '    if (!BROKEN && kind != SlotKind::ContravariantCallable)\n      relate(from, to);')
+brk('callable: two of its lifetimes need not be equal, the other way', HEADER,
+    '    if (kind != SlotKind::CovariantCallable)\n      relate(to, from);', '    if (!BROKEN && kind != SlotKind::CovariantCallable)\n      relate(to, from);')
+brk('callable: nothing keeps one where another use can change it', TYPES,
+    '  fixing.emplace(carrier, found);\n  return found;', '  fixing.emplace(carrier, found && !BROKEN);\n  return found && !BROKEN;')
+brk('callable: derived classes keep nothing', TYPES,
+    '    if (!base && open(value.type))', '    if (!BROKEN && !base && open(value.type))')
+brk('callable: a `mut` place is like any other', TYPES,
+    'outer != RegionVariance::Covariant\n                                 ? SlotKind::FixedCallable', '!BROKEN && outer != RegionVariance::Covariant\n                                 ? SlotKind::FixedCallable')
+brk('callable: what the function needs is lost', BODY,
+    '    for (const auto &[longer, shorter] : found.needs)\n', '    for (const auto &[longer, shorter] : BROKEN ? decltype(found.needs){} : found.needs)\n')
+brk('callable: a body that needs any lifetime does not say so', CHECK,
+    '    types.bindCallables(key.first, key.second);\n', '    if (!BROKEN)\n      types.bindCallables(key.first, key.second);\n')
+brk('callable: a relation the callee declares is lost', BODY,
+    '      if (one.kind == SlotKind::Value) {\n', '      if (one.kind == SlotKind::Value && BROKEN)\n        continue;\n      if (one.kind == SlotKind::Value) {\n')
+brk('callable: a lifetime does not spread back from a `mut` place', BODY,
+    '        if (flow.kind == SlotKind::FixedCallable)\n          spread', '        if (!BROKEN && flow.kind == SlotKind::FixedCallable)\n          spread')
+brk('callable: two of its places are read as one', TYPES,
+    '  const bool shared = splitSignatures(split, fresh);', '  const bool shared = !BROKEN && splitSignatures(split, fresh);')
+brk('callable: another form is not seen', OVERRIDE,
+    '    fail("a conversion to a callable whose signature has another form");\n', '    if (!BROKEN)\n      fail("a conversion to a callable whose signature has another form");\n')
+brk('callable: other types are not seen', OVERRIDE,
+    '      fail("a conversion to a callable whose types are not its own");\n', '      if (!BROKEN)\n        fail("a conversion to a callable whose types are not its own");\n')
+brk('callable: a result that nothing lends is `static`', TYPES,
+    '      if (i == 0 && region == staticRegion)\n', '      if (!BROKEN && i == 0 && region == staticRegion)\n')
+brk('a row leaves out which lifetimes any callable can have', TYPES,
+    "  part(signature.generic, 'g');", "  if (!BROKEN)\n    part(signature.generic, 'g');")
+
+brk('callable: generic signature-only holder slots are material', TYPES,
+    '            onlyInSignatures(*scheme, pattern.genericParameterId))',
+    '            !BROKEN && onlyInSignatures(*scheme, pattern.genericParameterId))')
+brk('callable: a material occurrence becomes a signature slot', TYPES,
+    'use.signature && !use.held &&', 'use.signature && (BROKEN || !use.held) &&')
+
+brk('callable: generic outside slots lose contravariance', TYPES,
+    '                      ? SlotKind::ContravariantCallable',
+    '                      ? (BROKEN ? SlotKind::Callable : SlotKind::ContravariantCallable)')
+
+
+brk('stable method receiver is borrowed before arguments', BODY,
+    '    if (input->callInputRole == MirCallInputRole::Receiver &&',
+    '    if (!BROKEN && input->callInputRole == MirCallInputRole::Receiver &&')
+brk('unstable method receiver is borrowed after arguments', BODY,
+    'if (keepsItsPlace(place))',
+    'if (BROKEN || keepsItsPlace(place))')
+
+
+brk('generic signature slot ignores inner variance', TYPES,
+    'const RegionVariance slotVariance = result.variance[slot];',
+    'const RegionVariance slotVariance = BROKEN ? variance : result.variance[slot];')
+
+
+brk('a deferred receiver is used outside its call', BODY,
+    'value >= valueUses.size() || valueUses[value] != 1 ||',
+    'value >= valueUses.size() || (!BROKEN && valueUses[value] != 1) ||')
+brk('borrowed value arguments activate together with the receiver', BODY,
+    'return input && input->kind == MirInstructionKind::CallInput &&',
+    'return !BROKEN && input && input->kind == MirInstructionKind::CallInput &&')
+brk('the delayed range end receiver loses its read exception', BODY,
+    '      rangeReads.emplace(end->second->id, begin->second->id);',
+    '      if (!BROKEN) rangeReads.emplace(end->second->id, begin->second->id);')
+
+
+brk('receiver reservations follow numeric block order', BODY,
+    '    order = std::move(postorder);',
+    '    if (!BROKEN) order = std::move(postorder);')
+
+brk('a returned bound callable requires an ordinary supplier', TYPES,
+    'return unmatched.contains(region) && positionOf[region] != boundRegion;',
+    'return unmatched.contains(region) && (BROKEN || positionOf[region] != boundRegion);')
+
 
 brk('suggestion: a discarded relation still changes the signature', CHECK,
     '      if (uncertainEdits.contains(key)) {',
     '      if (!BROKEN && uncertainEdits.contains(key)) {')
+
+
+brk('override: a failed slot check silently approves the comparison', OVERRIDE,
+    '      return fail(\n          "an override without ordinary receiver and relation positions");',
+    '      return BROKEN ? void() : fail(\n          "an override without ordinary receiver and relation positions");')
+brk('override: a missing base signature closes every remaining root', OVERRIDE,
+    '            result.unsupported.push_back(\n                "an override without the signature of its base method");',
+    '            if (BROKEN) open.clear(); else result.unsupported.push_back(\n                "an override without the signature of its base method");')
+brk('override: drop an unbound value relation', OVERRIDE,
+    '      return fail("an override relation without its callable binder context");',
+    '      return BROKEN ? void() : fail("an override relation without its callable binder context");')
+
+
+brk('callable: unproved receiver ties justify rejection', BODY,
+    '              tie.invocation = callee;',
+    '              if (!BROKEN) tie.invocation = callee;')
+brk('callable: missing receiver contracts never reach callers', CHECK,
+    '                return problem.body.missingNeeds.contains(tie.second);',
+    '                return !BROKEN && problem.body.missingNeeds.contains(tie.second);')
+brk('callable: an uncertain tie hides independent conflicts', CHECK,
+    '            if (found == conflicts.end())',
+    '            if (BROKEN || found == conflicts.end())')
+brk('callable: an uncertain tie hides written requirements', CHECK,
+    '            if (found == missing.end())',
+    '            if (BROKEN || found == missing.end())')
+
+
+brk('an accessor reserves its receiver again during the store', BODY,
+    '        index && call.functionTarget == value->functionTarget &&',
+    '        !BROKEN && index && call.functionTarget == value->functionTarget &&')
+
+
+brk('a forwarded pointer uses argument order instead of the written type', BODY,
+    '          outer.arguments, id, &SignatureShape::Argument::parameter);',
+    '          outer.arguments, BROKEN && index < outer.arguments.size() ? outer.arguments[index].parameter : id, &SignatureShape::Argument::parameter);')
+brk('a raw borrow drops the identity of a callable slot', TYPES,
+    '        shape.callableIdentities.emplace_back(source[i], target[i + 1]);',
+    '        if (!BROKEN) shape.callableIdentities.emplace_back(source[i], target[i + 1]);')
 
 
 def broken_sources():
@@ -494,7 +601,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place|suggestion)_\w+)\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\(\s*(region_(?:check|solver|verifier|place|suggestion)_\w+)\s*\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

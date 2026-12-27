@@ -48,6 +48,9 @@ struct GeneratedBody {
   Problem problem;
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
+  // Both directions of a fixed receiver/argument tie, by exact flow.
+  // These are ordinary constraints, never optional in a successful proof.
+  std::vector<std::pair<FlowIndex, CalleeKey>> invocationTies;
   std::vector<MirInstructionId> loans;
   // The names of the `thread_local` variables among the loans.
   std::map<LoanIndex, std::string> threadLocals;

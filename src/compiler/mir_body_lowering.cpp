@@ -1,3 +1,4 @@
+#include "gti/hir_index_argument.h"
 #include "gti/mir_dominance.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
@@ -9400,14 +9401,8 @@ private:
 
   [[nodiscard]] std::vector<HirValueId>
   callArgumentValues(const HirValue &value) const {
-    if (value.kind == HirValueKind::IndexSet && value.functionTarget &&
-        value.operands.size() >= 3 && value.parameterTypes.size() == 1) {
-      // An overloaded subscript assignment carries object, index, and stored
-      // value as HIR operands. Only the index belongs to operator[]; the value
-      // is committed through the returned mutable loan after the call
-      // succeeds.
-      return {value.operands[1]};
-    }
+    if (const auto index = indexStoreArgument(value))
+      return {*index};
     if (value.callPlan) {
       std::vector<HirValueId> result;
       result.reserve(value.callPlan->arguments.size());
