@@ -9586,10 +9586,11 @@ private:
         materialized->sourceValue != temporary->id ||
         !materialized->projections.empty() ||
         (temporary->info.traits.containsBorrowedState &&
-         !(conditionalResult && access == AccessMode::ReadOnly &&
-           mirJoinedView(*materialized,
-                         findMirTemporaryMaterialization(output, *materialized,
-                                                         temporary->id))) &&
+         !(access == AccessMode::ReadOnly &&
+           mirUnloanedView(output, *materialized,
+                           findMirTemporaryMaterialization(
+                               output, *materialized, temporary->id,
+                               mirValuesOf(temporary->id)))) &&
          !findMirTemporaryCarrierDependency(output, *materialized))) {
       valid = false;
       return {};
@@ -11635,8 +11636,45 @@ private:
                nullptr;
   }
 
-  [[nodiscard]] MirPlaceId borrowOriginPlace(const HirValue &value,
-                                             const MirInstruction &call) {
+  // A pack occupies one HIR argument, even when several formal positions
+  // receive copies. Match the normalized source operand and its dependency
+  // independently. An ordinary argument can relay a loan without being its
+  // original carrier.
+  [[nodiscard]] const MirLoan *
+  expandedCarrierEntry(const MirInstruction &call,
+                       std::span<const MirLoanId> dependencies,
+                       const BorrowedFieldOrigin &mapping) const {
+    const auto parameter = mapping.parameter;
+    if (mapping.origin != BorrowOriginKind::Argument ||
+        mapping.access != AccessMode::ReadOnly ||
+        mapping.sourceFields.empty() || !mapping.sourceConditions.empty() ||
+        parameter >= dependencies.size() || parameter >= call.operands.size() ||
+        parameter >= call.parameterTypes.size() ||
+        call.parameterTypes[parameter].kind != SemanticType::Class ||
+        call.operands[parameter].kind != MirOperandKind::Copy)
+      return nullptr;
+    const auto *loan = output.findLoan(dependencies[parameter]);
+    if (!loan || !loan->entry || loan->kind != MirLoanKind::Stored ||
+        loan->source != call.operands[parameter].place ||
+        loan->access != AccessMode::ReadOnly || loan->parent ||
+        loan->storedDependency || loan->lifecycleBound ||
+        !loan->conditions.empty() || !loan->additionalDependencies.empty() ||
+        loan->designatedFields != mapping.sourceFields)
+      return nullptr;
+    const auto found = packEntryLoans.find(loan->source);
+    const auto *place = output.findPlace(loan->source);
+    if (found == packEntryLoans.end() || found->second != loan->id || !place ||
+        place->type != call.parameterTypes[parameter] ||
+        place->root != MirPlaceRootKind::Binding ||
+        place->projections.size() != 1 ||
+        place->projections.front().kind != MirProjectionKind::PackElement)
+      return nullptr;
+    return loan;
+  }
+
+  [[nodiscard]] MirPlaceId
+  borrowOriginPlace(const HirValue &value, const MirInstruction &call,
+                    std::span<const MirLoanId> dependencies = {}) {
     if (!value.borrowFields.empty() &&
         !value.borrowFields.front().sourceFields.empty()) {
       const auto &mapping = value.borrowFields.front();
@@ -11648,9 +11686,11 @@ private:
         if (mapping.parameter < arguments.size())
           sourceValue = arguments[mapping.parameter];
       }
-      const auto *loan = sourceValue
-                             ? output.findLoan(localFieldGroup(*sourceValue))
-                             : nullptr;
+      const MirLoan *loan = expandedCarrierEntry(call, dependencies, mapping);
+      if (loan)
+        sourceValue.reset();
+      else if (sourceValue)
+        loan = output.findLoan(localFieldGroup(*sourceValue));
       // The synthesized iterator retains the selected physical range owner.
       // A separate stored dependency keeps that owner's resource alive; it is
       // not the storage containing the range elements.
@@ -12267,7 +12307,7 @@ private:
         inputLoan = createLoan(MirLoanKind::CallArgument, source->id,
                                AccessMode::ReadOnly, callSite);
         if (source->traits.containsBorrowedState &&
-            !mirJoinedView(*source, materialization)) {
+            !mirUnloanedView(output, *source, materialization)) {
           // A fresh borrowed carrier keeps its producer's stored dependency
           // live through the call, as a capturing lambda keeps its captures.
           const auto dependency =
@@ -13312,6 +13352,11 @@ private:
     if (!sourceArguments.empty()) {
       originCall.operands = sourceArguments;
     }
+    if (!owningArgument && value.borrowOrigin == BorrowOriginKind::Argument &&
+        !value.borrowFields.empty())
+      if (const auto *entry = expandedCarrierEntry(
+              originCall, argumentDependencies, value.borrowFields.front()))
+        originLoan = entry->id;
     // The pack lane a by-value expanded argument names, when it is one.
     const auto expandedLane = [&](std::size_t index) -> MirPlaceId {
       if (index >= sourceArguments.size() ||
@@ -13349,7 +13394,7 @@ private:
       if (value.borrowOrigin == BorrowOriginKind::Argument)
         origin = expandedTextSource(value.borrowArgument);
       if (origin == 0)
-        origin = borrowOriginPlace(value, originCall);
+        origin = borrowOriginPlace(value, originCall, argumentDependencies);
     }
     // RFC 0003 M6: an opaque result whose by-value suppliers hold no borrow
     // holds only what its callee relays from its other inputs, which carrier
@@ -14912,7 +14957,8 @@ private:
         const MirPlaceId expanded = expandedTextSource(parameter);
         const MirPlaceId source =
             expanded != 0 ? expanded
-                          : borrowOriginPlace(dependency, originCall);
+                          : borrowOriginPlace(dependency, originCall,
+                                              argumentDependencies);
         // A by-value carrier argument that is a temporary or a moved binding
         // has no place of its own. It lends the loans its value retains, as
         // the primary supplier above relays a moved binding's loan; without
@@ -14997,7 +15043,8 @@ private:
           HirValue selected = value;
           selected.borrowArgument = front.parameter;
           selected.borrowFields = {front};
-          primarySource = borrowOriginPlace(selected, originCall);
+          primarySource =
+              borrowOriginPlace(selected, originCall, argumentDependencies);
           if (primarySource == 0)
             valid = false;
         }
@@ -15040,7 +15087,8 @@ private:
           selected.borrowOrigin = mapping.origin;
           selected.borrowArgument = mapping.parameter;
           selected.borrowFields = {mapping};
-          const auto source = borrowOriginPlace(selected, originCall);
+          const auto source =
+              borrowOriginPlace(selected, originCall, argumentDependencies);
           if (source == 0)
             valid = false;
           MirLoanId inputParent = 0;
@@ -24050,7 +24098,9 @@ private:
       // actual field contents flow through this Load and Initialize. Do not
       // freeze a prefix owner set here: a later loop backedge can change it.
       // verifyMirLoanState checks the completed CFG's exact read facts.
-      const bool copiedText = contractTextFieldCopy(*statement.value);
+      const bool copiedText =
+          contractTextFieldCopy(*statement.value) ||
+          (copy && mir_detail::callerTextResult(output, *copy));
       if (!copiedText && !(copy && mirConstructorFieldCopy(output, *copy)))
         valid = false;
       else if (copiedText && binding->info.access == AccessMode::ReadOnly)
