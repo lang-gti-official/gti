@@ -830,4 +830,246 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
   } while (changed);
   return result;
 }
+
+std::optional<MirRegionConversions> collectMirRegionConversions(
+    const HirProgram &hir, const MirProgram &mir, std::string_view unit,
+    const std::map<CalleeKey, std::string> &ownedBodies,
+    const RegionConversionTargetLookup &importedTarget) {
+  if (unit.empty() || !mir.incompleteBodies().empty())
+    return std::nullopt;
+  const auto &omitted = mir.assumedPointerTargets();
+  if (hir.assumedPointerTargets() != omitted || !omitted.empty() ||
+      !omitted.recorded.empty() || omitted.pointerLambdasStorageFree)
+    return std::nullopt;
+  const auto placeholder = [&](CalleeKey key) {
+    switch (key.first) {
+    case MirBodyKind::Function:
+      if (const auto *f = mir.findFunctionInstance(key.second))
+        return f->definitionKind != MirDefinitionKind::Source;
+      break;
+    case MirBodyKind::Constructor:
+      if (const auto *f = mir.findConstructorInstance(key.second))
+        return f->definitionKind != MirDefinitionKind::Source;
+      break;
+    case MirBodyKind::Destructor:
+      if (const auto *f = mir.findDestructorInstance(key.second))
+        return f->definitionKind != MirDefinitionKind::Source;
+      break;
+    default:
+      break;
+    }
+    return false;
+  };
+  std::set<CalleeKey> represented;
+  std::map<std::pair<std::string, std::string>, CalleeKey> identities;
+  std::map<CalleeKey, RegionConversionBodyIdentity> targets;
+  for (const auto &[key, body] : ownedBodies) {
+    if (body.empty() || placeholder(key) ||
+        !identities.emplace(std::pair{std::string(unit), body}, key).second)
+      return std::nullopt;
+    targets.emplace(key, RegionConversionBodyIdentity{std::string(unit), body});
+  }
+  const auto target =
+      [&](CalleeKey key) -> std::optional<RegionConversionBodyIdentity> {
+    // C functions can call the entire native family; an empty declaration
+    // body is not a GTI target with empty effects, even inside unsafe code.
+    if (key.first == MirBodyKind::Function) {
+      const auto *f = mir.findFunctionInstance(key.second);
+      const auto *h = hir.findFunctionInstance(key.second);
+      if (!f || !h || f->id != key.second || h->id != f->id ||
+          f->linkage != LanguageLinkage::Gti || h->linkage != f->linkage ||
+          f->declaration != h->declaration || h->bodyOmitted ||
+          f->owner != h->owner || f->returnType != h->returnType ||
+          f->parameterTypes != h->parameterTypes ||
+          f->typeArguments != h->typeArguments ||
+          f->valueArguments != h->valueArguments ||
+          (h->source && h->source->runtimeBinding()) ||
+          (f->definitionKind == MirDefinitionKind::Source
+               ? !h->source || !h->source->body()
+               : f->definitionKind != MirDefinitionKind::Declaration ||
+                     (h->source && h->source->body()) ||
+                     !h->body.values.empty()))
+        return std::nullopt;
+    } else if (key.first != MirBodyKind::Lambda ||
+               !mir.findLambda(key.second)) {
+      return std::nullopt;
+    }
+    if (const auto found = targets.find(key); found != targets.end())
+      return found->second;
+    if (!placeholder(key) || !importedTarget)
+      return std::nullopt;
+    auto found = importedTarget(key);
+    if (!found || found->unit.empty() || found->body.empty() ||
+        found->unit == unit ||
+        !identities.emplace(std::pair{found->unit, found->body}, key).second)
+      return std::nullopt;
+    targets.emplace(key, *found);
+    return found;
+  };
+  // Validate the complete represented tables, not just IDs encountered below.
+  std::set<MirNativeCallbackAdapterId> native, seenNative;
+  for (const auto &adapter : mir.nativeCallbackAdapters()) {
+    const auto *original = hir.findNativeCallbackAdapter(adapter.id);
+    if (!adapter.id || !native.insert(adapter.id).second || !original ||
+        original->id != adapter.id || original->target != adapter.target ||
+        original->type != adapter.type ||
+        original->cThreadCallback != adapter.cThreadCallback ||
+        mir.findNativeCallbackAdapter(adapter.id) != &adapter ||
+        !adapter.type.hasNativeFunctionShape() ||
+        !target({MirBodyKind::Function, adapter.target}))
+      return std::nullopt;
+  }
+  if (native.size() != hir.nativeCallbackAdapters().size())
+    return std::nullopt;
+  std::set<MirThreadTaskAdapterId> tasks, seenTasks;
+  for (const auto &adapter : mir.threadTaskAdapters()) {
+    const auto *original = hir.findThreadTaskAdapter(adapter.id);
+    if (!adapter.id || !tasks.insert(adapter.id).second || !original ||
+        original->id != adapter.id ||
+        original->functionTarget != adapter.functionTarget ||
+        original->lambdaTarget != adapter.lambdaTarget ||
+        original->taskType != adapter.taskType ||
+        original->spawnValue != adapter.spawnValue ||
+        original->invocation != adapter.invocation ||
+        original->targetInvocation != adapter.targetInvocation ||
+        original->scoped != adapter.scoped ||
+        original->scopeArgument != adapter.scopeArgument ||
+        mir.findThreadTaskAdapter(adapter.id) != &adapter ||
+        adapter.functionTarget.has_value() ==
+            adapter.lambdaTarget.has_value() ||
+        !target(adapter.functionTarget
+                    ? CalleeKey{MirBodyKind::Function, *adapter.functionTarget}
+                    : CalleeKey{MirBodyKind::Lambda, *adapter.lambdaTarget}))
+      return std::nullopt;
+  }
+  if (tasks.size() != hir.threadTaskAdapters().size())
+    return std::nullopt;
+  MirRegionConversions result;
+  for (const auto address : enumerateMirBodyAddresses(mir)) {
+    const CalleeKey key{address.kind, address.owner};
+    const auto *body = findMirBody(mir, address);
+    if (!body || !represented.insert(key).second)
+      return std::nullopt;
+    // Omission evidence is checked before classifying declaration
+    // placeholders: an omitted source body is not an imported declaration.
+    if (key.first == MirBodyKind::Function) {
+      const auto *f = hir.findFunctionInstance(key.second);
+      if ((f && f->bodyOmitted) || (!f && !placeholder(key)))
+        return std::nullopt;
+    } else if (key.first == MirBodyKind::Constructor) {
+      const auto *f = hir.findConstructorInstance(key.second);
+      if ((f && f->bodyOmitted) || (!f && !placeholder(key)))
+        return std::nullopt;
+    } else if (key.first == MirBodyKind::Destructor) {
+      const auto *f = hir.findDestructorInstance(key.second);
+      if ((f && f->bodyOmitted) || (!f && !placeholder(key)))
+        return std::nullopt;
+    } else if (key.first == MirBodyKind::Lambda &&
+               !hir.findLambda(key.second)) {
+      return std::nullopt;
+    }
+    if (placeholder(key)) {
+      // Verified declarations have one canonical instruction-free block.
+      if (body->blocks.size() != 1 ||
+          !body->blocks.front().instructions.empty())
+        return std::nullopt;
+      continue;
+    }
+    const auto owner = ownedBodies.find(key);
+    if (owner == ownedBodies.end())
+      return std::nullopt;
+    std::set<MirInstructionId> instructions;
+    for (const auto &block : body->blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        if (!instruction.id || !instructions.insert(instruction.id).second)
+          return std::nullopt;
+        const auto add = [&](std::string_view kind,
+                             RegionGlobalObligation::Family family,
+                             CalleeKey callee) {
+          const auto identity = target(callee);
+          return identity &&
+                 result
+                     .emplace(
+                         std::pair{owner->second,
+                                   "mir:" + std::to_string(instruction.id) +
+                                       ":" + std::string(kind)},
+                         RegionConversion{family, identity->unit,
+                                          identity->body})
+                     .second;
+        };
+        if (instruction.intrinsic == IntrinsicKind::FunctionPointerFromItem &&
+            !instruction.functionPointerFunctionTarget &&
+            !instruction.functionPointerLambdaTarget)
+          return std::nullopt;
+        if (instruction.functionPointerFunctionTarget &&
+            instruction.functionPointerLambdaTarget)
+          return std::nullopt;
+        if (instruction.functionPointerFunctionTarget &&
+            !add("pointer", RegionGlobalObligation::Family::FunctionPointers,
+                 {MirBodyKind::Function,
+                  *instruction.functionPointerFunctionTarget}))
+          return std::nullopt;
+        if (instruction.functionPointerLambdaTarget &&
+            !add("pointer", RegionGlobalObligation::Family::FunctionPointers,
+                 {MirBodyKind::Lambda,
+                  *instruction.functionPointerLambdaTarget}))
+          return std::nullopt;
+        if (instruction.operation == MirOperation::NativeCallback &&
+            !instruction.nativeCallbackAdapter)
+          return std::nullopt;
+        if (instruction.nativeCallbackAdapter) {
+          const auto *adapter =
+              mir.findNativeCallbackAdapter(*instruction.nativeCallbackAdapter);
+          if (!adapter || !native.contains(adapter->id))
+            return std::nullopt;
+          if (instruction.operation == MirOperation::NativeCallback) {
+            seenNative.insert(adapter->id);
+            if (!add("native", RegionGlobalObligation::Family::NativeCallbacks,
+                     {MirBodyKind::Function, adapter->target}))
+              return std::nullopt;
+          }
+        }
+        const auto task = [&](MirThreadTaskAdapterId id, bool scoped,
+                              std::size_t index) {
+          const auto *adapter = mir.findThreadTaskAdapter(id);
+          if (!adapter || !tasks.contains(id) || adapter->scoped != scoped ||
+              (scoped && adapter->scopeArgument != index) ||
+              adapter->sourceBody.kind != address.kind ||
+              adapter->sourceBody.owner != address.owner ||
+              adapter->spawnInstruction != instruction.id ||
+              adapter->spawnValue != instruction.hirValue ||
+              !seenTasks.insert(id).second)
+            return false;
+          return add(
+              scoped ? "thread-scope:" + std::to_string(index) : "thread",
+              RegionGlobalObligation::Family::NativeCallbacks,
+              adapter->functionTarget
+                  ? CalleeKey{MirBodyKind::Function, *adapter->functionTarget}
+                  : CalleeKey{MirBodyKind::Lambda, *adapter->lambdaTarget});
+        };
+        if (instruction.threadTaskAdapter &&
+            (instruction.intrinsic != IntrinsicKind::ThreadSpawn ||
+             !task(*instruction.threadTaskAdapter, false, 0)))
+          return std::nullopt;
+        if (instruction.intrinsic == IntrinsicKind::ThreadSpawn &&
+            !instruction.threadTaskAdapter)
+          return std::nullopt;
+        if (instruction.intrinsic == IntrinsicKind::ThreadScope &&
+            instruction.scopedThreadTasks.size() != instruction.operands.size())
+          return std::nullopt;
+        for (std::size_t i = 0; i < instruction.scopedThreadTasks.size(); ++i)
+          if (instruction.intrinsic != IntrinsicKind::ThreadScope ||
+              !task(instruction.scopedThreadTasks[i].adapter, true, i))
+            return std::nullopt;
+      }
+  }
+  for (const auto &[key, name] : ownedBodies)
+    if (!represented.contains(key))
+      return std::nullopt;
+  if (seenNative != native || seenTasks != tasks)
+    return std::nullopt;
+  return result;
+}
 } // namespace lang::regions

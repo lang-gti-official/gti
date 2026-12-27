@@ -501,6 +501,24 @@ brk('link: reuse a shared check for an exclusive loan', LINK,
 brk('link: reuse a check across target families', LINK,
     'checked.emplace(o.family, o.place,',
     'checked.emplace(BROKEN ? Family::NativeCallbacks : o.family, o.place,')
+brk('inventory: forget an unformed native callback', GLOBALS,
+    'if (seenNative != native || seenTasks != tasks)',
+    'if ((!BROKEN && seenNative != native) || seenTasks != tasks)')
+brk('inventory: drop a function pointer conversion', GLOBALS,
+    'if (instruction.functionPointerFunctionTarget &&\n            !add("pointer",',
+    'if (!BROKEN && instruction.functionPointerFunctionTarget &&\n            !add("pointer",')
+brk('inventory: drop a lambda pointer conversion', GLOBALS,
+    'if (instruction.functionPointerLambdaTarget &&\n            !add("pointer",',
+    'if (!BROKEN && instruction.functionPointerLambdaTarget &&\n            !add("pointer",')
+brk('inventory: ignore the adapter spawn instruction', GLOBALS,
+    'adapter->spawnInstruction != instruction.id ||',
+    '(!BROKEN && adapter->spawnInstruction != instruction.id) ||')
+brk('inventory: allow swapped scoped lanes', GLOBALS,
+    '(scoped && adapter->scopeArgument != index) ||',
+    '(!BROKEN && scoped && adapter->scopeArgument != index) ||')
+brk('inventory: use a local owner as an imported target', GLOBALS,
+    'found->unit == unit ||',
+    '(!BROKEN && found->unit == unit) ||')
 
 
 def broken_sources():

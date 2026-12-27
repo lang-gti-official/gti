@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
+#include <iterator>
 #include <iostream>
 #include <set>
 
@@ -359,4 +361,446 @@ int main() { std::vector<int> values{}; return read(values); }
                  nonLoanRead
              ? 0
              : 2;
+}
+
+// Real native conversion formation, with identity/coverage mutations.
+// Test keys deliberately stand in for independently validated driver inputs;
+// production must never construct persistent keys from these ordinals.
+GTI_UNIT_TEST(region_global_mir_conversion_inventory) {
+  using namespace lang;
+  using namespace lang::regions;
+  int failures = 0;
+  bool inspected = false;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &hir,
+                           const MirProgram &mir) {
+    inspected = true;
+    std::map<CalleeKey, std::string> owners;
+    for (const auto address : enumerateMirBodyAddresses(mir)) {
+      const CalleeKey key{address.kind, address.owner};
+      const auto *f = address.kind == MirBodyKind::Function
+                          ? mir.findFunctionInstance(address.owner)
+                          : nullptr;
+      const auto *c = address.kind == MirBodyKind::Constructor
+                          ? mir.findConstructorInstance(address.owner)
+                          : nullptr;
+      const auto *d = address.kind == MirBodyKind::Destructor
+                          ? mir.findDestructorInstance(address.owner)
+                          : nullptr;
+      if ((f && f->definitionKind != MirDefinitionKind::Source) ||
+          (c && c->definitionKind != MirDefinitionKind::Source) ||
+          (d && d->definitionKind != MirDefinitionKind::Source))
+        continue;
+      owners.emplace(key, "test-body-" + std::to_string(owners.size()));
+    }
+    const auto collected =
+        collectMirRegionConversions(hir, mir, "unit", owners);
+    if (!collected || collected->size() != 2 ||
+        mir.nativeCallbackAdapters().empty()) {
+      ++failures;
+      return;
+    }
+    const auto target = mir.nativeCallbackAdapters().front().target;
+    const CalleeKey targetKey{MirBodyKind::Function, target};
+    for (const auto &[site, conversion] : *collected) {
+      failures +=
+          conversion.family != RegionGlobalObligation::Family::NativeCallbacks;
+      failures += conversion.targetUnit != "unit";
+      failures += conversion.targetBody != owners.at(targetKey);
+      failures += site.first.empty() || site.second.empty();
+    }
+    auto missing = owners;
+    missing.erase(targetKey);
+    failures +=
+        collectMirRegionConversions(hir, mir, "unit", missing).has_value();
+    auto duplicate = owners;
+    if (duplicate.size() < 2) {
+      ++failures;
+    } else {
+      auto first = duplicate.begin();
+      auto second = std::next(first);
+      second->second = first->second;
+      failures +=
+          collectMirRegionConversions(hir, mir, "unit", duplicate).has_value();
+    }
+    auto omitted = hir;
+    const_cast<HirFunctionInstance *>(omitted.findFunctionInstance(target))
+        ->bodyOmitted = true;
+    failures +=
+        collectMirRegionConversions(omitted, mir, "unit", owners).has_value();
+    const auto sameUnit =
+        [&](CalleeKey) -> std::optional<RegionConversionBodyIdentity> {
+      return RegionConversionBodyIdentity{"unit", "not-an-import"};
+    };
+    auto foreign = mir;
+    const_cast<MirFunctionInstance *>(foreign.findFunctionInstance(target))
+        ->linkage = LanguageLinkage::C;
+    failures +=
+        collectMirRegionConversions(hir, foreign, "unit", owners).has_value();
+    auto unformed = mir;
+    bool removed = false;
+    for (const auto address : enumerateMirBodyAddresses(unformed)) {
+      auto *body = const_cast<MirBody *>(findMirBody(unformed, address));
+      for (auto &block : body->blocks)
+        for (auto &instruction : block.instructions)
+          if (instruction.operation == MirOperation::NativeCallback) {
+            instruction.tombstone = true;
+            removed = true;
+          }
+    }
+    failures +=
+        !removed ||
+        collectMirRegionConversions(hir, unformed, "unit", owners).has_value();
+    // An imported declaration is target-only. A local placeholder identity
+    // cannot replace the missing foreign-unit mapping.
+    auto imported = mir;
+    auto *declaration = const_cast<MirFunctionInstance *>(
+        imported.findFunctionInstance(target));
+    declaration->definitionKind = MirDefinitionKind::Declaration;
+    declaration->body = {};
+    declaration->body.entry = 1;
+    auto &block = declaration->body.blocks.emplace_back();
+    block.id = 1;
+    block.reachable = true;
+    block.terminator.kind = MirTerminatorKind::Unreachable;
+    failures +=
+        collectMirRegionConversions(hir, imported, "unit", owners).has_value();
+    failures +=
+        collectMirRegionConversions(hir, imported, "unit", missing).has_value();
+    failures +=
+        collectMirRegionConversions(hir, imported, "unit", missing, sameUnit)
+            .has_value();
+    const auto lookup =
+        [&](CalleeKey key) -> std::optional<RegionConversionBodyIdentity> {
+      if (key == targetKey)
+        return RegionConversionBodyIdentity{"dependency", "callback"};
+      return std::nullopt;
+    };
+    // A MIR declaration alone cannot override a local HIR definition.
+    failures +=
+        collectMirRegionConversions(hir, imported, "unit", missing, lookup)
+            .has_value();
+    auto importedHir = hir;
+    auto *external = const_cast<HirFunctionInstance *>(
+        importedHir.findFunctionInstance(target));
+    external->source = nullptr;
+    external->body = {};
+    failures += collectMirRegionConversions(importedHir, imported, "unit",
+                                            missing, sameUnit)
+                    .has_value();
+    failures +=
+        collectMirRegionConversions(importedHir, imported, "unit", missing)
+            .has_value();
+    const auto mapped = collectMirRegionConversions(importedHir, imported,
+                                                    "unit", missing, lookup);
+    declaration->definitionKind = MirDefinitionKind::RuntimeBinding;
+    failures += collectMirRegionConversions(importedHir, imported, "unit",
+                                            missing, lookup)
+                    .has_value();
+    failures += !mapped || mapped->size() != collected->size();
+    if (mapped)
+      for (const auto &[site, conversion] : *mapped)
+        failures += conversion.targetUnit != "dependency" ||
+                    conversion.targetBody != "callback";
+  };
+  const auto result = Frontend(options).analyze("conversion-inventory.gti", R"(
+using Hook = (int32_t) -> int32_t;
+int32_t callback(int32_t n) { return n; }
+Hook make() { return callback; }
+int main() { Hook first = make(); Hook second = callback;
+  unsafe { return first(second(0)); } }
+)");
+  return failures + !inspected + !result.canGenerateCode() + !result.mirValid;
+}
+
+GTI_UNIT_TEST(region_global_mir_conversion_inventory_empty) {
+  using namespace lang;
+  using namespace lang::regions;
+  bool inspected = false, empty = false, refusesMissing = false;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &hir,
+                           const MirProgram &mir) {
+    inspected = true;
+    std::map<CalleeKey, std::string> owners;
+    for (const auto address : enumerateMirBodyAddresses(mir))
+      owners.emplace(CalleeKey{address.kind, address.owner},
+                     "test-body-" + std::to_string(owners.size()));
+    const auto result = collectMirRegionConversions(hir, mir, "unit", owners);
+    empty = result && result->empty();
+    owners.erase(owners.begin());
+    refusesMissing = !collectMirRegionConversions(hir, mir, "unit", owners);
+  };
+  const auto result = Frontend(options).analyze("empty-inventory.gti",
+                                                "int main() { return 0; }");
+  return !inspected || !empty || !refusesMissing || !result.canGenerateCode();
+}
+
+namespace {
+using ConversionFixtureCheck =
+    std::function<int(const lang::HirProgram &, const lang::MirProgram &,
+                      const std::map<lang::regions::CalleeKey, std::string> &,
+                      const lang::regions::MirRegionConversions &)>;
+int checkConversionFixture(const std::string &source, bool concurrent,
+                           const ConversionFixtureCheck &check) {
+  using namespace lang;
+  using namespace lang::regions;
+  int failures = 0;
+  bool inspected = false;
+  FrontendOptions options;
+  if (concurrent) {
+    options.target = TargetInfo::host();
+    options.target.executionProfile = ExecutionProfile::Concurrent;
+    options.target.runtimeCapabilities.threads = true;
+  }
+  options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &hir,
+                           const MirProgram &mir) {
+    inspected = true;
+    std::map<CalleeKey, std::string> owners;
+    for (const auto address : enumerateMirBodyAddresses(mir)) {
+      const auto *f = address.kind == MirBodyKind::Function
+                          ? mir.findFunctionInstance(address.owner)
+                          : nullptr;
+      const auto *c = address.kind == MirBodyKind::Constructor
+                          ? mir.findConstructorInstance(address.owner)
+                          : nullptr;
+      const auto *d = address.kind == MirBodyKind::Destructor
+                          ? mir.findDestructorInstance(address.owner)
+                          : nullptr;
+      if ((f && f->definitionKind != MirDefinitionKind::Source) ||
+          (c && c->definitionKind != MirDefinitionKind::Source) ||
+          (d && d->definitionKind != MirDefinitionKind::Source))
+        continue;
+      // Test identities only: production supplies authenticated persistent
+      // keys.
+      owners.emplace(CalleeKey{address.kind, address.owner},
+                     "fixture-body-" + std::to_string(owners.size()));
+    }
+    const auto found = collectMirRegionConversions(hir, mir, "fixture", owners);
+    if (!found) {
+      ++failures;
+      return;
+    }
+    failures += check(hir, mir, owners, *found);
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "conversion-fixture.gti", source,
+      {root / "prelude.gti"}, {}, {root});
+  if (!result.canGenerateCode() || !result.mirValid)
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.message << '\n';
+  return failures + !inspected + !result.canGenerateCode() + !result.mirValid;
+}
+} // namespace
+
+GTI_UNIT_TEST(region_global_real_pointer_conversion_inventory) {
+  return checkConversionFixture(
+      R"(
+import std.functional;
+int increment(int value) { return value + 1; }
+int main() {
+  std::function_ptr<int(int)> first{increment};
+  std::function_ptr<int(int)> second{[](int value) -> int { return value + 2; }};
+  return first(1) + second(1);
+}
+)",
+      false,
+      [](const auto &hir, const auto &mir, const auto &owners,
+         const auto &inventory) {
+        using namespace lang;
+        using namespace lang::regions;
+        int failures = 0;
+        bool function = false, lambda = false, mutated = false;
+        auto missing = mir;
+        for (const auto address : enumerateMirBodyAddresses(mir)) {
+          const auto *body = findMirBody(mir, address);
+          for (const auto &block : body->blocks)
+            for (const auto &instruction : block.instructions) {
+              if (instruction.tombstone ||
+                  (!instruction.functionPointerFunctionTarget &&
+                   !instruction.functionPointerLambdaTarget))
+                continue;
+              function |= instruction.functionPointerFunctionTarget.has_value();
+              lambda |= instruction.functionPointerLambdaTarget.has_value();
+              const CalleeKey target =
+                  instruction.functionPointerFunctionTarget
+                      ? CalleeKey{MirBodyKind::Function,
+                                  *instruction.functionPointerFunctionTarget}
+                      : CalleeKey{MirBodyKind::Lambda,
+                                  *instruction.functionPointerLambdaTarget};
+              const auto site = std::pair{
+                  owners.at({address.kind, address.owner}),
+                  "mir:" + std::to_string(instruction.id) + ":pointer"};
+              const auto found = inventory.find(site);
+              failures +=
+                  found == inventory.end() ||
+                  found->second !=
+                      RegionConversion{
+                          RegionGlobalObligation::Family::FunctionPointers,
+                          "fixture", owners.at(target)};
+              if (!mutated && instruction.intrinsic ==
+                                  IntrinsicKind::FunctionPointerFromItem) {
+                auto *changed =
+                    const_cast<MirBody *>(findMirBody(missing, address));
+                for (auto &b : changed->blocks)
+                  for (auto &i : b.instructions)
+                    if (i.id == instruction.id) {
+                      i.functionPointerFunctionTarget.reset();
+                      i.functionPointerLambdaTarget.reset();
+                      mutated = true;
+                    }
+              }
+            }
+        }
+        failures += !function || !lambda || !mutated;
+        failures += collectMirRegionConversions(hir, missing, "fixture", owners)
+                        .has_value();
+        return failures;
+      });
+}
+
+GTI_UNIT_TEST(region_global_real_thread_conversion_inventory) {
+  return checkConversionFixture(
+      R"(
+import std.thread;
+import std.utility;
+void worker() {}
+int main() {
+  auto started = std::thread::start(worker);
+  if (!started) return 1;
+  mut auto first = std::move(started).value();
+  auto other = std::thread::start([]() -> void {});
+  if (!other) { [[discard]] first.join(); return 2; }
+  mut auto second = std::move(other).value();
+  if (!first.join() || !second.join()) return 3;
+  return 0;
+}
+)",
+      true,
+      [](const auto &hir, const auto &mir, const auto &owners,
+         const auto &inventory) {
+        using namespace lang;
+        using namespace lang::regions;
+        bool function = false, lambda = false;
+        int failures = 0;
+        std::optional<MirThreadTaskAdapterId> selected;
+        for (const auto &adapter : mir.threadTaskAdapters()) {
+          if (adapter.scoped)
+            continue;
+          selected = adapter.id;
+          function |= adapter.functionTarget.has_value();
+          lambda |= adapter.lambdaTarget.has_value();
+          const CalleeKey target =
+              adapter.functionTarget
+                  ? CalleeKey{MirBodyKind::Function, *adapter.functionTarget}
+                  : CalleeKey{MirBodyKind::Lambda, *adapter.lambdaTarget};
+          const auto site = std::pair{
+              owners.at({adapter.sourceBody.kind, adapter.sourceBody.owner}),
+              "mir:" + std::to_string(adapter.spawnInstruction) + ":thread"};
+          const auto found = inventory.find(site);
+          failures += found == inventory.end() ||
+                      found->second !=
+                          RegionConversion{
+                              RegionGlobalObligation::Family::NativeCallbacks,
+                              "fixture", owners.at(target)};
+        }
+        if (!selected)
+          return failures + 1;
+        auto wrongSite = mir;
+        ++const_cast<MirThreadTaskAdapter *>(
+              wrongSite.findThreadTaskAdapter(*selected))
+              ->spawnInstruction;
+        failures +=
+            collectMirRegionConversions(hir, wrongSite, "fixture", owners)
+                .has_value();
+        auto wrongId = mir;
+        const_cast<MirThreadTaskAdapter *>(
+            wrongId.findThreadTaskAdapter(*selected))
+            ->id = 0;
+        failures += collectMirRegionConversions(hir, wrongId, "fixture", owners)
+                        .has_value();
+        return failures + !function + !lambda;
+      });
+}
+
+GTI_UNIT_TEST(region_global_real_scoped_conversion_inventory) {
+  return checkConversionFixture(
+      R"(
+import std.thread;
+void worker() {}
+int main() { if (!std::parallel_invoke(worker, worker)) return 1; return 0; }
+)",
+      true,
+      [](const auto &hir, const auto &mir, const auto &owners,
+         const auto &inventory) {
+        using namespace lang;
+        using namespace lang::regions;
+        int failures = 0;
+        bool inspected = false;
+        for (const auto address : enumerateMirBodyAddresses(mir)) {
+          const auto *body = findMirBody(mir, address);
+          for (const auto &block : body->blocks)
+            for (const auto &instruction : block.instructions) {
+              if (instruction.tombstone ||
+                  instruction.scopedThreadTasks.size() != 2)
+                continue;
+              inspected = true;
+              failures += instruction.operands.size() != 2 ||
+                          instruction.intrinsic != IntrinsicKind::ThreadScope;
+              std::set<std::string> sites;
+              for (std::size_t i = 0; i < 2; ++i) {
+                const auto *adapter = mir.findThreadTaskAdapter(
+                    instruction.scopedThreadTasks[i].adapter);
+                if (!adapter || !adapter->functionTarget) {
+                  ++failures;
+                  continue;
+                }
+                failures += !adapter->scoped || adapter->scopeArgument != i;
+                const auto spelling = "mir:" + std::to_string(instruction.id) +
+                                      ":thread-scope:" + std::to_string(i);
+                sites.insert(spelling);
+                const auto found = inventory.find(
+                    {owners.at({address.kind, address.owner}), spelling});
+                failures +=
+                    found == inventory.end() ||
+                    found->second !=
+                        RegionConversion{
+                            RegionGlobalObligation::Family::NativeCallbacks,
+                            "fixture",
+                            owners.at({MirBodyKind::Function,
+                                       *adapter->functionTarget})};
+              }
+              failures += sites.size() != 2;
+              // Swapping two adapters of the SAME target still changes which
+              // operand/lane the adapter proves. It must not pass by target
+              // alone.
+              auto swapped = mir;
+              auto missing = mir;
+              for (auto *program : {&swapped, &missing}) {
+                auto *changed =
+                    const_cast<MirBody *>(findMirBody(*program, address));
+                for (auto &b : changed->blocks)
+                  for (auto &i : b.instructions)
+                    if (i.id == instruction.id) {
+                      if (program == &swapped)
+                        std::swap(i.scopedThreadTasks[0],
+                                  i.scopedThreadTasks[1]);
+                      else
+                        i.scopedThreadTasks.pop_back();
+                    }
+              }
+              failures +=
+                  collectMirRegionConversions(hir, swapped, "fixture", owners)
+                      .has_value();
+              failures +=
+                  collectMirRegionConversions(hir, missing, "fixture", owners)
+                      .has_value();
+            }
+        }
+        return failures + !inspected;
+      });
 }

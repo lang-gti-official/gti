@@ -1,6 +1,14 @@
 #pragma once
 
 #include "body.h"
+#include "gti/region_relations.h"
+
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace lang::mir_detail {
 class MirInvocationQueries;
@@ -85,4 +93,24 @@ bodyGlobalCallEffects(const MirBody &, const HirProgram &, const MirProgram &,
 [[nodiscard]] GlobalEffectsTable
 programGlobalEffects(const HirProgram &, const MirProgram &, TypeTable &,
                      const GlobalEffectsTable &local);
+
+// MIR contribution for one explicitly selected source unit. This is not a
+// linked-program completeness certificate. Inputs must describe verified MIR
+// and independently validated persistent owner/target identities.
+struct RegionConversionBodyIdentity {
+  std::string unit;
+  std::string body;
+};
+using MirRegionConversions =
+    std::map<std::pair<std::string, std::string>, RegionConversion>;
+using RegionConversionTargetLookup =
+    std::function<std::optional<RegionConversionBodyIdentity>(CalleeKey)>;
+// ownedBodies covers every represented non-declaration body, including empty
+// structural bodies. Declaration/runtime placeholders must not occur in it.
+// Imported targets require lookup evidence from a different unit. nullopt is
+// refusal; an engaged empty map is a known-empty MIR contribution only.
+[[nodiscard]] std::optional<MirRegionConversions> collectMirRegionConversions(
+    const HirProgram &, const MirProgram &, std::string_view unit,
+    const std::map<CalleeKey, std::string> &ownedBodies,
+    const RegionConversionTargetLookup &importedTarget = {});
 } // namespace lang::regions

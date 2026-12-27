@@ -121,6 +121,14 @@ containing prefix. Projection and slot remapping preserve that distinction;
 reborrowing from a widened origin cannot append a narrower suffix. Earlier `G1`
 and `G2` records are rejected because they lack widening or family/domain facts.
 
+For one verified source unit, `collectMirRegionConversions` records function
+and lambda pointer formation, native callbacks and thread tasks, including
+each scoped lane. Instruction sites are local to an authenticated body.
+A declaration needs an independently resolved target in another unit.
+Omitted bodies, unresolved targets or mismatched adapter tables leave the
+contribution unknown. A known-empty contribution covers only the selected
+MIR. Runtime and imported units still need their own inventories.
+
 The comparison-only `checkRegionGlobalLink` checks global loan obligations
 against a closed set of units. Its caller must authenticate the rows, storage
 domains and expected conversion sites independently, including private and
