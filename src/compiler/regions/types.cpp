@@ -1252,10 +1252,23 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     return region != staticRegion && positionOf[region] == staticRegion &&
            !ordinary.contains(region);
   };
+  // A method's uninstantiated type parameter can itself be a type
+  // argument (e.g. via reflection). It has identity but no callable lanes
+  // to classify. Concrete value occurrences still require a layout.
+  const auto identityOnly = [](const RegionType &type) {
+    return type.erased.kind == Kind::TypeParameter &&
+           type.erased.genericParameterId != 0 &&
+           !type.erased.isAssociatedTypeProjection() &&
+           type.erased.arguments.empty() && !type.packExpansion &&
+           !type.erased.concretePack && type.regions.empty() &&
+           type.arguments.empty() && type.binder.empty();
+  };
   std::vector<Region> passed;
   for (const SchemeTypeParameter &parameter : scheme.typeParameters)
     if (const auto type = substitution.types.find(parameter.id);
         type != substitution.types.end()) {
+      if (identityOnly(type->second))
+        continue;
       const std::vector<SlotKind> kinds = layout(type->second.erased).kinds;
       const std::vector<Region> regions = slotsOf(parameter.id);
       for (std::size_t i = 0; i < std::min(kinds.size(), regions.size()); ++i)
@@ -1289,6 +1302,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         positionOf[value.regions[i]] = boundRegion;
   });
   for (const auto &[id, type] : substitution.types) {
+    if (identityOnly(type))
+      continue;
     std::vector<Region> numbers;
     flatten(type, numbers, true);
     const std::vector<SlotKind> &kinds = layout(type.erased).kinds;

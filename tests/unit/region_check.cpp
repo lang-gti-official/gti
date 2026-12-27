@@ -7190,6 +7190,51 @@ int main() { auto zones = std::chrono::tzdb::try_load_default(); return 0; }
   return elements + bytes;
 }
 
+// Reflection can name a method's type parameter without constructing it.
+// Material occurrences and unknown identities still need a concrete type.
+GTI_UNIT_TEST(region_check_reflected_method_identity) {
+  const std::string source = R"(
+import std.meta;
+class Queries {
+public:
+  T echo<T>(T value) { return value; }
+};
+int material<T>(T value) { return 1; }
+int main() {
+  static_assert(std::meta::is_same<std::meta::return_type<Queries, 0>,
+                                    std::meta::parameter_type<Queries, 0, 0>>());
+  return material<int>(0);
+}
+)";
+  int failures = check("reflected method identity", source,
+                       {{"is_same", accepted}, {"material", accepted},
+                        {"main", accepted}});
+  const auto substitute = [](std::string_view name, SemanticType type,
+                             bool material) -> Edit {
+    return [=](const HirProgram &hir, MirProgram &mir) {
+      for (const auto &fn : hir.functionInstances())
+        if (fn.source && fn.source->name().lexeme == name) {
+          auto *instance =
+              const_cast<MirFunctionInstance *>(mir.findFunctionInstance(fn.id));
+          instance->typeArguments.at(0) = type;
+          if (material)
+            instance->parameterTypes.at(0) = type;
+          return;
+        }
+      throw std::runtime_error("missing reflected identity control");
+    };
+  };
+  auto projection = SemanticType::typeParameter(1);
+  projection.projectionConcept = 1;
+  for (const auto &type : {SemanticType::typeParameter(0), projection,
+                           SemanticType(SemanticType::Unknown)})
+    failures += check("missing identity", source, {{"is_same", unsupported}},
+                      substitute("is_same", type, false));
+  failures += check("material parameter", source, {{"material", unsupported}},
+                    substitute("material", SemanticType::typeParameter(1), true));
+  return failures;
+}
+
 // `field.get(object)` is the field itself, also in a `constexpr for`.
 GTI_UNIT_TEST(region_check_reflected_fields) {
   return check("reflected fields", R"(
