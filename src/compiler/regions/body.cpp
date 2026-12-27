@@ -2720,6 +2720,7 @@ private:
             output.positionOf.at(region) >= shape->names.size())
           continue;
         const Region copy = callerRegion();
+        output.resultSlots.emplace(copy, i);
         if (region == staticRegion)
           output.staticResults.insert(copy);
         if (layout.variance[i] != RegionVariance::Contravariant)
