@@ -49,3 +49,10 @@ stderr: region-dispatch caller expired: rejected
 stderr: region-dispatch caller run: unavailable
 stderr: region-dispatch error destroyed-while-borrowed function=expired line=10 borrow-line=10
 !stderr: region-dispatch error destroyed-while-borrowed function=live
+stderr: region-dispatch caller Live::constructor: accepted
+stderr: region-dispatch caller Expired::constructor: rejected
+stderr: region-dispatch caller closure 1: rejected
+stderr: region-dispatch caller closure 2: accepted
+stderr: region-dispatch caller nested: unavailable
+stderr: region-dispatch error destroyed-while-borrowed function=Expired::constructor
+stderr: region-dispatch error destroyed-while-borrowed function=closure 1

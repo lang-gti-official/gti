@@ -145,6 +145,9 @@ the actual staged arguments. Each terminal virtual call must match its
 own receiver projection by instruction and target. The checker walks
 the original MIR to verify the complete set of sites and argument order.
 Incomplete evidence yields no judgment.
+The probe checks functions, constructors and lambdas as separate callers.
+Each comparison starts at the exact body kind and instance. A verdict on
+a lambda body does not establish the safety of a call through a closure.
 The probe follows direct function and method calls through forwarding helpers.
 When a concrete signature has no rank choices and no generic lifetime
 positions, the call still needs a proof for its single empty pattern.
@@ -174,7 +177,7 @@ takes an earlier result, and gets a test like
 bodies as the first.
 
 Add `dispatch` to compare calls through virtual methods. The separate
-`region-dispatch` lines cover ordinary GTI function bodies that can reach a
+`region-dispatch` lines cover GTI functions, constructors and lambdas that can reach a
 virtual method. Each caller starts from the same settled inference state.
 A missing or unavailable result proves nothing. Errors count occurrences
 at each pair of use and borrow spans. This comparison can repeat work per

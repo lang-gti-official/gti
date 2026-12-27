@@ -1,4 +1,4 @@
-// A callable stores a borrowed view. Only one caller keeps its owner alive.
+// A callable stores a borrowed view. Only some callers keep its owner alive.
 import std.vector;
 import std.string;
 import std.functional;
@@ -17,4 +17,44 @@ int live() {
   run(g, l, s.view());
   return l[0u64].size() == 2u64 ? 0 : 1;
 }
-int main() { return live() + expired(); }
+
+class Expired {
+public:
+  Expired() {
+  std::function<void(mut std::vector<std::string_view>&, std::string_view)> g{add};
+  mut std::vector<std::string_view> l{};
+  { std::string s = "ab"; run(g, l, s.view()); }
+  auto size = l[0u64].size();
+  }
+};
+
+class Live {
+public:
+  Live() {
+  std::function<void(mut std::vector<std::string_view>&, std::string_view)> g{add};
+  std::string s = "ab";
+  mut std::vector<std::string_view> l{};
+  run(g, l, s.view());
+  auto size = l[0u64].size();
+  }
+};
+
+int nested() {
+  auto expired_call = []() -> int {
+    std::function<void(mut std::vector<std::string_view>&, std::string_view)> g{add};
+    mut std::vector<std::string_view> l{};
+    { std::string s = "ab"; run(g, l, s.view()); }
+    return l[0u64].size() == 2u64 ? 0 : 1;
+  };
+  auto live_call = []() -> int {
+    std::function<void(mut std::vector<std::string_view>&, std::string_view)> g{add};
+    std::string s = "ab";
+    mut std::vector<std::string_view> l{};
+    run(g, l, s.view());
+    return l[0u64].size() == 2u64 ? 0 : 1;
+  };
+  Live before{};
+  Expired after{};
+  return live_call() + expired_call();
+}
+int main() { return live() + expired() + nested(); }

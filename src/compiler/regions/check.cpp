@@ -1853,8 +1853,7 @@ std::string ProgramCheck::compareDispatch() {
   const auto affected = dispatchClosure();
   std::ostringstream out;
   for (const auto &key : order) {
-    if (key.first != MirBodyKind::Function || !publishes(key) ||
-        !affected.contains(key))
+    if (!publishes(key) || !affected.contains(key))
       continue;
     // Signatures refer to this settled table, which outlives every trial.
     // No contextual needs or proofs can flow from one caller to the next.
@@ -1919,7 +1918,8 @@ ProgramCheck::deriveSettled(RegionBodyReport *caller,
   std::set<Key> required, visited;
   for (const auto &[id, _] : implementations)
     pending.emplace_back(MirBodyKind::Function, id);
-  const Key root{MirBodyKind::Function, caller ? caller->address.owner : 0};
+  const Key root =
+      caller ? Key{caller->address.kind, caller->address.owner} : Key{};
   if (caller) {
     if (!affected.contains(root) || !publishes(root) || !callees.contains(root))
       return std::nullopt;
