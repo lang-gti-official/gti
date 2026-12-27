@@ -1277,7 +1277,29 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
             continue;
           }
           const auto local = boundRegions(supplied->second);
-          const auto regions = slotsOf(id);
+          const auto &parameter = objectScheme->typeParameters[argument];
+          const auto &type = supplied->second;
+          const bool pack =
+              type.erased.kind == Kind::TypePack && type.erased.concretePack;
+          auto &lanes = shape.interfaceLanes.emplace_back();
+          lanes.ordinal = argument;
+          lanes.pack = pack;
+          lanes.held = parameter.held;
+          lanes.signature = parameter.signature;
+          std::vector<Region> regions;
+          if (pack) {
+            if (!type.regions.empty() ||
+                type.arguments.size() != type.erased.arguments.size())
+              shape.interfaceOriginsComplete = false;
+            for (const auto &element : type.arguments) {
+              const auto first = regions.size();
+              flatten(element, regions, true);
+              lanes.widths.push_back(regions.size() - first);
+            }
+          } else {
+            flatten(type, regions, true);
+            lanes.widths.push_back(regions.size());
+          }
           for (std::size_t slot = 0; slot < regions.size(); ++slot) {
             const Region identity = regions[slot];
             const bool written = std::ranges::any_of(own, [&](const Own &one) {
@@ -2357,6 +2379,14 @@ std::string numbering(const SignatureShape &signature) {
     text += 'I';
     number(*signature.interfaceDeclaration);
     number(signature.interfaceOriginsComplete);
+    number(signature.interfaceLanes.size());
+    for (const auto &lanes : signature.interfaceLanes) {
+      number(lanes.ordinal);
+      number(lanes.pack);
+      number(lanes.held);
+      number(lanes.signature);
+      part(lanes.widths, 'w');
+    }
     number(signature.interfaceArguments.size());
     for (const auto &origin : signature.interfaceArguments) {
       number(origin.parameter);

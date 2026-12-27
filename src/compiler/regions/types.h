@@ -131,6 +131,17 @@ struct SignatureShape {
   // own generics. Identities precede numbering and callable-rank collapse.
   // This is not an LC-7 permission or an override assumption. A concrete
   // override needs a separate projection for each interface/base path.
+  // A pack can contain lanes without any lifetime slots. Keep the widths
+  // rather than deriving the lane number from the next borrowed argument.
+  struct InterfaceArgument {
+    std::size_t ordinal = 0;
+    bool pack = false;
+    bool held = false;
+    bool signature = false;
+    std::vector<std::size_t> widths;
+    friend bool operator==(const InterfaceArgument &,
+                           const InterfaceArgument &) = default;
+  };
   struct InterfaceArgumentSlot {
     GenericParameterId parameter = 0;
     std::size_t argument = 0; // ordinal in the interface scheme's parameters
@@ -155,6 +166,7 @@ struct SignatureShape {
   // False means absent or incomplete metadata, never "there are no origins".
   // Static/sentinel identities cannot establish occurrence identity by number.
   bool interfaceOriginsComplete = false;
+  std::vector<InterfaceArgument> interfaceLanes;
   std::vector<InterfaceArgumentSlot> interfaceArguments;
   std::vector<InterfaceOccurrence> interfaceOccurrences;
   // Construction identities to final signature positions. Contexts use this

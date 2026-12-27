@@ -578,6 +578,14 @@ brk('interface: persisted rows forget which slot supplied an occurrence', TYPES,
     '      if (!BROKEN) number(occurrence.origin);')
 
 
+brk('interface: a pack drops its borrow-free lanes', TYPES,
+    '              lanes.widths.push_back(regions.size() - first);',
+    '              if (!BROKEN || regions.size() != first) lanes.widths.push_back(regions.size() - first);')
+brk('interface: ignore lane order in the recorded contract', TYPES,
+    "      part(lanes.widths, 'w');",
+    "      if (!BROKEN) part(lanes.widths, 'w');")
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

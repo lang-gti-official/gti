@@ -231,6 +231,8 @@ GTI_UNIT_TEST(region_check_interface_origin_numbering) {
   Shape parent;
   parent.interfaceDeclaration = 7;
   parent.interfaceOriginsComplete = true;
+  parent.interfaceLanes = {{0, false, false, false, {1}},
+                           {1, true, false, true, {0, 1}}};
   parent.interfaceArguments = {{9, 0, 0, 11, false, false},
                                {10, 1, 0, 12, false, false}};
   parent.interfaceOccurrences = {
@@ -245,6 +247,10 @@ GTI_UNIT_TEST(region_check_interface_origin_numbering) {
   // Both final slots are bound: origin aliasing and occurrence correspondence
   // must still distinguish the rows. Neither can be recovered from final IDs.
   return !(
+      differs([](auto &s) { s.interfaceLanes[1].widths = {1, 0}; }) &&
+      differs([](auto &s) { s.interfaceLanes[1].held = true; }) &&
+      differs([](auto &s) { s.interfaceLanes[1].signature = false; }) &&
+      differs([](auto &s) { s.interfaceLanes[1].pack = false; }) &&
       differs([](auto &s) { s.interfaceArguments[1].identity = 11; }) &&
       differs([](auto &s) { s.interfaceOccurrences[0].origin = 1; }) &&
       differs([](auto &s) { s.interfaceArguments[0].parameter = 10; }) &&
@@ -255,4 +261,120 @@ GTI_UNIT_TEST(region_check_interface_origin_numbering) {
       differs([](auto &s) { s.interfaceOccurrences[0].position = 1; }) &&
       differs([](auto &s) { s.interfaceOriginsComplete = false; }) &&
       differs([](auto &s) { s.interfaceOccurrences.clear(); }));
+}
+
+// A borrow-free lane still consumes one parameter between two equal types.
+// The infinite loop leaves this compile-only test independent of return
+// inference.
+GTI_UNIT_TEST(region_check_interface_pack_lanes) {
+  using namespace lang;
+  using namespace lang::regions;
+  using Place = SignatureShape::InterfaceOccurrence::Place;
+  unsigned roots = 0, failures = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    TypeTable types(mir, schemes);
+    types.setReport([&](std::string reason) {
+      ++failures;
+      std::cerr << reason << '\n';
+    });
+    for (const auto &method : mir.functionInstances()) {
+      if (!method.owner)
+        continue;
+      const auto *owner = mir.findClassInstance(*method.owner);
+      if (!owner || owner->kind != ClassKind::Interface)
+        continue;
+      const auto *source = hir.findFunctionInstance(method.id);
+      if (!source || !source->source)
+        continue;
+      const auto name = source->source->name().lexeme;
+      if (name != "invoke" && name != "inspect")
+        continue;
+      ++roots;
+      const auto *shape = types.signature(
+          {SchemeOwner::Kind::Function, method.declaration},
+          MirBodyKind::Function, method.id, &owner->type, method.typeArguments,
+          method.parameterTypes, &method.returnType);
+      if (!shape || !shape->interfaceOriginsComplete) {
+        ++failures;
+        continue;
+      }
+      const auto &lanes = shape->interfaceLanes;
+      const auto &uses = shape->interfaceOccurrences;
+      const auto matches = [&](Place kind, std::size_t param,
+                               std::size_t origin) {
+        return std::ranges::count_if(uses, [&](const auto &use) {
+                 return use.place == kind && use.parameter == param &&
+                        use.origin == origin && use.slot == 0;
+               }) == 1;
+      };
+      if (name == "invoke") {
+        if (lanes.size() != 2 || lanes[0].pack || !lanes[1].pack ||
+            lanes[0].widths != std::vector<std::size_t>{1} ||
+            lanes[1].widths != std::vector<std::size_t>{1, 0, 1} ||
+            shape->interfaceArguments.size() != 3 ||
+            shape->interfaceArguments[1].identity ==
+                shape->interfaceArguments[2].identity ||
+            uses.size() != 6 || !matches(Place::Result, 0, 0) ||
+            !matches(Place::Parameter, 0, 1) ||
+            !matches(Place::Parameter, 2, 2)) {
+          ++failures;
+          std::cerr << "bad pack mapping " << lanes.size() << " arguments, "
+                    << uses.size() << " occurrences\n";
+        }
+      } else if (lanes.size() != 1 || uses.size() != 2 ||
+                 !matches(Place::Parameter, 0, 0) ||
+                 std::ranges::any_of(uses, [](const auto &use) {
+                   return use.place == Place::Parameter && use.parameter == 1;
+                 })) {
+        ++failures;
+        std::cerr << "written parameter became a generic slot\n";
+      }
+    }
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "origin-pack.gti", R"(
+// A return type and repeated pack types keep separate origin slots; int contributes none.
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+interface InvokeRoot<R, Args...> { R invoke(Args... args) mut; };
+class InvokeModel<R, Args...> : public InvokeRoot<R, Args...> {
+public:
+  InvokeModel() = default;
+  R invoke(Args... args) mut override { while (true) {} }
+};
+interface NamedRoot<T> {
+  void inspect<lifetime a>(T input, int&<a> ordinary) mut;
+};
+class NamedModel<T> : public NamedRoot<T> {
+public:
+  NamedModel() = default;
+  void inspect<lifetime a>(T input, int&<a> ordinary) mut override {}
+};
+int main() {
+  int owner = 31;
+  int ordinary = 7;
+  mut NamedModel<View> provider{};
+  mut NamedRoot<View>& named = provider;
+  named.inspect(View(owner), ordinary);
+  int left = 17;
+  int right = 23;
+  mut InvokeModel<View, View, int, View> concrete{};
+  mut InvokeRoot<View, View, int, View>& target = concrete;
+  View returned = target.invoke(View(left), 0, View(right));
+  return returned.get() - 17;
+}
+
+)");
+  for (const auto &d : result.diagnostics)
+    if (d.severity == DiagnosticSeverity::Error) {
+      ++failures;
+      std::cerr << d.message << '\n';
+    }
+  return static_cast<int>(failures + (roots != 2));
 }

@@ -79,7 +79,10 @@ storage summary alone cannot establish this proof.
 Interface signatures record which receiver, parameter and result slots
 come from each class type argument before callable lifetimes are numbered.
 The record retains both the original identity and each final position.
-This mapping supplies no lifetime assumptions to an implementation.
+Each pack records the number of lifetime slots in every argument, including
+zero for an argument such as an integer. The scheme also distinguishes
+stored arguments from those mentioned only by a signature. This mapping
+supplies no lifetime assumptions to an implementation.
 
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
