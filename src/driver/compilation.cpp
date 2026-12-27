@@ -389,8 +389,25 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
   RegionLinkBodyNames linkOwners;
   if (materialization && frontend.regionLinkJudgments) {
     linkRecords = regionLinkRecordsForUnit(frontend, applicationScope);
-    if (linkRecords.first)
+    if (!linkRecords.first)
+      std::cerr << "region-check native gap: source inventory unavailable\n";
+    if (linkRecords.first) {
       linkOwners = regionLinkBodyNames(frontend);
+      // Startup belongs to this fresh application only. Never save it as a
+      // package body or reuse it for an edited entry point.
+      if (frontend.mir.hostedStartupPlan()) {
+        auto startup = hostedStartupRegionComparison(frontend);
+        if (!startup)
+          std::cerr << "region-check native gap: generated startup incomplete\n";
+        if (!startup ||
+            !linkRecords.first->positions
+                 .emplace("hosted-startup", startup->positions)
+                 .second ||
+            !linkRecords.second.emplace("hosted-startup", std::move(*startup))
+                 .second)
+          linkRecords = {};
+      }
+    }
   }
   result.testCases = std::move(frontend.testCases);
   if (!frontend.canGenerateCode()) {
@@ -573,6 +590,13 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     result.applicationRegionLinkSelection =
         detail::bindApplicationRegionLinkSelection(
             linkRecords, linkOwners, *materialization, *result.artifact);
+  if (materialization && linkRecords.first) {
+    if (!result.applicationRegionLinkSelection)
+      std::cerr << "region-check native gap: cannot bind application objects\n";
+    else
+      for (const auto &owner : result.applicationRegionLinkSelection->pendingOwners)
+        std::cerr << "region-check native gap: " << owner << '\n';
+  }
   return result;
 }
 

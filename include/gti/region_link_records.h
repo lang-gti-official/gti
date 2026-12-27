@@ -5,6 +5,10 @@
 namespace lang {
 struct FrontendResult;
 enum class MirBodyKind;
+// Verified generated boundary coverage for comparison only. Absence means
+// incomplete; no runtime provider is retained from inspectMir.
+[[nodiscard]] std::optional<RegionRelations>
+hostedStartupRegionComparison(const FrontendResult &);
 
 // Authenticated by the enclosing artifact. These are per-unit observations,
 // never a cached decision about the set of units in a later executable.

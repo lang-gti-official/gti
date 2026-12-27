@@ -96,6 +96,11 @@ struct GlobalInvocation {
 bodyGlobalInvocations(const MirBody &, const HirProgram &, const MirProgram &,
                       TypeTable &,
                       mir_detail::MirInvocationQueries &);
+// Closed targets only: without semantic type queries, virtual/foreign
+// acquisition classification remains unknown. Shares the ordinary collector.
+[[nodiscard]] std::vector<GlobalInvocation>
+bodyClosedGlobalInvocations(const MirBody &, const HirProgram &, const MirProgram &,
+                            mir_detail::MirInvocationQueries &);
 // Resolve actual instruction effects against the current body-effect closure.
 // An absent callee remains an explicit unknown event.
 [[nodiscard]] std::map<MirInstructionId, RegionGlobalEffects>

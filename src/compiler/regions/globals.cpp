@@ -727,10 +727,10 @@ void mergeInvokedEffects(RegionGlobalEffects &into,
 
 } // namespace
 
-std::vector<GlobalInvocation>
-bodyGlobalInvocations(const MirBody &body, const HirProgram &hir,
+static std::vector<GlobalInvocation>
+collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
                       const MirProgram &program,
-                      TypeTable &types,
+                      TypeTable *types,
                       mir_detail::MirInvocationQueries &queries) {
   std::vector<GlobalInvocation> result;
   for (const MirBlock &block : body.blocks) {
@@ -760,7 +760,7 @@ bodyGlobalInvocations(const MirBody &body, const HirProgram &hir,
         if (instruction.dispatch != CallDispatch::Static) {
           all();
           boundary = false;
-          if (unknownGlobalAcquisition(callee, program, types))
+          if (!types || unknownGlobalAcquisition(callee, program, *types))
             node.direct.known = false;
         } else if (callee && callee->linkage == LanguageLinkage::C &&
                    callee->definitionKind == MirDefinitionKind::Declaration &&
@@ -772,7 +772,7 @@ bodyGlobalInvocations(const MirBody &body, const HirProgram &hir,
                    node.invokes.size() == 1 &&
                    node.invokes.front() ==
                        CalleeKey{MirBodyKind::Function, callee->id} &&
-                   !unknownGlobalAcquisition(callee, program, types)) {
+                   types && !unknownGlobalAcquisition(callee, program, *types)) {
           // There is no GTI body at this edge. Foreign storage is directly
           // accessible, and any callback handed out earlier can run now.
           // The linked family remains required even for a no-argument call.
@@ -900,6 +900,19 @@ bodyGlobalInvocations(const MirBody &body, const HirProgram &hir,
     }
   }
   return result;
+}
+
+std::vector<GlobalInvocation>
+bodyGlobalInvocations(const MirBody &body, const HirProgram &hir,
+                      const MirProgram &program, TypeTable &types,
+                      mir_detail::MirInvocationQueries &queries) {
+  return collectGlobalInvocations(body, hir, program, &types, queries);
+}
+std::vector<GlobalInvocation>
+bodyClosedGlobalInvocations(const MirBody &body, const HirProgram &hir,
+                            const MirProgram &program,
+                            mir_detail::MirInvocationQueries &queries) {
+  return collectGlobalInvocations(body, hir, program, nullptr, queries);
 }
 
 std::map<MirInstructionId, RegionGlobalEffects>

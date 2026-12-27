@@ -158,6 +158,14 @@ compares staged GTI files in native request order, including ordered operands.
 This observation covers neither external inputs nor the runtime. It cannot
 establish which definitions a linker retained or grant permission to build.
 
+A fresh application can supply a generated startup row. The comparison checks
+the verified startup schedule against actual calls and requires the target
+judgments, including initialization and argument construction. It retains
+callback obligations. Unproved target lifetime requirements or acquisitions,
+C-thread boundaries, thread-local handling and cleanup or retirement of
+program storage leave coverage incomplete. Terminal failure services belong
+to the pending runtime inventory. Startup is never persisted as a source row.
+
 The comparison-only `checkRegionGlobalLink` checks global loan obligations
 against a closed set of units. Its caller must authenticate the rows, storage
 domains and expected conversion sites independently, including private and

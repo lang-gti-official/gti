@@ -8,6 +8,8 @@
 #include "gti/region_link_records.h"
 #include "regions/globals.h"
 #include "regions/types.h"
+#include "mir_invocation_queries.h"
+#include "gti/mir_verifier.h"
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/BLAKE3.h>
@@ -534,6 +536,207 @@ std::string recordRegionRows(FrontendResult &result,
         << " name=" << name << '\n';
   }
   return out.str();
+}
+
+std::optional<RegionRelations>
+hostedStartupRegionComparison(const FrontendResult &built) {
+  if (!built.canGenerateCode() || !built.mirValid || built.cancelled ||
+      built.hadSuppressedDiagnostics || built.mirBorrowRejected ||
+      !built.inspectionGap.empty() || !built.regionLinkJudgments ||
+      !built.mir.hostedStartupPlan() || !built.mir.hostedStartup() ||
+      !verifyMirProgram(built.mir).valid())
+    return std::nullopt;
+  const auto &plan = *built.mir.hostedStartupPlan();
+  const auto &body = *built.mir.hostedStartup();
+  if (!plan.entry || body.kind != MirBodyKind::HostedStartup ||
+      plan.operations.empty())
+    return std::nullopt;
+  // Full MIR verification checks the plan against HIR-free startup
+  // instructions, initialization steps, argument construction, failure routes,
+  // cleanup and runtime boundary targets. Retain an explicit closed vocabulary
+  // here too.
+  std::string numbering = "hosted-startup-comparison-v1;";
+  for (std::size_t i = 0; i < plan.operations.size(); ++i) {
+    const auto &operation = plan.operations[i];
+    if (operation.id != i + 1)
+      return std::nullopt;
+    switch (operation.kind) {
+    case MirHostedStartupOperationKind::ValidateArgumentCount:
+    case MirHostedStartupOperationKind::ConvertArgumentCount:
+    case MirHostedStartupOperationKind::CallProgramInitialization:
+    case MirHostedStartupOperationKind::ConstructArgumentVector:
+    case MirHostedStartupOperationKind::InitializeArgumentIndex:
+    case MirHostedStartupOperationKind::EnterArgumentLoop:
+    case MirHostedStartupOperationKind::LoadArgumentIndex:
+    case MirHostedStartupOperationKind::TestArgumentIndex:
+    case MirHostedStartupOperationKind::BranchArgumentLoop:
+    case MirHostedStartupOperationKind::ReadArgumentView:
+    case MirHostedStartupOperationKind::PrepareStringConstructorArgument:
+    case MirHostedStartupOperationKind::ConstructArgumentString:
+    case MirHostedStartupOperationKind::PrepareAppendReceiver:
+    case MirHostedStartupOperationKind::PrepareAppendArgumentMove:
+    case MirHostedStartupOperationKind::CallAppend:
+    case MirHostedStartupOperationKind::ComputeNextArgumentIndex:
+    case MirHostedStartupOperationKind::AdvanceArgumentIndex:
+    case MirHostedStartupOperationKind::ContinueArgumentLoop:
+    case MirHostedStartupOperationKind::PrepareEntryCount:
+    case MirHostedStartupOperationKind::PrepareEntryArgumentsMove:
+    case MirHostedStartupOperationKind::CallEntry:
+    case MirHostedStartupOperationKind::ReturnEntry:
+    case MirHostedStartupOperationKind::RouteOperationFailure:
+    case MirHostedStartupOperationKind::DropFailureCleanup:
+    case MirHostedStartupOperationKind::RouteCleanupFailure:
+    case MirHostedStartupOperationKind::EndFailureCleanup:
+    case MirHostedStartupOperationKind::ContainFailure:
+    case MirHostedStartupOperationKind::TerminateCleanupFailure:
+    case MirHostedStartupOperationKind::BeginCThreadRuntime:
+    case MirHostedStartupOperationKind::EndCThreadRuntime:
+    case MirHostedStartupOperationKind::DrainThreadLocals:
+    case MirHostedStartupOperationKind::BeginThreadLocals:
+    case MirHostedStartupOperationKind::RetireProgramStorage:
+    case MirHostedStartupOperationKind::CleanupProgramStorage:
+      break;
+    default:
+      return std::nullopt;
+    }
+    numbering += std::to_string(static_cast<unsigned>(operation.kind)) + ";";
+  }
+  std::set<MirHostedStartupOperationId> represented;
+  for (const auto &block : body.blocks) {
+    // The global invocation collector skips unreachable blocks. Until a
+    // separate reachability receipt exists, do not silently drop their effects.
+    if (!block.reachable && block.id != body.entry)
+      return std::nullopt;
+    const auto match = [&](MirHostedStartupOperationId id,
+                           MirInstructionId instruction, bool terminator) {
+      const auto *op = plan.findOperation(id);
+      return op && op->block == block.id && op->instruction == instruction &&
+             op->terminator == terminator && represented.insert(id).second;
+    };
+    for (const auto &instruction : block.instructions)
+      if (instruction.tombstone ||
+          !match(instruction.hostedStartupOperation, instruction.id, false))
+        return std::nullopt;
+    if (!match(block.terminator.hostedStartupOperation, 0, true))
+      return std::nullopt;
+  }
+  if (represented.size() != plan.operations.size())
+    return std::nullopt;
+  const BodyNames names(
+      built.hir, persistentInstanceIdentities(built.semantics, built.hir));
+  mir_detail::MirInvocationQueries queries(built.mir);
+  const auto invocations =
+      regions::bodyClosedGlobalInvocations(body, built.hir, built.mir, queries);
+  // Check the actual invocation edges against the independently verified
+  // plan. An omitted entry (or constructor) is not evidence of no effects.
+  std::map<MirInstructionId, std::set<regions::CalleeKey>> calls;
+  for (const auto &invocation : invocations)
+    calls[invocation.instruction].insert(invocation.invokes.begin(),
+                                         invocation.invokes.end());
+  for (const auto &operation : plan.operations) {
+    using Op = MirHostedStartupOperationKind;
+    const auto reaches = [&](MirBodyKind kind, std::size_t owner) {
+      const auto found = calls.find(operation.instruction);
+      return found != calls.end() && found->second.contains({kind, owner});
+    };
+    switch (operation.kind) {
+    case Op::CallEntry:
+      if (!reaches(MirBodyKind::Function, plan.entry))
+        return std::nullopt;
+      break;
+    case Op::CallProgramInitialization:
+      if (!reaches(plan.programInitializationTarget.kind,
+                   plan.programInitializationTarget.owner))
+        return std::nullopt;
+      break;
+    case Op::ConstructArgumentVector:
+    case Op::ConstructArgumentString:
+      if (!reaches(MirBodyKind::Constructor,
+                   operation.kind == Op::ConstructArgumentVector
+                       ? plan.vectorConstructor
+                       : plan.stringConstructor))
+        return std::nullopt;
+      break;
+    case Op::CallAppend:
+      if (!reaches(MirBodyKind::Function, plan.appendFunction))
+        return std::nullopt;
+      break;
+    case Op::ContainFailure:
+    case Op::TerminateCleanupFailure:
+      // Terminal runtime reporting remains outside this GTI object proof.
+      // It cannot resume the entry and still needs a runtime inventory.
+      break;
+    case Op::BeginCThreadRuntime:
+    case Op::EndCThreadRuntime:
+    case Op::DrainThreadLocals:
+    case Op::BeginThreadLocals:
+    case Op::DropFailureCleanup:
+    case Op::RetireProgramStorage:
+    case Op::CleanupProgramStorage:
+      // These need independent runtime/cleanup coverage, including hooks.
+      return std::nullopt;
+    default:
+      break;
+    }
+  }
+  RegionGlobalEffects effects{.known = true};
+  const auto include = [&](const RegionGlobalEffects &from) {
+    if (!from.known || !from.outputs.empty())
+      return false;
+    effects.accesses.readsAll |= from.accesses.readsAll;
+    effects.accesses.writesAll |= from.accesses.writesAll;
+    effects.accesses.readsForeign |= from.accesses.readsForeign;
+    effects.accesses.writesForeign |= from.accesses.writesForeign;
+    effects.accesses.reads.insert(effects.accesses.reads.end(),
+                                  from.accesses.reads.begin(),
+                                  from.accesses.reads.end());
+    effects.accesses.writes.insert(effects.accesses.writes.end(),
+                                   from.accesses.writes.begin(),
+                                   from.accesses.writes.end());
+    effects.obligations.insert(effects.obligations.end(),
+                               from.obligations.begin(),
+                               from.obligations.end());
+    effects.invokesNativeCallbacks |= from.invokesNativeCallbacks;
+    effects.invokesFunctionPointers |= from.invokesFunctionPointers;
+    return true;
+  };
+  for (const auto &invocation : invocations) {
+    if (!include(invocation.direct))
+      return std::nullopt;
+    for (const auto &target : invocation.invokes) {
+      const MirBodyAddress address{.kind = target.first,
+                                   .owner = target.second};
+      const auto *called = findMirBody(built.mir, address);
+      const auto name = names.instance(address);
+      if (!called || omitted(built.hir, address) || name.empty() ||
+          address.kind == MirBodyKind::HostedStartup)
+        return std::nullopt;
+      const auto found = built.regionLinkJudgments->find(name);
+      if (found == built.regionLinkJudgments->end())
+        return std::nullopt;
+      const auto &row = found->second;
+      // Do not erase argument obligations merely because the host has no
+      // signature slots. Their call-slot proof is a separate prerequisite.
+      if (!row.determined || !row.pairs.empty() || !include(row.globals))
+        return std::nullopt;
+      if (address.kind == MirBodyKind::Function ||
+          address.kind == MirBodyKind::Constructor ||
+          address.kind == MirBodyKind::Destructor) {
+        const auto *published = built.mir.regionRelations(address);
+        if (!published || *published != row)
+          return std::nullopt;
+      }
+      numbering += std::to_string(name.size()) + ":" + name + row.positions;
+    }
+  }
+  try {
+    auto result = determinedRegionRelations(numbering, {});
+    result.globals =
+        decodeRegionGlobalEffects(encodeRegionGlobalEffects(effects));
+    return result;
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
 }
 
 // A source-unit contribution only. Hosted startup and runtime bindings must be

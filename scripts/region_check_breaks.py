@@ -553,6 +553,17 @@ brk('callback: accept a delayed invocation point', GLOBALS,
     '(!BROKEN && invocation->second - preparation->second != 1) ||')
 
 
+brk('startup: overlook a target lifetime requirement', LINKED,
+    '!row.determined || !row.pairs.empty() || !include(row.globals)',
+    '!row.determined || (!BROKEN && !row.pairs.empty()) || !include(row.globals)')
+brk('startup: lose a callback family', LINKED,
+    'effects.invokesNativeCallbacks |= from.invokesNativeCallbacks;',
+    'effects.invokesNativeCallbacks |= !BROKEN && from.invokesNativeCallbacks;')
+brk('startup: allow a target output without acquisition proof', LINKED,
+    'if (!from.known || !from.outputs.empty())',
+    'if (!from.known || (!BROKEN && !from.outputs.empty()))')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
