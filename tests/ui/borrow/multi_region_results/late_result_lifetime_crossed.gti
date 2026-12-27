@@ -1,0 +1,11 @@
+// A late binder in the first slot cannot supply the second, static field.
+struct Pair<lifetime x, lifetime y> {
+  std::string_view<x> first;
+  std::string_view<y> second;
+  Pair(std::string_view<x> a, std::string_view<y> b) : first(a), second(b) {}
+};
+
+Pair<a, static> wrong<lifetime a>(std::string_view<a> text) {
+  return Pair("fixed", text);  //~ ERROR GTI-S2127
+}
+int main() { return 0; }

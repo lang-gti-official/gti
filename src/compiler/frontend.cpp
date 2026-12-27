@@ -3799,7 +3799,6 @@ HirLoweringResult Frontend::lowerHir(
       if (options.workMetrics)
         ownWork = *options.workMetrics;
     };
-    scope.retainMadeSyntax = static_cast<bool>(options.inspectMir);
     scope.overlook = options.overlook;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
