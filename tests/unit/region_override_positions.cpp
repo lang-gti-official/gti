@@ -1,4 +1,5 @@
-// Override comparisons must establish the source of each receiver lifetime before indexing it.
+// Override comparisons must establish the source of each receiver lifetime
+// before indexing it.
 #include "../../src/compiler/regions/override.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"

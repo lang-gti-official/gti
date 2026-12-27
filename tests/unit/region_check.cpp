@@ -7206,16 +7206,16 @@ int main() {
   return material<int>(0);
 }
 )";
-  int failures = check("reflected method identity", source,
-                       {{"is_same", accepted}, {"material", accepted},
-                        {"main", accepted}});
+  int failures = check(
+      "reflected method identity", source,
+      {{"is_same", accepted}, {"material", accepted}, {"main", accepted}});
   const auto substitute = [](std::string_view name, SemanticType type,
                              bool material) -> Edit {
     return [=](const HirProgram &hir, MirProgram &mir) {
       for (const auto &fn : hir.functionInstances())
         if (fn.source && fn.source->name().lexeme == name) {
-          auto *instance =
-              const_cast<MirFunctionInstance *>(mir.findFunctionInstance(fn.id));
+          auto *instance = const_cast<MirFunctionInstance *>(
+              mir.findFunctionInstance(fn.id));
           instance->typeArguments.at(0) = type;
           if (material)
             instance->parameterTypes.at(0) = type;
@@ -7230,8 +7230,9 @@ int main() {
                            SemanticType(SemanticType::Unknown)})
     failures += check("missing identity", source, {{"is_same", unsupported}},
                       substitute("is_same", type, false));
-  failures += check("material parameter", source, {{"material", unsupported}},
-                    substitute("material", SemanticType::typeParameter(1), true));
+  failures +=
+      check("material parameter", source, {{"material", unsupported}},
+            substitute("material", SemanticType::typeParameter(1), true));
   return failures;
 }
 
@@ -9321,13 +9322,14 @@ int main() { return 0; }
                                        {"inner", rejected, "conflicts"},
                                        {"separate", accepted}};
   return check("index reservation", source, expected, {}, {}, true) +
-         check("renumbered index reservation", source, expected,
-               [](const HirProgram &hir, MirProgram &mir) {
-                 for (const auto *name : {"nested", "loop", "conflict",
-                                          "otherArm", "inner", "separate"})
-                   reverseBlocks(bodyOf(hir, mir, name));
-               },
-               {}, true);
+         check(
+             "renumbered index reservation", source, expected,
+             [](const HirProgram &hir, MirProgram &mir) {
+               for (const auto *name : {"nested", "loop", "conflict",
+                                        "otherArm", "inner", "separate"})
+                 reverseBlocks(bodyOf(hir, mir, name));
+             },
+             {}, true);
 }
 
 // A returned callable binds its own input lifetimes, while a static or
