@@ -60,6 +60,7 @@ needsInstruction(const MirConstructorInitializer &initializer) {
 
 struct GeneratedBody {
   Problem problem;
+  bool forwardedInvocation = false;
   std::map<MirInstructionId, RankCallRequest> rankCalls;
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;

@@ -111,8 +111,9 @@ std::size_t TypeTable::TypeHash::operator()(const SemanticType &type) const {
   return hash;
 }
 
-TypeTable::TypeTable(const MirProgram &program, RegionSchemeProvider &schemes)
-    : program(program), schemes(schemes) {
+TypeTable::TypeTable(const MirProgram &program, RegionSchemeProvider &schemes,
+                     bool observe)
+    : program(program), schemes(schemes), invocationContexts(observe) {
   for (const MirPayloadEnum &payload : program.payloadEnums())
     for (const MirPayloadEnumVariant &variant : payload.variants)
       for (std::size_t i = 0; i < variant.payloadSymbols.size(); ++i)
@@ -1409,14 +1410,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     rankInputs(*shape.receiver, 0);
   for (std::size_t i = 0; i < shape.parameters.size(); ++i)
     rankInputs(shape.parameters[i], i + 1);
-  if (pattern) {
-    if (pattern->size() != shape.rankInputs.size()) {
-      fail("a rank context without an exact input pattern");
-      return std::nullopt;
-    }
+  if (pattern)
     for (const auto &input : shape.rankInputs)
       ordinary.insert(input.identity);
-  }
   const bool constructor = scheme.owner.kind == SchemeOwner::Kind::Constructor;
   const auto isBound = [&](Region region) {
     return region != staticRegion && positionOf[region] == staticRegion &&
@@ -1484,17 +1480,19 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   // method never supplies them. Record only identities whose entire scope
   // is known here, before finish() replaces them by a shared sentinel.
   if (shape.receiver && shape.receiver->type.kind == Kind::Reference && whole &&
-      !closure && !pattern && !constructor && !scheme.written && objectScheme &&
-      !objectScheme->written && !perCall.empty() &&
-      scheme.owner.kind == SchemeOwner::Kind::Function) {
+      !closure && (!pattern || invocationContexts) && !constructor &&
+      !scheme.written && objectScheme && !objectScheme->written &&
+      !perCall.empty() && scheme.owner.kind == SchemeOwner::Kind::Function) {
     const auto &receiver = *shape.receiver;
     const auto &kinds = layout(receiver.type).kinds;
     std::unordered_set<Region> excluded;
     const auto exclude = [&](const Typed &value) {
       excluded.insert(value.regions.begin(), value.regions.end());
     };
+    std::unordered_set<Region> parameterRegions;
     for (const auto &parameter : shape.parameters)
-      exclude(parameter);
+      parameterRegions.insert(parameter.regions.begin(),
+                              parameter.regions.end());
     if (shape.result)
       exclude(*shape.result);
     for (const auto &[a, b] : bounds) {
@@ -1532,7 +1530,14 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
             return false;
           std::vector<Region> storage;
           flatten(value->second, storage, false);
-          excluded.insert(storage.begin(), storage.end());
+          // A method's implied T:receiver still applies to the ordinary
+          // parameter at every call. Do not count it as stored data when
+          // checking the corresponding quantified receiver occurrence.
+          for (const auto region : storage)
+            if (!lanes || !parameterRegions.contains(region) ||
+                !use.regions.contains(bound.shorter) ||
+                use.regions.at(bound.shorter) != receiver.regions.front())
+              excluded.insert(region);
         }
       }
       return true;
@@ -1562,27 +1567,45 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     flatten(*whole, raw, true);
     if (kinds.size() == receiver.regions.size() &&
         storage.size() + 1 == kinds.size() && raw.size() == storage.size() &&
-        closed(*whole) &&
-        objectScheme->receiver &&
+        closed(*whole) && objectScheme->receiver &&
         bindRegionType(*objectScheme->receiver, *whole, ownerUse, ownerRest) &&
         ownerRest.differing.empty() && ownerRest.bounds.empty() &&
-        independent(*objectScheme, ownerUse, false) &&
-        independent(scheme, substitution, true))
+        independent(*objectScheme, ownerUse, false)) {
+      for (std::size_t i = 0; i < kinds.size(); ++i)
+        if (!i || kinds[i] == SlotKind::Value ||
+            storage[i - 1] != boundRegion || raw[i - 1] != receiver.regions[i])
+          excluded.insert(receiver.regions[i]);
+      if (!independent(scheme, substitution, true))
+        excluded.insert(perCall.begin(), perCall.end());
       for (std::size_t slot = 1; slot < kinds.size(); ++slot) {
         const Region q = receiver.regions[slot];
-        if (storage[slot - 1] == boundRegion && raw[slot - 1] == q &&
-            q != staticRegion &&
-            q != boundRegion && q < positionOf.size() &&
-            positionOf[q] == boundRegion && perCall.contains(q) &&
-            binders.contains(q) && !excluded.contains(q) &&
-            !ordinary.contains(q) && !eligible.contains(q) &&
-            kinds[slot] != SlotKind::Value)
+        if (q == staticRegion || q == boundRegion || q >= positionOf.size() ||
+            !perCall.contains(q) || !binders.contains(q) ||
+            excluded.contains(q) || eligible.contains(q))
+          continue;
+        if (!pattern && positionOf[q] == boundRegion && !ordinary.contains(q) &&
+            !parameterRegions.contains(q))
           shape.privateReceiverBinders.push_back({0, slot, q});
+        // The caller may quantify this occurrence only. Keep actual parameter
+        // positions ordinary, including requirements transferred by dispatch.
+        if (invocationContexts && positionOf[q] != staticRegion &&
+            positionOf[q] != boundRegion &&
+            positionOf[q] <= shape.unwritten.size() &&
+            shape.unwritten[positionOf[q] - 1] && ordinary.contains(q) &&
+            parameterRegions.contains(q)) {
+          shape.invocationInputs.push_back({0, slot, q});
+          shape.rankInputs.push_back({0, slot, q});
+        }
       }
+    }
     if (!shape.privateReceiverBinders.empty())
       shape.privateReceiverObject = std::move(raw);
   }
 
+  if (pattern && pattern->size() != shape.rankInputs.size()) {
+    fail("a rank context without an exact input pattern");
+    return std::nullopt;
+  }
   const auto finish = [&](Typed &value) {
     for (Region &region : value.regions) {
       // A lifetime of a callable's signature that reaches a parameter.

@@ -1066,8 +1066,9 @@ int main() { Left left{}; Right right{}; Passive passive{}; int value=1;
 
 namespace {
 int checkDerivedErased(const std::string &source,
-    const lang::regions::InferredRelations &expected, bool captured,
-    bool removeLambda, unsigned families=1, bool checkHelper=false) {
+                       const lang::regions::InferredRelations &expected,
+                       bool captured, bool removeLambda, unsigned families = 1,
+                       bool checkHelper = false, bool expired = false) {
   using namespace lang;
   using namespace lang::regions;
   unsigned failures=0, inspected=0;
@@ -1206,6 +1207,109 @@ int checkDerivedErased(const std::string &source,
     require(cold.has_value(), "complete ordinary erased derivation exists");
     if (!cold)
       return;
+    HirFunctionInstanceId callerId{};
+    unsigned callers = 0;
+    for (const auto &method : hir.functionInstances()) {
+      if (!method.source || method.source->name().lexeme != "main")
+        continue;
+      ++callers;
+      callerId = method.id;
+      auto report = inspectDispatchCaller(hir, mir, schemes, method.id);
+      require(report.has_value(), "complete caller proof available");
+      if (!report)
+        continue;
+      const auto verdict =
+          expired ? RegionVerdict::Rejected : RegionVerdict::Accepted;
+      if (expired) {
+        bool anchored = false;
+        for (const auto &e : report->errors) {
+          if (e.source && e.borrow && e.kind == "destroyed-while-borrowed") {
+            const auto use = source.find("owner.view()");
+            anchored |= e.borrow->start >= use && e.borrow->start < use + 12;
+          }
+        }
+        require(anchored,
+                "expired owner causes a source-anchored borrow conflict");
+      }
+      if (report->verdict != verdict)
+        std::cerr << "caller conflicts " << report->errors.size()
+                  << " unsupported " << report->unsupported.size() << "\n";
+      require(report->verdict == verdict && !report->row.determined,
+              "valid owner reaches caller without a published row");
+      if (checkHelper) {
+        for (bool swapArguments : {false, true}) {
+          auto damaged = mir;
+          auto *copy = const_cast<MirFunctionInstance *>(
+              damaged.findFunctionInstance(method.id));
+          unsigned changes = 0;
+          for (auto &block : copy->body.blocks)
+            for (auto &call : block.instructions)
+              if (!call.tombstone && call.kind == MirInstructionKind::Call &&
+                  call.receiver && call.operands.size() == 2 &&
+                  call.operands[0].type == call.operands[1].type) {
+                if (swapArguments)
+                  std::swap(call.operands[0], call.operands[1]);
+                else
+                  *call.receiver = call.operands[0];
+                ++changes;
+              }
+          require(changes == 1, "one asymmetric forwarding call");
+          require(!inspectDispatchCaller(hir, damaged, schemes, method.id),
+                  "mismatched MIR staging cannot certify an invocation");
+        }
+      }
+      if (removeLambda && families == 1) {
+        for (const auto kind : {IntrinsicKind::PolymorphicStorageReadMut,
+                                IntrinsicKind::UniqueOwnerBorrowMut}) {
+          auto missing = mir;
+          unsigned changed = 0;
+          for (const auto &target : mir.functionInstances()) {
+            auto *copy = const_cast<MirFunctionInstance *>(
+                missing.findFunctionInstance(target.id));
+            // Leave the ordinary flows intact. Remove only return-loan
+            // evidence from the arm that borrows this storage.
+            for (auto &block : copy->body.blocks)
+              for (const auto &op : block.instructions)
+                if (!op.tombstone && op.intrinsic == kind && op.loan)
+                  for (auto &exit : copy->body.blocks)
+                    for (const auto &borrow : exit.instructions)
+                      if (!borrow.tombstone &&
+                          borrow.kind == MirInstructionKind::Borrow &&
+                          borrow.operands.size() == 1 &&
+                          borrow.operands.front().kind ==
+                              MirOperandKind::Loan &&
+                          borrow.operands.front().loan == *op.loan &&
+                          exit.terminator.returnLoan &&
+                          exit.terminator.returnLoan == borrow.loan) {
+                        ++changed;
+                        exit.terminator.returnLoan.reset();
+                      }
+          }
+          require(
+              deriveDispatchRequirements(hir, missing, schemes) == cold,
+              "isolated return evidence loss preserves ordinary derivation");
+          require(changed != 0, "fixture reaches both physical borrow paths");
+          require(!inspectDispatchCaller(hir, missing, schemes, method.id),
+                  "an unproved accessor arm cannot certify a caller");
+        }
+        auto missing = mir;
+        unsigned changed = 0;
+        for (const auto &target : mir.functionInstances())
+          if (target.overrideMethod && !target.pureVirtual && target.owner) {
+            auto *owner = const_cast<MirClassInstance *>(
+                missing.findClassInstance(*target.owner));
+            if (owner && !owner->virtualDispatch.empty()) {
+              ++changed;
+              owner->virtualDispatch.clear();
+            }
+          }
+        require(changed != 0 &&
+                    !inspectDispatchCaller(hir, missing, schemes, method.id),
+                "missing virtual dispatch cannot certify a caller");
+      }
+      unchanged();
+    }
+    require(callers == 1, "one main caller checked");
     unsigned concrete = 0, pure = 0;
     for (const auto &method : hir.functionInstances()) {
       if (!method.source || method.source->name().lexeme != "invoke")
@@ -1307,6 +1411,9 @@ int checkDerivedErased(const std::string &source,
         require(!deriveDispatchRequirements(hir, missing, schemes),
                 "numbering alone cannot attest to an omitted lambda's "
                 "dependencies");
+        require(!inspectDispatchCaller(hir, missing, schemes, callerId),
+                "a compatible stored row cannot replace a reachable lambda in "
+                "a caller proof");
         unchanged();
       }
       require(removed == families, "omit each reachable lambda separately");
@@ -1333,6 +1440,14 @@ int checkDerivedErased(const std::string &source,
     }
   require(errors == families,
           "retain every ordinary refusal");
+  if (!expired) {
+    auto twin = source;
+    const std::string owner = "  std::string owner{\"text\"};\n";
+    twin.erase(twin.find(owner), owner.size());
+    twin.insert(twin.find("    mut List in{};"), "  " + owner);
+    failures += checkDerivedErased(twin, expected, captured, false, families,
+                                   false, true);
+  }
   return static_cast<int>(failures);
 }
 } // namespace
@@ -1437,4 +1552,72 @@ int main() {
 }
 )fixture",
                             {{2, 4}, {4, 2}}, true, false, 2);
+}
+
+GTI_UNIT_TEST(region_check_dispatch_retained_owner) {
+  using namespace lang;
+  using namespace lang::regions;
+  int inspected = 0;
+  int observed = 0;
+  FrontendOptions options;
+  options.overlook = [](const Diagnostic &d) {
+    return d.code == "GTI-S2017" || d.code == "GTI-S2018";
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    for (const auto &method : hir.functionInstances()) {
+      if (!method.source || method.source->name().lexeme != "main")
+        continue;
+      ++inspected;
+      const auto report = inspectDispatchCaller(hir, mir, schemes, method.id);
+      // This program already fails ordinary allocation checks. The probe
+      // must not produce a forwarding certificate for the retained field.
+      observed = !report;
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const std::string source = R"fixture(
+import std.functional;
+class View<lifetime a> {
+public:
+  int&<a> n;
+  View(int&<a> n) : n(n) {}
+};
+class Retainer<lifetime a> {
+  mut View<a> saved;
+public:
+  Retainer(View<a> initial) : saved(initial) {}
+  int operator()(View<a> value, bool store) mut {
+    if (store) { this.saved = value; }
+    return this.saved.n;
+  }
+};
+int global = 1;
+int main() {
+  mut std::move_only_function<int(View<_>, bool) mut> call{
+      Retainer(View(global))};
+  {
+    int local = 2;
+    int used = call(View(local), true);
+  }
+  return call(View(global), false);
+}
+)fixture";
+  const auto analyze = [&](FrontendOptions opts) {
+    return Frontend(opts).analyze(std::filesystem::current_path() /
+                                      "test-retention.gti",
+                                  source, {root / "prelude.gti"}, {}, {root});
+  };
+  const auto ordinary = analyze({});
+  if (ordinary.diagnostics.size() != 1 ||
+      ordinary.diagnostics.front().code != "GTI-S2018")
+    return 1;
+  const auto result = analyze(options);
+  return inspected != 1 || !observed || result.diagnostics.size() != 2 ||
+         result.diagnostics[0].code != "GTI-S2045" ||
+         result.diagnostics[1].code != "GTI-S2045";
 }

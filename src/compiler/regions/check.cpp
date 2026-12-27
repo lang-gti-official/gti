@@ -121,9 +121,10 @@ std::string digest(const Problem &problem) {
 class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
-               RegionSchemeProvider &schemes, bool digests)
+               RegionSchemeProvider &schemes, bool digests,
+               bool compareCalls = false)
       : hir(hir), program(program), schemes(schemes), digests(digests),
-        types(program, schemes),
+        types(program, schemes, compareCalls),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -164,7 +165,8 @@ public:
     return result;
   }
 
-  std::optional<DispatchContracts> deriveDispatch();
+  std::optional<DispatchContracts>
+  deriveDispatch(RegionBodyReport *caller = nullptr);
 
 private:
   // A stored relation row has no proof of the dispatch inventory its body
@@ -278,6 +280,8 @@ private:
   InferredTable rankNeeds;
   std::map<RankKey, bool> rankProofs;
   std::set<RankKey> rankChecking;
+  std::set<HirFunctionInstanceId> independentTargets;
+  bool witnessedCaller = false;
 
   void freezeOrdinaryProofs() {
     rankNeeds = inferred;
@@ -317,6 +321,63 @@ private:
                     signature != signatures.end() && signature->second &&
                     !signature->second->rankInputs.empty();
            });
+  }
+
+  // Only the final settled plan can certify an invocation. An ordinary
+  // fallback is still useful to diagnose a body, but provides no witness.
+  bool completeInvocations(const Key &key, const GeneratedBody &generated,
+                           bool root) const {
+    const auto *body = findMirBody(program, {key.first, key.second});
+    if (!body || !generated.signature || !generated.missingNeeds.empty() ||
+        !generated.withoutNeeds.empty() || generated.problem.blocks.empty())
+      return false;
+    bool witnessed = false;
+    for (const auto &block : body->blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone || !instruction.functionTarget)
+          continue;
+        const Key callee{MirBodyKind::Function, *instruction.functionTarget};
+        const auto found = signatures.find(callee);
+        if (found == signatures.end() || !found->second ||
+            found->second->invocationInputs.empty())
+          continue;
+        // Final MIR operands must still be staged at this site in their
+        // original roles. Source-level permutation is fine: it produces a
+        // new set of correctly ordered argument stages.
+        const auto staged = [&](const MirOperand &arg, MirCallInputRole role,
+                                std::size_t index) {
+          if (arg.kind != MirOperandKind::Value)
+            return false;
+          const auto *value = body->findValue(arg.value);
+          if (!value)
+            return false;
+          for (const auto &b : body->blocks)
+            for (const auto &op : b.instructions)
+              if (op.id == value->definition)
+                return !op.tombstone &&
+                       op.kind == MirInstructionKind::CallInput &&
+                       op.callSite == instruction.hirValue &&
+                       op.callInputRole == role && op.callInputIndex == index &&
+                       op.result == arg.value;
+          return false;
+        };
+        if (!instruction.receiver ||
+            !staged(*instruction.receiver, MirCallInputRole::Receiver, 0))
+          return false;
+        for (std::size_t i = 0; i < instruction.operands.size(); ++i)
+          if (!staged(instruction.operands[i], MirCallInputRole::Argument, i))
+            return false;
+        const auto call = generated.rankCalls.find(instruction.id);
+        if (call == generated.rankCalls.end() ||
+            call->second.callee != callee || !call->second.actual ||
+            *call->second.actual != call->second.used)
+          return false;
+        const auto proof = rankProofs.find({callee, call->second.used});
+        if (proof == rankProofs.end() || !proof->second)
+          return false;
+        witnessed = true;
+      }
+    return !root || witnessed;
   }
 
   GeneratedBody generateRanked(const Key &key,
@@ -392,8 +453,21 @@ private:
         &function->returnType, key.second);
     if (!context)
       return remember(false);
+    if (!context->shape.invocationInputs.empty()) {
+      const auto &shape = context->shape;
+      if (!shape.receiver || independentTargets.empty())
+        return remember(false);
+      for (const auto &input : shape.invocationInputs)
+        if (shape.receiver->regions.at(input.slot) != boundRegion)
+          return remember(false);
+      context->independentTargets = independentTargets;
+    }
     const GeneratedBody generated = generateRanked(key.first, &*context);
     if (!generated.signature || !generated.unsupported.empty() ||
+        (!independentTargets.empty() &&
+         !completeInvocations(key.first, generated, false)) ||
+        (!context->shape.invocationInputs.empty() &&
+         !generated.forwardedInvocation) ||
         !generated.withoutNeeds.empty() || generated.problem.blocks.empty() ||
         (lending.contains(key.first) && !generated.lends))
       return remember(false);
@@ -1026,6 +1100,8 @@ private:
                : generateBody(hir, program, types, address, inferred, lending,
                               sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
+    if (ranked && !independentTargets.empty())
+      witnessedCaller = completeInvocations(key, generated, true);
     if (ranked && !generated.rankCalls.empty())
       rankDependent.insert(key);
     const Problem &problem = generated.problem;
@@ -1515,7 +1591,8 @@ private:
 // A comparison has a separate fixed point. An implementation never sees
 // promises from a sibling as assumptions about its own parameters. Only a
 // call uses the union of requirements for the implementations it may reach.
-std::optional<DispatchContracts> ProgramCheck::deriveDispatch() {
+std::optional<DispatchContracts>
+ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
   std::vector<Key> listed;
   const auto order = settleOrdinary(listed);
   if (!uncovered.empty())
@@ -1551,6 +1628,12 @@ std::optional<DispatchContracts> ProgramCheck::deriveDispatch() {
   std::set<Key> required, visited;
   for (const auto &[id, _] : implementations)
     pending.emplace_back(MirBodyKind::Function, id);
+  const Key root{MirBodyKind::Function, caller ? caller->address.owner : 0};
+  if (caller) {
+    if (!affected.contains(root) || !publishes(root) || !callees.contains(root))
+      return std::nullopt;
+    pending.push_back(root);
+  }
   while (!pending.empty()) {
     const Key key = pending.back();
     pending.pop_back();
@@ -1567,7 +1650,9 @@ std::optional<DispatchContracts> ProgramCheck::deriveDispatch() {
       continue;
     if (!callees.contains(key))
       return std::nullopt;
-    if (affected.contains(key))
+    if (caller && key == root) {
+      // This is the subject of the final check, never a source of premises.
+    } else if (affected.contains(key))
       required.insert(key);
     else if (!rankEligible.contains(key))
       return std::nullopt;
@@ -1591,6 +1676,8 @@ std::optional<DispatchContracts> ProgramCheck::deriveDispatch() {
             function->definitionKind == MirDefinitionKind::Declaration)
           continue;
       }
+      if (caller && target == root)
+        return std::nullopt;
       pending.push_back(target);
     }
   }
@@ -1649,8 +1736,52 @@ std::optional<DispatchContracts> ProgramCheck::deriveDispatch() {
         changed = true;
       }
     }
-    if (!changed)
+    if (!changed) {
+      if (caller) {
+        rankNeeds = std::move(trial);
+        rankNeeds.erase(root);
+        rankEligible = required;
+        lending = std::move(lends);
+        for (const auto &[id, obligations] : implementations) {
+          const Key k{MirBodyKind::Function, id};
+          const auto found = signatures.find(k);
+          if (found == signatures.end() || !found->second)
+            return std::nullopt;
+          const auto &shape = *found->second;
+          if (!shape.receiver ||
+              shape.receiver->type.kind != SemanticType::Kind::Reference)
+            return std::nullopt;
+          RankSignature storage{.address = {k.first, k.second},
+                                .ordinaryBindsCallables =
+                                    types.bindsCallables(k.first, k.second),
+                                .shape = shape,
+                                .independentReceiver = true};
+          for (Region r = 1; r <= shape.unwritten.size(); ++r)
+            storage.ordinaryPositions.push_back(r);
+          auto proof = generateBodyInContext(
+              hir, program, types, storage, obligations, rankNeeds, lending,
+              sourceBody(k), writesOf(k), nullptr);
+          if (!proof.signature || !proof.unsupported.empty() ||
+              proof.problem.blocks.empty() || !proof.withoutNeeds.empty() ||
+              !proof.missingNeeds.empty())
+            return std::nullopt;
+          auto result = solve(proof.problem);
+          if (!result.conflicts.empty() || !result.missing.empty() ||
+              verifySolution(proof.problem, result))
+            return std::nullopt;
+        }
+        for (const auto &[id, row] : *joined) {
+          const auto *method = program.findFunctionInstance(id);
+          if (method && method->pureVirtual)
+            independentTargets.insert(id);
+        }
+        check(root, *caller, true);
+        if (!witnessedCaller || caller->verification ||
+            !caller->unsupported.empty() || !caller->inferred.empty())
+          return std::nullopt;
+      }
       return joined;
+    }
     joined = projectDispatchRequirements(hir, program, types, implementations);
     if (!joined)
       return std::nullopt;
@@ -1666,6 +1797,17 @@ regions::deriveDispatchRequirements(const HirProgram &hir,
                                     const MirProgram &program,
                                     RegionSchemeProvider &schemes) {
   return ProgramCheck(hir, program, schemes, false).deriveDispatch();
+}
+
+std::optional<RegionBodyReport>
+regions::inspectDispatchCaller(const HirProgram &hir, const MirProgram &program,
+                               RegionSchemeProvider &schemes,
+                               HirFunctionInstanceId caller) {
+  RegionBodyReport report;
+  report.address = {MirBodyKind::Function, caller};
+  if (!ProgramCheck(hir, program, schemes, false, true).deriveDispatch(&report))
+    return std::nullopt;
+  return report;
 }
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,

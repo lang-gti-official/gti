@@ -126,6 +126,7 @@ struct SignatureShape {
     friend bool operator==(const RankInput &, const RankInput &) = default;
   };
   std::vector<RankInput> rankInputs;
+  std::vector<RankInput> invocationInputs;
 
   // Comparison only. Raw identities of receiver slots quantified entirely
   // within the implementation, before numbering loses binder identity.
@@ -246,6 +247,8 @@ struct RankSignature {
   SignatureShape shape;
   // Ordinary position n + 1 maps to ordinaryPositions[n] in this shape.
   std::vector<Region> ordinaryPositions;
+  bool independentReceiver = false;
+  std::set<HirFunctionInstanceId> independentTargets;
 };
 
 // What one compiler operation does with the borrows of its inputs, for one set
@@ -271,7 +274,8 @@ public:
   // `report` receives why a type or scheme is not supported (LC-10).
   using Report = std::function<void(std::string)>;
 
-  TypeTable(const MirProgram &program, RegionSchemeProvider &schemes);
+  TypeTable(const MirProgram &program, RegionSchemeProvider &schemes,
+            bool invocationContexts = false);
 
   [[nodiscard]] bool belongsTo(const MirProgram &candidate) const {
     return &candidate == &program;
@@ -458,6 +462,7 @@ private:
 
   const MirProgram &program;
   RegionSchemeProvider &schemes;
+  const bool invocationContexts;
   Report report;
   ByType<TypeLayout> layouts;
   // Members with slot numbers, counted from 1, for regions.

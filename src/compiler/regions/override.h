@@ -3,6 +3,7 @@
 // LC-9: whether an override asks no more of its callers than the methods it
 // overrides, whose signatures are all that a caller through a base can see.
 
+#include "gti/region_check.h"
 #include "types.h"
 
 #include <optional>
@@ -74,6 +75,13 @@ compareOverride(const MirProgram &program, TypeTable &types,
 [[nodiscard]] std::optional<DispatchContracts>
 deriveDispatchRequirements(const HirProgram &hir, const MirProgram &program,
                            RegionSchemeProvider &schemes);
+
+// Inspect an ordinary caller against the settled dispatch table. Never
+// publish a row or use a previously stored caller verdict.
+[[nodiscard]] std::optional<RegionBodyReport>
+inspectDispatchCaller(const HirProgram &hir, const MirProgram &program,
+                      RegionSchemeProvider &schemes,
+                      HirFunctionInstanceId caller);
 
 // Whether a function or closure with the signature `target`, whose body needs
 // `needs`, does what calls through a callable with the signature `promised`

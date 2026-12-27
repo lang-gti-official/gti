@@ -135,6 +135,15 @@ scope, storage, parameters, results and substituted bounds before numbering
 erases identities. Private lifetimes supply no receiver outlives assumption.
 Ordinary override checks and base projections still require ordinary positions.
 
+A separate unit-test probe checks recognized wrappers in matching frontend
+HIR and verified MIR against that fixed point. It
+keeps argument positions ordinary and checks each implementation again
+with independent receiver storage lifetimes. A forwarding method must
+trace every accessor return to a checked borrow of the same ordered
+storage lifetimes. The final call plan must prove each invocation with
+the actual staged arguments. Incomplete evidence yields no judgment.
+The probe publishes no rows and cannot change compiler acceptance.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing

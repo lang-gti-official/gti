@@ -2968,7 +2968,29 @@ private:
                   : nullptr)
         consuming = shape->receiver->type.kind != Kind::Reference &&
                     !function->virtualMethod && !function->overrideMethod;
-      enterReceiver(renamed(*shape->receiver, positions));
+      auto receiver = renamed(*shape->receiver, positions);
+      if (context && context->independentReceiver) {
+        for (std::size_t i = 1; i < receiver.regions.size(); ++i)
+          if (receiver.regions[i] != staticRegion &&
+              receiver.regions[i] != boundRegion)
+            receiver.regions[i] = callerRegion();
+      } else if (context) {
+        for (const auto &input : shape->invocationInputs) {
+          if (input.slot >= receiver.regions.size() ||
+              receiver.regions[input.slot] != boundRegion ||
+              input.identity >= shape->sourcePositions.size())
+            return unsupported("an unverified invocation receiver position");
+          const auto lane =
+              parameterLane(*shape, shape->sourcePositions[input.identity]);
+          const auto rigid = callerRegion();
+          if (!lane || !invocationStorage.emplace(*lane, rigid).second)
+            return unsupported("an ambiguous invocation receiver position");
+          receiver.regions[input.slot] = rigid;
+        }
+      }
+      if (!invocationStorage.empty())
+        invocationOwner = types.referent(receiver);
+      enterReceiver(receiver);
     }
     std::size_t next = 0;
     bool packed = false;
@@ -3623,6 +3645,182 @@ private:
     return destroyedStorages->contains(storage);
   }
 
+  // Invocation lifetimes are fresh. The storage behind the receiver
+  // remains universally quantified even inside the forwarding method.
+  using ParameterLane = std::pair<std::size_t, std::size_t>;
+  std::map<ParameterLane, Region> invocationStorage;
+
+  std::optional<Typed> invocationOwner;
+
+  // Every return path must trace back to a checked borrow of the same
+  // ordered receiver lanes. Multiple physical stores may implement them.
+  std::optional<Typed> readStorage(const MirBody &scope,
+                                   const MirInstruction &call,
+                                   const Typed &owner, MirPlaceId source,
+                                   const SemanticType &base,
+                                   std::set<HirFunctionInstanceId> chain) {
+    if (call.kind != MirInstructionKind::Call || !call.result || !call.loan ||
+        call.info.type != base)
+      return std::nullopt;
+    const auto *loan = scope.findLoan(*call.loan);
+    if (!loan || loan->source != source || loan->parent ||
+        loan->storedDependency || !loan->additionalDependencies.empty() ||
+        loan->referenceSelection || !loan->conditions.empty() ||
+        !loan->designatedFields.empty())
+      return std::nullopt;
+    const auto definition =
+        [&](const MirOperand &arg) -> const MirInstruction * {
+      if (arg.kind != MirOperandKind::Value)
+        return nullptr;
+      for (auto &b : scope.blocks)
+        for (auto &op : b.instructions)
+          if (!op.tombstone && op.result == arg.value)
+            return &op;
+      return nullptr;
+    };
+    const auto direct = [&](const MirOperand &arg) {
+      return usesPlace(arg) && arg.place == source;
+    };
+    if (call.intrinsic != IntrinsicKind::None) {
+      if (call.receiver || call.operands.size() != 1)
+        return std::nullopt;
+      const auto *load = definition(call.operands.front());
+      if (!load || load->kind != MirInstructionKind::Load ||
+          load->operands.size() != 1 || !direct(load->operands.front()))
+        return std::nullopt;
+      switch (call.intrinsic) {
+      case IntrinsicKind::PolymorphicStorageRead:
+      case IntrinsicKind::PolymorphicStorageReadMut:
+      case IntrinsicKind::UniqueOwnerBorrow:
+      case IntrinsicKind::UniqueOwnerBorrowMut:
+        if (owner.type.arguments.empty() ||
+            owner.type.arguments.front() != base)
+          return std::nullopt;
+        return types.argument(owner, 0);
+      default:
+        return std::nullopt;
+      }
+    }
+    if (!call.functionTarget || !chain.insert(*call.functionTarget).second ||
+        !call.receiver || !call.operands.empty())
+      return std::nullopt;
+    if (!direct(*call.receiver)) {
+      const auto *stage = definition(*call.receiver);
+      if (!stage || stage->callSite != call.hirValue ||
+          stage->kind != MirInstructionKind::CallInput ||
+          stage->callInputRole != MirCallInputRole::Receiver ||
+          stage->operands.size() != 1 || !direct(stage->operands.front()))
+        return std::nullopt;
+    }
+    const auto *f = program.findFunctionInstance(*call.functionTarget);
+    const auto *object =
+        f && f->owner ? program.findClassInstance(*f->owner) : nullptr;
+    if (!object || object->type != owner.type || f->virtualMethod ||
+        f->overrideMethod || f->staticMember || f->async ||
+        !f->parameterTypes.empty() || !f->declaredStores.empty() ||
+        f->returnType.kind != Kind::Reference ||
+        f->returnType.arguments.size() != 1 ||
+        f->returnType.arguments.front() != base)
+      return std::nullopt;
+    const auto producer = [&](MirLoanId id) -> const MirInstruction * {
+      for (auto &b : f->body.blocks)
+        for (auto &op : b.instructions)
+          if (!op.tombstone && op.loan == id &&
+              (op.result || op.kind == MirInstructionKind::Borrow))
+            return &op;
+      return nullptr;
+    };
+    std::optional<Typed> result;
+    for (const auto &b : f->body.blocks) {
+      if (b.terminator.kind != MirTerminatorKind::Return)
+        continue;
+      if (!b.terminator.returnLoan)
+        return std::nullopt;
+      const auto *borrow = producer(*b.terminator.returnLoan);
+      if (!borrow || borrow->kind != MirInstructionKind::Borrow ||
+          borrow->operands.size() != 1 ||
+          borrow->operands.front().kind != MirOperandKind::Loan)
+        return std::nullopt;
+      const auto id = borrow->operands.front().loan;
+      const auto *read = producer(id);
+      const auto *inner = f->body.findLoan(id);
+      const auto *place = inner ? f->body.findPlace(inner->source) : nullptr;
+      if (!read || !place || place->root != MirPlaceRootKind::This)
+        return std::nullopt;
+      Typed field = owner;
+      for (const auto &step : place->projections) {
+        if (step.kind != MirProjectionKind::Field ||
+            field.type.kind != Kind::Class)
+          return std::nullopt;
+        field = types.field(field, step.field);
+      }
+      if (field.type != place->type)
+        return std::nullopt;
+      auto arm = readStorage(f->body, *read, field, place->id, base, chain);
+      if (!arm || (result && result->regions != arm->regions))
+        return std::nullopt;
+      result = std::move(arm);
+    }
+    return result;
+  }
+
+  // Follow the checked receiver loan to the exact field of this object.
+  // Match its type argument by identity, never just by slot count.
+  std::optional<Typed> dispatchOwner(const MirOperand &operand, HirValueId site,
+                                     const SemanticType &base) {
+    if (!invocationOwner || operand.kind != MirOperandKind::Value)
+      return std::nullopt;
+    const auto *input = definitionOf(operand.value);
+    if (!input || input->callSite != site ||
+        input->kind != MirInstructionKind::CallInput ||
+        input->callInputRole != MirCallInputRole::Receiver ||
+        input->operands.size() != 1 || !usesPlace(input->operands.front()))
+      return std::nullopt;
+    const auto *place = body.findPlace(input->operands.front().place);
+    if (!place || place->root != MirPlaceRootKind::Loan ||
+        !place->projections.empty() || place->type != base)
+      return std::nullopt;
+    const auto *loan = body.findLoan(place->loan);
+    if (!loan || loan->parent || loan->storedDependency ||
+        !loan->additionalDependencies.empty() || loan->referenceSelection ||
+        !loan->conditions.empty() || !loan->designatedFields.empty())
+      return std::nullopt;
+    const auto *source = body.findPlace(loan->source);
+    if (!source || source->root != MirPlaceRootKind::This)
+      return std::nullopt;
+    Typed projected = *invocationOwner;
+    for (const auto &step : source->projections) {
+      if (step.kind != MirProjectionKind::Field ||
+          projected.type.kind != Kind::Class)
+        return std::nullopt;
+      projected = types.field(projected, step.field);
+    }
+    if (projected.type != source->type)
+      return std::nullopt;
+    const auto *producer =
+        loan->id < producers.size() ? producers[loan->id] : nullptr;
+    if (!producer)
+      return std::nullopt;
+    return readStorage(body, *producer, projected, source->id, base, {});
+  }
+
+  static std::optional<ParameterLane> parameterLane(const SignatureShape &shape,
+                                                    Region position) {
+    if (position == staticRegion || position == boundRegion)
+      return std::nullopt;
+    std::optional<ParameterLane> found;
+    for (std::size_t i = 0; i < shape.parameters.size(); ++i) {
+      const auto &regions = shape.parameters[i].regions;
+      for (std::size_t j = 0; j < regions.size(); ++j)
+        if (regions[j] == position) {
+          if (found)
+            return std::nullopt;
+          found = ParameterLane{i, j};
+        }
+    }
+    return found;
+  }
+
   // Passes the values and takes the result. False if there is none.
   bool applyCall(const MirInstruction &instruction,
                  const std::vector<Typed> &values,
@@ -3645,9 +3843,51 @@ private:
                              : std::unordered_set<Region>{});
     std::size_t next = 0;
     if (instruction.receiver) {
-      if (signature.receiver)
-        passInput(0, renamed(*signature.receiver, positions), values[0],
-                  *instruction.receiver);
+      if (signature.receiver) {
+        auto target = renamed(*signature.receiver, positions);
+        if (context && callee.first == MirBodyKind::Function &&
+            context->independentTargets.contains(callee.second)) {
+          if (target.type.kind != Kind::Reference || target.regions.empty() ||
+              (signature.result && !signature.result->regions.empty())) {
+            unsupported("an invocation with unresolved output storage");
+            return false;
+          }
+          const auto projected =
+              dispatchOwner(*instruction.receiver, instruction.hirValue,
+                            types.referent(target).type);
+          if (!projected ||
+              projected->regions.size() + 1 != target.regions.size()) {
+            unsupported("an invocation without a unique receiver projection");
+            return false;
+          }
+          std::set<ParameterLane> seen;
+          for (std::size_t i = 1; i < target.regions.size(); ++i) {
+            const auto lane =
+                parameterLane(signature, signature.receiver->regions[i]);
+            if (!lane || !invocationStorage.contains(*lane) ||
+                !seen.insert(*lane).second ||
+                projected->regions[i - 1] != invocationStorage.at(*lane) ||
+                lane->first >= context->shape.parameters.size() ||
+                signature.parameters[lane->first].type !=
+                    context->shape.parameters[lane->first].type ||
+                lane->second >=
+                    types.layout(signature.parameters[lane->first].type)
+                        .kinds.size() ||
+                types.layout(signature.parameters[lane->first].type)
+                        .kinds[lane->second] != SlotKind::Value) {
+              unsupported("a dispatch without an exact invocation storage map");
+              return false;
+            }
+            target.regions[i] = invocationStorage.at(*lane);
+          }
+          if (seen.size() != invocationStorage.size()) {
+            unsupported("a dispatch omitting invocation storage");
+            return false;
+          }
+          output.forwardedInvocation = true;
+        }
+        passInput(0, target, values[0], *instruction.receiver);
+      }
       if (signature.receiver &&
           signature.receiver->type.kind != Kind::Reference)
         consume(*instruction.receiver, renamed(*signature.receiver, positions),

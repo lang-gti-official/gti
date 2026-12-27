@@ -705,6 +705,19 @@ brk('dispatch: accept a nested binder tied to an external lifetime', TYPES,
     '            if (!from || !local(*from) || (!BROKEN && !local(bound.shorter)))')
 
 
+brk('dispatch: trust permuted final argument stages', CHECK,
+    'op.callInputRole == role && op.callInputIndex == index &&',
+    'op.callInputRole == role && (BROKEN || op.callInputIndex == index) &&')
+brk('dispatch: trust a matching type argument without checking accessor returns', BODY,
+    '    return readStorage(body, *producer, projected, source->id, base, {});',
+    '    if (BROKEN) return types.argument(projected, 0);\n'
+    '    return readStorage(body, *producer, projected, source->id, base, {});')
+brk('dispatch: drop inferred obligations at the caller', CHECK,
+    '        rankNeeds.erase(root);',
+    '        rankNeeds.erase(root);\n'
+    '        if (BROKEN) for (auto &[key, needs] : rankNeeds) needs.clear();')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
