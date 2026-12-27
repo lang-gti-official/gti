@@ -55,6 +55,13 @@ compareOverride(const MirProgram &program, TypeTable &types,
                 const MirFunctionInstance &function,
                 const DispatchContracts *contracts = nullptr);
 
+// Derive the additional obligations visible at each inherited method for a
+// single implementation. The caller must supply a verified body contract.
+// This neither establishes completeness of dispatch nor changes a declaration.
+[[nodiscard]] std::optional<DispatchContracts> projectOverrideRequirements(
+    const MirProgram &program, TypeTable &types,
+    const MirFunctionInstance &function, const InferredRelations &required);
+
 // Whether a function or closure with the signature `target`, whose body needs
 // `needs`, does what calls through a callable with the signature `promised`
 // count on. Nobody calls it with more than that says.

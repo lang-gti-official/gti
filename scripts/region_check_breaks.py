@@ -637,6 +637,24 @@ brk('callable: binder positions are caller-chosen type arguments', TYPES,
     '  if (!BROKEN) shape.names.resize(shape.unwritten.size());')
 
 
+brk('override: allow a collapsed inverse', OVERRIDE,
+    '            !inverse.emplace(theirs[i], i - 1).second)',
+    '            (!inverse.emplace(theirs[i], i - 1).second && !BROKEN))')
+brk('override: omit projected transfers', OVERRIDE,
+    '        projection->emplace_back(from->second, missing.shorter == staticRegion',
+    '        if (!BROKEN) projection->emplace_back(from->second, missing.shorter == staticRegion')
+
+
+brk('override: project into the wrong base position', OVERRIDE,
+    '        const auto from = inverse.find(missing.longer);',
+    '        const auto from = inverse.find(BROKEN ? missing.shorter : missing.longer);')
+
+
+brk('override: intermediate covers an unavailable root', OVERRIDE,
+    '            if (!projection)',
+    '            if (BROKEN || !projection)')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

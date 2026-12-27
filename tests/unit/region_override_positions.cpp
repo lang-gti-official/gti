@@ -1,4 +1,5 @@
 // An unavailable base signature cannot discharge a virtual root.
+#include "../../src/compiler/regions/body.h"
 #include "../../src/compiler/regions/override.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"
@@ -347,6 +348,43 @@ GTI_UNIT_TEST(region_check_override_independent_promises) {
       ++compared;
       const auto &slots = shape->parameters[1].regions;
       contracts[impl.id] = {{slots[0] - 1, slots[1] - 1}};
+      const auto projected =
+          projectOverrideRequirements(mir, types, impl, contracts.at(impl.id));
+      require(projected && projected->size() == 2,
+              "project the implementation onto both concrete roots");
+      const auto empty = projectOverrideRequirements(mir, types, impl, {});
+      require(empty && empty->size() == 2 &&
+                  std::ranges::all_of(
+                      *empty,
+                      [](const auto &entry) { return entry.second.empty(); }),
+              "no invented transfers for a passive implementation");
+      require(!projectOverrideRequirements(mir, types, impl,
+                                           {{shape->unwritten.size(), 0}}),
+              "invalid positions cannot yield an empty projection");
+      if (projected) {
+        for (const auto &[id, row] : *projected) {
+          const auto *base = mir.findFunctionInstance(id);
+          const auto *declaring = base && base->owner
+                                      ? mir.findClassInstance(*base->owner)
+                                      : nullptr;
+          if (!declaring) {
+            require(false, "missing projected method owner");
+            continue;
+          }
+          const auto *sig = types.signature(
+              {SchemeOwner::Kind::Function, base->declaration},
+              MirBodyKind::Function, id, &declaring->type, base->typeArguments,
+              base->parameterTypes, &base->returnType);
+          if (!sig || sig->parameters.size() != 2 ||
+              sig->parameters[1].regions.size() != 2) {
+            require(false, "missing pair slots");
+            continue;
+          }
+          const auto &pair = sig->parameters[1].regions;
+          require(row == InferredRelations{{pair[0] - 1, pair[1] - 1}},
+                  "transfer direction and both base slot numbers must match");
+        }
+      }
       const auto proved = compareOverride(mir, types, impl, &contracts);
       require(proved.missing.empty() && proved.unsupported.empty() &&
                   !proved.verification,
@@ -394,5 +432,295 @@ int main() {
   for (const auto &d : result.diagnostics)
     require(d.severity != DiagnosticSeverity::Error, d.message.c_str());
   require(compared == 1, "expected one override implementing both roots");
+  return static_cast<int>(failures);
+}
+
+// Map a real swap onto differently numbered base positions. Collapsing both
+// base arguments into one implementation slot has no unique inverse.
+GTI_UNIT_TEST(region_check_override_transfer) {
+  using namespace lang;
+  using namespace lang::regions;
+  int failures = 0, matched = 0, collapsed = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      std::cerr << why << '\n';
+      ++failures;
+    }
+  };
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    TypeTable types(mir, schemes);
+    const auto shapeOf = [&](const MirFunctionInstance &method) {
+      const auto *owner =
+          method.owner ? mir.findClassInstance(*method.owner) : nullptr;
+      return owner ? types.signature(
+                         {SchemeOwner::Kind::Function, method.declaration},
+                         MirBodyKind::Function, method.id, &owner->type,
+                         method.typeArguments, method.parameterTypes,
+                         &method.returnType)
+                   : nullptr;
+    };
+    const auto lanes = [](const SignatureShape *s) {
+      return s && s->receiver && !s->receiver->regions.empty() &&
+             s->parameters.size() == 2 &&
+             s->parameters[0].regions.size() == 2 &&
+             s->parameters[1].regions.size() == 2;
+    };
+    for (const auto &method : mir.functionInstances()) {
+      if (!method.overrideMethod)
+        continue;
+      const auto *own = shapeOf(method);
+      const auto *fn = hir.findFunctionInstance(method.id);
+      if (!fn || !lanes(own)) {
+        require(false, "implementation shape");
+        continue;
+      }
+      ++matched;
+      const auto a = own->parameters[0].regions[1],
+                 b = own->parameters[1].regions[1];
+      if (a == b) {
+        ++collapsed;
+        require(!projectOverrideRequirements(mir, types, method, {}),
+                "collapsed inverse cannot be used");
+        continue;
+      }
+      const auto writes =
+          findWrites(fn->body, {SchemeOwner::Kind::Function, fn->declaration},
+                     hir, schemes);
+      const auto body =
+          generateBody(hir, mir, types, {MirBodyKind::Function, method.id}, {},
+                       {}, &fn->body, writes);
+      const auto solution = solve(body.problem);
+      require(!verifySolution(body.problem, solution) &&
+                  solution.conflicts.empty() && body.unsupported.empty() &&
+                  body.withoutNeeds.empty(),
+              "complete swap constraints");
+      InferredRelations needs;
+      for (const auto &m : solution.missing) {
+        if (!body.positionOf.contains(m.longer) ||
+            !body.positionOf.contains(m.shorter)) {
+          require(false, "unmapped body need");
+          continue;
+        }
+        needs.emplace_back(body.positionOf.at(m.longer),
+                           body.positionOf.at(m.shorter));
+      }
+      require(std::ranges::is_permutation(
+                  needs, InferredRelations{{a - 1, b - 1}, {b - 1, a - 1}}),
+              "two inferred transfers");
+      const auto projected =
+          projectOverrideRequirements(mir, types, method, needs);
+      if (!projected || projected->size() != 1) {
+        require(false, "one projected root");
+        continue;
+      }
+      const auto &[id, row] = *projected->begin();
+      const auto *base = mir.findFunctionInstance(id);
+      const auto *sig = base ? shapeOf(*base) : nullptr;
+      if (!lanes(sig)) {
+        require(false, "base shape");
+        continue;
+      }
+      const auto x = sig->parameters[0].regions[1],
+                 y = sig->parameters[1].regions[1];
+      require(x != y && (a != x || b != y) &&
+                  std::ranges::is_permutation(
+                      row, InferredRelations{{x - 1, y - 1}, {y - 1, x - 1}}),
+              "reordered base transfers");
+      const auto one =
+          projectOverrideRequirements(mir, types, method, {{a - 1, b - 1}});
+      require(one && one->at(id) == InferredRelations{{x - 1, y - 1}},
+              "direction in base coordinates");
+      const auto fixed = projectOverrideRequirements(
+          mir, types, method, {{a - 1, staticSlotPosition}});
+      require(fixed && fixed->at(id) ==
+                           InferredRelations{{x - 1, staticSlotPosition}},
+              "static endpoint");
+      // The final receiver slot belongs to H, after the two base slots.
+      const auto hidden = own->receiver->regions.back();
+      require(own->receiver->regions.size() == 4 && hidden != staticRegion &&
+                  !projectOverrideRequirements(mir, types, method,
+                                               {{hidden - 1, a - 1}}),
+              "unmapped private receiver");
+      DispatchContracts reduced{{id, {{x - 1, y - 1}}}, {method.id, needs}};
+      require(!compareOverride(mir, types, method, &reduced).missing.empty(),
+              "one transfer cannot justify a swap");
+    }
+  };
+  const auto result = Frontend(options).analyze("transfer.gti", R"(
+struct View { int& value; View(int& a) : value(a) {} };
+interface Exchange<X,Y> { void exchange(mut X& a, mut Y& b) mut; };
+class Swapper<H> : public Exchange<View,View> {
+public:
+  H hidden;
+  Swapper(H h) : hidden(h) {}
+  void exchange(mut View& a, mut View& b) mut override {
+    View saved = a; a = b; b = saved;
+  }
+};
+class Duplicate<T> : public Exchange<T,T> {
+public:
+  Duplicate() = default;
+  void exchange(mut T& a, mut T& b) mut override {}
+};
+int main() {
+  int n = 1;
+  mut View a{n}; mut View b{n};
+  mut Swapper<View> object{View(n)};
+  mut Duplicate<View> other{};
+  { mut Exchange<View,View>& swap = object; swap.exchange(a,b); }
+  { mut Exchange<View,View>& noop = other; noop.exchange(a,b); }
+  return 0;
+}
+)");
+  // The incumbent checker rejects both directions of this swap.
+  int oldRejections = 0;
+  for (const auto &d : result.diagnostics)
+    if (d.severity == DiagnosticSeverity::Error) {
+      require(d.code == "GTI-S2017" &&
+                  d.message.starts_with("An override cannot keep"),
+              d.message.c_str());
+      ++oldRejections;
+    }
+  require(oldRejections == 2, "expected incumbent retention diagnostics");
+  require(matched == 2 && collapsed == 1,
+          "one collapsed and one distinct implementation");
+  return failures;
+}
+
+// A real intermediate override cannot stand in for an unavailable root.
+GTI_UNIT_TEST(region_check_override_projection_requires_root_and_middle) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures = 0, inspected = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      ++failures;
+      std::cerr << why << '\n';
+    }
+  };
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    ++inspected;
+    HirClassInstanceId rootOwner = 0, middleOwner = 0, leafOwner = 0;
+    for (const auto &instance : hir.classInstances()) {
+      if (!instance.source)
+        continue;
+      const auto name = instance.source->name().lexeme;
+      if (name == "Root")
+        rootOwner = instance.id;
+      if (name == "Middle")
+        middleOwner = instance.id;
+      if (name == "Leaf")
+        leafOwner = instance.id;
+    }
+    const MirFunctionInstance *root = nullptr, *middle = nullptr,
+                              *leaf = nullptr;
+    for (const auto &method : mir.functionInstances()) {
+      if (method.parameterTypes.size() != 2 || !method.owner)
+        continue;
+      if (*method.owner == rootOwner)
+        root = &method;
+      if (*method.owner == middleOwner)
+        middle = &method;
+      if (*method.owner == leafOwner)
+        leaf = &method;
+    }
+    require(root && middle && leaf, "all three actual methods are represented");
+    if (!root || !middle || !leaf)
+      return;
+    require(std::ranges::find(middle->virtualRoots, root->declaration) !=
+                middle->virtualRoots.end(),
+            "middle really implements root");
+    require(std::ranges::find(leaf->virtualRoots, root->declaration) !=
+                leaf->virtualRoots.end(),
+            "leaf retains the root obligation");
+    TypeTable types(mir, schemes);
+    const auto positions = [&](const MirFunctionInstance &method) {
+      const auto *owner = mir.findClassInstance(*method.owner);
+      if (!owner) {
+        require(false, "missing owner");
+        return InferredRelations{};
+      }
+      const auto *shape = types.signature(
+          {SchemeOwner::Kind::Function, method.declaration},
+          MirBodyKind::Function, method.id, &owner->type, method.typeArguments,
+          method.parameterTypes, &method.returnType);
+      // Unlike an ordinary argument borrow the receiver is fixed by
+      // the caller. Its static requirement must reach each ancestor.
+      InferredRelations answer;
+      if (!shape || !shape->receiver || shape->receiver->regions.empty() ||
+          shape->receiver->regions.front() == staticRegion ||
+          shape->receiver->regions.front() == boundRegion) {
+        require(false, "expected an ordinary receiver slot");
+        return answer;
+      }
+      answer.emplace_back(shape->receiver->regions.front() - 1,
+                          staticSlotPosition);
+      return answer;
+    };
+    const auto required = positions(*leaf);
+    if (required.empty())
+      return;
+    const auto rootNeeds = positions(*root), middleNeeds = positions(*middle);
+    const auto full = projectOverrideRequirements(mir, types, *leaf, required);
+    require(full && full->size() == 2 && full->contains(root->id) &&
+                full->contains(middle->id) && !full->contains(leaf->id),
+            "complete projection names root and middle, never self");
+    if (full && full->contains(root->id) && full->contains(middle->id)) {
+      require(full->at(root->id) == rootNeeds,
+              "root uses its own zero-based slots");
+      require(full->at(middle->id) == middleNeeds,
+              "middle uses its own zero-based slots");
+    }
+    // Mutate an owned MIR copy, retaining the real intermediate and all of its
+    // virtualRoots. Only root membership in this hierarchy is made unavailable.
+    // Do not pass a function borrowed from original MIR to the copied program.
+    auto missing = mir;
+    auto *lostRoot = const_cast<MirFunctionInstance *>(
+        missing.findFunctionInstance(root->id));
+    if (!lostRoot) {
+      require(false, "missing root copy");
+      return;
+    }
+    lostRoot->owner.reset();
+    const auto *keptMiddle = missing.findFunctionInstance(middle->id);
+    const auto *copiedLeaf = missing.findFunctionInstance(leaf->id);
+    require(keptMiddle && keptMiddle->owner == middle->owner &&
+                keptMiddle->virtualRoots == middle->virtualRoots,
+            "negative retains the actual intermediate evidence");
+    TypeTable missingTypes(missing, schemes);
+    require(copiedLeaf && !projectOverrideRequirements(missing, missingTypes,
+                                                       *copiedLeaf, required),
+            "middle cannot discharge unavailable root projection");
+    // Re-run original after negative: no cached partial projection is usable.
+    TypeTable restoredTypes(mir, schemes);
+    require(projectOverrideRequirements(mir, restoredTypes, *leaf, required) ==
+                full,
+            "complete hierarchy still produces both projections");
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "override-three-level-projection.gti",
+      R"(
+interface Root { int get(int& a, int& b); };
+struct Middle : public Root {
+  Middle() = default;
+  int get(int& a, int& b) override { return a + b; }
+};
+struct Leaf : public Middle {
+  Leaf() = default;
+  int get(int& a, int& b) override { return a + b; }
+};
+int viaRoot(Root& object, int& a, int& b) { return object.get(a,b); }
+int viaMiddle(Middle& object, int& a, int& b) { return object.get(a,b); }
+int main() { Leaf object{}; int a=1; int b=2;
+  return viaRoot(object,a,b) + viaMiddle(object,a,b); }
+)");
+  for (const auto &diagnostic : result.diagnostics)
+    require(diagnostic.severity != DiagnosticSeverity::Error,
+            diagnostic.message.c_str());
+  require(result.mirValid && inspected == 1, "one verified real hierarchy");
   return static_cast<int>(failures);
 }

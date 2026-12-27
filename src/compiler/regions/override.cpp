@@ -26,7 +26,8 @@ public:
 
   // `inner` is the base as the object of the override's class has it, with
   // that object's positions.
-  void run(const Typed &inner, const OverrideRelations *relations) {
+  void run(const Typed &inner, const OverrideRelations *relations,
+           InferredRelations *projection = nullptr) {
     if (!own.receiver || !base.receiver ||
         own.receiver->type.kind != base.receiver->type.kind ||
         own.parameters.size() != base.parameters.size() ||
@@ -146,6 +147,27 @@ public:
     const Solution solution = solve(problem);
     if (auto wrong = verifySolution(problem, solution))
       result.verification = std::move(wrong);
+    if (projection) {
+      // Only base universals have names the caller can use. Two positions
+      // mapped to the same implementation lifetime are not interchangeable
+      // at a call through the base. Refuse ambiguous inverses.
+      std::map<Region, std::size_t> inverse;
+      for (std::size_t i = 1; i < theirs.size(); ++i)
+        if (theirs[i] == staticRegion ||
+            !inverse.emplace(theirs[i], i - 1).second)
+          return fail("an ambiguous projection onto a base lifetime");
+      for (const auto &missing : solution.missing) {
+        const auto from = inverse.find(missing.longer);
+        const auto to = inverse.find(missing.shorter);
+        if (from == inverse.end() ||
+            (to == inverse.end() && missing.shorter != staticRegion))
+          return fail("an override requirement outside the base signature");
+        projection->emplace_back(from->second, missing.shorter == staticRegion
+                                                   ? staticSlotPosition
+                                                   : to->second);
+      }
+      return;
+    }
     for (const MissingRelation &missing : solution.missing)
       result.missing.push_back(
           {name(missing.longer), name(missing.shorter), method});
@@ -222,9 +244,10 @@ OverrideResult compareOverrideShapes(TypeTable &types,
   return result;
 }
 
-OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
-                               const MirFunctionInstance &function,
-                               const DispatchContracts *contracts) {
+static OverrideResult compareHierarchy(
+    const MirProgram &program, TypeTable &types,
+    const MirFunctionInstance &function, const DispatchContracts *contracts,
+    DispatchContracts *projection) {
   OverrideResult result;
   const std::set<FunctionId> roots(function.virtualRoots.begin(),
                                    function.virtualRoots.end());
@@ -263,8 +286,11 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
           continue;
         pending.push_back(inner);
         const auto declaring = program.findClassByType(inner.type);
-        if (declaring == program.classInstances().end())
+        if (declaring == program.classInstances().end()) {
+          if (projection)
+            result.unsupported.push_back("an unavailable base during projection");
           continue;
+        }
         // Every overridden method counts, not only the first one: a call can
         // name any of them.
         for (const MirFunctionInstance &method : program.functionInstances()) {
@@ -276,12 +302,23 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
             continue;
           if (const SignatureShape *base = signature(method, inner.type)) {
             open.erase(method.declaration);
-            for (const FunctionId root : method.virtualRoots)
-              open.erase(root);
+            // An intermediate method cannot supply the root's projection.
+            if (!projection)
+              for (const FunctionId root : method.virtualRoots)
+                open.erase(root);
             std::optional<OverrideRelations> obligations;
             if (contracts) {
               const auto required = contracts->find(function.id);
               const auto promised = contracts->find(method.id);
+              if (projection && required != contracts->end()) {
+                // Ask what remains with just the declared bounds. No inferred
+                // promise, including one from a sibling, is available here.
+                const InferredRelations none;
+                const OverrideRelations query{required->second, none};
+                Comparison(types, *own, *base, method.id, result)
+                    .run(inner, &query, &(*projection)[method.id]);
+                continue;
+              }
               if (required == contracts->end() ||
                   promised == contracts->end()) {
                 result.unsupported.push_back(
@@ -314,6 +351,39 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
     result.unsupported.push_back("an override without the method it overrides");
   types.setReport({});
   return result;
+}
+
+OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
+                               const MirFunctionInstance &function,
+                               const DispatchContracts *contracts) {
+  return compareHierarchy(program, types, function, contracts, nullptr);
+}
+
+std::optional<DispatchContracts>
+projectOverrideRequirements(const MirProgram &program, TypeTable &types,
+                            const MirFunctionInstance &function,
+                            const InferredRelations &required) {
+  if (program.findFunctionInstance(function.id) != &function ||
+      function.virtualRoots.empty())
+    return std::nullopt;
+  DispatchContracts inputs{{function.id, required}}, projection;
+  const auto found =
+      compareHierarchy(program, types, function, &inputs, &projection);
+  if (!found.unsupported.empty() || found.verification ||
+      !found.missing.empty() || projection.empty() ||
+      projection.contains(function.id))
+    return std::nullopt;
+  for (auto &[id, row] : projection) {
+    std::ranges::sort(row);
+    row.erase(std::unique(row.begin(), row.end()), row.end());
+    inputs.emplace(id, row);
+  }
+  // Replay independently against the exact original shapes and obligations.
+  const auto proof = compareOverride(program, types, function, &inputs);
+  if (!proof.unsupported.empty() || proof.verification ||
+      !proof.missing.empty())
+    return std::nullopt;
+  return projection;
 }
 
 OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
