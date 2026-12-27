@@ -280,6 +280,8 @@ struct ApplicationRegionLinkSelection {
   std::string recordsDigest;
   bool ownersComplete = false;
   std::vector<std::string> pendingOwners;
+  std::vector<LlvmMaterializedDefinition> generatedAbiOwners;
+  std::vector<LlvmNativeRequirement> pendingNativeRequirements;
 };
 
 struct CompilationResult {

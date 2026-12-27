@@ -178,6 +178,16 @@ C-thread boundaries, thread-local handling and cleanup or retirement of
 program storage leave coverage incomplete. Terminal failure services belong
 to the pending runtime inventory. Startup is never persisted as a source row.
 
+The failure originator has a separate, comparison-only owner. Before LLVM
+optimization, the emitter checks that the helper is local and every use is
+a recorded call from a known owner with the original failure channel and
+artifact operands. This relies on the lowering factories and the coordinator
+preserving the operation until that check. Creating the helper leaves a
+pending memory-service requirement on every object, even if optimization
+removes the helper or the build restores an object. Neither the owner nor
+the requirement supplies a checked body or permits link approval. Other
+operations such as copying a failure channel need their own evidence.
+
 The comparison-only `checkRegionGlobalLink` checks global loan obligations
 against a closed set of units. Its caller must authenticate the rows, storage
 domains and expected conversion sites independently, including private and

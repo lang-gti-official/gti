@@ -303,6 +303,23 @@ static std::string selectionIdentity(const ApplicationRegionLinkSelection &selec
   for (const auto &object : selection.objectDigests)
     hash.update(object);
   hash.update(encodeRegionLinkRecords(selection.inventory, selection.rows));
+  for (const auto &owner : selection.generatedAbiOwners) {
+    hash.update("generated:");
+    hash.update(std::to_string(owner.objectIndex));
+    hash.update(":");
+    hash.update(std::to_string(static_cast<unsigned>(*owner.generatedAbi)));
+    hash.update(":");
+    hash.update(std::to_string(owner.symbol.size()));
+    hash.update(":");
+    hash.update(owner.symbol);
+  }
+  for (const auto &requirement : selection.pendingNativeRequirements) {
+    hash.update("pending-native:");
+    hash.update(std::to_string(requirement.objectIndex));
+    hash.update(":");
+    hash.update(std::to_string(static_cast<unsigned>(requirement.kind)));
+    hash.update(";");
+  }
   return hash.finishHex();
 }
 
@@ -325,11 +342,39 @@ detail::bindApplicationRegionLinkSelection(
   selection.rows = records.second;
   if (!materialization.complete || materialization.definitions.empty())
     selection.pendingOwners.emplace_back("native-owner capture incomplete");
+  std::set<std::size_t> memoryUnits;
+  for (const auto &requirement : materialization.pendingNativeRequirements) {
+    if (requirement.kind != LlvmNativeRequirementKind::GeneratedAbiMemoryServices ||
+        requirement.objectIndex >= artifact.objects.size() ||
+        !memoryUnits.insert(requirement.objectIndex).second)
+      return std::nullopt;
+  }
+  // An originator introduces this barrier for the entire emitted unit set,
+  // including units where no generated definition survives optimization.
+  if (!memoryUnits.empty() && memoryUnits.size() != artifact.objects.size())
+    return std::nullopt;
+  selection.pendingNativeRequirements = materialization.pendingNativeRequirements;
   std::set<std::pair<std::size_t, std::string>> symbols;
   for (const auto &definition : materialization.definitions) {
     if (definition.symbol.empty() ||
         definition.objectIndex >= artifact.objects.size() ||
-        !symbols.emplace(definition.objectIndex, definition.symbol).second || !definition.body) {
+        !symbols.emplace(definition.objectIndex, definition.symbol).second) {
+      selection.pendingOwners.push_back("native:" + definition.symbol);
+      continue;
+    }
+    if (definition.generatedAbi) {
+      if (definition.body ||
+          *definition.generatedAbi != LlvmGeneratedAbiOperation::FailureOriginatorV1 ||
+          !memoryUnits.contains(definition.objectIndex)) {
+        selection.pendingOwners.push_back("generated ABI provenance:" + definition.symbol);
+      } else {
+        // Ownership is known, but no RegionRelations row is invented. Runtime
+        // services must be independently proved before this can become a unit.
+        selection.generatedAbiOwners.push_back(definition);
+      }
+      continue;
+    }
+    if (!definition.body) {
       selection.pendingOwners.push_back("native:" + definition.symbol);
       continue;
     }
@@ -364,6 +409,8 @@ selectedApplicationRegionLinkRecords(const CompilationResult &result) {
     return nullptr;
   const auto &selection = *result.applicationRegionLinkSelection;
   if (!selection.ownersComplete || !selection.pendingOwners.empty() ||
+      !selection.pendingNativeRequirements.empty() ||
+      !selection.generatedAbiOwners.empty() ||
       selection.objectDigests.size() != result.artifact->objects.size() ||
       selection.objectDigests.empty())
     return nullptr;
@@ -602,6 +649,10 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     else
       for (const auto &owner : result.applicationRegionLinkSelection->pendingOwners)
         std::cerr << "region-check native gap: " << owner << '\n';
+    if (result.applicationRegionLinkSelection)
+      for (const auto &requirement : result.applicationRegionLinkSelection->pendingNativeRequirements)
+        std::cerr << "region-check native gap: generated ABI memory services pending for object "
+                  << requirement.objectIndex << '\n';
   }
   return result;
 }

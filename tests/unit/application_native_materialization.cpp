@@ -148,10 +148,12 @@ GTI_UNIT_TEST(application_native_materialization) {
     }
   if (collisions != 2)
     return 8;
+  if (capture.pendingNativeRequirements.size() != observed.objects.size())
+    return 30;
   auto excluded = capture;
   emit(&excluded, true, false, 2, nullptr, false, true);
   if (excluded.complete || !excluded.objectDigests.empty() ||
-      !excluded.definitions.empty())
+      !excluded.definitions.empty() || !excluded.pendingNativeRequirements.empty())
     return 21;
   // Coordinator merge order follows returned object order, never worker
   // scheduling. Cached object bytes alone cannot restore an owner observation.
@@ -167,6 +169,8 @@ GTI_UNIT_TEST(application_native_materialization) {
     if (!parallel.complete || !serial.complete || parallel != serial ||
         parallelArtifact.objects != serialArtifact.objects)
       return 7;
+    if (parallel.pendingNativeRequirements.size() != parallelArtifact.objects.size())
+      return 31;
     for (const auto &definition : parallel.definitions)
       if (definition.objectIndex >= parallelArtifact.objects.size())
         return 9;
@@ -195,6 +199,8 @@ GTI_UNIT_TEST(application_native_materialization) {
       return 25 + profile;
     const auto restoredArtifact =
         emit(&restored, true, optimized, 2, &cache, incremental);
+    if (restored.pendingNativeRequirements != parallel.pendingNativeRequirements)
+      return 32;
     if (!cache.hitCount() || restored.complete ||
         !restored.definitions.empty() ||
         restoredArtifact.objects != parallelArtifact.objects)
@@ -203,6 +209,8 @@ GTI_UNIT_TEST(application_native_materialization) {
       return 11;
     const auto mixedArtifact =
         emit(&mixed, true, optimized, 2, &cache, incremental);
+    if (mixed.pendingNativeRequirements != parallel.pendingNativeRequirements)
+      return 33;
     if (!cache.hitCount() || mixed.complete ||
         mixedArtifact.objects != parallelArtifact.objects)
       return 12;

@@ -1345,6 +1345,47 @@ void prunePartitionDeclarations(llvm::Module &unit) {
     value->eraseFromParent();
 }
 
+// Receipt creation is confined to the owning lowering factories. Ordinary
+// codegen has no tracker allocation, hashing, or new validation failure.
+void Session::observeFailureChannelAllocation(llvm::AllocaInst &allocation,
+                                             llvm::Function &owner) {
+  if (!options_.materialization) return;
+  const auto *count = llvm::dyn_cast<llvm::ConstantInt>(allocation.getArraySize());
+  if (allocation.getFunction() != &owner ||
+      allocation.getAllocatedType() != abi().failureChannel() ||
+      !count || !count->isOne()) return;
+  if (!generatedAbi_) generatedAbi_.emplace();
+  generatedAbi_->channel(allocation, owner);
+}
+void Session::observeFailureAbiArgument(llvm::Function &function,
+                                       const FunctionAbi &plan, std::size_t index) {
+  if (!options_.materialization || function.getFunctionType() != plan.type ||
+      !plan.nativeMemory.empty() || index >= plan.parameters.size() ||
+      index >= function.arg_size()) return;
+  const auto role = plan.parameters[index].channel;
+  if (role != AbiChannel::FailureDestination && role != AbiChannel::CallerArtifact) return;
+  if (!generatedAbi_) generatedAbi_.emplace();
+  if (role == AbiChannel::FailureDestination)
+    generatedAbi_->channel(*function.getArg(index), function);
+  else
+    generatedAbi_->artifact(*function.getArg(index), &function);
+}
+void Session::observeFailureArtifact(llvm::GlobalVariable &artifact) {
+  if (!options_.materialization || artifact.getParent() != &module_ ||
+      !artifact.isConstant() || artifact.getValueType() != abi().failureArtifact() ||
+      !artifact.hasInitializer()) return;
+  if (!generatedAbi_) generatedAbi_.emplace();
+  generatedAbi_->artifact(artifact);
+}
+void Session::observeFailureOriginator(llvm::Function &function) {
+  if (!options_.materialization) return;
+  if (!generatedAbi_) generatedAbi_.emplace();
+  generatedAbi_->originator(function);
+}
+void Session::observeFailureOriginatorCall(llvm::CallInst &call) {
+  if (options_.materialization && generatedAbi_) generatedAbi_->invocation(call);
+}
+
 namespace {
 using MaterializationOwnerHandles =
     std::vector<std::pair<MirBodyAddress, llvm::WeakVH>>;
@@ -1352,6 +1393,7 @@ using MaterializationOwnerIndex =
     llvm::DenseMap<const llvm::Value *, std::optional<MirBodyAddress>>;
 using MaterializedOwner =
     llvm::function_ref<std::optional<MirBodyAddress>(const llvm::Function &)>;
+using GeneratedOwner = llvm::function_ref<std::optional<LlvmGeneratedAbiOperation>(const llvm::Function &)>;
 
 MaterializationOwnerIndex
 indexMaterializationOwners(const MaterializationOwnerHandles &handles) {
@@ -1376,13 +1418,22 @@ materializationOwner(const MaterializationOwnerIndex &owners,
 }
 
 LlvmMaterialization observeMaterialization(
-    const llvm::Module &module, const MaterializationOwnerHandles &handles) {
+    const llvm::Module &module, const MaterializationOwnerHandles &handles,
+    const GeneratedAbiTracker::Handles &generated = {}) {
   const auto owners = indexMaterializationOwners(handles);
+  llvm::DenseMap<const llvm::Value *, std::optional<LlvmGeneratedAbiOperation>> generatedOwners;
+  for (const auto &[operation, handle] : generated) {
+    const llvm::Value *value = handle;
+    if (!value) continue;
+    const auto [at, inserted] = generatedOwners.try_emplace(value, operation);
+    if (!inserted) at->second.reset();
+  }
   LlvmMaterialization result;
   for (const auto &function : module)
     if (!function.isDeclarationForLinker())
       result.definitions.push_back(
-          {function.getName().str(), materializationOwner(owners, function)});
+          {function.getName().str(), materializationOwner(owners, function), 0,
+           generatedOwners.lookup(&function)});
   for (const auto &alias : module.aliases())
     result.definitions.push_back({alias.getName().str(), std::nullopt});
   for (const auto &indirect : module.ifuncs())
@@ -1405,9 +1456,11 @@ std::string materializationDigest(llvm::StringRef bitcode) {
 struct MaterializationManifest {
   std::string bitcodeIdentity;
   llvm::StringMap<std::optional<MirBodyAddress>> owners;
+  llvm::StringMap<std::optional<LlvmGeneratedAbiOperation>> generated;
 };
 MaterializationManifest materializationManifest(
-    const llvm::Module &module, llvm::StringRef bitcode, MaterializedOwner owner) {
+    const llvm::Module &module, llvm::StringRef bitcode, MaterializedOwner owner,
+    GeneratedOwner generatedOwner) {
   MaterializationManifest result;
   result.bitcodeIdentity = materializationDigest(bitcode);
   for (const auto &function : module)
@@ -1416,21 +1469,31 @@ MaterializationManifest materializationManifest(
           function.getName(), owner ? owner(function) : std::nullopt);
       if (!inserted)
         found->second.reset();
+      const auto [generated, unique] = result.generated.try_emplace(
+          function.getName(), generatedOwner ? generatedOwner(function) : std::nullopt);
+      if (!unique) generated->second.reset();
     }
   return result;
 }
-std::optional<MaterializationOwnerHandles> bindMaterializationManifest(
+struct BoundMaterializationOwners {
+  MaterializationOwnerHandles source;
+  GeneratedAbiTracker::Handles generated;
+};
+std::optional<BoundMaterializationOwners> bindMaterializationManifest(
     llvm::Module &module, std::string_view digest,
     const MaterializationManifest &manifest) {
   if (manifest.bitcodeIdentity.empty() ||
       manifest.bitcodeIdentity != digest)
     return std::nullopt;
-  MaterializationOwnerHandles result;
+  BoundMaterializationOwners result;
   for (auto &function : module)
     if (!function.isDeclarationForLinker()) {
       const auto found = manifest.owners.find(function.getName());
       if (found != manifest.owners.end() && found->second)
-        result.emplace_back(*found->second, &function);
+        result.source.emplace_back(*found->second, &function);
+      const auto generated = manifest.generated.find(function.getName());
+      if (generated != manifest.generated.end() && generated->second)
+        result.generated.emplace_back(*generated->second, &function);
     }
   return result;
 }
@@ -1449,7 +1512,8 @@ struct CodegenUnit {
 
 void mergeMaterialization(std::vector<CodegenUnit> &units,
                           const BackendArtifact &artifact,
-                          LlvmMaterialization *destination) {
+                          LlvmMaterialization *destination,
+                          std::span<const LlvmNativeRequirementKind> nativeRequirements) {
   if (!destination)
     return;
   LlvmMaterialization merged;
@@ -1459,6 +1523,8 @@ void mergeMaterialization(std::vector<CodegenUnit> &units,
   // Only the coordinator writes the outer sink, after every worker joined.
   for (std::size_t index = 0; index < units.size(); ++index) {
     auto &unit = units[index];
+    for (const auto requirement : nativeRequirements)
+      merged.pendingNativeRequirements.push_back({requirement, index});
     merged.complete &= unit.materialization.complete && !unit.cacheHit;
     for (auto &definition : unit.materialization.definitions) {
       definition.objectIndex = index;
@@ -1553,7 +1619,8 @@ BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
     llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe,
     llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition,
-    MaterializedOwner materializedOwner) {
+    MaterializedOwner materializedOwner, GeneratedOwner generatedOwner,
+    std::span<const LlvmNativeRequirementKind> nativeRequirements) {
   auto *materialization = std::exchange(options.materialization, nullptr);
   const bool observe = materialization != nullptr;
   // Workers own separate observations. Their options never carry the outer
@@ -1637,8 +1704,12 @@ BackendArtifact emitObjectUnits(
                    ? materializedOwner(*original)
                    : std::nullopt;
       };
+      const auto generated = [&](const llvm::Function &function) {
+        const auto *original = module.getFunction(function.getName());
+        return original && generatedOwner ? generatedOwner(*original) : std::nullopt;
+      };
       unit.ownerManifest = materializationManifest(
-          *part, {unit.bitcode.data(), unit.bitcode.size()}, owner);
+          *part, {unit.bitcode.data(), unit.bitcode.size()}, owner, generated);
     }
   };
   if (sourcePartition) {
@@ -1681,7 +1752,7 @@ BackendArtifact emitObjectUnits(
           context);
       if (!part)
         throw std::runtime_error(llvm::toString(part.takeError()));
-      std::optional<MaterializationOwnerHandles> ownerHandles;
+      std::optional<BoundMaterializationOwners> ownerHandles;
       if (observe)
         ownerHandles = bindMaterializationManifest(
             **part, materializationDigest({unit.bitcode.data(), unit.bitcode.size()}), unit.ownerManifest);
@@ -1750,7 +1821,7 @@ BackendArtifact emitObjectUnits(
         optimizeIncrementalUnit(**part, *machine);
       if (observe)
         unit.materialization = ownerHandles
-            ? observeMaterialization(**part, *ownerHandles)
+            ? observeMaterialization(**part, ownerHandles->source, ownerHandles->generated)
             : observeMaterialization(**part, {});
       unit.object = emitMachineObject(**part, *machine);
       unit.materialization.complete = observe && ownerHandles.has_value() &&
@@ -1764,7 +1835,7 @@ BackendArtifact emitObjectUnits(
   };
   auto artifact = emitUnits(units, options, emit,
                             [&](unsigned i) { return units[i].bitcode.size(); });
-  mergeMaterialization(units, artifact, materialization);
+  mergeMaterialization(units, artifact, materialization, nativeRequirements);
   return artifact;
 }
 
@@ -1794,7 +1865,8 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
                                    const TargetInfo &target,
                                    const LlvmBackendOptions &requestedOptions,
                                    UnitHomes home,
-                                   MaterializedOwner materializedOwner) {
+                                   MaterializedOwner materializedOwner, GeneratedOwner generatedOwner,
+    std::span<const LlvmNativeRequirementKind> nativeRequirements) {
   auto options = requestedOptions;
   auto *materialization = std::exchange(options.materialization, nullptr);
   const bool observe = materialization != nullptr;
@@ -1809,7 +1881,7 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
     llvm::WriteBitcodeToFile(module, buffer);
     if (observe)
       programOwners = materializationManifest(
-          module, {program.data(), program.size()}, materializedOwner);
+          module, {program.data(), program.size()}, materializedOwner, generatedOwner);
     return plan;
   }();
   // All workers read this one immutable snapshot. Validate its identity once.
@@ -1835,7 +1907,7 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
       llvm::LLVMContext context;
       context.setDiagnosticHandler(std::make_unique<Diagnostics>(
           unit.diagnostics, unit.diagnosticError));
-      std::optional<MaterializationOwnerHandles> ownerHandles;
+      std::optional<BoundMaterializationOwners> ownerHandles;
       const auto loaded = [&](llvm::Module &part) {
         if (observe)
           ownerHandles = bindMaterializationManifest(
@@ -1897,7 +1969,7 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
         return;
       if (observe)
         unit.materialization = ownerHandles
-            ? observeMaterialization(*part, *ownerHandles)
+            ? observeMaterialization(*part, ownerHandles->source, ownerHandles->generated)
             : observeMaterialization(*part, {});
       unit.object = emitMachineObject(*part, *machine);
       unit.materialization.complete = observe && ownerHandles.has_value() &&
@@ -1913,7 +1985,7 @@ BackendArtifact emitOptimizedUnits(llvm::Module &module,
   auto artifact = emitUnits(units, options, emit, [&](unsigned i) {
     return plan.imports(i) ? 0 : plan.size(i) + 1;
   });
-  mergeMaterialization(units, artifact, materialization);
+  mergeMaterialization(units, artifact, materialization, nativeRequirements);
   return artifact;
 }
 
@@ -2405,7 +2477,10 @@ BackendArtifact Session::emitOptimizedProgram() {
     return materializationOwner(sourceOwners, function);
   };
   return emitOptimizedUnits(module_, program().target(), options_, home,
-                            sourceOwner);
+                            sourceOwner,
+                            [&](const llvm::Function &function) {
+                              return generatedAbi_ ? generatedAbi_->owner(function) : std::nullopt;
+                            }, generatedAbi_ ? generatedAbi_->requirements() : std::vector<LlvmNativeRequirementKind>{});
 }
 
 BackendArtifact Session::emitObject(std::string *inspection) {
@@ -2432,6 +2507,12 @@ BackendArtifact Session::emitObject(std::string *inspection) {
   if (debugInfo_)
     debugInfo_->finalize();
   verify();
+  if (options_.materialization && generatedAbi_) {
+    const auto owners = indexMaterializationOwners(materializationOwners_);
+    generatedAbi_->seal([&](const llvm::Function &function) {
+      return materializationOwner(owners, function).has_value();
+    });
+  }
   emissionStarted_ = true;
   if (procedural())
     return emitModule(inspection);
@@ -2616,7 +2697,10 @@ BackendArtifact Session::emitObject(std::string *inspection) {
                          reinterpret_cast<const uint8_t *>(name.data()),
                          name.size()) %
                      buckets);
-        }, sourceOwner);
+        }, sourceOwner,
+        [&](const llvm::Function &function) {
+          return generatedAbi_ ? generatedAbi_->owner(function) : std::nullopt;
+        }, generatedAbi_ ? generatedAbi_->requirements() : std::vector<LlvmNativeRequirementKind>{});
   }
   return emitModule(inspection);
 }
@@ -2676,7 +2760,10 @@ BackendArtifact Session::emitModule(std::string *inspection) {
       return materializationOwner(sourceOwners, function);
     };
     return emitObjectUnits(module_, program().target(), options_, {}, {},
-                           sourceOwner);
+                           sourceOwner,
+                           [&](const llvm::Function &function) {
+                             return generatedAbi_ ? generatedAbi_->owner(function) : std::nullopt;
+                           }, generatedAbi_ ? generatedAbi_->requirements() : std::vector<LlvmNativeRequirementKind>{});
   }
   // Observe every final definition, including hidden generated entry points.
   // Index live exact identities only after optimization. Weak handles do not
@@ -2684,7 +2771,11 @@ BackendArtifact Session::emitModule(std::string *inspection) {
   // Other emission paths deliberately remain incomplete.
   auto *materialization = options_.materialization;
   if (materialization)
-    *materialization = observeMaterialization(module_, materializationOwners_);
+    *materialization = observeMaterialization(module_, materializationOwners_,
+        generatedAbi_ ? generatedAbi_->handles() : GeneratedAbiTracker::Handles{});
+  if (materialization && generatedAbi_)
+    for (const auto requirement : generatedAbi_->requirements())
+      materialization->pendingNativeRequirements.push_back({requirement, 0});
   const PhaseTimeScope codegenTiming("llvm-codegen");
   const PhaseTimeScope unitTiming("llvm-codegen-unit", "0");
   auto bytes = emitMachineObject(module_, *machine_);
