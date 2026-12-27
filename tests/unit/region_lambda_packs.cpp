@@ -1,7 +1,9 @@
 // Closure parameter packs end before captures and keep each lane's lifetimes.
+#include "gti/frontend.h"
 #include "gti/region_scheme.h"
-#include "gti/semantic_analyzer.h"
+
 #include "unit_test.h"
+#include <filesystem>
 
 #include <iostream>
 #include <vector>
@@ -150,8 +152,7 @@ GTI_UNIT_TEST(region_scheme_lambda_pack_alignment) {
 
 // Binding the same pack twice pairs only the free slots. The two inner
 // signatures bind their own lifetimes, even with identical erased types.
-GTI_UNIT_TEST(region_scheme_lambda_pack_binders) {
-  SemanticVisitor semantics;
+static int checkPackBinders(RegionSchemeProvider &semantics) {
   SchemeRegion next = 70;
   auto callback = SemanticType::functionSignature(
       SemanticType::StringView,
@@ -183,4 +184,17 @@ GTI_UNIT_TEST(region_scheme_lambda_pack_binders) {
       sub.types.at(9).arguments.front() != a || rest.differing.size() != 1)
     return 1;
   return 0;
+}
+
+GTI_UNIT_TEST(region_scheme_lambda_pack_binders) {
+  int result = 1;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &) {
+    result = checkPackBinders(schemes);
+  };
+  (void)Frontend(options).analyze(std::filesystem::current_path() /
+                                      "pack_binders.gti",
+                                  "int main() { return 0; }", {}, {}, {});
+  return result;
 }
