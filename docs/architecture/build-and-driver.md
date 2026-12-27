@@ -76,6 +76,11 @@ for a pure virtual method. An omitted implementation or a difference between
 HIR and MIR dispatch tables leaves affected calls unsupported. A package's
 storage summary alone cannot establish this proof.
 
+Interface signatures record which receiver, parameter and result slots
+come from each class type argument before callable lifetimes are numbered.
+The record retains both the original identity and each final position.
+This mapping supplies no lifetime assumptions to an implementation.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing

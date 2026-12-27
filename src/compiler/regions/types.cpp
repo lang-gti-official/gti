@@ -951,12 +951,14 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   // what callable signatures inside it require.
   std::vector<std::pair<Region, Region>> bounds;
   std::optional<RegionType> whole;
+  const RegionScheme *objectScheme = nullptr;
 
   // The instance says what the type parameters stand for: the class's first,
   // then the declaration's own. The object also says which of the class's
   // lifetimes are one: `Box<int&>` may name its argument's in its own slots.
   if (object)
     if (const RegionScheme *owner = closure ? &scheme : declaration(*object)) {
+      objectScheme = owner;
       const RegionType *open = owner->receiver ? &*owner->receiver : nullptr;
       // The type of a closure states its call as well, so it also says what
       // the type parameters around it stand for.
@@ -1253,6 +1255,71 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       flatten(bound->second, regions, true);
     return regions;
   };
+  // Retain interface origins before any callable identities become bound.
+  // Reuse the already-read object scheme: observing metadata must not add a
+  // scheme request, a diagnostic, a fresh lifetime or a judgment constraint.
+  if (object && object->kind == Kind::Class &&
+      scheme.owner.kind == SchemeOwner::Kind::Function) {
+    const auto instance = program.findClassByType(*object);
+    if (instance != program.classInstances().end() &&
+        instance->kind == ClassKind::Interface) {
+      shape.interfaceDeclaration = object->classId;
+      shape.interfaceOriginsComplete = objectScheme != nullptr;
+      if (objectScheme) {
+        for (std::size_t argument = 0;
+             argument < objectScheme->typeParameters.size(); ++argument) {
+          const auto id = objectScheme->typeParameters[argument].id;
+          const auto supplied = substitution.types.find(id);
+          // ownParameters contains only generics not bound from the receiver.
+          if (!id || supplied == substitution.types.end() ||
+              std::ranges::find(ownParameters, id) != ownParameters.end()) {
+            shape.interfaceOriginsComplete = false;
+            continue;
+          }
+          const auto local = boundRegions(supplied->second);
+          const auto regions = slotsOf(id);
+          for (std::size_t slot = 0; slot < regions.size(); ++slot) {
+            const Region identity = regions[slot];
+            const bool written = std::ranges::any_of(own, [&](const Own &one) {
+              return one.region == identity &&
+                     one.writing == Writing::Signature;
+            });
+            shape.interfaceArguments.push_back({id, argument, slot, identity,
+                                                local.contains(identity),
+                                                written});
+            if (identity == staticRegion || identity == boundRegion ||
+                identity >= positionOf.size())
+              shape.interfaceOriginsComplete = false;
+          }
+        }
+      }
+      std::unordered_map<Region, std::vector<std::size_t>> origins;
+      for (std::size_t i = 0; i < shape.interfaceArguments.size(); ++i)
+        origins[shape.interfaceArguments[i].identity].push_back(i);
+      const auto observe = [&](const Typed &value,
+                               SignatureShape::InterfaceOccurrence::Place place,
+                               std::size_t parameter) {
+        for (std::size_t slot = 0; slot < value.regions.size(); ++slot) {
+          const Region identity = value.regions[slot];
+          // A shared sentinel says nothing about which argument supplied it.
+          if (identity == staticRegion || identity == boundRegion)
+            continue;
+          if (const auto found = origins.find(identity); found != origins.end())
+            for (const auto origin : found->second)
+              shape.interfaceOccurrences.push_back(
+                  {place, parameter, slot, origin, identity});
+        }
+      };
+      using Place = SignatureShape::InterfaceOccurrence::Place;
+      if (shape.receiver)
+        observe(*shape.receiver, Place::Receiver, 0);
+      for (std::size_t parameter = 0; parameter < shape.parameters.size();
+           ++parameter)
+        observe(shape.parameters[parameter], Place::Parameter, parameter);
+      if (shape.result)
+        observe(*shape.result, Place::Result, 0);
+    }
+  }
   // A lifetime that a signature binds is a position only if the parameters or
   // the result have it as well: then it is new at each call. The caller also
   // decides what the callable of a constructor gets, and what those that come
@@ -1505,6 +1572,32 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
             positionOf[from] != boundRegion &&
             !brought.contains(positionOf[from]))
           shape.hidden.push_back(positionOf[from]);
+  }
+  // A contextual rank can replace one occurrence with boundRegion while
+  // leaving another occurrence of its source identity ordinary. Record the
+  // actual final occurrence, not just positionOf[source identity].
+  for (auto &occurrence : shape.interfaceOccurrences) {
+    using Place = SignatureShape::InterfaceOccurrence::Place;
+    const Typed *value = nullptr;
+    switch (occurrence.place) {
+    case Place::Receiver:
+      if (shape.receiver)
+        value = &*shape.receiver;
+      break;
+    case Place::Parameter:
+      if (occurrence.parameter < shape.parameters.size())
+        value = &shape.parameters[occurrence.parameter];
+      break;
+    case Place::Result:
+      if (shape.result)
+        value = &*shape.result;
+      break;
+    }
+    if (!value || occurrence.slot >= value->regions.size()) {
+      shape.interfaceOriginsComplete = false;
+      continue;
+    }
+    occurrence.position = value->regions[occurrence.slot];
   }
   shape.sourcePositions = std::move(positionOf);
   return shape;
@@ -2258,6 +2351,30 @@ std::string numbering(const SignatureShape &signature) {
   part(signature.ofClass, 'c');
   part(signature.input, 'i');
   part(signature.generic, 'g');
+  // Persist the occurrence relation, including pre-collapse alias identity.
+  // Concrete instance/type identity is also part of the enclosing record key.
+  if (signature.interfaceDeclaration) {
+    text += 'I';
+    number(*signature.interfaceDeclaration);
+    number(signature.interfaceOriginsComplete);
+    number(signature.interfaceArguments.size());
+    for (const auto &origin : signature.interfaceArguments) {
+      number(origin.parameter);
+      number(origin.argument);
+      number(origin.slot);
+      number(origin.identity);
+      number(origin.locallyBound);
+      number(origin.written);
+    }
+    number(signature.interfaceOccurrences.size());
+    for (const auto &occurrence : signature.interfaceOccurrences) {
+      number(static_cast<std::size_t>(occurrence.place));
+      number(occurrence.parameter);
+      number(occurrence.slot);
+      number(occurrence.origin);
+      number(occurrence.position);
+    }
+  }
   text += 'n';
   number(signature.names.size());
   for (const auto &[longer, shorter] : signature.declared) {

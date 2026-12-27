@@ -126,6 +126,37 @@ struct SignatureShape {
     friend bool operator==(const RankInput &, const RankInput &) = default;
   };
   std::vector<RankInput> rankInputs;
+
+  // Observation only: an interface's class type arguments, not the method's
+  // own generics. Identities precede numbering and callable-rank collapse.
+  // This is not an LC-7 permission or an override assumption. A concrete
+  // override needs a separate projection for each interface/base path.
+  struct InterfaceArgumentSlot {
+    GenericParameterId parameter = 0;
+    std::size_t argument = 0; // ordinal in the interface scheme's parameters
+    std::size_t slot = 0;     // flattened slot, including concrete pack lanes
+    Region identity = 0;
+    bool locallyBound = false;
+    bool written = false;
+    friend bool operator==(const InterfaceArgumentSlot &,
+                           const InterfaceArgumentSlot &) = default;
+  };
+  struct InterfaceOccurrence {
+    enum class Place { Receiver, Parameter, Result };
+    Place place = Place::Receiver;
+    std::size_t parameter = 0; // zero-based; meaningful for Parameter only
+    std::size_t slot = 0;
+    std::size_t origin = 0; // index into interfaceArguments; aliases stay rows
+    Region position = 0;   // final occurrence position, possibly boundRegion
+    friend bool operator==(const InterfaceOccurrence &,
+                           const InterfaceOccurrence &) = default;
+  };
+  std::optional<ClassId> interfaceDeclaration;
+  // False means absent or incomplete metadata, never "there are no origins".
+  // Static/sentinel identities cannot establish occurrence identity by number.
+  bool interfaceOriginsComplete = false;
+  std::vector<InterfaceArgumentSlot> interfaceArguments;
+  std::vector<InterfaceOccurrence> interfaceOccurrences;
   // Construction identities to final signature positions. Contexts use this
   // map to retain ordinary obligations even when they introduce more slots.
   std::vector<Region> sourcePositions;

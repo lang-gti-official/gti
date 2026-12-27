@@ -1,0 +1,258 @@
+// Live interface signatures retain argument origins without inventing origins
+// for implementations.
+#include "../../src/compiler/regions/types.h"
+#include "gti/frontend.h"
+#include "gti/hir.h"
+#include "gti/mir.h"
+#include "gti/region_scheme.h"
+#include "unit_test.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <set>
+#include <string>
+#include <vector>
+
+GTI_UNIT_TEST(region_check_interface_origin_live) {
+  using namespace lang;
+  using namespace lang::regions;
+  using Place = SignatureShape::InterfaceOccurrence::Place;
+  unsigned failures = 0, hooks = 0, roots = 0, implementations = 0, written = 0;
+  std::set<GenericParameterId> rootParameters;
+  std::set<ClassId> rootDeclarations;
+  const auto require = [&](bool ok, const char *what) {
+    if (!ok) {
+      ++failures;
+      std::cerr << "INTERFACE ORIGIN FAIL " << what << '\n';
+    }
+  };
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    ++hooks;
+    TypeTable types(mir, schemes);
+    std::vector<std::string> unavailable;
+    types.setReport(
+        [&](std::string reason) { unavailable.push_back(std::move(reason)); });
+    for (const HirFunctionInstance &source : hir.functionInstances()) {
+      if (!source.source)
+        continue;
+      const auto &name = source.source->name().lexeme;
+      if (name != "store" && name != "other" && name != "origin_written")
+        continue;
+      const auto *function = mir.findFunctionInstance(source.id);
+      require(function != nullptr, "selected HIR method has its MIR instance");
+      if (!function)
+        continue;
+      const auto *owner =
+          function->owner ? mir.findClassInstance(*function->owner) : nullptr;
+      require(!function->owner || owner, "declared method owner resolves");
+      if (function->owner && !owner)
+        continue;
+      const auto *shape = types.signature(
+          {SchemeOwner::Kind::Function, function->declaration},
+          MirBodyKind::Function, function->id, owner ? &owner->type : nullptr,
+          function->typeArguments, function->parameterTypes,
+          &function->returnType);
+      require(shape != nullptr, "actual signature is available");
+      if (!shape)
+        continue;
+      if (name == "origin_written") {
+        ++written;
+        require(!owner && !shape->interfaceDeclaration &&
+                    !shape->interfaceOriginsComplete &&
+                    shape->interfaceArguments.empty() &&
+                    shape->interfaceOccurrences.empty(),
+                "ordinary written function has no interface provenance");
+        const auto a = std::ranges::find(shape->names, "a");
+        require(a != shape->names.end(), "written lifetime a retains its name");
+        if (a == shape->names.end())
+          continue;
+        const auto index = static_cast<std::size_t>(a - shape->names.begin());
+        require(index < shape->unwritten.size() && !shape->unwritten[index] &&
+                    index < shape->input.size() && shape->input[index] &&
+                    shape->parameters.size() == 1 &&
+                    shape->parameters[0].regions ==
+                        std::vector<Region>{static_cast<Region>(index + 1)},
+                "written parameter keeps an ordinary named input position");
+        continue;
+      }
+      require(owner != nullptr, "store/other are owned methods");
+      if (!owner)
+        continue;
+      if (owner->kind != ClassKind::Interface) {
+        ++implementations;
+        require(function->overrideMethod && !function->virtualRoots.empty(),
+                "concrete control really implements an interface method");
+        require(!shape->interfaceDeclaration &&
+                    !shape->interfaceOriginsComplete &&
+                    shape->interfaceArguments.empty() &&
+                    shape->interfaceOccurrences.empty(),
+                "implementation does not inherit or union root origins");
+        continue;
+      }
+      ++roots;
+      const std::size_t lanes = name == "store" ? 1 : 2;
+      rootDeclarations.insert(owner->declaration);
+      const auto &ownerScheme =
+          schemes.regionScheme({SchemeOwner::Kind::Class, owner->declaration});
+      require(!ownerScheme.incomplete && ownerScheme.typeParameters.size() == 1,
+              "each root declares exactly one class type parameter");
+      if (ownerScheme.incomplete || ownerScheme.typeParameters.size() != 1)
+        continue;
+      const auto parameter = ownerScheme.typeParameters[0].id;
+      rootParameters.insert(parameter);
+      require(parameter != 0 && owner->type.arguments.size() == 1,
+              "root has its concrete generic argument");
+      require(shape->interfaceDeclaration &&
+                  *shape->interfaceDeclaration == owner->type.classId &&
+                  shape->interfaceOriginsComplete,
+              "inventory belongs to this exact concrete interface type");
+      require(shape->interfaceArguments.size() == lanes && shape->receiver &&
+                  shape->receiver->regions.size() == lanes + 1 &&
+                  shape->parameters.size() == 3 &&
+                  shape->parameters[2].regions.size() == 1 &&
+                  shape->parameters[0].regions.size() == lanes + 1 &&
+                  shape->parameters[1].regions.size() == lanes &&
+                  shape->result && shape->result->regions.empty(),
+              "View has one source slot; PairView has two; outer borrows are "
+              "separate");
+      if (shape->interfaceArguments.size() != lanes || !shape->receiver ||
+          shape->receiver->regions.size() != lanes + 1 ||
+          shape->parameters.size() != 3 ||
+          shape->parameters[0].regions.size() != lanes + 1 ||
+          shape->parameters[1].regions.size() != lanes)
+        continue;
+      std::set<Region> identities;
+      std::vector<SignatureShape::InterfaceOccurrence> expected;
+      for (std::size_t lane = 0; lane < lanes; ++lane) {
+        const auto &origin = shape->interfaceArguments[lane];
+        require(origin.parameter == parameter && origin.argument == 0 &&
+                    origin.slot == lane && !origin.written &&
+                    !origin.locallyBound && origin.identity != staticRegion &&
+                    origin.identity != boundRegion &&
+                    identities.insert(origin.identity).second,
+                "ordered source row uses the class parameter and unique raw "
+                "identity");
+        require(origin.identity < shape->sourcePositions.size(),
+                "source identity is retained in the construction map");
+        if (origin.identity >= shape->sourcePositions.size())
+          continue;
+        const Region position = shape->sourcePositions[origin.identity];
+        require(position != staticRegion && position != boundRegion &&
+                    position == shape->receiver->regions[lane + 1] &&
+                    position == shape->parameters[0].regions[lane + 1] &&
+                    position == shape->parameters[1].regions[lane],
+                "same origin reaches exact receiver, output-referent and input "
+                "slots");
+      }
+      for (std::size_t lane = 0; lane < lanes; ++lane)
+        expected.push_back({Place::Receiver, 0, lane + 1, lane,
+                            shape->receiver->regions[lane + 1]});
+      for (std::size_t lane = 0; lane < lanes; ++lane)
+        expected.push_back({Place::Parameter, 0, lane + 1, lane,
+                            shape->parameters[0].regions[lane + 1]});
+      for (std::size_t lane = 0; lane < lanes; ++lane)
+        expected.push_back({Place::Parameter, 1, lane, lane,
+                            shape->parameters[1].regions[lane]});
+      require(shape->interfaceOccurrences == expected,
+              "exact occurrence bijection; no outer-borrow/result/extra rows");
+      require(
+          types.signature({SchemeOwner::Kind::Function, function->declaration},
+                          MirBodyKind::Function, function->id, &owner->type,
+                          function->typeArguments, function->parameterTypes,
+                          &function->returnType) == shape &&
+              shape->interfaceOccurrences == expected,
+          "cached concrete signature retains the same inventory");
+    }
+    require(unavailable.empty(), "no hidden signature extraction failure");
+    for (const auto &reason : unavailable)
+      std::cerr << "  " << reason << '\n';
+  };
+  // Each override also has an ordinary reference outside the class argument.
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "interface-origin-live.gti", R"(
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+class PairView {
+  int& first;
+  int& second;
+public:
+  PairView(int& first, int& second) : first(first), second(second) {}
+  int get() { return this.first + this.second; }
+};
+interface StoreRoot<T> { void store(mut T& out, T input, int& plain) mut; };
+interface OtherRoot<U> { void other(mut U& out, U input, int& plain) mut; };
+class Both<T, U> : public StoreRoot<T>, public OtherRoot<U> {
+public:
+  Both() = default;
+  void store(mut T& out, T input, int& plain) mut override {}
+  void other(mut U& out, U input, int& plain) mut override {}
+};
+void origin_written<lifetime a>(int&<a> ordinary) {}
+int main() {
+  int seed = 0;
+  origin_written(seed);
+  mut Both<View, PairView> concrete{};
+  mut StoreRoot<View>& storing = concrete;
+  int owner = 41;
+  mut View out{seed};
+  storing.store(out, View(owner), seed);
+  int first = out.get();
+  mut OtherRoot<PairView>& other = concrete;
+  int transient = 23;
+  mut PairView second{seed, seed};
+  { other.other(second, PairView(transient, transient), seed); }
+  return first + second.get() - 87;
+}
+)");
+  for (const auto &diagnostic : result.diagnostics) {
+    require(diagnostic.severity != DiagnosticSeverity::Error,
+            "source reaches inspectMir without a frontend refusal");
+    if (diagnostic.severity == DiagnosticSeverity::Error)
+      std::cerr << "  " << diagnostic.message << '\n';
+  }
+  require(hooks == 1 && roots == 2 && implementations == 2 && written == 1 &&
+              rootParameters.size() == 2 && rootDeclarations.size() == 2,
+          "exactly two distinct root instances, both implementations and "
+          "written control");
+  return static_cast<int>(failures);
+}
+
+GTI_UNIT_TEST(region_check_interface_origin_numbering) {
+  using namespace lang;
+  using Shape = regions::SignatureShape;
+  using Place = Shape::InterfaceOccurrence::Place;
+  Shape parent;
+  parent.interfaceDeclaration = 7;
+  parent.interfaceOriginsComplete = true;
+  parent.interfaceArguments = {{9, 0, 0, 11, false, false},
+                               {10, 1, 0, 12, false, false}};
+  parent.interfaceOccurrences = {
+      {Place::Parameter, 0, 0, 0, regions::boundRegion},
+      {Place::Parameter, 1, 0, 1, regions::boundRegion}};
+  const auto key = regions::numbering(parent);
+  const auto differs = [&](auto edit) {
+    auto changed = parent;
+    edit(changed);
+    return regions::numbering(changed) != key;
+  };
+  // Both final slots are bound: origin aliasing and occurrence correspondence
+  // must still distinguish the rows. Neither can be recovered from final IDs.
+  return !(
+      differs([](auto &s) { s.interfaceArguments[1].identity = 11; }) &&
+      differs([](auto &s) { s.interfaceOccurrences[0].origin = 1; }) &&
+      differs([](auto &s) { s.interfaceArguments[0].parameter = 10; }) &&
+      differs([](auto &s) { s.interfaceArguments[0].written = true; }) &&
+      differs([](auto &s) { s.interfaceArguments[0].locallyBound = true; }) &&
+      differs(
+          [](auto &s) { s.interfaceOccurrences[0].place = Place::Result; }) &&
+      differs([](auto &s) { s.interfaceOccurrences[0].position = 1; }) &&
+      differs([](auto &s) { s.interfaceOriginsComplete = false; }) &&
+      differs([](auto &s) { s.interfaceOccurrences.clear(); }));
+}

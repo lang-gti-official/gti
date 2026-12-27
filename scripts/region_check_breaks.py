@@ -570,6 +570,14 @@ brk('dispatch: trust an incomplete target inventory', CHECKED,
     '        if (!BROKEN) doubt(owner.id, std::nullopt);')
 
 
+brk('interface: lose a type argument occurrence', TYPES,
+    '        origins[shape.interfaceArguments[i].identity].push_back(i);',
+    '        if (!BROKEN) origins[shape.interfaceArguments[i].identity].push_back(i);')
+brk('interface: persisted rows forget which slot supplied an occurrence', TYPES,
+    '      number(occurrence.origin);',
+    '      if (!BROKEN) number(occurrence.origin);')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
