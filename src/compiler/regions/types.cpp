@@ -1252,22 +1252,144 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     return region != staticRegion && positionOf[region] == staticRegion &&
            !ordinary.contains(region);
   };
-  // A method's uninstantiated type parameter can itself be a type
-  // argument (e.g. via reflection). It has identity but no callable lanes
-  // to classify. Concrete value occurrences still require a layout.
-  const auto identityOnly = [](const RegionType &type) {
-    return type.erased.kind == Kind::TypeParameter &&
-           type.erased.genericParameterId != 0 &&
-           !type.erased.isAssociatedTypeProjection() &&
-           type.erased.arguments.empty() && !type.packExpansion &&
-           !type.erased.concretePack && type.regions.empty() &&
-           type.arguments.empty() && type.binder.empty();
+  // A nonmaterial type identity is not a value layout. Skip callable-lane
+  // classification only for a structurally known symbolic argument that has
+  // no occurrence in the receiver, parameters or result. The concrete value
+  // checks above and every subsequent material use still require layout().
+  std::unordered_set<GenericParameterId> materialParameters;
+  const auto material = [&](const auto &self, const RegionType &type) -> void {
+    if (isParameter(type.erased))
+      materialParameters.insert(type.erased.genericParameterId);
+    for (const RegionType &argument : type.arguments)
+      self(self, argument);
+  };
+  if (scheme.receiver)
+    material(material, *scheme.receiver);
+  for (const RegionType &parameter : scheme.parameters)
+    material(material, parameter);
+  if (scheme.result)
+    material(material, *scheme.result);
+  const auto identityOnly = [&](GenericParameterId id, const RegionType &type) {
+    if (materialParameters.contains(id))
+      return false;
+    bool symbolic = false;
+    const auto identity = [&](const auto &self, const RegionType &part,
+                              std::size_t depth) -> bool {
+      const SemanticType &erased = part.erased;
+      if (depth > depthLimit || part.packExpansion || erased.concretePack ||
+          erased.isAssociatedTypeProjection() || !part.binder.empty() ||
+          !part.binder.printable().bounds.empty() ||
+          part.arguments.size() != erased.arguments.size())
+        return false;
+      for (std::size_t i = 0; i < part.arguments.size(); ++i)
+        if (part.arguments[i].erased != erased.arguments[i] ||
+            !self(self, part.arguments[i], depth + 1))
+          return false;
+      switch (erased.kind) {
+      case Kind::TypeParameter:
+        if (!erased.genericParameterId || !part.arguments.empty() ||
+            !part.regions.empty())
+          return false;
+        symbolic = true;
+        return true;
+      case Kind::Reference:
+        return part.arguments.size() == 1 && part.regions.size() == 1;
+      case Kind::RawPointer:
+      case Kind::Array:
+      case Kind::UniqueOwner:
+      case Kind::SharedPointer:
+        return part.arguments.size() == 1 && part.regions.empty() &&
+               erased.arrayLengthParameterId == 0;
+      case Kind::Class:
+      case Kind::Enum: {
+        const SchemeOwner owner{
+            erased.kind == Kind::Class ? SchemeOwner::Kind::Class
+                                       : SchemeOwner::Kind::Enum,
+            erased.kind == Kind::Class ? erased.classId : erased.enumId};
+        if (!owner.id)
+          return false;
+        const RegionScheme &nominal = schemes.regionScheme(owner);
+        if (nominal.incomplete || nominal.owner != owner || !nominal.receiver ||
+            !nominal.receiver->binder.empty() ||
+            !nominal.receiver->binder.printable().bounds.empty() ||
+            nominal.receiver->packExpansion || nominal.regions.empty() ||
+            nominal.regions.front().kind != SchemeRegionKind::Static ||
+            std::ranges::any_of(nominal.receiver->regions,
+                                [&](SchemeRegion region) {
+                                  return region >= nominal.regions.size() ||
+                                         nominal.regions[region].kind ==
+                                             SchemeRegionKind::Bound;
+                                }) ||
+            nominal.receiver->erased.kind != erased.kind ||
+            nominal.receiver->erased.classId != erased.classId ||
+            nominal.receiver->erased.enumId != erased.enumId ||
+            nominal.receiver->arguments.size() != part.arguments.size() ||
+            nominal.receiver->erased.arguments.size() !=
+                part.arguments.size() ||
+            !nominal.receiver->erased.valueArguments.empty() ||
+            !erased.valueArguments.empty() ||
+            nominal.typeParameters.size() != part.arguments.size() ||
+            nominal.receiver->regions.size() != part.regions.size() ||
+            std::ranges::any_of(
+                nominal.typeParameters,
+                [](const auto &parameter) { return parameter.signature; }))
+          return false;
+        // Admit only a plain nominal parameter list, never a specialization
+        // pattern. Every argument names a different declared type parameter;
+        // no hidden, repeated, fixed, packed or value argument is inferred.
+        std::unordered_set<GenericParameterId> identities;
+        for (std::size_t i = 0; i < nominal.typeParameters.size(); ++i) {
+          const auto &parameter = nominal.typeParameters[i];
+          const RegionType &argument = nominal.receiver->arguments[i];
+          if (!parameter.id || !identities.insert(parameter.id).second ||
+              argument.erased != SemanticType::typeParameter(parameter.id) ||
+              nominal.receiver->erased.arguments[i] != argument.erased ||
+              argument.packExpansion || !argument.regions.empty() ||
+              !argument.arguments.empty() || !argument.binder.empty() ||
+              !argument.binder.printable().bounds.empty())
+            return false;
+        }
+        std::unordered_set<SchemeRegion> ownSlots;
+        for (SchemeRegion region : nominal.receiver->regions)
+          if (region == staticSchemeRegion || !ownSlots.insert(region).second)
+            return false;
+        RegionSubstitution matched;
+        RegionBindingRemainder remaining;
+        return bindRegionType(*nominal.receiver, part, matched, remaining) &&
+               remaining.differing.empty() && remaining.bounds.empty();
+      }
+      case Kind::Void:
+      case Kind::Int8:
+      case Kind::Int16:
+      case Kind::Int32:
+      case Kind::Int64:
+      case Kind::UInt8:
+      case Kind::UInt16:
+      case Kind::UInt32:
+      case Kind::UInt64:
+      case Kind::Float:
+      case Kind::Double:
+      case Kind::Bool:
+      case Kind::Char:
+      case Kind::NullPtr:
+      case Kind::TypeName:
+        return part.arguments.empty() && part.regions.empty();
+      case Kind::StringView:
+      case Kind::CString:
+        return part.arguments.empty() && part.regions.size() == 1;
+      // Callable positions (including nested ones), packs, unknown identities
+      // and anything not established above retain the ordinary refusal path.
+      default:
+        return false;
+      }
+    };
+    return identity(identity, type, 0) && symbolic;
   };
   std::vector<Region> passed;
   for (const SchemeTypeParameter &parameter : scheme.typeParameters)
     if (const auto type = substitution.types.find(parameter.id);
         type != substitution.types.end()) {
-      if (identityOnly(type->second))
+      if (identityOnly(parameter.id, type->second))
         continue;
       const std::vector<SlotKind> kinds = layout(type->second.erased).kinds;
       const std::vector<Region> regions = slotsOf(parameter.id);
@@ -1302,7 +1424,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         positionOf[value.regions[i]] = boundRegion;
   });
   for (const auto &[id, type] : substitution.types) {
-    if (identityOnly(type))
+    if (identityOnly(id, type))
       continue;
     std::vector<Region> numbers;
     flatten(type, numbers, true);

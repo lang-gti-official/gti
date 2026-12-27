@@ -71,6 +71,13 @@ takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
 
+A symbolic type argument used only for its identity can retain nested
+structure such as `Cell<T>&` without a concrete storage layout. The comparison
+checker verifies the argument against the declaration's region scheme before
+omitting it from callable slot classification. Types used for a receiver,
+parameter, result or stored value still require their ordinary layout.
+A missing nominal declaration leaves the check incomplete.
+
 The comparison checker uses the caller’s numbered lifetime slots when a
 call explicitly forwards a type parameter and recovers a typed pointer.
 A raw borrow preserves each callable slot of the pointee, including repeated

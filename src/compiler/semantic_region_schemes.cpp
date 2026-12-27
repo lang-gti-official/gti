@@ -1470,6 +1470,13 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
                                                     Frame &frame,
                                                     PatternSlots pattern)
     -> RegionType {
+  // Imported and substituted arguments may nest nominal identities. Check
+  // each one before isComputed or ownRegions indexes the declaration table.
+  if ((type.kind == SemanticType::Class &&
+       (!type.classId || type.classId > impl.classes.size())) ||
+      (type.kind == SemanticType::Enum &&
+       (!type.enumId || type.enumId > impl.enums.size())))
+    throw Incomplete{"a nominal type without a declaration"};
   RegionType result;
   result.erased = type;
   // Supply each nominal slot before elision. Eliding then overwriting it
