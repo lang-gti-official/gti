@@ -2,6 +2,7 @@
 #include "override.h"
 
 #include "gti/hir.h"
+#include "gti/hir_index_argument.h"
 #include "gti/mir_effects.h"
 
 #include <algorithm>
@@ -468,7 +469,14 @@ private:
         for (const HirCallArgument &argument : of.callPlan->arguments)
           pending.push_back(argument.value);
     };
-    inputs(*value);
+    // Restrict only the outer accessor. Nested assignments in an argument
+    // still evaluate their entire RHS before this call.
+    if (const auto index = indexStoreArgument(*value);
+        index && call.functionTarget == value->functionTarget &&
+        call.operands.size() == 1)
+      pending.push_back(*index);
+    else
+      inputs(*value);
     // Without a receiver of its own, the first operand is the receiver.
     const std::optional<HirValueId> receiver =
         value->receiver           ? value->receiver

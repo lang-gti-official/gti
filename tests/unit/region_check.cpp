@@ -9245,6 +9245,46 @@ int main() { return 0; }
              {}, true);
 }
 
+// The index evaluates before operator[] returns, the compound RHS after it.
+GTI_UNIT_TEST(region_check_index_reservation_end) {
+  const std::string source = R"(class Row {
+  mut int cells[2] = {};
+public:
+  Row() = default;
+  mut int& operator[](uint64_t i) mut { return this.cells[i]; }
+};
+class Table {
+  mut Row rows[2] = {};
+public:
+  Table() {}
+  mut Row& operator[](uint64_t i) mut { return this.rows[i]; }
+  mut Row& get() mut { return this.rows[0]; }
+};
+uint64_t change(mut Table& t) { t.get()[0u64] = 1; return 0u64; }
+void nested(mut Table& t) { t[uint64_t(0)][uint64_t(1)] += 4; }
+void loop(mut Table& t) { for (mut int i = 0; i < 3; i += 1) { t.get()[uint64_t(0)] += 3; } }
+void conflict(mut Table& t, bool b) { t.get()[b ? change(t) : 0u64] += 3; }
+void otherArm(mut Table& t, bool b) { for (mut int i = 0; i < 2; i += 1) { t.get()[b ? 0u64 : change(t)] += 3; } }
+void inner(mut Table& t, mut Table& u) { t.get()[uint64_t(u.get()[0u64] += int(change(t)))] += 3; }
+void separate(mut Table& t, mut Table& u) { t.get()[uint64_t(u.get()[0u64] += 1)] += 3; }
+int main() { return 0; }
+)";
+  const std::vector<Expected> expected{{"nested", accepted},
+                                       {"loop", accepted},
+                                       {"conflict", rejected, "conflicts"},
+                                       {"otherArm", rejected, "conflicts"},
+                                       {"inner", rejected, "conflicts"},
+                                       {"separate", accepted}};
+  return check("index reservation", source, expected, {}, {}, true) +
+         check("renumbered index reservation", source, expected,
+               [](const HirProgram &hir, MirProgram &mir) {
+                 for (const auto *name : {"nested", "loop", "conflict",
+                                          "otherArm", "inner", "separate"})
+                   reverseBlocks(bodyOf(hir, mir, name));
+               },
+               {}, true);
+}
+
 // A returned callable binds its own input lifetimes, while a static or
 // generic outside slot keeps the declared invocation restriction.
 GTI_UNIT_TEST(region_check_returned_callable_signatures) {

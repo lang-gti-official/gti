@@ -548,6 +548,11 @@ brk('callable: an uncertain tie hides written requirements', CHECK,
     '            if (BROKEN || found == missing.end())')
 
 
+brk('an accessor reserves its receiver again during the store', BODY,
+    '        index && call.functionTarget == value->functionTarget &&',
+    '        !BROKEN && index && call.functionTarget == value->functionTarget &&')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

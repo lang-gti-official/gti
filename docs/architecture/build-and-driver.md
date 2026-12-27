@@ -71,6 +71,12 @@ takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
 
+For a store through an overloaded subscript, MIR lowering and the comparison
+checker use the same argument selection. The index evaluates under the
+receiver reservation. The returned mutable reference protects the subsequent
+store. A nested store within an index still contributes its entire evaluation
+to the outer reservation.
+
 Only an accepted body publishes a determined relation row. When an erased
 callable's contract is uncertain, a provisional rejection can depend on tying
 the receiver to an invocation's arguments. The comparison checker propagates
