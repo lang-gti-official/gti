@@ -6161,6 +6161,17 @@ private:
     }
   }
 
+  static void recordStoredReferenceAccess(HirValue &value,
+                                          const SemanticModel &model) {
+    if ((value.kind == HirValueKind::MemberAccess ||
+         value.kind == HirValueKind::MemberSet) &&
+        value.symbol != 0) {
+      const SymbolRecord *member = model.database().findSymbol(value.symbol);
+      value.storedReferenceAccess =
+          member != nullptr && member->type.kind == SemanticType::Reference;
+    }
+  }
+
   void configureOperatorCall(HirValue &value,
                              const ResolvedOperatorInfo &resolved,
                              HirBody &body) {
@@ -8267,6 +8278,9 @@ private:
               .operands = {operands.front()},
               .operation = set->access().kind,
           };
+          // This synthetic receiver selects the same referent as an ordinary
+          // field read; MIR must not address the stored reference slot.
+          recordStoredReferenceAccess(target, model);
           HirValueId targetId = target.id;
           if (const ResolvedOperatorInfo *projection =
                   model.findProjectionOperator(*set)) {
@@ -9113,13 +9127,7 @@ private:
         value.parameterTypes = {construction->constructedType};
       }
     }
-    if ((kind == HirValueKind::MemberAccess ||
-         kind == HirValueKind::MemberSet) &&
-        value.symbol != 0) {
-      const SymbolRecord *member = model.database().findSymbol(value.symbol);
-      value.storedReferenceAccess =
-          member != nullptr && member->type.kind == SemanticType::Reference;
-    }
+    recordStoredReferenceAccess(value, model);
     if (const ResolvedOperatorInfo *resolved = resolvedValueOperator;
         resolved != nullptr && resolved->function != 0) {
       if (resolved->operandArguments) {

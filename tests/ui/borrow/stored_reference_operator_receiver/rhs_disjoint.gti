@@ -1,0 +1,20 @@
+// A stored reference receiver accepts an independent read-only RHS borrow.
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(Item& other) mut {
+    this.n += other.n;
+  }
+};
+class Hold<lifetime a> {
+public:
+  mut Item&<a> ref;
+  Hold(mut Item&<a> ref) : ref(ref) {}
+};
+void change(mut Hold& h, Item& other) {
+  h.ref += other;
+}
+int main() {
+  return 0;
+}

@@ -841,6 +841,13 @@ The backend consumes the verified MIR group, not these HIR records alone.
 
 ## Executable Values
 
+When an assignment invokes an overloaded operator on a reference field,
+HIR marks the synthesized receiver with the same `storedReferenceAccess`
+fact as an ordinary field read. Both use the resolved field declaration.
+For `holder.ref += amount`, MIR projects the field and dereferences it
+before borrowing the receiver. A field stored by value needs only the
+field projection.
+
 A semantic-selected ordinary generated default with no initializer schedule
 uses `DirectInitializer`, including the `Type()` expression spelling. Its
 exact concrete class retains generated default policy, zero runtime inputs and
