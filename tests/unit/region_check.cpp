@@ -397,6 +397,157 @@ int main() {
                 {"twoPhase", accepted}}) != 0;
 }
 
+// Remove one obligation at a time after ordinary lowering. Check the original
+// program and an unmodified sibling in the same edited MIR.
+GTI_UNIT_TEST(region_check_unactivated_assignment) {
+  const std::string source = R"(
+class Line {
+  mut int cells[2] = {1, 2};
+public:
+  Line() = default;
+  mut int& operator[](int i) mut { return this.cells[i]; }
+  int& operator[](int i) { return this.cells[i]; }
+};
+void replace(mut Line& row) { row[0] = row[1]; }
+void other(mut Line& row) { row[0] = row[1]; }
+int main() { return 0; }
+)";
+  int edits = 0;
+  const int normal = check("indexed assignment", source,
+                           {{"replace", accepted}, {"other", accepted}});
+  const int damaged =
+      check("lost activation", source,
+            {{"replace", unsupported,
+              "a mutable borrow that is used and never starts"},
+             {"other", accepted}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              auto &body = bodyOf(hir, mir, "replace");
+              for (auto &block : body.blocks)
+                for (auto &op : block.instructions)
+                  if (op.kind == MirInstructionKind::ActivateBorrow &&
+                      !op.tombstone && op.loan && body.findLoan(*op.loan) &&
+                      body.findLoan(*op.loan)->twoPhase) {
+                    op.tombstone = true;
+                    ++edits;
+                  }
+            });
+  return normal + damaged + (edits != 1);
+}
+
+GTI_UNIT_TEST(region_check_detached_capture) {
+  const std::string source = R"(
+int read() { mut int x = 0; int& y = x; return y; }
+int other() { mut int x = 0; int& y = x; return y; }
+int main() { return 0; }
+)";
+  int edits = 0;
+  const int normal =
+      check("ordinary read", source, {{"read", accepted}, {"other", accepted}});
+  const int damaged = check(
+      "lost closure", source,
+      {{"read", unsupported, "a captured variable apart from its closure"},
+       {"other", accepted}},
+      [&](const HirProgram &hir, MirProgram &mir) {
+        auto &body = bodyOf(hir, mir, "read");
+        for (auto &block : body.blocks)
+          for (auto &op : block.instructions) {
+            if (op.tombstone || op.kind != MirInstructionKind::Initialize ||
+                !op.destination || op.operands.size() != 1 ||
+                op.operands.front().kind != MirOperandKind::Loan)
+              continue;
+            const auto *loan = body.findLoan(op.operands.front().loan);
+            auto *place =
+                const_cast<MirPlace *>(body.findPlace(*op.destination));
+            if (loan && !loan->entry && place && place->capture == 0 &&
+                place->root == MirPlaceRootKind::Binding &&
+                place->projections.empty() &&
+                place->type.kind == SemanticType::Kind::Reference) {
+              place->capture = 1;
+              ++edits;
+            }
+          }
+      });
+  return normal + damaged + (edits != 1);
+}
+
+GTI_UNIT_TEST(region_check_kept_access) {
+  const std::string source = R"(
+int read() { mut int x = 0; int& y = x; int& z = x; return y + z; }
+int other() { mut int x = 0; int& y = x; int& z = x; return y + z; }
+int main() { return 0; }
+)";
+  int edits = 0;
+  const int normal = check("ordinary shared reads", source,
+                           {{"read", accepted}, {"other", accepted}});
+  // Give the first operand exclusive access. The reference that retains
+  // it only allows reads. The second read must still be possible.
+  const int changed = check(
+      "access of a kept reference", source,
+      {{"read", accepted}, {"other", accepted}},
+      [&](const HirProgram &hir, MirProgram &mir) {
+        auto &body = bodyOf(hir, mir, "read");
+        for (auto &block : body.blocks)
+          for (auto &op : block.instructions) {
+            if (op.tombstone || op.kind != MirInstructionKind::Initialize ||
+                !op.destination || op.operands.size() != 1)
+              continue;
+            const auto *place = body.findPlace(*op.destination);
+            auto &operand = op.operands.front();
+            const auto *loan = operand.kind == MirOperandKind::Loan
+                                   ? body.findLoan(operand.loan)
+                                   : nullptr;
+            if (loan && !loan->entry && place &&
+                place->root == MirPlaceRootKind::Binding &&
+                place->projections.empty() &&
+                place->type.kind == SemanticType::Kind::Reference &&
+                place->type.referenceAccess == AccessMode::ReadOnly &&
+                operand.place && !edits) {
+              operand.kind = MirOperandKind::BorrowWrite;
+              operand.loan = 0;
+              ++edits;
+            }
+          }
+      });
+  return normal + changed + (edits != 1);
+}
+
+GTI_UNIT_TEST(region_check_consumed_end) {
+  const std::string source = R"(
+import std.utility;
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Loud<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Loud(mut Box&<o> direct) : direct(direct) {}
+  ~Loud() { this.direct.value = 99; }
+  int take() && { return this.direct.value; }
+};
+int read() { mut Box box{1}; mut Loud<_> held{box}; return std::move(held).take(); }
+int other() { mut Box box{1}; mut Loud<_> held{box}; return std::move(held).take(); }
+int main() { return 0; }
+)";
+  int edits = 0;
+  const int normal = check("ordinary consumption", source,
+                           {{"read", accepted}, {"other", accepted}});
+  const int damaged =
+      check("lost consumer drop", source,
+            {{"read", unsupported, "a consumed object whose end is not known"},
+             {"other", accepted}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              auto &body = bodyOf(hir, mir, "read");
+              for (auto &block : body.blocks)
+                for (auto &op : block.instructions)
+                  if (op.kind == MirInstructionKind::Drop && op.destination &&
+                      !op.tombstone && body.findPlace(*op.destination) &&
+                      body.findPlace(*op.destination)->root ==
+                          MirPlaceRootKind::Value) {
+                    op.tombstone = true;
+                    ++edits;
+                  }
+            });
+  return normal + damaged + (edits != 1);
+}
+
 // Borrows that one statement makes and uses later: the reference to a row of
 // an assigned element, and the iterator of a range loop.
 GTI_UNIT_TEST(region_check_later_uses) {
