@@ -71,6 +71,20 @@ using GlobalEffectsTable = std::map<CalleeKey, RegionGlobalEffects>;
     GeneratedBody &, const Solution &,
     const std::map<MirInstructionId, RegionGlobalEffects> &calls, TypeTable &,
     const HirProgram &);
+
+// Symbolic conditions only; never discharges a family or accepts a body.
+// Requires fresh generateBody and solve results for this same MIR body.
+// Replays invocation rows from exact MIR and compares the entire supplied map.
+// Callee rows and the MIR/generated-body binding remain caller-verified inputs.
+// Sites are externally validated persistent identities in this body's owner.
+// nullopt is refusal; a known empty row still retains invoked-family flags.
+[[nodiscard]] std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
+    const GeneratedBody &, const Solution &,
+    const std::map<MirInstructionId, RegionGlobalEffects> &calls, TypeTable &,
+    const HirProgram &, const MirBody &, const MirProgram &,
+    const GlobalEffectsTable &,
+    const std::map<MirInstructionId, std::string> &stableSites);
+
 struct GlobalInvocation {
   MirInstructionId instruction = 0;
   RegionGlobalEffects direct{.known = true};

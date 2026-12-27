@@ -158,6 +158,15 @@ an acquisition through a converted target leaves the proof incomplete.
 A satisfied result covers only global conflicts. The driver does not yet use
 it to admit programs or authorize reuse.
 
+The comparison helper `bodyGlobalCallbackObligations` replays the MIR call
+map and verifies the original solution. It copies ambient loans and their
+retirement points into a separate problem, then probes each callback boundary
+with a write to each ambient root. Conflicts identify live origins, retaining
+their precise places and exclusivity. The helper verifies this second solution
+and checks that variable liveness is unchanged. It does not authorize a call.
+The caller still has to establish stable site identities, callee summaries
+and the correspondence between the MIR and the original problem.
+
 The opt-in checker separates argument preparation from invocation. It keeps
 prepared loans live through the call and observes callee effects after activation.
 A consuming receiver borrows its fields using the caller's storage lifetimes

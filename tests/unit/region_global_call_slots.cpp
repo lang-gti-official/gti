@@ -892,3 +892,206 @@ int main() { return goodLocalReceiver() + goodNestedRead() + goodSharedReceiver(
 )");
   return !inspected || !earlier || !conflict || !verified;
 }
+
+// The helper derives caller conditions from real MIR but cannot discharge a
+// linked family, even when no caller loan is live.
+GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
+  using namespace lang;
+  using namespace lang::regions;
+  int failures = 0;
+  std::set<std::string> seen;
+  FrontendOptions options;
+  options.overlook = [](const Diagnostic &error) {
+    return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+           error.code == "GTI-S2045";
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    TypeTable types(mir, schemes);
+    GlobalEffectsTable transitive;
+    // Derive the test method's symbolic row from its actual native call.
+    for (const auto &function : hir.functionInstances()) {
+      if (!function.source || (function.source->name().lexeme != "during" &&
+                               function.source->name().lexeme != "set"))
+        continue;
+      const CalleeKey key{MirBodyKind::Function, function.id};
+      const auto *body = findMirBody(mir, {key.first, key.second});
+      if (!body) {
+        ++failures;
+        continue;
+      }
+      if (function.source->name().lexeme == "set") {
+        const auto generated =
+            generateBody(hir, mir, types, {MirBodyKind::Function, function.id},
+                         {}, {}, &function.body, {});
+        const auto solution = solve(generated.problem);
+        if (verifySolution(generated.problem, solution)) {
+          ++failures;
+          continue;
+        }
+        transitive.emplace(key,
+                           bodyGlobalEffects(generated, solution, types, hir));
+        continue;
+      }
+      const auto direct = bodyGlobalCallEffects(*body, hir, mir, types, {});
+      if (direct.size() != 1) {
+        ++failures;
+        continue;
+      }
+      transitive.emplace(key, direct.begin()->second);
+    }
+    for (const auto &function : hir.functionInstances()) {
+      if (!function.source)
+        continue;
+      const std::string name = function.source->name().lexeme;
+      if (name != "sharedLive" && name != "sharedDead" &&
+          name != "exclusiveLive" && name != "resultAfter" &&
+          name != "activation" && name != "dormant" && name != "reborrow" &&
+          name != "branchLive" && name != "branchDead")
+        continue;
+      seen.insert(name);
+      auto generated =
+          generateBody(hir, mir, types, {MirBodyKind::Function, function.id},
+                       {}, {}, &function.body, {});
+      const auto solved = solve(generated.problem);
+      const auto *body = findMirBody(mir, {MirBodyKind::Function, function.id});
+      if (!body) {
+        ++failures;
+        continue;
+      }
+      const auto calls =
+          bodyGlobalCallEffects(*body, hir, mir, types, transitive);
+      // These strings are fixture-only identity evidence, never a production
+      // stable-site construction algorithm.
+      std::map<MirInstructionId, std::string> sites;
+      for (const auto &[id, point] : generated.instructionPoints)
+        sites.emplace(id, name + ":fixture:" + std::to_string(id));
+      for (const auto id : generated.loans)
+        sites.emplace(id, name + ":fixture:" + std::to_string(id));
+      const auto row = bodyGlobalCallbackObligations(
+          generated, solved, calls, types, hir, *body, mir, transitive, sites);
+      if (!row) {
+        ++failures;
+        continue;
+      }
+      if (name == "reborrow") {
+        // The outer loan alone would also conflict. Require both witnesses.
+        if (generated.loans.size() != 2 || calls.size() != 1 ||
+            row->obligations.size() != 2 ||
+            generated.loans.front() == generated.loans.back()) {
+          ++failures;
+          continue;
+        }
+        for (const auto id : generated.loans)
+          failures += std::ranges::none_of(
+              row->obligations, [&](const auto &condition) {
+                return condition.exclusive &&
+                       condition.borrowSite == sites.at(id) &&
+                       condition.callSite == sites.at(calls.begin()->first);
+              });
+      }
+      failures += !row->known || !row->invokesNativeCallbacks;
+      const bool live = name == "sharedLive" || name == "exclusiveLive" ||
+                        name == "activation" || name == "reborrow" ||
+                        name == "branchLive";
+      // Before activation the receiver reservation still excludes writes.
+      if (row->obligations.empty() == (live || name == "dormant")) {
+        std::cerr << name << ": unexpected live loan count "
+                  << row->obligations.size() << "\n";
+        ++failures;
+      }
+      if (name == "sharedLive" || name == "dormant")
+        for (const auto &condition : row->obligations)
+          failures += condition.exclusive;
+      if (name == "exclusiveLive" || name == "activation" || name == "reborrow")
+        failures +=
+            std::ranges::none_of(row->obligations, [](const auto &condition) {
+              return condition.exclusive;
+            });
+      failures += regionGlobalObligationsSatisfied(*row, nullptr, nullptr);
+      auto ordinary = generated;
+      failures += constrainGlobalBody(ordinary, solved, calls, types, hir);
+      failures += bodyGlobalCallbackObligations(generated, solved, calls, types,
+                                                hir, *body, mir, transitive, {})
+                      .has_value();
+      auto noBoundary = generated;
+      noBoundary.invocationPreparationPoints.clear();
+      failures +=
+          bodyGlobalCallbackObligations(noBoundary, solved, calls, types, hir,
+                                        *body, mir, transitive, sites)
+              .has_value();
+      if (calls.empty()) {
+        ++failures;
+        continue;
+      }
+      auto missing = calls;
+      missing.erase(missing.begin());
+      failures +=
+          bodyGlobalCallbackObligations(generated, solved, missing, types, hir,
+                                        *body, mir, transitive, sites)
+              .has_value();
+      // Synthetic retirement control on real generated facts: distinguish
+      // propagation of retirement from source-level retirement generation.
+      if (name == "sharedLive") {
+        auto late = generated;
+        auto &point = late.instructionPoints.at(calls.begin()->first);
+        ++point;
+        if (point >= generated.problem.pointCount ||
+            bodyGlobalCallbackObligations(late, solved, calls, types, hir,
+                                          *body, mir, transitive, sites)) {
+          std::cerr << "late boundary at " << point << "/"
+                    << generated.problem.pointCount << "\n";
+          ++failures;
+        }
+        auto damaged = solved;
+        damaged.batches.clear();
+        failures +=
+            bodyGlobalCallbackObligations(generated, damaged, calls, types, hir,
+                                          *body, mir, transitive, sites)
+                .has_value();
+        auto retired = generated;
+        const auto at =
+            retired.invocationPreparationPoints.at(calls.begin()->first);
+        for (LoanIndex loan = 0; loan < retired.problem.loans.size(); ++loan)
+          retired.problem.retired.emplace_back(loan, at);
+        const auto retiredSolution = solve(retired.problem);
+        const auto afterRetirement = bodyGlobalCallbackObligations(
+            retired, retiredSolution, calls, types, hir, *body, mir, transitive,
+            sites);
+        failures += !afterRetirement || !afterRetirement->obligations.empty();
+      }
+      auto unknown = calls;
+      for (auto &[id, effect] : unknown)
+        effect = {};
+      failures +=
+          bodyGlobalCallbackObligations(generated, solved, unknown, types, hir,
+                                        *body, mir, transitive, sites)
+              .has_value();
+    }
+  };
+  (void)Frontend(options).analyze("symbolic-caller-obligations.gti", R"(
+mut int number = 1;
+extern "C" { void boundary(); int tick(); }
+int sharedLive() { int& kept = number; unsafe { boundary(); } return kept; }
+int sharedDead() { int& kept = number; int copy = kept; unsafe { boundary(); } return copy; }
+int exclusiveLive() { mut int& kept = number; kept = 2; unsafe { boundary(); } kept = 3; return kept; }
+mut int& resultAfter() { unsafe { boundary(); } return number; }
+struct State {
+  mut int n = 1;
+  State() = default;
+  int during() mut { unsafe { boundary(); } return 0; }
+  void set(int value) mut { this.n = value; }
+};
+mut State state{};
+int activation() { return state.during(); }
+int dormant() { unsafe { state.set(tick()); } return state.n; }
+int reborrow() { mut int& outer = number; mut int& inner = outer;
+  unsafe { boundary(); } inner = 3; return inner; }
+int branchLive(bool choose) { int& kept = number;
+  if (choose) { unsafe { boundary(); } return kept; } return 0; }
+int branchDead(bool choose) { int& kept = number;
+  if (choose) { return kept; } unsafe { boundary(); } return 0; }
+int main() { return 0; }
+)");
+  return failures + (seen.size() != 9);
+}

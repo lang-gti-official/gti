@@ -350,6 +350,154 @@ RegionGlobalEffects bodyGlobalEffects(const GeneratedBody &body,
     return {};
   }
 }
+
+std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
+    const GeneratedBody &body, const Solution &solution,
+    const std::map<MirInstructionId, RegionGlobalEffects> &calls,
+    TypeTable &types, const HirProgram &hir, const MirBody &mirBody,
+    const MirProgram &mirProgram, const GlobalEffectsTable &calleeEffects,
+    const std::map<MirInstructionId, std::string> &stableSites) {
+  // Includes construction, cleanup and reached TLS/runtime boundaries from
+  // the owning MIR invocation query. Unknown boundaries remain refusal.
+  // Exact comparison rejects omitted, extra and altered invocation rows.
+  std::set<MirInstructionId> instructionIds;
+  for (const auto &block : mirBody.blocks)
+    for (const auto &instruction : block.instructions)
+      if (!instruction.tombstone &&
+          !instructionIds.insert(instruction.id).second)
+        return std::nullopt;
+  const auto replayed =
+      bodyGlobalCallEffects(mirBody, hir, mirProgram, types, calleeEffects);
+  if (replayed != calls)
+    return std::nullopt;
+  // This contribution is intentionally narrower than body acceptance.
+  if (verifySolution(body.problem, solution) || !solution.conflicts.empty() ||
+      !solution.missing.empty() ||
+      body.loans.size() != body.problem.loans.size() ||
+      body.loanReferences.size() != body.problem.loans.size() ||
+      body.loanWidenAt.size() != body.problem.loans.size())
+    return std::nullopt;
+  for (const auto &[unsupported, count] : body.unsupported)
+    if (unsupported != "a borrow of a mutable global")
+      return std::nullopt;
+  std::set<std::string> identities;
+  for (const auto &[instruction, site] : stableSites)
+    if (site.empty() || !identities.insert(site).second)
+      return std::nullopt;
+  const auto siteFor = [&](MirInstructionId id) -> const std::string * {
+    const auto it = stableSites.find(id);
+    return it == stableSites.end() ? nullptr : &it->second;
+  };
+  struct Boundary {
+    MirInstructionId instruction;
+    Point at;
+    RegionGlobalObligation::Family family;
+  };
+  RegionGlobalEffects result{.known = true};
+  std::vector<Boundary> boundaries;
+  for (const auto &[instruction, effects] : calls) {
+    if (!effects.known || !effects.outputs.empty())
+      return std::nullopt;
+    result.obligations.insert(result.obligations.end(),
+                              effects.obligations.begin(),
+                              effects.obligations.end());
+    result.invokesNativeCallbacks |= effects.invokesNativeCallbacks;
+    result.invokesFunctionPointers |= effects.invokesFunctionPointers;
+    if (!effects.invokesNativeCallbacks && !effects.invokesFunctionPointers)
+      continue;
+    const auto invocation = body.instructionPoints.find(instruction);
+    const auto preparation = body.invocationPreparationPoints.find(instruction);
+    if (!siteFor(instruction) || invocation == body.instructionPoints.end() ||
+        preparation == body.invocationPreparationPoints.end() ||
+        preparation->second >= invocation->second ||
+        invocation->second - preparation->second != 1 ||
+        invocation->second >= body.problem.pointCount)
+      return std::nullopt;
+    if (effects.invokesNativeCallbacks)
+      boundaries.push_back({instruction, invocation->second,
+                            RegionGlobalObligation::Family::NativeCallbacks});
+    if (effects.invokesFunctionPointers)
+      boundaries.push_back({instruction, invocation->second,
+                            RegionGlobalObligation::Family::FunctionPointers});
+  }
+  const auto origins = bodyGlobalLoanOrigins(body, solution, types, hir);
+  if (!origins.known || origins.loans.size() != body.problem.loans.size())
+    return std::nullopt;
+  std::vector<RegionGlobalPlace> places;
+  std::vector<LoanIndex> sources;
+  for (LoanIndex i = 0; i < origins.loans.size(); ++i)
+    for (const auto &origin : origins.loans[i]) {
+      places.push_back(origin.place);
+      sources.push_back(i);
+    }
+  std::uint32_t highest = 0;
+  for (const auto &loan : body.problem.loans)
+    highest = std::max(highest, loan.place.root);
+  for (const auto &access : body.problem.accesses)
+    highest = std::max(highest, access.place.root);
+  for (const auto &[root, symbol] : body.globalRoots)
+    highest = std::max(highest, root);
+  for (const auto &access : body.globalAccesses)
+    highest = std::max(highest, access.place.root);
+  if (highest == std::numeric_limits<std::uint32_t>::max())
+    return std::nullopt;
+  const auto canonical = internGlobalPlaces(places, highest + 1);
+  if (!canonical)
+    return std::nullopt;
+  Problem probe = body.problem;
+  const auto loanStart = probe.loans.size();
+  const auto accessStart = probe.accesses.size();
+  if (sources.size() > std::numeric_limits<LoanIndex>::max() - loanStart)
+    return std::nullopt;
+  std::set<std::uint32_t> roots;
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    auto loan = body.problem.loans[sources[i]];
+    loan.place = (*canonical)[i];
+    loan.observe = true;
+    const auto clone = static_cast<LoanIndex>(probe.loans.size());
+    probe.loans.push_back(std::move(loan));
+    roots.insert((*canonical)[i].root);
+    for (const auto &[retired, at] : body.problem.retired)
+      if (retired == sources[i])
+        probe.retired.emplace_back(clone, at);
+  }
+  // Root-wide writes discover live shared and exclusive loans alike. The
+  // emitted condition retains the original precise place and exclusivity.
+  std::vector<Boundary> probes;
+  for (const auto &boundary : boundaries)
+    for (const auto root : roots) {
+      if (probe.accesses.size() == std::numeric_limits<std::uint32_t>::max())
+        return std::nullopt;
+      probe.accesses.push_back(
+          {boundary.at, {root, {}}, AccessKind::Write, {}});
+      probes.push_back(boundary);
+    }
+  const auto checked = solve(probe);
+  // Observing ambient origins cannot change ordinary variable liveness.
+  if (verifySolution(probe, checked) || checked.used != solution.used ||
+      checked.dropped != solution.dropped ||
+      checked.present != solution.present || !checked.missing.empty())
+    return std::nullopt;
+  for (const auto &conflict : checked.conflicts) {
+    if (conflict.loan < loanStart || conflict.access < accessStart)
+      continue;
+    const auto index = conflict.loan - loanStart;
+    const auto &boundary = probes.at(conflict.access - accessStart);
+    const auto source = sources.at(index);
+    const auto *borrowSite = siteFor(body.loans[source]);
+    if (!borrowSite)
+      return std::nullopt;
+    result.obligations.push_back({boundary.family, places.at(index),
+                                  body.problem.loans[source].exclusive,
+                                  *borrowSite, *siteFor(boundary.instruction)});
+  }
+  try {
+    return decodeRegionGlobalEffects(encodeRegionGlobalEffects(result));
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+}
+
 bool constrainGlobalBody(
     GeneratedBody &body, const Solution &solution,
     const std::map<MirInstructionId, RegionGlobalEffects> &calls,

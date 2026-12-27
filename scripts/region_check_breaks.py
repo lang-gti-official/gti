@@ -537,6 +537,22 @@ brk('inventory: trust an old row after a second analysis', LINKED,
     'result.regionLinkJudgments.reset();', 'if (!BROKEN) result.regionLinkJudgments.reset();')
 
 
+brk('callback: accept a missing invocation row', GLOBALS,
+    'if (replayed != calls)', 'if (!BROKEN && replayed != calls)')
+brk('callback: lose retirement on an ambient probe', GLOBALS,
+    'probe.retired.emplace_back(clone, at);', 'if (!BROKEN) probe.retired.emplace_back(clone, at);')
+brk('callback: forget an exclusive live loan', GLOBALS,
+    'body.problem.loans[source].exclusive,', '!BROKEN && body.problem.loans[source].exclusive,')
+brk('callback: ignore a live ambient origin', GLOBALS,
+    'if (conflict.loan < loanStart || conflict.access < accessStart)',
+    'if (BROKEN || conflict.loan < loanStart || conflict.access < accessStart)')
+
+
+brk('callback: accept a delayed invocation point', GLOBALS,
+    'invocation->second - preparation->second != 1 ||',
+    '(!BROKEN && invocation->second - preparation->second != 1) ||')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
