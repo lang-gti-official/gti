@@ -632,6 +632,10 @@ brk('callable: every destination allows inference', TYPES,
     '        shape.unwritten.push_back(position >= written);',
     '        shape.unwritten.push_back(BROKEN || position >= written);')
 
+brk('callable: binder positions are caller-chosen type arguments', TYPES,
+    '  shape.names.resize(shape.unwritten.size());',
+    '  if (!BROKEN) shape.names.resize(shape.unwritten.size());')
+
 
 def broken_sources():
     texts = {}

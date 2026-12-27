@@ -1917,6 +1917,11 @@ TypeTable::projectCallable(const RegionType &source) {
     fail("a signature without distinct bindings for its local lifetimes");
     return std::nullopt;
   }
+  // All positions belong to the callable itself, including the synthetic
+  // result positions. A missing spelling is still an own slot. Otherwise
+  // inferableStatic treats it as a caller-chosen type argument.
+  shape.names.resize(shape.unwritten.size());
+  shape.ofClass.resize(shape.unwritten.size(), false);
   return shape;
 }
 

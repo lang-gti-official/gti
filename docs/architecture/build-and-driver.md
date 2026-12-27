@@ -72,7 +72,9 @@ that count even when the lifetime numbers change. A generated signature or
 an unresolved pattern has no such evidence. The checker cannot substitute
 it for a lexical binder, even one with zero explicit lifetimes. This
 projection supports comparison only and retains the plain callable convention
-for unlent results.
+for unlent results. Projected positions belong to the signature even when
+they lack a name. Only an unwritten input can acquire an inferred `static`
+requirement here. Neither an explicit binder nor a result-only slot can.
 Construction and invocation through wrappers must carry the same contract
 before a related binder can authorize a call.
 

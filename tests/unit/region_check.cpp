@@ -9387,8 +9387,14 @@ int main() { return 0; }
           failures +=
               region == regions::staticRegion || region == regions::boundRegion;
           failures += shape->unwritten.size() != 1 ||
-                      shape->input != std::vector<bool>{false};
+                      shape->input != std::vector<bool>{false} ||
+                      shape->inferableStatic(0);
         }
+        const auto *ordinary = types.callable(repeated.arguments.front());
+        failures += !ordinary || ordinary->parameters.size() != 1 ||
+                    ordinary->parameters.front().regions.size() != 1 ||
+                    !ordinary->inferableStatic(
+                        ordinary->parameters.front().regions.front() - 1);
         const auto &layout =
             types.layout(named("material").parameterTypes.front());
         failures += layout.kinds !=
@@ -9438,6 +9444,20 @@ int main() { return 0; }
                       shape->unwritten.at(a[1] - 1) ||
                       shape->unwritten.at(b[1] - 1);
           failures += (a[1] == b[1]) != (std::string_view(name) == "shared");
+          // Lexical positions belong to this signature, even when the
+          // projected shape has no source spelling for their names.
+          const auto possible = shape->everyNeed();
+          const auto might = [&](regions::Region longer, std::size_t shorter) {
+            return std::ranges::any_of(possible, [&](const auto &need) {
+              return need.first == longer - 1 && need.second == shorter;
+            });
+          };
+          for (const auto &slots : {a, b}) {
+            failures += might(slots[1], staticSlotPosition);
+            failures += !might(slots[0], staticSlotPosition);
+            failures += might(slots[0], slots[1] - 1);
+            failures += !might(slots[1], slots[0] - 1);
+          }
           if (std::string_view(name) == "shared") {
             shared = shape;
             continue;
