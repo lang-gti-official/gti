@@ -623,6 +623,7 @@ private:
     SlotKind kind = SlotKind::Callable;
     MirInstructionId instruction = 0;
     std::string_view what;
+    std::optional<CalleeKey> invocation;
   };
   std::vector<CallableFlow> callableFlows;
 
@@ -642,7 +643,7 @@ private:
     relates(from);
     relates(to);
     if (from != to)
-      callableFlows.push_back({at, from, to, kind, current, what});
+      callableFlows.push_back({at, from, to, kind, current, what, {}});
   }
   void decideCallables() {
     std::vector<bool> outside(undecided.size());
@@ -690,6 +691,9 @@ private:
               [&](Region longer, Region shorter) {
                 if (longer == staticRegion)
                   return;
+                if (one.invocation)
+                  output.invocationTies.emplace_back(
+                      output.problem.flows.size(), *one.invocation);
                 output.problem.flows.push_back({one.at, longer, shorter});
                 output.flows.push_back({current, one.what});
               }))
@@ -3498,9 +3502,22 @@ private:
                              : std::unordered_set<Region>{});
     std::size_t next = 0;
     if (instruction.receiver) {
-      if (signature.receiver)
-        pass(at, renamed(*signature.receiver, positions), values[0],
-             *instruction.receiver);
+      if (signature.receiver) {
+        const auto before = callableFlows.size();
+        const Typed receiver = renamed(*signature.receiver, positions);
+        pass(at, receiver, values[0], *instruction.receiver);
+        // Only the receiver pass, never the argument, return, or storage
+        // edges of this same instruction. Each formal has fresh positions.
+        for (const auto slot : signature.invocationSlots)
+          for (std::size_t i = before; i < callableFlows.size(); ++i) {
+            auto &tie = callableFlows[i];
+            if (tie.kind == SlotKind::FixedCallable &&
+                tie.to == receiver.regions[slot] && tie.to != boundRegion &&
+                tie.to != staticRegion && tie.from != boundRegion &&
+                tie.from != staticRegion)
+              tie.invocation = callee;
+          }
+      }
       if (signature.receiver &&
           signature.receiver->type.kind != Kind::Reference)
         consume(*instruction.receiver, renamed(*signature.receiver, positions),

@@ -9388,3 +9388,220 @@ GTI_UNIT_TEST(region_check_callable_row_rank_identity) {
   }
   return 0;
 }
+
+// A doubted erased model supplies no body proof;
+// uncertainty must neither invent a rejection nor hide an unrelated conflict.
+GTI_UNIT_TEST(region_check_erasure_doubt_preserves_independent_errors) {
+  const std::string prefix = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+    [](mut List& a, mut List& b) {
+      a.swap(b); unsafe { free(nullptr); }
+    }};
+)";
+  const auto source = [&](bool shortOwner, bool independent) {
+    std::string text = prefix;
+    if (!shortOwner)
+      text += "  std::string owner{\"text\"};\n";
+    text += "  mut List out{};\n  {\n";
+    if (shortOwner)
+      text += "    std::string owner{\"text\"};\n";
+    text += R"(
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out,in);
+  }
+)";
+    if (independent)
+      text += R"(
+  mut int unrelated = 1;
+  int& held = unrelated;
+  unrelated = 2;
+  int observed = held;
+)";
+    text += "  return out[0u64] == \"text\" ? 0 : 1;\n}\n";
+    return text;
+  };
+  // pastRefusals=true uses the existing narrowly scoped old-checker overlook
+  // list so invalid source still reaches inspection. No program is executed.
+  const auto unknown =
+      std::vector<Expected>{{"main", unsupported, "not covered"},
+                            {"mut_move_function_model::invoke", unsupported}};
+  int failures = check("valid erased swap without a model proof",
+                       source(false, false), unknown, {}, {}, true);
+  failures += check("invalid erased swap without a model proof",
+                    source(true, false), unknown, {}, {}, true);
+  failures += check("independent conflict beside doubted erased swap",
+                    source(false, true),
+                    {{"main", rejected, "an assignment"},
+                     {"mut_move_function_model::invoke", unsupported}},
+                    {}, {}, true);
+  return failures;
+}
+
+// Omitted callees must seed doubt propagation
+// again when removing their provisional receiver tie withdraws a rejection.
+GTI_UNIT_TEST(region_check_omitted_receiver_tie_reaches_grandcaller) {
+  const std::string source = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List=std::vector<std::string_view>;
+int forward(int& marker) {
+  mut std::move_only_function<void(mut List&,mut List&) mut> exchange{
+    [](mut List& a,mut List& b) { a.swap(b); unsafe { free(nullptr); } }};
+  std::string owner{"text"};
+  mut List out{};
+  { mut List in{}; in.push_back(owner.view()); exchange(out,in); }
+  return out[0u64]=="text" ? 0 : 1;
+}
+int grandcaller(int& marker) { return forward(marker); }
+int recursive(int& marker, bool repeat) {
+  if (repeat) { return recursive(marker, false); }
+  return forward(marker);
+}
+int main() { int n = 1; return grandcaller(n)+recursive(n, true); }
+)";
+  int failures = 0;
+  // Test both absent evidence and an explicitly undetermined stored row.
+  for (const bool stored : {false, true}) {
+    unsigned omitted = 0;
+    const Edit omit = [&](const HirProgram &hir, MirProgram &mir) {
+      std::set<HirFunctionInstanceId> targets;
+      for (const auto &function : hir.functionInstances()) {
+        if (!function.source || function.source->name().lexeme != "forward")
+          continue;
+        const auto *body = mir.findFunctionInstance(function.id);
+        if (!body)
+          continue;
+        for (const auto &block : body->body.blocks)
+          for (const auto &instruction : block.instructions) {
+            if (instruction.kind != MirInstructionKind::Call ||
+                !instruction.functionTarget)
+              continue;
+            const auto *callee =
+                mir.findFunctionInstance(*instruction.functionTarget);
+            if (!callee || !callee->owner)
+              continue;
+            for (const auto &owner : hir.classInstances())
+              if (owner.id == *callee->owner && owner.source &&
+                  owner.source->name().lexeme == "move_only_function")
+                targets.insert(callee->id);
+          }
+      }
+      for (const auto id : targets) {
+        auto *callee =
+            const_cast<MirFunctionInstance *>(mir.findFunctionInstance(id));
+        callee->body.blocks.clear();
+        callee->definitionKind = MirDefinitionKind::Declaration;
+        // Do not fabricate an accepted empty contract. Undetermined means
+        // the body is unproved even when a row object exists.
+        if (stored)
+          mir.recordRegionRelations({MirBodyKind::Function, id},
+                                    RegionRelations{});
+        ++omitted;
+      }
+    };
+    failures += check(stored ? "undetermined callee row reaches grandcaller"
+                             : "omitted callee reaches grandcaller",
+                      source,
+                      {{"forward", unsupported},
+                       {"grandcaller", unsupported},
+                       {"recursive", unsupported},
+                       {"main", unsupported}},
+                      omit, {}, true);
+    if (omitted != 1) {
+      ++failures;
+      std::cerr << "expected one actual erased invocation target, got "
+                << omitted << '\n';
+    }
+  }
+  return failures;
+}
+
+// Uncertain callable ties cannot erase written caller bounds or material
+// retention.
+GTI_UNIT_TEST(
+    region_check_erasure_doubt_preserves_written_and_material_errors) {
+  const std::string declarations = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int count<T>(T value) { return 1; }
+int both<T>(T first, T second) { return 1; }
+using List = std::vector<std::string_view>;
+int global = 1;
+)";
+  const std::string uncertain = R"(
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+    [](mut List& a, mut List& b) {
+      a.swap(b); unsafe { free(nullptr); }
+    }};
+  std::string owner{"text"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out,in);
+  }
+  int observed = out[0u64] == "text" ? 0 : 1;
+)";
+  const auto source =
+      [&](bool doubt) {
+        const std::string before = doubt ? uncertain : "  int observed = 0;\n";
+        return declarations + R"(
+int named<lifetime a, lifetime b>(View<a> first, View<b> second) {
+)" + before + R"(
+  return observed + count<View<b>>(first);
+}
+int fixed<lifetime a>(View<a> first) {
+)" + before + R"(
+  return observed + count<View<static>>(first);
+}
+int repeated<lifetime a, lifetime b>(View<a> first, View<b> second) {
+)" + before + R"(
+  // Both arguments must meet the same written caller lifetime. Matching the
+  // first one cannot make the independently named second argument valid.
+  return observed + both<View<a>>(first,second);
+}
+int retained() {
+)" + before + R"(
+  mut List kept{};
+  {
+    std::string shortOwner{"short"};
+    kept.push_back(shortOwner.view());
+  }
+  return observed + (kept[0u64] == "short" ? 0 : 1);
+}
+int main() {
+  return named(View(global),View(global)) + fixed(View(global)) +
+         repeated(View(global),View(global)) + retained();
+}
+)";
+      };
+  const std::vector<Expected> independent{
+      {"named", rejected, "'a' must outlive 'b'"},
+      {"fixed", rejected, "must outlive static"},
+      {"repeated", rejected, "'b' must outlive 'a'"},
+      {"retained", rejected, "the end of its value"}};
+  auto alongside = independent;
+  alongside.push_back({"mut_move_function_model::invoke", unsupported});
+  // Preserve the existing narrow old-checker overlook list. These cases are
+  // inspection-only and must still reach the new checker with source anchors.
+  return check("written and material errors without callable doubt",
+               source(false), independent, {}, {}, true) +
+         check("written and material errors beside uncertain callable ties",
+               source(true), alongside, {}, {}, true);
+}

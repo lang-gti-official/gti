@@ -1227,6 +1227,27 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         ordinary.insert(value.regions[i]);
   });
   const bool constructor = scheme.owner.kind == SchemeOwner::Kind::Constructor;
+  if (shape.receiver && !constructor) {
+    const auto &kinds = layout(shape.receiver->type).kinds;
+    for (std::size_t slot = 0; slot < kinds.size(); ++slot) {
+      const Region identity = shape.receiver->regions[slot];
+      if (identity == staticRegion || identity == boundRegion ||
+          !perCall.contains(identity) || positionOf[identity] != staticRegion ||
+          kinds[slot] != SlotKind::FixedCallable)
+        continue;
+      for (const Typed &parameter : shape.parameters) {
+        const auto &formal = layout(parameter.type).kinds;
+        bool material = false;
+        for (std::size_t i = 0; i < formal.size(); ++i)
+          if (formal[i] == SlotKind::Value && parameter.regions[i] == identity)
+            material = true;
+        if (material) {
+          shape.invocationSlots.push_back(slot);
+          break;
+        }
+      }
+    }
+  }
   const auto isBound = [&](Region region) {
     return region != staticRegion && positionOf[region] == staticRegion &&
            !ordinary.contains(region);

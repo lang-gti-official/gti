@@ -116,6 +116,9 @@ struct SignatureShape {
   std::optional<std::pair<std::size_t, std::size_t>> pack;
   // A method that takes its parameters from an erased callable's signature.
   bool callable = false;
+  // Receiver occurrences bound inside its callable type that also reach
+  // material formal arguments. Diagnostic provenance only, before numbering.
+  std::vector<std::size_t> invocationSlots;
 
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;

@@ -111,8 +111,8 @@ brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrow
 brk('a callee without a body needs nothing', BODY, '    unsupported(std::string(missingCalleeBody));', '    if (!BROKEN) unsupported(std::string(missingCalleeBody));')
 brk('a callee without a body hides every error', CHECK, '    if (lacksCallee && report.unsupported.size() == 1 &&', '    if (!BROKEN && lacksCallee && report.unsupported.size() == 1 &&')
 brk('a callee without a body can undo no error', BODY, '    output.missingNeeds.insert_or_assign(key, shape.everyNeed());', '    if (!BROKEN) output.missingNeeds.insert_or_assign(key, shape.everyNeed());')
-brk('an unjudged callee can undo no error', CHECK, '    const std::set<Relation> provable = mostProvable(key, needs);', '    const std::set<Relation> provable = BROKEN ? std::set<Relation>{} : mostProvable(key, needs);')
-brk('an unjudged callee hides every error', CHECK, '          !provable.contains(*known->second[i]))', '          (!BROKEN && !provable.contains(*known->second[i])))')
+brk('an unjudged callee can undo no error', CHECK, '    const bool relations = std::ranges::any_of(', '    const bool relations = !BROKEN && std::ranges::any_of(')
+brk('an unjudged callee hides every error', CHECK, '        if (about[i] && provable.contains(*about[i]))', '        if (about[i] && (BROKEN || provable.contains(*about[i])))')
 brk('one static input makes every input static', CHECK, '    for (const auto &[longer, shorterOne] : inferred)\n', '    if (BROKEN)\n      for (const auto &[region, position] : generated.positionOf)\n        shorter[region].push_back(staticRegion);\n    for (const auto &[longer, shorterOne] : inferred)\n')
 brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
 brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
@@ -534,6 +534,20 @@ brk('override: drop an unbound value relation', OVERRIDE,
     '      return BROKEN ? void() : fail("an override relation without its callable binder context");')
 
 
+brk('callable: unproved receiver ties justify rejection', BODY,
+    '              tie.invocation = callee;',
+    '              if (!BROKEN) tie.invocation = callee;')
+brk('callable: missing receiver contracts never reach callers', CHECK,
+    '                return problem.body.missingNeeds.contains(tie.second);',
+    '                return !BROKEN && problem.body.missingNeeds.contains(tie.second);')
+brk('callable: an uncertain tie hides independent conflicts', CHECK,
+    '            if (found == conflicts.end())',
+    '            if (BROKEN || found == conflicts.end())')
+brk('callable: an uncertain tie hides written requirements', CHECK,
+    '            if (found == missing.end())',
+    '            if (BROKEN || found == missing.end())')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
@@ -574,7 +588,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place|suggestion)_\w+)\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\(\s*(region_(?:check|solver|verifier|place|suggestion)_\w+)\s*\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

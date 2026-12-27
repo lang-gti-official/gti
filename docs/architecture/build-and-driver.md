@@ -71,6 +71,15 @@ takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
 
+Only an accepted body publishes a determined relation row. When an erased
+callable's contract is uncertain, a provisional rejection can depend on tying
+the receiver to an invocation's arguments. The comparison checker propagates
+that uncertainty to affected callers, including callers of a function with a
+missing callee definition. It checks the diagnostic again without the disputed
+ties. Independent errors keep their own source paths. If none survive, the
+body is unsupported. This diagnostic check cannot establish acceptance or
+supply a relation row.
+
 An artifact that is built from source alone is judged in the build's own
 analysis (`BuildRegionCheck`), which must compile, print and save the same as
 without the check. Constructors that nothing calls are lowered apart for it.
