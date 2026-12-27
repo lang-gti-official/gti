@@ -279,6 +279,12 @@ returnOriginFormal(std::span<const SemanticType> parameterTypes,
                                    std::size_t parameter,
                                    std::span<const BorrowedFieldOrigin> fields);
 
+// Text that a call copies out of the one field its contract names, from a
+// parameter or the receiver of this body, or from an object inside of it. The
+// caller owns that text, so the call has no loan here.
+[[nodiscard]] bool callerTextResult(const MirBody &body,
+                                    const MirInstruction &call);
+
 [[nodiscard]] bool functionPointerOperation(const MirProgram &program,
                                             const MirInstruction &instruction);
 // Unsafe raw text assertions retain a checked witness without assigning
