@@ -130,6 +130,8 @@ struct SignatureShape {
   // Comparison only. Raw identities of receiver slots quantified entirely
   // within the implementation, before numbering loses binder identity.
   std::vector<RankInput> privateReceiverBinders;
+  // Independent flattening of the fresh object, excluding its receiver borrow.
+  std::vector<Region> privateReceiverObject;
 
   // Observation only: an interface's class type arguments, not the method's
   // own generics. Identities precede numbering and callable-rank collapse.

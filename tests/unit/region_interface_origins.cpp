@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <set>
 #include <string>
@@ -26,6 +27,7 @@ public:
       : from(provider) {
     changed.emplace(method.id, from.regionScheme(method));
   }
+  std::function<void(const SemanticType &, RegionTypes &)> editFresh;
   RegionScheme &replacement() { return changed.begin()->second; }
   PersistentInstanceIdentities
   instanceIdentities(const HirProgram &program) const override {
@@ -46,7 +48,10 @@ public:
   }
   RegionTypes freshRegionType(const SemanticType &type,
                               const RegionSource &fresh) override {
-    return from.freshRegionType(type, fresh);
+    RegionTypes copy = from.freshRegionType(type, fresh);
+    if (editFresh)
+      editFresh(type, copy);
+    return copy;
   }
   const RegionScheme &lambdaScheme(const SemanticType &type) override {
     return from.lambdaScheme(type);
@@ -728,5 +733,139 @@ int main() { Alone object{}; int value=7; return object.get(value); }
             diagnostic.message.c_str());
   require(result.mirValid && inspected == 1,
           "one real standalone virtual fixture");
+  return static_cast<int>(failures);
+}
+
+GTI_UNIT_TEST(region_check_private_receiver_rejects_external_nested_bound) {
+  using namespace lang;
+  using namespace lang::regions;
+  unsigned failures = 0, inspected = 0, ordinaryErrors = 0, controls = 0;
+  const auto require = [&](bool ok, const char *why) {
+    if (!ok) {
+      ++failures;
+      std::cerr << why << '\n';
+    }
+  };
+  FrontendOptions options;
+  // This exact captured fixture has two ordinary S2017 reports; do not
+  // silently permit any additional diagnostic category to reach inspection.
+  options.overlook = [&](const Diagnostic &d) {
+    if (d.code != "GTI-S2017")
+      return false;
+    return true;
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &mir) {
+    ++inspected;
+    TypeTable ordinary(mir, schemes);
+    for (const auto &method : mir.functionInstances()) {
+      if (!method.overrideMethod || method.pureVirtual || !method.owner)
+        continue;
+      const auto *owner = mir.findClassInstance(*method.owner);
+      if (!owner)
+        continue;
+      const SchemeOwner declaration{SchemeOwner::Kind::Function,
+                                    method.declaration};
+      const auto lookup = [&](TypeTable &types) {
+        return types.signature(declaration, MirBodyKind::Function, method.id,
+                               &owner->type, method.typeArguments,
+                               method.parameterTypes, &method.returnType);
+      };
+      const auto *plain = lookup(ordinary);
+      if (!plain || plain->privateReceiverBinders.empty())
+        continue;
+      ++controls;
+      const InferredRelations none;
+      const auto good =
+          projectOverrideRequirements(mir, ordinary, method, none);
+      require(good && projectOverrideRequirements(mir, ordinary, method,
+                                                  none) == good,
+              "ordinary captured evidence projects repeatedly");
+      for (const bool prime : {false, true}) {
+        ChangedMethod changed(schemes, declaration);
+        unsigned edited = 0;
+        changed.editFresh = [&](const SemanticType &actual, RegionTypes &copy) {
+          if (actual != owner->type)
+            return;
+          std::function<void(RegionType &)> visit = [&](RegionType &type) {
+            // The returned fresh RegionType owns this Description by value.
+            // Mutating the test-local copy never alters provider-owned schemes.
+            auto &description = const_cast<RegionBinder::Description &>(
+                type.binder.printable());
+            if (!description.regions.empty()) {
+              const auto q = description.regions.front();
+              require(q != staticSchemeRegion,
+                      "selected actual bound identity");
+              description.bounds.push_back({q, staticSchemeRegion});
+              ++edited;
+            }
+            for (auto &argument : type.arguments)
+              visit(argument);
+          };
+          for (auto &type : copy.types)
+            visit(type);
+        };
+        TypeTable damaged(mir, changed);
+        std::vector<std::string> reported;
+        damaged.setReport(
+            [&](std::string why) { reported.push_back(std::move(why)); });
+        if (prime)
+          (void)lookup(damaged);
+        require(
+            !projectOverrideRequirements(mir, damaged, method, none),
+            "nested binder connected to static cannot prove private receiver");
+        require(edited > 0,
+                "negative must actually mutate a fresh nested binder");
+        require(!projectOverrideRequirements(mir, damaged, method, none),
+                "cached damaged receiver also refuses");
+        const auto *shape = lookup(damaged);
+        require(
+            !shape || shape->privateReceiverBinders.empty(),
+            "external bound must not retain closed private-binder evidence");
+      }
+      require(projectOverrideRequirements(mir, ordinary, method, none) == good,
+              "ordinary provider and its cached evidence remain unchanged");
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "captured-nested-bound.gti",
+      R"fixture(// #1092: The owner outlives both lists.
+import std.functional;
+import std.string;
+import std.utility;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  std::function<int(mut List&, mut List&)> first{[](mut List& a, mut List& b) -> int { a.swap(b); unsafe { free(nullptr); } return 1; }};
+  mut std::move_only_function<int(mut List&, mut List&) mut> call{[first = std::move(first)](mut List& a, mut List& b) -> int { return first(a, b); }};
+  std::string owner{"text"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    int done = call(out, in);
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}
+ )fixture",
+      {root / "prelude.gti"}, {}, {root});
+  for (const auto &diagnostic : result.diagnostics) {
+    if (diagnostic.severity == DiagnosticSeverity::Error)
+      ++ordinaryErrors;
+    require(diagnostic.severity != DiagnosticSeverity::Error ||
+                diagnostic.code == "GTI-S2017",
+            "no unexpected ordinary diagnostic");
+  }
+  require(ordinaryErrors == 2,
+          "exactly the two expected captured-fixture S2017 diagnostics");
+  require(inspected == 1 && controls == 1,
+          "verified captured fixture contains an ordinary private receiver "
+          "control");
   return static_cast<int>(failures);
 }

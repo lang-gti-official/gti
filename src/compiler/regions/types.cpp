@@ -1558,8 +1558,11 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         };
     std::vector<Region> storage;
     flatten(*whole, storage, false);
+    std::vector<Region> raw;
+    flatten(*whole, raw, true);
     if (kinds.size() == receiver.regions.size() &&
-        storage.size() + 1 == kinds.size() && closed(*whole) &&
+        storage.size() + 1 == kinds.size() && raw.size() == storage.size() &&
+        closed(*whole) &&
         objectScheme->receiver &&
         bindRegionType(*objectScheme->receiver, *whole, ownerUse, ownerRest) &&
         ownerRest.differing.empty() && ownerRest.bounds.empty() &&
@@ -1567,7 +1570,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         independent(scheme, substitution, true))
       for (std::size_t slot = 1; slot < kinds.size(); ++slot) {
         const Region q = receiver.regions[slot];
-        if (storage[slot - 1] == boundRegion && q != staticRegion &&
+        if (storage[slot - 1] == boundRegion && raw[slot - 1] == q &&
+            q != staticRegion &&
             q != boundRegion && q < positionOf.size() &&
             positionOf[q] == boundRegion && perCall.contains(q) &&
             binders.contains(q) && !excluded.contains(q) &&
@@ -1575,6 +1579,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
             kinds[slot] != SlotKind::Value)
           shape.privateReceiverBinders.push_back({0, slot, q});
       }
+    if (!shape.privateReceiverBinders.empty())
+      shape.privateReceiverObject = std::move(raw);
   }
 
   const auto finish = [&](Typed &value) {

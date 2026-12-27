@@ -1154,6 +1154,12 @@ int checkDerivedErased(const std::string &source,
                       baseline,
                   "restored producer evidence works after a failed comparison");
         };
+        damaged(
+            [](auto &s) {
+              auto &proofs = s.privateReceiverBinders;
+              std::swap(proofs.front().identity, proofs.back().identity);
+            },
+            "distinct valid binder identities cannot exchange slots");
         damaged([](auto &s) { s.privateReceiverBinders.clear(); },
                 "absent proof refuses");
         damaged([](auto &s) { s.privateReceiverBinders.front().input = 1; },

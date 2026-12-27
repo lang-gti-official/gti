@@ -58,7 +58,8 @@ public:
         const auto &slots = shape.receiver->regions;
         const auto &kinds = types.layout(shape.receiver->type).kinds;
         if (shape.receiver->type.kind != Kind::Reference ||
-            kinds.size() != slots.size())
+            kinds.size() != slots.size() ||
+            own.privateReceiverObject.size() + 1 != slots.size())
           return false;
         std::size_t seen = 0;
         for (std::size_t i = 0; i < slots.size(); ++i) {
@@ -69,6 +70,7 @@ public:
             return false;
           const auto &proof = own.privateReceiverBinders[seen++];
           if (proof.input || proof.slot != i ||
+              own.privateReceiverObject[i - 1] != proof.identity ||
               proof.identity == staticRegion ||
               proof.identity >= own.sourcePositions.size() ||
               own.sourcePositions[proof.identity] != boundRegion)

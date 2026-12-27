@@ -697,6 +697,14 @@ brk('dispatch: discard surplus receiver evidence', OVERRIDE,
     '        if (!BROKEN && seen != own.privateReceiverBinders.size())')
 
 
+brk('dispatch: swap valid binder identities across receiver slots', OVERRIDE,
+    '              own.privateReceiverObject[i - 1] != proof.identity ||',
+    '              (!BROKEN && own.privateReceiverObject[i - 1] != proof.identity) ||')
+brk('dispatch: accept a nested binder tied to an external lifetime', TYPES,
+    '            if (!from || !local(*from) || !local(bound.shorter))',
+    '            if (!from || !local(*from) || (!BROKEN && !local(bound.shorter)))')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
