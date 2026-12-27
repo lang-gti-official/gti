@@ -259,8 +259,12 @@ input must match its own staged MIR value or the scratch storage that holds
 that value until the call. A same-typed sibling cannot supply its slots.
 For parked inputs, replay the type table's slot transfers against immediate
 and deferred constraints and check the scratch definition and use points.
-This covers staging only. Conversion and the final resolution of deferred
-constraints still need independent verification.
+At the call, replay assignment conversion against each input's own edges,
+including hidden base slots and regained pointer slots. Verify normalized
+source identities before classifying callable lifetimes. Check temporary
+borrows against their MIR storage, access, loan and fresh region. This
+uses the same conversion rules as generation. The final resolution of
+deferred constraints still needs independent verification.
 
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make

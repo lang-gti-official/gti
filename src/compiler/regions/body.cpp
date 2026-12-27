@@ -2040,6 +2040,16 @@ private:
   std::optional<Typed> asBase(Point at, const Typed &object,
                               const SemanticType &target, Region hidden,
                               std::string_view what) {
+    return projectBase(object, target, hidden,
+                       [&](Region longer, Region shorter) {
+                         flow(at, longer, shorter, what);
+                       });
+  }
+
+  template <class Hide>
+  std::optional<Typed> projectBase(const Typed &object,
+                                   const SemanticType &target, Region hidden,
+                                   const Hide &hide) {
     if (sameShape(object.type, target))
       return Typed{.type = target, .regions = object.regions};
     if (object.type.kind != Kind::Class)
@@ -2052,11 +2062,11 @@ private:
           types.members(object);
       for (const auto &[member, inner] : members)
         if (member.kind == SchemeMember::Kind::Base && member.selection == i)
-          if (auto found = asBase(at, inner, target, hidden, what)) {
+          if (auto found = projectBase(inner, target, hidden, hide)) {
             for (const Region region : object.regions)
               if (std::find(found->regions.begin(), found->regions.end(),
                             region) == found->regions.end())
-                flow(at, region, hidden, what);
+                hide(region, hidden);
             return found;
           }
     }
@@ -2082,34 +2092,57 @@ private:
   void assign(Point at, const Typed &to, Typed from, std::string_view what) {
     owe(from);
     owe(to);
+    convertAssignment<true>(
+        to, std::move(from),
+        [&](const Typed &source) { relate(at, source, to, what); },
+        [&](Region longer, Region shorter) { flow(at, longer, shorter, what); },
+        [&](const Typed &untyped) {
+          regained.insert(regained.end(), to.regions.begin(), to.regions.end());
+          leave(untyped, Unrelated::Untyped);
+          leave(to, Unrelated::Untyped);
+        });
+  }
+
+  // Normalize reads, base projections and erased pointers in one place.
+  // Replay uses the same type rules without issuing loans or marking slots.
+  template <bool Emit, class Transfer, class Hide, class Untyped>
+  bool convertAssignment(const Typed &to, Typed from, const Transfer &transfer,
+                         const Hide &hide, const Untyped &untyped) {
     if (from.type.kind == Kind::NullPtr) {
-      leave(to, Unrelated::Null);
-      return;
+      if constexpr (Emit)
+        leave(to, Unrelated::Null);
+      return true;
     }
     if (from.type.kind == Kind::Reference && to.type.kind != Kind::Reference) {
       // The value behind the reference is read.
-      if (!from.regions.empty())
-        relates(from.regions.front());
+      if constexpr (Emit) {
+        if (!from.regions.empty())
+          relates(from.regions.front());
+      }
       from = types.referent(from);
     }
     // The loan behind such a flow would allow other reads.
-    if (strengthens(from.type, to.type))
-      unsupported("a read-only reference that becomes a `mut` one");
+    if (strengthens(from.type, to.type)) {
+      if constexpr (Emit)
+        unsupported("a read-only reference that becomes a `mut` one");
+      else
+        return false;
+    }
     // Only a type that names no lifetime on either side is done here: an
     // interface can hide what its object borrows.
     if (from.regions.empty() && to.regions.empty() &&
         to.type.kind != Kind::Reference)
-      return;
+      return true;
     if (sameShape(from.type, to.type)) {
-      relate(at, from, to, what);
-      return;
+      transfer(from);
+      return true;
     }
     const auto text = [](Kind kind) {
       return kind == Kind::StringView || kind == Kind::CString;
     };
     if (text(from.type.kind) && text(to.type.kind)) {
-      relate(at, {to.type, from.regions}, to, what);
-      return;
+      transfer({to.type, from.regions});
+      return true;
     }
     if (to.type.kind == from.type.kind && !to.type.arguments.empty() &&
         !from.type.arguments.empty()) {
@@ -2117,42 +2150,42 @@ private:
       const SemanticType &target = to.type.arguments.front();
       if (kind == Kind::Reference && !from.regions.empty() &&
           !to.regions.empty()) {
-        if (auto base = asBase(at, types.referent(from), target,
-                               to.regions.front(), what)) {
+        if (auto base = projectBase(types.referent(from), target,
+                                    to.regions.front(), hide)) {
           Typed seen{.type = to.type, .regions = {from.regions.front()}};
           seen.regions.insert(seen.regions.end(), base->regions.begin(),
                               base->regions.end());
-          relate(at, seen, to, what);
-          return;
+          transfer(seen);
+          return true;
         }
       } else if (kind == Kind::UniqueOwner || kind == Kind::SharedPointer) {
-        if (auto base = asBase(at, types.argument(from, 0), target,
-                               staticRegion, what)) {
-          relate(at, {to.type, std::move(base->regions)}, to, what);
-          return;
+        if (auto base = projectBase(types.argument(from, 0), target,
+                                    staticRegion, hide)) {
+          transfer({to.type, std::move(base->regions)});
+          return true;
         }
       } else if (kind == Kind::RawPointer) {
-        if (auto base = asBase(at, types.argument(from, 0), target,
-                               staticRegion, what)) {
-          relate(at, {to.type, std::move(base->regions)}, to, what);
-          return;
+        if (auto base = projectBase(types.argument(from, 0), target,
+                                    staticRegion, hide)) {
+          transfer({to.type, std::move(base->regions)});
+          return true;
         }
         // A pointer to bytes names no slots, and one that gets a type again
         // has to show where its object's come from (checkRegained).
         if (from.regions.empty() || to.regions.empty()) {
-          regained.insert(regained.end(), to.regions.begin(), to.regions.end());
-          leave(from, Unrelated::Untyped);
-          leave(to, Unrelated::Untyped);
-          return;
+          untyped(from);
+          return true;
         }
       }
     }
-    if (auto base = asBase(at, from, to.type, staticRegion, what)) {
-      relate(at, *base, to, what);
-      return;
+    if (auto base = projectBase(from, to.type, staticRegion, hide)) {
+      transfer(*base);
+      return true;
     }
-    unsupported(std::string("a conversion from a ") + kindName(from.type.kind) +
-                " to a " + kindName(to.type.kind));
+    if constexpr (Emit)
+      unsupported(std::string("a conversion from a ") +
+                  kindName(from.type.kind) + " to a " + kindName(to.type.kind));
+    return false;
   }
 
   // A value that borrows nothing from the body. A slot that allows changes
@@ -3897,11 +3930,7 @@ private:
   // edges, or rely on a scratch value whose lifetime ends before this call.
   bool verifiesPark(const ParkedInput &record, const Typed &original, Point at,
                     Point until) {
-    if (!record.unique || record.storage >= storages.size() ||
-        record.first > record.end || record.end > output.problem.flows.size() ||
-        record.end > output.flows.size() ||
-        record.firstCallable > record.endCallable ||
-        record.endCallable > callableFlows.size())
+    if (!record.unique || record.storage >= storages.size())
       return false;
     const Storage &scratch = storages[record.storage];
     if (scratch.root != Root::Scratch || original.type != scratch.typed.type ||
@@ -3919,13 +3948,26 @@ private:
         live.uses.size() != 1 || live.uses.front() != until ||
         !live.moves.empty() || !live.drops.empty())
       return false;
-    auto material = record.first;
-    auto deferred = record.firstCallable;
+    return verifiesTransfers(
+        at, record.first, record.end, record.firstCallable, record.endCallable,
+        [&](const auto &check, const auto &join) {
+          return types.flows(original, scratch.typed, check, join);
+        });
+  }
+
+  template <class Replay>
+  bool verifiesTransfers(Point at, std::size_t material, std::size_t end,
+                         std::size_t deferred, std::size_t endCallable,
+                         const Replay &replay) {
+    if (material > end || end > output.problem.flows.size() ||
+        end > output.flows.size() || deferred > endCallable ||
+        endCallable > callableFlows.size())
+      return false;
     bool valid = true;
     const auto join = [&](Region from, Region to, SlotKind kind) {
       if (from == to)
         return;
-      if (deferred == record.endCallable) {
+      if (deferred == endCallable) {
         valid = false;
         return;
       }
@@ -3938,7 +3980,7 @@ private:
         return join(longer, shorter, SlotKind::Callable);
       if (longer == shorter || longer == staticRegion)
         return;
-      if (material == record.end) {
+      if (material == end) {
         valid = false;
         return;
       }
@@ -3948,8 +3990,87 @@ private:
                edge.shorter == shorter && origin.instruction == current &&
                origin.role == FlowRole::Ordinary;
     };
-    return types.flows(original, scratch.typed, check, join) && valid &&
-           material == record.end && deferred == record.endCallable;
+    return replay(check, join) && valid && material == end &&
+           deferred == endCallable;
+  }
+
+  struct PassStart {
+    std::size_t material, deferred, regions, loans, accesses, pointers;
+  };
+
+  PassStart beforeArgument() const {
+    return {output.problem.flows.size(),    callableFlows.size(),
+            output.problem.regions.size(),  output.problem.loans.size(),
+            output.problem.accesses.size(), regained.size()};
+  }
+
+  // Input identity and formal slots have been checked separately. Reconstruct
+  // a temporary borrow from the MIR value's storage, not from the edges
+  // emitted by pass(). Each input must account for exactly its own effects.
+  bool verifiesPass(const PassStart &start, Point at, std::size_t input,
+                    const Typed &parameter, Typed source,
+                    const MirOperand &operand) {
+    const auto &problem = output.problem;
+    const bool borrowed = parameter.type.kind == Kind::Reference &&
+                          source.type.kind != Kind::Reference &&
+                          source.type.kind != Kind::NullPtr;
+    if (problem.regions.size() != start.regions + borrowed ||
+        problem.loans.size() != start.loans + borrowed ||
+        problem.accesses.size() != start.accesses + borrowed ||
+        output.loans.size() != problem.loans.size() ||
+        output.accesses.size() != problem.accesses.size())
+      return false;
+    if (borrowed) {
+      const auto actual = storageIndex.find({Root::Value, operand.value});
+      if (actual == storageIndex.end())
+        return false;
+      const Place place{.root = actual->second};
+      const auto &loan = problem.loans[start.loans];
+      const auto &access = problem.accesses[start.accesses];
+      const auto mode = parameter.type.referenceAccess;
+      const bool exclusive = mode == AccessMode::Mutable;
+      if (loan.region != start.regions || loan.issued != at || !loan.local ||
+          loan.exclusive != exclusive || loan.place != place ||
+          problem.regions[start.regions].universal ||
+          problem.regions[start.regions].variable != noVariable ||
+          output.loans[start.loans] != current ||
+          output.accesses[start.accesses].instruction != current ||
+          access.place != place || access.at != at || access.through ||
+          access.kind != (exclusive ? AccessKind::Exclusive : AccessKind::Read))
+        return false;
+      source = storages[actual->second].typed;
+      source.type = SemanticType::referenceTo(source.type, mode);
+      source.regions.insert(source.regions.begin(), loan.region);
+    }
+    return verifiesTransfers(
+        at, start.material, problem.flows.size(), start.deferred,
+        callableFlows.size(), [&](const auto &check, const auto &join) {
+          bool valid = true;
+          auto pointer = start.pointers;
+          const bool converted = convertAssignment<false>(
+              parameter, std::move(source),
+              [&](const Typed &normalized) {
+                const auto &state = rankStates.at(current);
+                const auto &inputs = state.signature.shape.rankInputs;
+                for (std::size_t i = 0; i < inputs.size(); ++i) {
+                  const auto &lane = inputs[i];
+                  if (lane.input == input &&
+                      (lane.slot >= normalized.regions.size() ||
+                       i >= state.sources.size() ||
+                       state.sources[i] != normalized.regions[lane.slot]))
+                    valid = false;
+                }
+                valid &= types.flows(normalized, parameter, check, join);
+              },
+              check,
+              [&](const Typed &) {
+                for (const auto region : parameter.regions)
+                  if (pointer >= regained.size() ||
+                      regained[pointer++] != region)
+                    valid = false;
+              });
+          return converted && valid && pointer == regained.size();
+        });
   }
 
   // Check the argument at the boundary before pass() borrows a temporary,
@@ -4043,8 +4164,12 @@ private:
       }
       passingRank = rank ? &rankStates.at(current) : nullptr;
       passingInput = input;
+      const auto start = needsStore ? beforeArgument() : PassStart{};
       pass(at, parameter, argument, operand);
       passingRank = nullptr;
+      if (needsStore && !reported &&
+          !verifiesPass(start, at, input, parameter, argument, operand))
+        unsupported("a contextual argument without its own transfer");
     };
     showNeeds(signature, callee.first == MirBodyKind::Function
                              ? writeCall(instruction, signature, positions, at)

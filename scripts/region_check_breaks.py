@@ -809,6 +809,34 @@ brk('dispatch: detach a parked region from its scratch storage', BODY,
     '      if (BROKEN) output.problem.regions[storages[storage].typed.regions.front()].variable = noVariable;\n      auto [record, fresh] = parkedInputs.emplace(')
 
 
+brk('dispatch: move a noninitial argument transfer before the call', BODY,
+    '      pass(at, parameter, argument, operand);',
+    '''      pass(at, parameter, argument, operand);
+      if (BROKEN && needsStore && input == 2 && at &&
+          output.problem.flows.size() > start.material)
+        output.problem.flows.back().at = at - 1;''')
+brk('dispatch: drop a deferred argument transfer', BODY,
+    '      passingRank = nullptr;',
+    '''      passingRank = nullptr;
+      if (BROKEN && needsStore && callableFlows.size() > start.deferred)
+        callableFlows.pop_back();''')
+
+
+brk('dispatch: substitute a normalized source of the same rank', BODY,
+    '      passingRank = nullptr;',
+    '''      if (BROKEN && needsStore) {
+        auto &observed = rankStates.at(current);
+        for (std::size_t n = 0; n < observed.sources.size(); ++n) {
+          auto &slot = observed.sources[n];
+          if (slot && observed.signature.shape.rankInputs[n].input == input) {
+            const Region alternate = isCallable(*slot) ? boundRegion : staticRegion;
+            if (*slot != alternate) slot = alternate;
+          }
+        }
+      }
+      passingRank = nullptr;''')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
