@@ -38,11 +38,15 @@ makeMachine(const TargetInfo &target, LlvmBackendOptions options);
 [[nodiscard]] BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
     llvm::function_ref<void(unsigned, llvm::LLVMContext &)> testProbe = {},
-    llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {});
+    llvm::function_ref<unsigned(const llvm::Function &)> sourcePartition = {},
+    llvm::function_ref<std::optional<MirBodyAddress>(const llvm::Function &)>
+        materializedOwner = {});
 
 [[nodiscard]] BackendArtifact
 emitOptimizedUnits(llvm::Module &module, const TargetInfo &target,
-                   const LlvmBackendOptions &options, UnitHomes home);
+                   const LlvmBackendOptions &options, UnitHomes home,
+                   llvm::function_ref<std::optional<MirBodyAddress>(
+                       const llvm::Function &)> materializedOwner = {});
 
 // Drop unused declarations from a source-partition clone before writing it.
 // Keep definitions and references from either IR or metadata.

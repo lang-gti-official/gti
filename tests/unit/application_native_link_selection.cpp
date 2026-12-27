@@ -2,6 +2,7 @@
 // bound to the exact ordered objects; private/generated/startup gaps stay open.
 #include "../../src/driver/compilation_pipeline.h"
 #include "gti/application_functions.h"
+#include "../../src/driver/compiled_module_archive.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -29,7 +30,7 @@ GTI_UNIT_TEST(application_native_link_selection) {
                                  .extension = ".o",
                                  .objects = {"object one"}};
   const LlvmMaterialization materialized{
-      .complete = true, .definitions = {{"private.native", privateBody}}};
+      .complete = true, .definitions = {{"private.native", privateBody}}, .objectDigests = {compiled_module::hash("object one")}};
   const auto bind = [&](const LlvmMaterialization &seen) {
     CompilationResult result;
     result.status = CompilationStatus::Success;
@@ -51,6 +52,24 @@ GTI_UNIT_TEST(application_native_link_selection) {
   if (detail::bindApplicationRegionLinkSelection(records, owners, materialized,
                                                  *changed.artifact))
     return 12;
+  auto both = materialized;
+  both.objectDigests.push_back(compiled_module::hash("object two"));
+  both.definitions.push_back({"private.native", privateBody, 1});
+  auto pair = changed;
+  const auto accepts = [&] {
+    pair.applicationRegionLinkSelection = detail::bindApplicationRegionLinkSelection(
+        records, owners, both, *pair.artifact);
+    return selectedApplicationRegionLinkRecords(pair) != nullptr;
+  };
+  if (!accepts())
+    return 17;
+  std::swap(pair.artifact->objects[0], pair.artifact->objects[1]);
+  if (accepts())
+    return 18;
+  pair = changed;
+  both.definitions.back().objectIndex = 2;
+  if (accepts())
+    return 19;
   auto empty = materialized;
   empty.definitions.clear();
   if (selectedApplicationRegionLinkRecords(bind(empty)))

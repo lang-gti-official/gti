@@ -170,10 +170,17 @@ struct LlvmReplacement {
 struct LlvmMaterializedDefinition {
   std::string symbol;
   std::optional<MirBodyAddress> body;
+  // Ordered object index; local native names may repeat in another object.
+  std::size_t objectIndex = 0;
+  bool operator==(const LlvmMaterializedDefinition &) const = default;
 };
 struct LlvmMaterialization {
   bool complete = false;
   std::vector<LlvmMaterializedDefinition> definitions;
+  // In artifact order, including units with no definitions. A cached object
+  // has bytes but no owner receipt, so complete must still be false.
+  std::vector<std::string> objectDigests;
+  bool operator==(const LlvmMaterialization &) const = default;
 };
 
 struct LlvmBackendOptions {

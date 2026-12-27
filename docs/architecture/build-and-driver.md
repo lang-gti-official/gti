@@ -151,6 +151,11 @@ In records mode, native selection compares the full application's private
 rows with the definitions observed immediately before LLVM machine emission.
 A deleted or replaced function loses its owner identity. Unknown definitions,
 aliases, assembly, missing startup coverage and unobserved objects leave gaps.
+For partitioned applications each worker binds owners to its input bitcode
+before renaming or optimization. The coordinator collects definitions by
+object index and checks the ordered object digests against the artifact.
+A cache hit lacks an owner record, so even one restored unit leaves the
+comparison incomplete.
 A selected package member carries its archive identity, native closure, exact
 object digest and dependency identities independently of public symbol use.
 Detached members require a matching closure after relocation. The driver

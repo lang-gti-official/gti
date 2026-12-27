@@ -312,7 +312,8 @@ detail::bindApplicationRegionLinkSelection(
     const LlvmMaterialization &materialization,
     const BackendArtifact &artifact) {
   if (!records.first || artifact.kind != BackendArtifactKind::Object ||
-      artifact.objects.size() != 1 || artifact.objects.front().empty())
+      artifact.objects.empty() ||
+      artifact.objects.size() != materialization.objectDigests.size())
     return std::nullopt;
   const auto hash = [](std::string_view bytes) {
     Sha256 hash;
@@ -324,10 +325,11 @@ detail::bindApplicationRegionLinkSelection(
   selection.rows = records.second;
   if (!materialization.complete || materialization.definitions.empty())
     selection.pendingOwners.emplace_back("native-owner capture incomplete");
-  std::set<std::string> symbols;
+  std::set<std::pair<std::size_t, std::string>> symbols;
   for (const auto &definition : materialization.definitions) {
     if (definition.symbol.empty() ||
-        !symbols.insert(definition.symbol).second || !definition.body) {
+        definition.objectIndex >= artifact.objects.size() ||
+        !symbols.emplace(definition.objectIndex, definition.symbol).second || !definition.body) {
       selection.pendingOwners.push_back("native:" + definition.symbol);
       continue;
     }
@@ -341,8 +343,12 @@ detail::bindApplicationRegionLinkSelection(
       selection.pendingOwners.push_back("body:" + found->second);
   }
   selection.ownersComplete = selection.pendingOwners.empty();
-  for (const auto &object : artifact.objects)
-    selection.objectDigests.push_back(hash(object));
+  for (std::size_t i = 0; i < artifact.objects.size(); ++i) {
+    const auto &object = artifact.objects[i];
+    if (object.empty() || hash(object) != materialization.objectDigests[i])
+      return std::nullopt;
+  }
+  selection.objectDigests = materialization.objectDigests;
   try {
     selection.recordsDigest = selectionIdentity(selection);
   } catch (const std::invalid_argument &) {
