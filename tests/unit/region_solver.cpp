@@ -852,3 +852,80 @@ GTI_UNIT_TEST(region_verifier_rejects_damage) {
   }
   return hidden < 1000 || holdings < 1000 || needs < 1000;
 }
+
+// Only point 1 is adjacent to the join at 2. Both 1 and 3 reach it.
+GTI_UNIT_TEST(region_solution_join_ranges) {
+  Builder b({1, 1, 1, 1}, {{0, 1}, {0, 3}, {1, 2}, {3, 2}});
+  const Region ref = b.variable({2}, {0}, true);
+  b.borrow(ref, 1, 1);
+  b.access(2, 1);
+  const Solution valid = solve(b.problem);
+  if (verifySolution(b.problem, valid) || valid.batches.size() != 1)
+    return 1;
+  Solution lost = valid;
+  lost.used[0] = {{1, 2}};
+  expect("join cannot skip need on other predecessor",
+         verifySolution(b.problem, lost).has_value(), true);
+  lost = valid;
+  lost.batches[0].holdings = {{ref, {1, 2}, 1}};
+  expect("join cannot skip writable backflow on other predecessor",
+         verifySolution(b.problem, lost).has_value(), true);
+  return failures;
+}
+
+// Both kinds of batches must preserve identities across a full 64-bit
+// batch and a short tail. No extra bit can stand for a missing source.
+GTI_UNIT_TEST(region_solution_batch_identities) {
+  Builder b({4}, {});
+  const Region target = b.caller();
+  for (unsigned i = 0; i < 65; ++i) {
+    b.flow(1, b.caller(), target);
+    b.borrow(b.variable({3}, {0}), 1, 1);
+  }
+  b.access(2, 1);
+  const Solution valid = solve(b.problem);
+  if (verifySolution(b.problem, valid) || valid.batches.size() != 4)
+    return 1;
+  for (bool callers : {false, true}) {
+    const auto tail =
+        std::ranges::find_if(valid.batches, [&](const Batch &batch) {
+          return batch.callers == callers && batch.sources.size() == 1;
+        });
+    if (tail == valid.batches.end() || tail->holdings.empty())
+      return 1;
+    const auto damaged = [&](auto corrupt) {
+      Solution copy = valid;
+      corrupt(
+          copy.batches[static_cast<std::size_t>(tail - valid.batches.begin())]);
+      return verifySolution(b.problem, copy).has_value();
+    };
+    Solution repeated = valid;
+    repeated.batches.push_back(*tail);
+    expect("repeated batch", verifySolution(b.problem, repeated).has_value(),
+           true);
+    expect("repeated source",
+           damaged([](Batch &a) { a.sources.push_back(a.sources[0]); }), true);
+    expect("unknown bit", damaged([](Batch &a) { a.holdings[0].loans |= 2; }),
+           true);
+    expect("empty batch", damaged([](Batch &a) { a.sources.clear(); }), true);
+    expect("oversized batch", damaged([](Batch &a) { a.sources.resize(65); }),
+           true);
+    expect("empty holding", damaged([](Batch &a) { a.holdings[0].loans = 0; }),
+           true);
+    expect("holding outside body",
+           damaged([](Batch &a) { a.holdings[0].range.last = 4; }), true);
+    expect("source out of range",
+           damaged([](Batch &a) { a.sources[0] = 1000; }), true);
+    expect("region out of range",
+           damaged([](Batch &a) { a.holdings[0].region = 1000; }), true);
+    if (callers) {
+      expect("static caller",
+             damaged([](Batch &a) { a.sources[0] = staticRegion; }), true);
+      expect("local caller", damaged([&](Batch &a) {
+               a.sources[0] = b.problem.variables.front().regions[0];
+             }),
+             true);
+    }
+  }
+  return failures;
+}

@@ -33,17 +33,34 @@ public:
     for (const MissingRelation &missing : solution.missing)
       missingPairs.insert({missing.longer, missing.shorter});
     for (const Batch &batch : solution.batches) {
-      load(batch);
-      checkClosed(batch);
-      if (batch.callers) {
-        checkCallerSources(batch);
-        for (const Region region : batch.sources)
-          callerSolved[region] = true;
-      } else {
-        checkLoans(batch);
-        for (const LoanIndex loan : batch.sources)
-          solved[loan] = true;
+      // Check identities before using any source as an index. Each source
+      // has one bit in one batch, even when it has many holdings.
+      if (batch.sources.empty() || batch.sources.size() > 64)
+        return "invalid batch size";
+      for (const auto source : batch.sources) {
+        if (batch.callers) {
+          if (source >= callerSolved.size() || source == staticRegion ||
+              !problem.regions[source].universal || callerSolved[source])
+            return "invalid or repeated caller";
+          callerSolved[source] = true;
+        } else {
+          if (source >= solved.size() || solved[source])
+            return "invalid or repeated loan";
+          solved[source] = true;
+        }
       }
+      for (const Holding &h : batch.holdings)
+        if (h.region >= problem.regions.size() || h.loans == 0 ||
+            (batch.sources.size() < 64 && (h.loans >> batch.sources.size())))
+          return "invalid batch holding";
+      load(batch);
+      if (error)
+        return error;
+      checkClosed(batch);
+      if (batch.callers)
+        checkCallerSources(batch);
+      else
+        checkLoans(batch);
       if (error)
         return error;
     }
@@ -125,6 +142,13 @@ private:
     holdingsOf.resize(problem.regions.size());
   }
 
+  // A range only checks incoming edges at its first point. Even a
+  // straight-line successor can be the target of another branch.
+  bool interiorStep(Point p) const {
+    return next[p].size() == 1 && next[p].front() == p + 1 &&
+           before[p + 1].size() == 1;
+  }
+
   // A value needed on entry to a point was needed, or made, just before it.
   void checkNeed(const std::vector<PointRange> &live,
                  const std::vector<Point> &needs,
@@ -142,7 +166,7 @@ private:
           (i != 0 && live[i - 1].last >= live[i].first))
         return fail("a need range is malformed");
       for (Point p = live[i].first; p < live[i].last; ++p)
-        if (next[p].size() != 1 || next[p].front() != p + 1)
+        if (!interiorStep(p))
           return fail("a need range crosses a block");
       for (const Point p : before[live[i].first])
         if (!within(live, p) && !killed(p) && !gone(p))
@@ -256,7 +280,7 @@ private:
         if (lacks(problem.flows[*f].shorter, problem.flows[*f].at))
           return fail("a flow is not accounted for");
       for (Point p = holding.range.first; p < holding.range.last; ++p)
-        if (next[p].size() != 1 || next[p].front() != p + 1)
+        if (!interiorStep(p))
           return fail("a holding crosses a block");
       for (const Point p : next[holding.range.last])
         if (needed(region, p) && lacks(region, p))

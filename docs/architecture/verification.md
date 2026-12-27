@@ -427,6 +427,20 @@ model covers only the shapes it builds. "No unsafe program accepted" says nothin
   caller and not for this one, so only the verdicts are compared. `python3 scripts/debug/selftest.py` checks
 the tool's own decisions with stand-in compilers and needs no Rust.
 
+## Checking region solutions
+
+The RFC 0021 verifier checks the solver's result independently. Each
+batch assigns up to 64 distinct loans or caller lifetimes to bits. Before
+following a holding, the verifier checks that its region exists and that
+every set bit names a source. Each source can occur in only one batch.
+
+A compressed range of needs or holdings must split at a branch or join,
+even when consecutive point numbers connect two blocks. The verifier
+checks incoming paths at the first point of each range, including the
+backward propagation of writable borrows. The tests in
+`tests/unit/region_solver.cpp` also submit incomplete solutions to check
+that the verifier rejects them.
+
 ## Past use-after-free reports
 
 `scripts/debug/borrow_reports.py` runs a borrow checker over every use-after-free
