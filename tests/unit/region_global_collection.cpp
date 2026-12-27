@@ -1,5 +1,6 @@
 // Actual body accesses and calls form global effects; caller-owned references
 // and local storage do not become ambient global roots.
+#include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/regions/globals.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
@@ -121,5 +122,76 @@ int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + ca
   }
   if (propagated.at("onlyLocal") != RegionGlobalEffects{.known = true})
     return 10;
+  return 0;
+}
+
+// A C call can re-enter through a previously registered callback. No local
+// loan is needed for this dependency to reach callers in other packages.
+GTI_UNIT_TEST(region_global_native_boundary) {
+  using namespace lang;
+  RegionCheckReport report;
+  bool missingRejected = false;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    regions::TypeTable types(mir, schemes);
+    mir_detail::MirInvocationQueries queries(mir);
+    for (const auto &function : hir.functionInstances()) {
+      if (!function.source || function.source->name().lexeme != "external")
+        continue;
+      const auto *caller = mir.findFunctionInstance(function.id);
+      if (!caller)
+        continue;
+      const auto missing = regions::bodyGlobalInvocations(
+          caller->body, HirProgram{}, mir, types, queries);
+      missingRejected = missing.size() == 1 && !missing.front().direct.known;
+    }
+    report = checkRegions(hir, mir, schemes);
+  };
+  const auto result = Frontend(options).analyze("native-effects.gti", R"(
+extern "C" {
+  int32_t other_count(int32_t value);
+  void observe(const int32_t* value);
+  void notify();
+}
+void pointerCall(const int32_t* value) { unsafe { observe(value); } }
+mut int changed = 0;
+int borrowed() {
+  int& ref = changed;
+  notify();
+  return ref;
+}
+int external() { return other_count(1); }
+int forwarding() { return external(); }
+int main() { return forwarding(); }
+)");
+  if (!result.canGenerateCode() || !result.mirValid) {
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.message << '\n';
+    return 1;
+  }
+  std::map<std::string, RegionGlobalEffects> rows;
+  for (const auto &body : report.bodies)
+    rows.emplace(body.name, body.row.globals);
+  if (!missingRejected)
+    return 5;
+  if (!rows.contains("pointerCall") || rows.at("pointerCall").known)
+    return 3;
+  bool guarded = false;
+  for (const auto &body : report.bodies)
+    if (body.name == "borrowed")
+      guarded = body.verdict == RegionVerdict::Unsupported &&
+                body.unsupported.contains("a borrow of a mutable global");
+  if (!guarded)
+    return 4;
+  for (const char *name : {"external", "forwarding", "main"}) {
+    const auto &row = rows[name];
+    if (!row.known || !row.invokesNativeCallbacks ||
+        !row.accesses.readsForeign || !row.accesses.writesForeign ||
+        regionGlobalObligationsSatisfied(row, nullptr, nullptr)) {
+      std::cerr << name << " lost its linked native callback obligation\n";
+      return 2;
+    }
+  }
   return 0;
 }

@@ -822,7 +822,7 @@ private:
     if (ambientBorrow) {
       globalCandidates.insert(key);
       const auto calls =
-          bodyGlobalCallEffects(body, program, types, globalRows);
+          bodyGlobalCallEffects(body, hir, program, types, globalRows);
       if (localGlobals[key].known && !report.verification &&
           constrainGlobalBody(generated, solution, calls, types, hir)) {
         report.unsupported.erase(std::string(globalGuard));

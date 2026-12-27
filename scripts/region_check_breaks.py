@@ -469,6 +469,16 @@ brk('global: an unproven loan start becomes readonly', GLOBALS,
     '              if (!loan || loan->access != AccessMode::ReadOnly) {',
     '              if (!BROKEN && (!loan || loan->access != AccessMode::ReadOnly)) {')
 
+brk('global: a foreign call loses its linked callback family', GLOBALS,
+    '          node.direct.invokesNativeCallbacks = true;',
+    '          node.direct.invokesNativeCallbacks = !BROKEN;')
+brk('global: a pointer-bearing foreign call loses its raw barrier', GLOBALS,
+    '                   instruction.unsafeOperation == UnsafeOperationKind::None &&',
+    '                   (BROKEN || instruction.unsafeOperation == UnsafeOperationKind::None) &&')
+brk('global: a missing foreign declaration counts as resolved', GLOBALS,
+    '                   foreignDeclaration(*callee, hir) &&',
+    '                   (BROKEN || foreignDeclaration(*callee, hir)) &&')
+
 
 def broken_sources():
     texts = {}
@@ -510,7 +520,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place)_\w+)\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place|global|storage|observed|relations|loop)_\w+)\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

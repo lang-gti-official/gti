@@ -536,6 +536,18 @@ bool unknownGlobalAcquisition(const MirFunctionInstance *function,
   return borrowed || incomplete;
 }
 
+bool foreignDeclaration(const MirFunctionInstance &target,
+                        const HirProgram &hir) {
+  const auto *instance = hir.findFunctionInstance(target.id);
+  return instance && instance->id == target.id &&
+         instance->declaration == target.declaration &&
+         instance->linkage == LanguageLinkage::C && !instance->bodyOmitted &&
+         instance->source && !instance->source->body() &&
+         !instance->source->runtimeBinding() &&
+         instance->returnType == target.returnType &&
+         instance->parameterTypes == target.parameterTypes;
+}
+
 bool nativeCleanup(const MirDropType &type) {
   return type.type.kind == SemanticType::UniqueOwner ||
          type.type.kind == SemanticType::SharedPointer ||
@@ -557,7 +569,8 @@ void mergeInvokedEffects(RegionGlobalEffects &into,
 } // namespace
 
 std::vector<GlobalInvocation>
-bodyGlobalInvocations(const MirBody &body, const MirProgram &program,
+bodyGlobalInvocations(const MirBody &body, const HirProgram &hir,
+                      const MirProgram &program,
                       TypeTable &types,
                       mir_detail::MirInvocationQueries &queries) {
   std::vector<GlobalInvocation> result;
@@ -590,6 +603,25 @@ bodyGlobalInvocations(const MirBody &body, const MirProgram &program,
           boundary = false;
           if (unknownGlobalAcquisition(callee, program, types))
             node.direct.known = false;
+        } else if (callee && callee->linkage == LanguageLinkage::C &&
+                   callee->definitionKind == MirDefinitionKind::Declaration &&
+                   !instruction.nativeCalleeType &&
+                   !instruction.nativeCallbackAdapter &&
+                   instruction.unsafeOperation == UnsafeOperationKind::None &&
+                   foreignDeclaration(*callee, hir) &&
+                   instruction.intrinsic == IntrinsicKind::None &&
+                   node.invokes.size() == 1 &&
+                   node.invokes.front() ==
+                       CalleeKey{MirBodyKind::Function, callee->id} &&
+                   !unknownGlobalAcquisition(callee, program, types)) {
+          // There is no GTI body at this edge. Foreign storage is directly
+          // accessible, and any callback handed out earlier can run now.
+          // The linked family remains required even for a no-argument call.
+          boundary = false;
+          node.invokes.clear();
+          node.direct.accesses.readsForeign = true;
+          node.direct.accesses.writesForeign = true;
+          node.direct.invokesNativeCallbacks = true;
         } else if (instruction.nativeCalleeType ||
                    instruction.nativeCallbackAdapter ||
                    (callee && callee->linkage == LanguageLinkage::C) ||
@@ -712,12 +744,13 @@ bodyGlobalInvocations(const MirBody &body, const MirProgram &program,
 }
 
 std::map<MirInstructionId, RegionGlobalEffects>
-bodyGlobalCallEffects(const MirBody &body, const MirProgram &program,
+bodyGlobalCallEffects(const MirBody &body, const HirProgram &hir,
+                      const MirProgram &program,
                       TypeTable &types, const GlobalEffectsTable &effects) {
   mir_detail::MirInvocationQueries queries(program);
   std::map<MirInstructionId, RegionGlobalEffects> result;
   for (const auto &invocation :
-       bodyGlobalInvocations(body, program, types, queries)) {
+       bodyGlobalInvocations(body, hir, program, types, queries)) {
     auto row = invocation.direct;
     for (const auto &callee : invocation.invokes) {
       const auto found = effects.find(callee);
@@ -757,7 +790,7 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
     if (!node.direct.known)
       continue;
     for (const auto &invocation :
-         bodyGlobalInvocations(*body, program, types, queries)) {
+         bodyGlobalInvocations(*body, hir, program, types, queries)) {
       mergeInvokedEffects(node.direct, invocation.direct);
       node.invokes.insert(invocation.invokes.begin(), invocation.invokes.end());
     }

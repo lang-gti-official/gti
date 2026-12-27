@@ -60,7 +60,7 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
       const auto *body = findMirBody(mir, {MirBodyKind::Function, function.id});
       mir_detail::MirInvocationQueries queries(mir);
       const auto invocations =
-          bodyGlobalInvocations(*body, mir, types, queries);
+          bodyGlobalInvocations(*body, hir, mir, types, queries);
       regionCount = generated.problem.regions.size();
       const auto solution = solve(generated.problem);
       verified = !verifySolution(generated.problem, solution);
@@ -217,7 +217,7 @@ GTI_UNIT_TEST(region_global_trapping_holder_barrier) {
   using namespace lang::regions;
   int failures = 0;
   FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     TypeTable types(mir, schemes);
     const IntrinsicKind holders[] = {
@@ -241,7 +241,7 @@ GTI_UNIT_TEST(region_global_trapping_holder_barrier) {
       block.instructions.push_back(std::move(call));
       body.blocks.push_back(std::move(block));
       mir_detail::MirInvocationQueries queries(mir);
-      const auto rows = bodyGlobalInvocations(body, mir, types, queries);
+      const auto rows = bodyGlobalInvocations(body, hir, mir, types, queries);
       if (rows.size() != 1 || !rows.front().direct.known ||
           !rows.front().direct.accesses.readsAll ||
           !rows.front().direct.accesses.writesAll)
@@ -270,7 +270,7 @@ GTI_UNIT_TEST(region_global_unknown_read_modes) {
     const auto mode = [&](const MirBody &body, MirInstructionId instruction,
                           bool read, bool write) {
       mir_detail::MirInvocationQueries queries(mir);
-      const auto rows = bodyGlobalInvocations(body, mir, types, queries);
+      const auto rows = bodyGlobalInvocations(body, hir, mir, types, queries);
       const auto found =
           std::ranges::find(rows, instruction, &GlobalInvocation::instruction);
       return found != rows.end() && found->direct.known &&

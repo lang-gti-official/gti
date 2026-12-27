@@ -173,8 +173,12 @@ provisional relations cannot survive into caller errors or persisted proofs.
 Complete local and invocation facts plus a
 verified augmented solution discharge the mutable-global guard.
 Cleanup output acquisition still needs its receiver mapping.
-Missing identities, omitted bodies, unresolved callback inventories and output
-acquisition mappings leave the global row unknown. This includes global origins
+For a direct, safe C declaration with matching HIR and MIR and no borrowed
+output, the row records foreign reads and writes plus a requirement to check
+the linked native callback family. Callers inherit that requirement even
+when the declaration takes no callback. An unresolved family still blocks
+the global loan proof. Missing identities, omitted bodies, unsafe C calls
+and missing output acquisition mappings leave the global row unknown. This includes global origins
 reaching private result-lifetime copies or unnamed caller-owned regions, not only
 numbered input positions. Runtime and virtual effects
 retain conservative reads and writes. A virtual call with a borrowed result or
