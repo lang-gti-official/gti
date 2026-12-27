@@ -542,6 +542,14 @@ The parser recognizes this form only through a qualified target such as
 `class std::hash<Widget> { ... };`; canonical argument identity, primary
 lookup, package coherence, and selection belong to semantics.
 
+A function's result type can use a lifetime declared after the function name.
+For a possible function declaration the parser keeps each generic argument
+list in its original order until the declarator introduces its binders.
+It then separates lifetimes from type and value arguments once per list,
+including nested types and qualified owners. For example, the first slot of
+`Pair<a, static> get<lifetime a>()` belongs to `a`. Generated tokens can share
+a source span, so their positions alone cannot recover this order.
+
 The parser also records `union` as a distinct `ClassKind` while reusing the
 recoverable class-member tree; semantic analysis owns the narrower passive
 shape. `EnumeratorDecl` retains an optional ordered `Parameter` payload. The
