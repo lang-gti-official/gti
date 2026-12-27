@@ -1786,7 +1786,8 @@ int main() {
 namespace {
 int checkForwardingCaller(const std::string &source, bool member, bool expired,
                           unsigned expectedErrors,
-                          bool independentStore = false, bool direct = false) {
+                          bool independentStore = false, bool direct = false,
+                          unsigned terminalCount = 1) {
   using namespace lang;
   using namespace lang::regions;
   int failures = 0, inspected = 0;
@@ -1824,11 +1825,10 @@ int checkForwardingCaller(const std::string &source, bool member, bool expired,
         continue;
       }
       if (independentStore) {
-        // Only change the terminal virtual call, leaving both calls from
-        // main and their intermediate forwarding edges intact.
+        // Keep earlier terminal sites and all forwarding edges intact.
         for (bool indirect : {false, true}) {
           auto damaged = mir;
-          unsigned changes = 0;
+          unsigned sites = 0;
           for (const auto &fn : hir.functionInstances()) {
             auto *copy = const_cast<MirFunctionInstance *>(
                 damaged.findFunctionInstance(fn.id));
@@ -1841,16 +1841,15 @@ int checkForwardingCaller(const std::string &source, bool member, bool expired,
                   continue;
                 const auto *target =
                     mir.findFunctionInstance(*call.functionTarget);
-                if (!target || !target->pureVirtual)
+                if (!target || !target->pureVirtual || ++sites != terminalCount)
                   continue;
                 if (indirect)
                   call.functionPointerFunctionTarget = call.functionTarget;
                 else
                   std::swap(call.operands[0], call.operands[1]);
-                ++changes;
               }
           }
-          require(changes == 1, "one terminal dispatch must be changed");
+          require(sites == terminalCount, "unexpected terminal dispatch count");
           require(!inspectDispatchCaller(hir, damaged, schemes, main.id),
                   "damaged terminal dispatch certified a caller");
         }
@@ -2128,4 +2127,45 @@ GTI_UNIT_TEST(region_check_dispatch_concrete_forwarding) {
          concreteForwardingCaller(false, true) +
          concreteForwardingCaller(true, false) +
          concreteForwardingCaller(true, true);
+}
+
+// A valid projection on one branch cannot certify the other branch.
+GTI_UNIT_TEST(region_check_dispatch_terminal_branches) {
+  return checkForwardingCaller(R"fixture(
+import std.polymorphic;
+import std.utility;
+import std.functional;
+import std.string;
+import std.vector;
+using List = std::vector<std::string_view>;
+interface Target<R, Args...> { R invoke(Args... args); };
+class Model<Callable, R, Args...> : public Target<R, Args...> {
+  Callable value;
+public:
+  Model(Callable c) : value(std::move(c)) {}
+  R invoke(Args... args) override { return this.value(args...); }
+};
+bool choose = true;
+class Twice<R(Args...)> {
+  mut std::inline_polymorphic<Target<R, Args...>, 32, 8> target{};
+public:
+  Twice<Callable>(Callable c) {
+    this.target.replace(Model<Callable, R, Args...>(std::move(c)));
+  }
+  R operator()(Args... args) {
+    if (choose) { return this.target.get().invoke(args...); }
+    return this.target.get().invoke(args...);
+  }
+};
+int swap(mut List& a, mut List& b) { a.swap(b); return 1; }
+int main() {
+  Twice<int(mut List&, mut List&)> exchange{swap};
+  std::string owner{"text"};
+  mut List a{};
+  mut List b{};
+  b.push_back(owner.view());
+  return exchange(a, b);
+}
+)fixture",
+                               false, false, 1, true, false, 2);
 }

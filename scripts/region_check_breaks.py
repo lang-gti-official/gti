@@ -745,6 +745,10 @@ brk('dispatch: omit the terminal projection witness', BODY,
     'if (!output.forwardedInvocations',
     'if (!BROKEN && !output.forwardedInvocations')
 
+brk('dispatch: use one terminal projection for every branch', BODY,
+    'unsupported("a duplicate terminal invocation");',
+    'unsupported("a duplicate terminal invocation");\n          if (BROKEN && output.forwardedInvocations.size() > 1) output.forwardedInvocations.erase(instruction.id);')
+
 
 def broken_sources():
     texts = {}
