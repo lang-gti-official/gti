@@ -63,6 +63,12 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
+An override comparison needs both method signatures and a base projection
+whose positions belong to the receiver. A missing signature leaves the
+inherited method unchecked. The ordinary comparison reports unsupported
+when receiver storage requires a quantified binder. It cannot use that
+binder as a numbered lifetime or assume that the receiver outlives it.
+
 `GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing

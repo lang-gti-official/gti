@@ -31,6 +31,13 @@ struct OverrideResult {
 // Whether a body needs something of the lifetime with this number.
 [[nodiscard]] bool isNeeded(const InferredRelations *needs, Region number);
 
+// One shape comparison, also used by controlled malformed-input tests. This
+// alone proves neither a body nor membership in a real override hierarchy.
+[[nodiscard]] OverrideResult
+compareOverrideShapes(TypeTable &types, const SignatureShape &own,
+                      const SignatureShape &base, const Typed &baseInOwn,
+                      HirFunctionInstanceId method = 0);
+
 [[nodiscard]] OverrideResult
 compareOverride(const MirProgram &program, TypeTable &types,
                 const MirFunctionInstance &function);

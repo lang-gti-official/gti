@@ -553,6 +553,15 @@ brk('repeated dependency doubt loses diagnostic relation identities', CHECKED,
     '    known->second = std::move(certainRelations);',
     '    if (!BROKEN) known->second = std::move(certainRelations);')
 
+brk('override: a missing base signature discharges inherited methods', OVERRIDE,
+    '          if (const SignatureShape *base = signature(method, inner.type)) {',
+    '          if (BROKEN) open.clear();\n'
+    '          if (const SignatureShape *base = signature(method, inner.type)) {')
+brk('override: invalid receiver positions count as proved', OVERRIDE,
+    '      return fail(\n          "an override without ordinary receiver and relation positions");',
+    '      return BROKEN ? void() : fail(\n          "an override without ordinary receiver and relation positions");')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
