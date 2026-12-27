@@ -271,9 +271,21 @@ struct CompilationInputs {
   [[nodiscard]] bool succeeded() const { return sourceValid; }
 };
 
+// A full-source comparison tied to the actual ordered native object bytes.
+// Pending owners are evidence gaps, never a successful final-link proof.
+struct ApplicationRegionLinkSelection {
+  RegionLinkInventory inventory;
+  PackageRelations rows;
+  std::vector<std::string> objectDigests;
+  std::string recordsDigest;
+  bool ownersComplete = false;
+  std::vector<std::string> pendingOwners;
+};
+
 struct CompilationResult {
   CompilationStatus status = CompilationStatus::FrontendFailure;
   std::optional<BackendArtifact> artifact;
+  std::optional<ApplicationRegionLinkSelection> applicationRegionLinkSelection;
   SourceManager sources;
   std::vector<Diagnostic> diagnostics;
   std::vector<std::string> testCases;
@@ -290,6 +302,11 @@ struct CompilationResult {
     return status == CompilationStatus::Success && artifact.has_value();
   }
 };
+
+// Revalidate at final native selection, after all artifact substitution. A
+// pending observation, changed bytes or changed records yields no evidence.
+[[nodiscard]] const ApplicationRegionLinkSelection *
+selectedApplicationRegionLinkRecords(const CompilationResult &);
 
 enum class CheckStatus {
   Success,

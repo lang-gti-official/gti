@@ -42,6 +42,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <iostream>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -5113,6 +5114,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
 
   std::string compiledBundle;
   std::vector<LibraryBundleMember> importedObjects;
+  std::vector<RegionSelectedNativeUnit> importedRegionUnits;
   CompilationInputs compilationInputs;
   std::vector<CompiledScalarImport> standardImports;
   std::vector<CompiledModuleImport> moduleImports;
@@ -5189,6 +5191,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
       importedObjects = std::move(prepared.objects);
+      importedRegionUnits = std::move(prepared.nativeRegionUnits);
       result.cache.unusedToolchainPackage =
           std::move(prepared.unusedToolchainPackage);
     } catch (const CompiledLibrarySourceConflict &conflict) {
@@ -6372,6 +6375,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         std::move(linkInputs), request.compilation().debugInfo(),
         ForwardedSourcePolicy{request.compilation().cppStandard(),
                               request.compilation().optimization()});
+    if (regionRecordMode() == RegionRecordMode::Store) {
+      const bool matched = matchStagedRegionObjects(
+          nativeRequest, result.compilation, importedObjects, importedRegionUnits);
+      std::cerr << "region-check native objects: "
+                << (matched ? "matched" : "incomplete")
+                << " application=" << nativeRequest.objects().size()
+                << " imported=" << importedObjects.size()
+                << " runtime=pending\n";
+    }
     result.nativeCommand = nativeToolchain.command(nativeRequest);
     result.nativeProcess = nativeToolchain.invoke(
         nativeRequest,

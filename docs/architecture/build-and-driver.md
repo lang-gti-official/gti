@@ -147,6 +147,17 @@ identity. This includes dependencies. An edit withholds the entire contribution.
 These are observations of producer MIR. Final-link use still requires matching
 the selected native bodies, rebuilt entry point, and runtime independently.
 
+In records mode, native selection compares the full application's private
+rows with the definitions observed immediately before LLVM machine emission.
+A deleted or replaced function loses its owner identity. Unknown definitions,
+aliases, assembly, missing startup coverage and unobserved objects leave gaps.
+A selected package member carries its archive identity, native closure, exact
+object digest and dependency identities independently of public symbol use.
+Detached members require a matching closure after relocation. The driver
+compares staged GTI files in native request order, including ordered operands.
+This observation covers neither external inputs nor the runtime. It cannot
+establish which definitions a linker retained or grant permission to build.
+
 The comparison-only `checkRegionGlobalLink` checks global loan obligations
 against a closed set of units. Its caller must authenticate the rows, storage
 domains and expected conversion sites independently, including private and

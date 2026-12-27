@@ -165,6 +165,17 @@ struct LlvmReplacement {
   }
 };
 
+// Passive observations from the final module handed to machine emission.
+// A missing body identity includes generated definitions, aliases and assembly.
+struct LlvmMaterializedDefinition {
+  std::string symbol;
+  std::optional<MirBodyAddress> body;
+};
+struct LlvmMaterialization {
+  bool complete = false;
+  std::vector<LlvmMaterializedDefinition> definitions;
+};
+
 struct LlvmBackendOptions {
   LlvmCodegenOptimization optimization = LlvmCodegenOptimization::None;
   bool debugInfo = false;
@@ -176,6 +187,10 @@ struct LlvmBackendOptions {
   bool textualIr = false;
   LlvmCodegenUnits codegen;
   LlvmCodegenUnitCache *unitCache = nullptr;
+  // Comparison-only, invocation-local observation; never changes code,
+  // linkage or admission. Do not share a sink between concurrent invocations.
+  // Partition emitters strip this pointer before creating worker options.
+  LlvmMaterialization *materialization = nullptr;
   // Emit distributed library objects for the platform baseline. Ordinary
   // native compilations retain their host's deployment target.
   bool distributedLibrary = false;

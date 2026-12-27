@@ -1,0 +1,118 @@
+// Native application evidence covers every materialized owner and remains
+// bound to the exact ordered objects; private/generated/startup gaps stay open.
+#include "../../src/driver/compilation_pipeline.h"
+#include "gti/application_functions.h"
+#include "unit_test.h"
+
+#include <algorithm>
+#include <utility>
+
+GTI_UNIT_TEST(application_native_link_selection) {
+  using namespace lang;
+  using namespace lang::driver;
+  const MirBodyAddress privateBody{MirBodyKind::Function, 1};
+  const MirBodyAddress hiddenBody{MirBodyKind::Function, 2};
+  const MirBodyAddress startup{MirBodyKind::HostedStartup, 0};
+  const RegionLinkBodyNames owners{
+      {{privateBody.kind, privateBody.owner}, "private"},
+      {{hiddenBody.kind, hiddenBody.owner}, "hidden"},
+      {{startup.kind, startup.owner}, "hosted-startup"}};
+  auto row = determinedRegionRelations("private signature", {});
+  row.globals.known = true;
+  RegionLinkRecords records{RegionLinkInventory{}, {{"private", row}}};
+  records.first->positions.emplace("private", row.positions);
+  records.first->conversions.emplace(
+      std::pair{"private", "site"},
+      RegionConversion{RegionGlobalObligation::Family::FunctionPointers,
+                       std::string(applicationScope), "private"});
+  const BackendArtifact artifact{.kind = BackendArtifactKind::Object,
+                                 .extension = ".o",
+                                 .objects = {"object one"}};
+  const LlvmMaterialization materialized{
+      .complete = true, .definitions = {{"private.native", privateBody}}};
+  const auto bind = [&](const LlvmMaterialization &seen) {
+    CompilationResult result;
+    result.status = CompilationStatus::Success;
+    result.artifact = artifact;
+    result.applicationRegionLinkSelection =
+        detail::bindApplicationRegionLinkSelection(records, owners, seen,
+                                                   artifact);
+    return result;
+  };
+  auto complete = bind(materialized);
+  if (!selectedApplicationRegionLinkRecords(complete))
+    return 1;
+  auto changed = complete;
+  changed.artifact->objects.front() += "changed";
+  if (selectedApplicationRegionLinkRecords(changed))
+    return 2;
+  changed = complete;
+  changed.artifact->objects.push_back("object two");
+  if (detail::bindApplicationRegionLinkSelection(records, owners, materialized,
+                                                 *changed.artifact))
+    return 12;
+  auto empty = materialized;
+  empty.definitions.clear();
+  if (selectedApplicationRegionLinkRecords(bind(empty)))
+    return 13;
+  auto noBytes = artifact;
+  noBytes.objects.front().clear();
+  if (detail::bindApplicationRegionLinkSelection(records, owners, materialized,
+                                                 noBytes))
+    return 14;
+  if (selectedApplicationRegionLinkRecords(changed))
+    return 3;
+  changed = complete;
+  changed.artifact->objects.pop_back();
+  if (selectedApplicationRegionLinkRecords(changed))
+    return 4;
+  changed = complete;
+  changed.applicationRegionLinkSelection->rows.at("private").lends = true;
+  if (selectedApplicationRegionLinkRecords(changed))
+    return 5;
+  auto incomplete = materialized;
+  incomplete.complete = false;
+  if (selectedApplicationRegionLinkRecords(bind(incomplete)))
+    return 6;
+  auto stale = bind(incomplete);
+  if (!stale.applicationRegionLinkSelection)
+    return 15;
+  stale.applicationRegionLinkSelection->pendingOwners.clear();
+  stale.applicationRegionLinkSelection->ownersComplete = true;
+  if (selectedApplicationRegionLinkRecords(stale))
+    return 16;
+  // A hidden body is not covered by another body's public relation. A
+  // startup owner is not implicitly covered by main or by the runtime name.
+  for (const auto &definition :
+       {LlvmMaterializedDefinition{"hidden.native", hiddenBody},
+        LlvmMaterializedDefinition{"startup.native", startup},
+        LlvmMaterializedDefinition{"generated.callback", std::nullopt},
+        LlvmMaterializedDefinition{"alias.target", std::nullopt}}) {
+    auto observed = materialized;
+    observed.definitions.push_back(definition);
+    const auto result = bind(observed);
+    if (!result.applicationRegionLinkSelection ||
+        result.applicationRegionLinkSelection->pendingOwners.empty() ||
+        selectedApplicationRegionLinkRecords(result))
+      return 7;
+  }
+  auto unknown = materialized;
+  unknown.definitions.front().body = MirBodyAddress{MirBodyKind::Function, 99};
+  if (selectedApplicationRegionLinkRecords(bind(unknown)))
+    return 8;
+  auto duplicate = materialized;
+  duplicate.definitions.push_back(duplicate.definitions.front());
+  if (selectedApplicationRegionLinkRecords(bind(duplicate)))
+    return 9;
+  if (detail::bindApplicationRegionLinkSelection({}, owners, materialized,
+                                                 artifact))
+    return 10;
+  // No-op/edit-built records and object-only cache hits have no new bound
+  // selection until a complete materialization observation proves one.
+  CompilationResult restored;
+  restored.status = CompilationStatus::Success;
+  restored.artifact = artifact;
+  if (selectedApplicationRegionLinkRecords(restored))
+    return 11;
+  return 0;
+}

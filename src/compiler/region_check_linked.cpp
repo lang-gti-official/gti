@@ -17,6 +17,7 @@
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <set>
 #include <unordered_map>
 
 namespace lang {
@@ -538,6 +539,22 @@ std::string recordRegionRows(FrontendResult &result,
 // A source-unit contribution only. Hosted startup and runtime bindings must be
 // supplied by the runtime inventory at final link. Scan their MIR as well:
 // a conversion in a body without a checked owner must invalidate the unit.
+RegionLinkBodyNames regionLinkBodyNames(const FrontendResult &built) {
+  const BodyNames names(
+      built.hir, persistentInstanceIdentities(built.semantics, built.hir));
+  RegionLinkBodyNames result;
+  std::set<std::string> unique;
+  for (const auto address : enumerateMirBodyAddresses(built.mir)) {
+    const auto name = address.kind == MirBodyKind::HostedStartup
+                          ? std::string("hosted-startup")
+                          : names.instance(address);
+    if (name.empty() || !unique.insert(name).second ||
+        !result.emplace(std::pair(address.kind, address.owner), name).second)
+      return {};
+  }
+  return result;
+}
+
 RegionLinkRecords regionLinkRecordsForUnit(const FrontendResult &built,
                                            std::string_view unit) {
   if (!built.canGenerateCode() || !built.mirValid || built.cancelled ||

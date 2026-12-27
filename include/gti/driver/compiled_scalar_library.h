@@ -4,6 +4,7 @@
 #include "gti/driver/compilation.h"
 #include "gti/driver/compiled_library.h"
 #include "gti/driver/library_bundle.h"
+#include "gti/region_link_records.h"
 #include <span>
 namespace lang::driver {
 // Canonical development interface codec, shared by admission and tooling.
@@ -11,6 +12,36 @@ namespace lang::driver {
 decodeCompiledLibraryInterface(std::string_view bytes);
 [[nodiscard]] std::string encodeCompiledLibraryInterface(
     const std::vector<CompiledScalarSignature> &signatures);
+// One selected archive member, independent of whether any HIR binding uses it.
+// Kept with the object list for comparison only; not a cached link verdict.
+struct RegionSelectedNativeUnit {
+  std::string library;
+  std::string artifactDigest;
+  std::string nativeClosure;
+  std::string objectName;
+  std::string objectDigest;
+  std::filesystem::path artifactPath;
+  std::vector<LibraryBundleDependency> dependencies;
+  RegionLinkRecords records;
+  // Binds the already authenticated archive selection through subsequent moves.
+  std::string selectionDigest;
+  [[nodiscard]] std::string digest() const;
+  void bindClosure(std::string_view current);
+};
+// Coverage of these selected native inputs only, not the application's own
+// bodies, runtime, linker flags or final global obligations. Any gap is false.
+[[nodiscard]] bool completeRegionNativeSelection(
+    std::span<const LibraryBundleMember> objects,
+    std::span<const RegionSelectedNativeUnit> units);
+
+class NativeLinkRequest;
+// Binds only the GTI objects staged for this native request. This excludes
+// the runtime and external inputs and is never a whole-program decision.
+[[nodiscard]] bool matchStagedRegionObjects(
+    const NativeLinkRequest &, const CompilationResult &,
+    std::span<const LibraryBundleMember>,
+    std::span<const RegionSelectedNativeUnit>);
+
 struct CompiledLibraryInputs {
   CompilationInputs compilation;
   std::vector<CompiledScalarImport> imports;
@@ -20,6 +51,7 @@ struct CompiledLibraryInputs {
   std::vector<CompiledModuleImport> moduleImports;
   // Why a toolchain package that is present was not used.
   std::string unusedToolchainPackage;
+  std::vector<RegionSelectedNativeUnit> nativeRegionUnits;
 };
 
 // Admit selected project libraries before considering executable cache hits.
@@ -95,6 +127,7 @@ reusableCompiledScalarLibraryTarget(const CompilationRequest &,
 struct CompiledScalarConsumerResult {
   CompilationResult compilation;
   std::vector<LibraryBundleMember> objects;
+  std::vector<RegionSelectedNativeUnit> nativeRegionUnits;
 };
 // interfacePath must be an absent, absolute virtual .gti path imported by the
 // consumer. Metadata is projected into ordinary GTI declarations and checked

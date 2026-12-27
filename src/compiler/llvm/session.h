@@ -9,6 +9,7 @@
 #include <llvm/ADT/StringMap.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/ValueHandle.h>
 #include <llvm/Target/TargetMachine.h>
 
 #include <cstdint>
@@ -121,6 +122,10 @@ public:
   // Every body a build declares, by its exact identity.
   void recordBody(MirBodyAddress address, llvm::Function &function) {
     bodies_.emplace_back(address, &function);
+    if (options_.materialization)
+      // Preserve this exact definition identity, never follow RAUW to another
+      // function. Deletion nulls the handle; a reused name/address proves nothing.
+      materializationOwners_.emplace_back(address, &function);
   }
   [[nodiscard]] std::optional<MirBodyAddress>
   bodyOf(const llvm::Function &function) const {
@@ -161,6 +166,8 @@ private:
   std::vector<std::pair<HirFunctionInstanceId, llvm::Function *>>
       sourceDefinitions_;
   std::vector<std::pair<MirBodyAddress, llvm::Function *>> bodies_;
+  std::vector<std::pair<MirBodyAddress, llvm::WeakVH>>
+      materializationOwners_;
   void reportSourceCompiledPackageBodies();
   std::map<std::string, llvm::GlobalVariable *> textLiterals_;
   void publishBaseDefinitions();
