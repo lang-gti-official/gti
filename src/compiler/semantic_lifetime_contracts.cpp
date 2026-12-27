@@ -5173,8 +5173,7 @@ auto SemanticVisitor::Impl::observeProjectedStore(const Expr &expression)
   observation.value = value;
   observation.destination = *destination;
   observation.source = projectedPlace(value);
-  semanticModel.projectedStores_.rows[&expression] =
-      std::move(observation);
+  semanticModel.projectedStores_.rows[&expression] = std::move(observation);
 }
 
 auto SemanticVisitor::Impl::validateWrittenRegionFlow(const Expr &expression)
