@@ -38,7 +38,7 @@ RegionType spread() {
 }
 } // namespace
 
-GTI_UNIT_TEST(region_lambda_pack_boundary) {
+GTI_UNIT_TEST(region_scheme_lambda_pack_boundary) {
   for (unsigned count : {0u, 1u, 3u}) {
     std::vector<RegionType> lanes;
     for (unsigned i = 0; i < count; ++i)
@@ -66,7 +66,7 @@ GTI_UNIT_TEST(region_lambda_pack_boundary) {
   return 0;
 }
 
-GTI_UNIT_TEST(region_lambda_pack_invalid_shape) {
+GTI_UNIT_TEST(region_scheme_lambda_pack_invalid_shape) {
   const auto a = borrowedInt(1);
   const auto b = borrowedInt(2);
   auto instance = closureType({a, b}, {a});
@@ -92,7 +92,7 @@ GTI_UNIT_TEST(region_lambda_pack_invalid_shape) {
 
 // A symbolic or grouped pack belongs only at the declared parameter. A
 // mismatch in the final capture must not commit any earlier constraints.
-GTI_UNIT_TEST(region_lambda_pack_alignment) {
+GTI_UNIT_TEST(region_scheme_lambda_pack_alignment) {
   const auto held = borrowedInt(5);
   const auto fixed = borrowedInt(2);
   const auto pattern = closureType({spread(), fixed}, {held});
@@ -150,7 +150,7 @@ GTI_UNIT_TEST(region_lambda_pack_alignment) {
 
 // Binding the same pack twice pairs only the free slots. The two inner
 // signatures bind their own lifetimes, even with identical erased types.
-GTI_UNIT_TEST(region_lambda_pack_binders) {
+GTI_UNIT_TEST(region_scheme_lambda_pack_binders) {
   SemanticVisitor semantics;
   SchemeRegion next = 70;
   auto callback = SemanticType::functionSignature(
