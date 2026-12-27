@@ -24,11 +24,6 @@ llvm::Function *declareRuntimeService(Session &session,
     name = "gti_rt_thread_quarantine_v1";
     parameters = {ptr};
     break;
-  case RuntimeService::ProgramStorageRetirementReady:
-    noUnwind = true;
-    name = "gti_rt_thread_program_storage_retirement_ready_v1";
-    result = llvm::Type::getInt32Ty(context);
-    break;
   case RuntimeService::EnterThreadFailureSink:
     noUnwind = true;
     name = "gti_rt_thread_failure_sink_enter_v1";
@@ -60,11 +55,6 @@ llvm::Function *declareRuntimeService(Session &session,
     break;
   case RuntimeService::DrainThreadLocals:
     name = "gti_rt_thread_locals_drain_v2";
-    parameters = {ptr, ptr};
-    break;
-  case RuntimeService::DrainThreadLocalsChecked:
-    name = "gti_rt_thread_locals_drain_checked_v3";
-    result = llvm::Type::getInt32Ty(context);
     parameters = {ptr, ptr};
     break;
   case RuntimeService::ThreadLocalsAttached:

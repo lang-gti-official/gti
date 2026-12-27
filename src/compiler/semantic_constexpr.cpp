@@ -1660,7 +1660,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (!requestSession.stagedConstants) {
     requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
     requestSession.stagedConstants->enabled = reuseConstantEvaluations;
-    requestSession.stagedConstants->onProgram = onConstantProgram;
+    requestSession.stagedConstants->instances = constantInstances;
     requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
     requestSession.stagedConstants->proceduralVerificationCache =
         proceduralVerificationCache;
@@ -1848,7 +1848,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                 std::move(bindings.identity)});
   }();
   if (!dependencyKey.empty()) {
-    const auto saved = cache->find(dependencyKey);
+    const auto saved = stagedConstants->instances ? std::string_view()
+                                                  : cache->find(dependencyKey);
     auto answer = decodeStagedConstant(saved);
     DependencyBindings bindings{stagingModel, *cache, {}};
     if (answer && answer->depth >= depth &&
@@ -1971,8 +1972,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         proof.reset();
       return proof;
     };
-    auto saved = load(query);
-    if (!saved) {
+    // An inspection wants the program itself.
+    const bool usable = !stagedConstants->instances;
+    auto saved = usable ? load(query) : decltype(load(query)){};
+    if (!saved && usable) {
       // Apply the same request-local equivalence and depth rule as a
       // resident closure. Load the original authenticated proof again.
       // Never publish it under the new query.
@@ -2209,9 +2212,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                              std::move(hir.constantRejection->reason));
       return std::nullopt;
     }
-    if (stagedConstants->onProgram)
-      stagedConstants->onProgram(hir.program,
-                                 expressionEntry ? &*expressionEntry : nullptr);
+    if (stagedConstants->instances)
+      stagedConstants->instances->note(
+          hir.program, expressionEntry ? &*expressionEntry : nullptr);
     // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
     // lowering an incomplete program. The owning attempt restores its charges

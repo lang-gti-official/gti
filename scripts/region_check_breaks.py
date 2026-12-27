@@ -24,9 +24,9 @@ import time
 import region_scheme_breaks as shared
 
 ROOT = shared.ROOT
-BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN = (
+BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN, SUGGESTION = (
     f"src/compiler/regions/{name}.cpp"
-    for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written"))
+    for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written", "suggestion"))
 breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
 COVERAGE = {'an alias in an `#if` is overlooked'}
@@ -140,7 +140,7 @@ brk('callers through a base are not in doubt', CHECK, '      if (key.first == Mi
 brk('every written lifetime counts as unwritten', TYPES, '    shape.unwritten.push_back(unwritten);', '    shape.unwritten.push_back(unwritten || BROKEN);')
 brk('inferred relations are not published', CHECK, '      inferred[key] = report.inferred;', '      if (!BROKEN) inferred[key] = report.inferred;')
 brk('one round of inference', CHECK, '        if (queued.insert(caller).second)', '        if (!(BROKEN && reports[caller].rounds != 0) && queued.insert(caller).second)')
-brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();\n    Region', '    if (!BROKEN) doubtCallers();\n    Region')
+brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();\n    suggest', '    if (!BROKEN) doubtCallers();\n    suggest')
 brk('overrides are not compared', CHECK, '    checkOverrides(listed);', '    if (!BROKEN) checkOverrides(listed);')
 brk('override: only the first method counts', OVERRIDE, '              (!roots.contains(method.declaration) &&\n', '              (!roots.contains(method.declaration) && !BROKEN &&\n')
 brk('override: what it takes for granted is not asked', OVERRIDE, '      flow(mine[longer], mine[shorter]);', '      if (!BROKEN) flow(mine[longer], mine[shorter]);')
@@ -191,6 +191,10 @@ brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judge
 brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())')
 brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)')
 brk('a default type argument is overlooked', WRITTEN, 'return !one.defaultType ||', 'return BROKEN || !one.defaultType ||')
+brk('what `constexpr for` makes for an element counts as unknown', WRITTEN,
+    'last.lexeme == "__constexpr_for_element")', 'last.lexeme == "__constexpr_for_element" && !BROKEN)')
+brk('the bytes of a file count as unknown', WRITTEN,
+    '  case TokenKind::EMBED_BYTES:\n    return true;', '    return true;\n  case TokenKind::EMBED_BYTES:\n    return !BROKEN;')
 brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))')
 
 # --- what a body writes (LC-3)
@@ -219,7 +223,26 @@ brk('a temporary ends nowhere', BODY,
     '        if (end.expression == expression) {', '        if (!BROKEN && end.expression == expression) {')
 brk('the text of the checked program is always kept', CHECK, '    if (keepsText)\n', '    if (keepsText || BROKEN)\n')
 
+# --- what a suggested name must keep
+brk('suggestion: a new name forgets what the result held', CHECK, '    if (renamed.empty())', '    if (BROKEN || renamed.empty())')
+brk('suggestion: a longer lifetime counts too', CHECK, 'renamed.contains(*slot) && !implied)', 'renamed.contains(*slot) && (BROKEN || !implied))')
+brk("suggestion: the result's own slots count", CHECK, ' || longer->kind == shorter->kind)', ' || (!BROKEN && longer->kind == shorter->kind))')
+
 brk('an overlooked error fails the instance of a generic', 'src/compiler/hir_lowering.cpp', '      if (overlook && overlook(diagnostic))\n        continue;\n      failed |=', '      if (overlook && overlook(diagnostic)) {\n        failed |= BROKEN;\n        continue;\n      }\n      failed |=')
+
+# --- the signature of a function that a caller's error comes from
+brk('suggestion: a written promise is changed', CHECK, '           !writesLifetimes(body->function->returnType()) &&', '           (BROKEN || !writesLifetimes(body->function->returnType())) &&')
+brk('suggestion: a result that the callee stores is not followed', CHECK, '        if (callee && !result)\n', '        if (callee && !result && !BROKEN)\n')
+brk('suggestion: a callee that is not needed is named', CHECK, '      if (errors(callees) == least)', '      if (!BROKEN && errors(callees) == least)')
+brk('suggestion: a constructor that nobody wrote hides the place', SUGGESTION, '    return body.constructor && body.constructor->name().generated;', '    return body.constructor && body.constructor->name().generated && !BROKEN;')
+brk('suggestion: a signature is printed that leaves the error', CHECK, '(result.text.declarations.empty() || !helps(caller, callees, result))', '(result.text.declarations.empty() || (!BROKEN && !helps(caller, callees, result)))')
+brk('suggestion: a function without a body is told what to write', CHECK, 'dispatched(key) || !body || !hasBody(*body)', 'dispatched(key) || (!BROKEN && (!body || !hasBody(*body)))')
+brk('suggestion: errors are not told apart by what they borrow', CHECK, 'wrong.emplace(from ? from->line : 0, from ? from->start : loan,', 'wrong.emplace(BROKEN ? 0 : from ? from->line : 0, BROKEN ? 0 : from ? from->start : loan,')
+brk('suggestion: only one signature is changed at a time', CHECK, '      if (!all.empty())\n        choices', '      if (!all.empty() && !BROKEN)\n        choices')
+brk('suggestion: bodies ask for what the old result needed', CHECK, '    for (const Key &key : affected)\n      trial.needs.erase(key);', '    if (BROKEN)\n      return trial;\n    for (const Key &key : affected)\n      trial.needs.erase(key);')
+brk('suggestion: a result with two lifetimes gets one name', CHECK, '        completeResult(key,', '        if (!BROKEN) completeResult(key,')
+brk('an ambiguous result is not called that', CHECK, '    return position != generated.positionOf.end() &&\n', '    return !BROKEN && position != generated.positionOf.end() &&\n')
+brk('a result that has the lifetime of an input is called ambiguous', CHECK, '           !signature.input[position->second];', '           (BROKEN || !signature.input[position->second]);')
 
 GUARDED = "#ifndef GTI_REGION_BREAK_SELECTED\n#define GTI_REGION_BREAK_SELECTED\n" + shared.SELECT + "#endif\n"
 
@@ -242,7 +265,7 @@ brk('an element borrows the range outside loops too', BODY,
     '    if (!loopElements.contains(instruction.id) ||', '    if ((!BROKEN && !loopElements.contains(instruction.id)) ||')
 brk('a cursor without the attribute lends the range', BODY,
     '      if (!range.disjointElements ||\n', '      if ((!range.disjointElements && !BROKEN) ||\n')
-brk('a cursor lends its own parts for longer', BODY, '!lending.contains(callee) ||', '(!lending.contains(callee) && !BROKEN) ||')
+brk('a cursor lends its own parts for longer', BODY, '!lends(callee) ||', '(!lends(callee) && !BROKEN) ||')
 brk('a cursor that keeps an address lends the range', BODY, '    if (!keepsMutable(cursor))', '    if (!keepsMutable(cursor) && !BROKEN)')
 brk('steps over an array borrow the same element', BODY, '    if (loaned && !walked) {', '    if (loaned && (!walked || BROKEN)) {')
 brk('any `mut` borrow through a reference is a step', BODY,
@@ -254,7 +277,7 @@ brk('a cursor lends nothing that it refers to', BODY,
 brk('a written lifetime excuses a part of the cursor', BODY,
     '      output.lends = next != object->first;', '      output.lends = BROKEN || next != object->first;')
 brk('the attribute grants a written lifetime by hand', BODY,
-    '      if (loopElements.contains(instruction.id) || lending', '      if (BROKEN || loopElements.contains(instruction.id) || lending')
+    '      if (loopElements.contains(instruction.id) || lends', '      if (BROKEN || loopElements.contains(instruction.id) || lends')
 brk('an overridable operator lends what one body lends', BODY,
     '           !function.virtualMethod && !function.overrideMethod;', '           (BROKEN || (!function.virtualMethod && !function.overrideMethod));')
 brk('operands of one instruction share a point', BODY,
@@ -282,17 +305,7 @@ brk('a native callback hides what its function needs', BODY,
     '      if (instruction.operation == MirOperation::NativeCallback) {',
     '      if (!BROKEN && instruction.operation == MirOperation::NativeCallback) {')
 brk('a callable hides what the body of its function needs', BODY,
-    '    const auto found = inferred.find(key);\n    if (!types', '    const auto found = BROKEN ? inferred.end() : inferred.find(key);\n    if (!types')
-brk('a callable hides an input that is `static`', TYPES,
-    '      if (region == staticRegion || !named', '      if ((!BROKEN && region == staticRegion) || !named')
-brk('a callable hides a lifetime that two inputs share', TYPES,
-    ' || !named.insert(region).second)', ' || (!BROKEN && !named.insert(region).second))')
-brk('a callable hides a written relation', TYPES,
-    '    return !implied.contains(relation);', '    return !BROKEN && !implied.contains(relation);')
-brk('what a class implies counts as a written relation', TYPES,
-    '    for (const auto &bound : bounds(value))\n      implied', '    for (const auto &bound : BROKEN ? decltype(bounds(value)){} : bounds(value))\n      implied')
-brk('what a reference implies counts as a written relation', TYPES,
-    '        implied.emplace(region, value.regions.front());', '        if (!BROKEN)\n          implied.emplace(region, value.regions.front());')
+    '    const InferredRelations *const needs = needsOf(key);', '    const InferredRelations *const needs = BROKEN ? nullptr : needsOf(key);')
 brk('a converted function is not followed', CHECK,
     '          if (instruction.functionPointerFunctionTarget)', '          if (instruction.functionPointerFunctionTarget && !BROKEN)')
 brk('a converted closure is not followed', CHECK,
@@ -358,6 +371,86 @@ brk('the MIR of the build has no scopes', FRONTEND,
 brk('only one variable of a scope ends with it', LOWERING,
     '        present |= scopeBindings[index - 1].binding == binding;', '        present |= BROKEN || scopeBindings[index - 1].binding == binding;')
 
+# --- rows of an earlier build
+brk('a stored row relates nothing', BODY,
+    '        recorded.insert_or_assign(key, std::move(*needs));',
+    '        recorded.insert_or_assign(key, BROKEN ? RegionRelationPairs{} : std::move(*needs));')
+brk('a body without a usable row is taken for an accepted one', BODY,
+    '    if (!shape.canInfer() && !doubted)', '    if (BROKEN || (!shape.canInfer() && !doubted))')
+brk('a body that was not accepted gets a row', CHECKED,
+    '      if (report.verdict == RegionVerdict::Accepted) {\n        const auto signature',
+    '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        const auto signature')
+brk('a temporary without a known end is passed over', BODY,
+    '        unsupported("a temporary whose end is not known");\n        continue;',
+    '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
+brk('a borrow of a thread_local may be static', BODY,
+    '      if (loaned && owner != threads.end()) {',
+    '      if (!BROKEN && loaned && owner != threads.end()) {')
+brk('what only constants run is not judged', HIR,
+    '    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {',
+    '    for (std::size_t i = 0; !BROKEN && constants && i < constants->all().size(); ++i) {')
+brk('a consteval function that nothing calls is not judged', HIR,
+    '(function->isConsteval() && !inspectsEveryBody)',
+    '(function->isConsteval() && (BROKEN || !inspectsEveryBody))')
+brk('a body of a constant without MIR is not mentioned', CHECK,
+    '    for (const auto &one : constants->missingFrom(hir)) {',
+    '    for (const auto &one : constants->missingFrom(hir)) {\n      if (BROKEN)\n        continue;')
+brk('generic code without an instance is not mentioned', CHECK,
+    '    for (const GenericBody &body : schemes.genericBodies())',
+    '    if (BROKEN)\n      return;\n    for (const GenericBody &body : schemes.genericBodies())')
+brk('a call through a pointer keeps no argument in its result', TYPES,
+    '  for (const SchemeOutlives &relation : required) {',
+    '  for (const SchemeOutlives &relation : required) {\n    if (BROKEN)\n      break;')
+brk('a pointer forgets what its function needs of the signature', OVERRIDE,
+    '  for (const MissingRelation &missing : solution.missing)\n    result.missing.push_back({name(',
+    '  for (const MissingRelation &missing : solution.missing)\n    if (!BROKEN)\n      result.missing.push_back({name(')
+brk('a pointer forgets what the body of its function needs', OVERRIDE,
+    '  if (needs)\n    for (const auto &[longer, shorter] : *needs)',
+    '  if (!BROKEN && needs)\n    for (const auto &[longer, shorter] : *needs)')
+brk("a pointer's signature relates nothing by its types", TYPES,
+    '      for (std::size_t j = 1; j < part.regions.size(); ++j)',
+    '      for (std::size_t j = 1; !BROKEN && j < part.regions.size(); ++j)')
+brk('a signature in a signature may bind its lifetimes anywhere', TYPES,
+    '        if (&part != &signature)\n', '        if (!BROKEN && &part != &signature)\n')
+brk('a call need not show what its callee needs of a type argument', BODY,
+    '    if (std::ranges::any_of(signature.hidden, [&](Region region) {\n          return !shown', '    if (!BROKEN && std::ranges::any_of(signature.hidden, [&](Region region) {\n          return !shown')
+brk("an object shows its own type arguments to its constructor's caller", TYPES,
+    'if (shape.receiver && scheme.owner.kind != SchemeOwner::Kind::Constructor)', 'if (shape.receiver && (BROKEN || scheme.owner.kind != SchemeOwner::Kind::Constructor))')
+brk('what the signature of a variable says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
+    'if (binds || !writesNothing({&type}', 'if ((binds && !BROKEN) || !writesNothing({&type}')
+brk('what a written signature says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
+    'if (binds || !writesNothing(types', 'if ((binds && !BROKEN) || !writesNothing(types')
+brk("a row says nothing about its signature's numbering", TYPES,
+    "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
+brk('the constraints of a body depend on numbers of the whole program', CHECKED,
+    '          step.id != 0 && (step.kind', '          !BROKEN && step.id != 0 && (step.kind')
+brk('what a closure captured is looked for outside it', BODY,
+    'source && (!source->projections.empty() || source->capture != 0)', 'source && (!source->projections.empty() || (!BROKEN && source->capture != 0))')
+brk('a captured variable without its closure is a variable of its own', BODY,
+    '    if (place.capture != 0) {\n      unsupported("a captured variable apart from', '    if (!BROKEN && place.capture != 0) {\n      unsupported("a captured variable apart from',
+    unnoticed='every use of a captured variable goes through its closure, so nothing gets here; it stops a new one that does not')
+brk('a local variable may pass for a global', 'src/compiler/semantic_region_schemes.cpp',
+    '  if (symbol->kind != SymbolKind::Enumerator &&', '  if (!BROKEN && symbol->kind != SymbolKind::Enumerator &&')
+brk("a closure's result cannot come from a capture", 'src/compiler/semantic_region_schemes.cpp',
+    '    for (const SchemeMember &capture : scheme.members)\n      freeTerms(capture.type, suppliers);\n    if (lambda.returnType',
+    '    for (const SchemeMember &capture : scheme.members)\n      if (!BROKEN)\n        freeTerms(capture.type, suppliers);\n    if (lambda.returnType')
+brk("a closure's result cannot come from what it owns", 'src/compiler/semantic_region_schemes.cpp',
+    '    if (lambda.returnType.kind == SemanticType::Reference &&\n        std::ranges::any_of(lambda.captures',
+    '    if (!BROKEN && lambda.returnType.kind == SemanticType::Reference &&\n        std::ranges::any_of(lambda.captures')
+
+brk('a body does not know every function that it calls', CHECKED,
+    '          if (instruction.functionTarget)\n            list.emplace_back(MirBodyKind::Function,',
+    '          if (!BROKEN && instruction.functionTarget)\n            list.emplace_back(MirBodyKind::Function,')
+
+brk("a lifetime in a specialization's pattern is not the object's", TYPES,
+    '      if (!substitution.regions.contains(region)) {',
+    '      if (BROKEN || !substitution.regions.contains(region)) {')
+
+
+brk('suggestion: a discarded relation still changes the signature', CHECK,
+    '      if (uncertainEdits.contains(key)) {',
+    '      if (!BROKEN && uncertainEdits.contains(key)) {')
+
 
 def broken_sources():
     texts = {}
@@ -408,7 +501,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place)_\w+)\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\((region_(?:check|solver|verifier|place|suggestion)_\w+)\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

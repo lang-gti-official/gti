@@ -309,7 +309,7 @@ build/check requests. The former optional `legacy-include` warning is removed.
 Command-line groups are additive to the profile list. Current warning groups
 are `configuration` (`GTI-S2075`), `unreachable-code` (`GTI-S2095`),
 `unused-mut` (`GTI-S2096`), `unused-unsafe` (`GTI-S2100`),
-`macro-build-output` (`GTI-S2142`), and the optional
+`macro-build-output` (`GTI-S2142`), `global-destructor` (`GTI-S2143`), and the optional
 raw-audit groups `raw-pointer-violation`, `raw-pointer-potential` and
 `raw-pointer-incomplete` (`GTI-S2101` through `GTI-S2103`). Unknown names are rejected, and errors cannot be
 suppressed through this mechanism. Successful and failed build/check commands

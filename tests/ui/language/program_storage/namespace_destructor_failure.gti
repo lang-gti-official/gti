@@ -1,9 +1,6 @@
-// The first shutdown failure still cleans earlier global owners.
-//@ run-fail
-//@ exit-code: 70
-//@ stdout: 2
-//@ stdout: 1
-//@ stderr-contains: division_by_zero
+// A destructor that would fail does not run for a global.
+//@ run-pass
+//@ stdout: 3
 class Marker {
   int value;
   int divisor;
@@ -15,6 +12,6 @@ public:
     if (checked == 99) { std::println(99); }
   }
 };
-Marker first{1, 1};
-Marker second{2, 0};
-int main() { return 0; }
+Marker first{1, 1}; //~ WARN GTI-S2143 never destroyed
+Marker second{2, 0}; //~ WARN GTI-S2143 never destroyed
+int main() { std::println(3); return 0; }

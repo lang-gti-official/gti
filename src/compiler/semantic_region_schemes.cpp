@@ -495,6 +495,7 @@ private:
   // What a body writes. `read` gets the frame its types are read in.
   void inBody(const SchemeOwner &body, const RegionSource &fresh,
               const std::function<void(Frame &)> &read);
+  static const bool &namesBound(Frame &frame);
   static bool writesNothing(const std::vector<const RegionType *> &types,
                             const std::vector<SchemeRegion> &lifetimes,
                             const std::unordered_set<SchemeRegion> &fresh);
@@ -2397,6 +2398,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
   if (block != nullptr)
     writtenBounds(block->declaration->requiresClause(), frame, scheme.declared);
   writtenBounds(syntax.requiresClause(), frame, scheme.declared);
+  scheme.written = scheme.declared.size();
   if (scheme.receiver)
     impliedBounds(*scheme.receiver, scheme.declared);
   for (const RegionType &parameter : scheme.parameters)
@@ -2457,6 +2459,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildConstructor(
                        constructor.parameterTypes, scheme, frame);
     writtenBounds(constructor.declaration->requiresClause(), frame,
                   scheme.declared);
+    scheme.written = scheme.declared.size();
   } else if (!constructor.parameterTypes.empty()) {
     throw Incomplete{"it has no written signature"};
   }
@@ -2551,7 +2554,6 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
   }
   const SchemeRegion closure = frame.add({.name = "this"});
 
-  const bool reference = lambda.returnType.kind == SemanticType::Reference;
   std::optional<SchemeRegion> supplied;
   const RegionSource unwritten = frame.elide;
   const auto bounded = [&](Suppliers suppliers) -> SchemeRegion {
@@ -2574,11 +2576,16 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
     for (const RegionType &parameter : scheme.parameters)
       inputs.push_back(&parameter);
     Suppliers suppliers = resultSuppliers(inputs);
-    // A returned value can also hold what a capture holds. A returned
-    // reference cannot come from a capture.
-    if (!reference)
-      for (const SchemeMember &capture : scheme.members)
-        freeTerms(capture.type, suppliers);
+    // A result can also come from a capture, and a reference from the closure
+    // itself if that owns the capture. The body says which of them it is.
+    for (const SchemeMember &capture : scheme.members)
+      freeTerms(capture.type, suppliers);
+    if (lambda.returnType.kind == SemanticType::Reference &&
+        std::ranges::any_of(lambda.captures,
+                            [](const LambdaCaptureInfo &capture) {
+                              return !isBorrowingCapture(capture.mode);
+                            }))
+      suppliers.regions.push_back(closure);
     return *(supplied = bounded(std::move(suppliers)));
   };
   if (lambda.async) {
@@ -2683,6 +2690,12 @@ void SemanticVisitor::Impl::RegionSchemes::buildVariable(SymbolId id,
   const SymbolRecord *symbol = impl.semanticModel.database().findSymbol(id);
   if (symbol == nullptr)
     throw Incomplete{"the variable is unknown"};
+  // Whatever a global holds counts as `static`, and so does a constant with a
+  // name in an enum, which has storage of its own. A local is described where
+  // its function is, so nobody may take it for one.
+  if (symbol->kind != SymbolKind::Enumerator &&
+      !impl.isPersistentStorageSymbol(id))
+    throw Incomplete{"it is a local variable"};
   Frame frame = ownerFrame(scheme, 0);
   current = &scheme.regions;
   frame.elide = [] { return staticSchemeRegion; };
@@ -3659,6 +3672,18 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     throw Incomplete{"a lifetime in the body bounds a type parameter"};
 }
 
+// Whether what `frame` reads from now on has a callable's signature that names
+// a lifetime of its own: it can say more than one with nothing written, though
+// the names are in no slot outside.
+const bool &SemanticVisitor::Impl::RegionSchemes::namesBound(Frame &frame) {
+  const auto named = std::make_shared<bool>(false);
+  frame.add = [named, add = frame.add](SchemeRegionInfo info) {
+    *named = *named || !info.name.empty();
+    return add(std::move(info));
+  };
+  return *named;
+}
+
 // Whether every slot has a fresh region of its own. An alias can also make two
 // slots one without a name in the body.
 bool SemanticVisitor::Impl::RegionSchemes::writesNothing(
@@ -3700,8 +3725,9 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenLocalType(
     inBody(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
+          const bool &binds = namesBound(frame);
           RegionType type = describe(local.type(), frame);
-          if (!writesNothing({&type}, {}, issued))
+          if (binds || !writesNothing({&type}, {}, issued))
             result.types.push_back(std::move(type));
         });
   } catch (const Incomplete &incomplete) {
@@ -3753,6 +3779,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
     inBody(
         body, [&] { return *issued.insert(fresh()).first; },
         [&](Frame &frame) {
+          const bool &binds = namesBound(frame);
           const std::vector<std::string> &space = impl.currentNamespace;
           // Whether the type is one before `::`.
           bool behind = type && !exprAs<Conversion>(&expression);
@@ -3799,7 +3826,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             types.push_back(&*result.type);
           for (const RegionType &argument : result.arguments)
             types.push_back(&argument);
-          if (!writesNothing(types, result.lifetimes, issued))
+          if (binds || !writesNothing(types, result.lifetimes, issued))
             return;
           result.inherits =
               behind && result.type &&

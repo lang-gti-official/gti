@@ -1840,19 +1840,11 @@ bytewise copy of native mutex state. This permits source-defined containers to
 grow and index synchronized elements without changing their allocation policy
 or adding representation fields.
 
-Native-only process retirement is distinct from general source shutdown.
-Semantics excludes shell-only cleanup from the source-destructor restriction;
-HIR/MIR retain each exact native recipe and its completed-storage publication.
-Hosted normal and ordinary-failure exits drain source obligations and TLS,
-leave an attached C-thread context, then retire completed native roots in
-reverse order. Roots are disarmed before cleanup. Emergency cleanup abandons
-later roots; terminal automatic-join quarantine permanently pins them, and an
-unload endpoint traps instead of unloading pinned storage. Source destructors
-and owning allocation release at process lifetime still require the separate
-source-shutdown policy; borrowed global carriers remain rejected.
+Program storage is never destroyed, a mutex in it included. The deprecated C++
+backend refuses a program whose global needs cleanup.
 
 Mutex admission has its own exact representation/operation witnesses, including
-constructor payload transfer, guard loans and native-only hosted retirement.
+constructor payload transfer and guard loans.
 It does not broaden the generic native-value or native-cleanup predicates.
 A payload without active cleanup keeps MIR's passive binding obligation for
 the consumed constructor parameter; the transferred payload leaves that Drop
@@ -2023,7 +2015,7 @@ or retired storage. A host's C++ terminate handler therefore observes native
 programs as it observes C++ ones; without a handler the process aborts.
 `llvm_thread_execution` links a host helper that installs a handler and
 compares both backends at O0-O3 for the confined-binding and foreign-exception
-cases. LLVM-only internal invariant checks, such as a pinned unload, still trap.
+cases. LLVM-only internal invariant checks still trap.
 
 O-LLVM-03 provides the private machinery shared by all native lowering profiles.
 `Session` owns the exact

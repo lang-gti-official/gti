@@ -775,8 +775,6 @@ struct ProgramInitializationStep {
   SymbolId symbol = 0;
   ClassId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  bool requiresNativeRetirement = false;
-  bool requiresSourceCleanup = false;
   bool threadLocal = false;
   FunctionId ownerFunction = 0;
   DefinedFailureOperation ensureFailure;
@@ -790,8 +788,6 @@ struct ProgramInitializationStep {
            left.declaration == right.declaration &&
            left.symbol == right.symbol && left.ownerClass == right.ownerClass &&
            left.requiresActiveCleanup == right.requiresActiveCleanup &&
-           left.requiresNativeRetirement == right.requiresNativeRetirement &&
-           left.requiresSourceCleanup == right.requiresSourceCleanup &&
            left.threadLocal == right.threadLocal &&
            left.ownerFunction == right.ownerFunction &&
            left.ensureFailure == right.ensureFailure &&
@@ -1001,6 +997,8 @@ struct FunctionCodegenAttributes {
   friend auto operator<=>(const FunctionCodegenAttributes &,
                           const FunctionCodegenAttributes &) = default;
 };
+
+struct GenericBody;
 
 struct FunctionInfo {
   FunctionId id = 0;
@@ -2998,7 +2996,11 @@ public:
   shareMacroExpansion(const ExpressionStmt &statement) const;
   [[nodiscard]] std::shared_ptr<const Stmt>
   shareMacroExpansion(const Call &call) const;
-  // Everything that this snapshot made and that a source pointer can name.
+  // Everything that this snapshot made and that a source pointer can name. HIR
+  // keeps it after the snapshot is gone. Nothing notices a member that owns
+  // made syntax and is missing here, except a crash: in a generic instance or
+  // a constructor's initializer list. scripts/debug/made_syntax_sweep.py looks
+  // for one.
   [[nodiscard]] std::vector<std::shared_ptr<const void>> madeSyntax() const;
   // Source-level declaration identity without inventing an eager call edge.
   [[nodiscard]] const FunctionDecl *
@@ -3050,6 +3052,11 @@ public:
   };
   [[nodiscard]] RegisteredSignatures
   registeredSignatures(SourceUnitId unit) const;
+
+  // Functions, constructors and destructors of `unit` that have a body and are
+  // generic themselves or by their class.
+  void collectGenericBodies(SourceUnitId unit,
+                            std::vector<GenericBody> &found) const;
 
   // The trusted async completion hook, when the program declares one.
   [[nodiscard]] const FunctionInfo *asyncCompletionFunction() const {
@@ -3806,6 +3813,7 @@ private:
   // Each concrete function instance owns its checked, specialized body.
   std::unordered_map<const FunctionDecl *, std::shared_ptr<BlockStmt>>
       reflectedBodies;
+  // Whatever owns made syntax, here or below, belongs in madeSyntax().
   std::unordered_map<const ExpressionStmt *, StmtPtr> macroExpansions;
   std::unordered_map<const Call *, StmtPtr> macroValueExpansions;
   std::unordered_map<const Call *, const FunctionDecl *> macroValueDeclarations;

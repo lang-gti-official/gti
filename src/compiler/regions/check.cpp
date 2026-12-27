@@ -8,6 +8,7 @@
 
 #include "body.h"
 #include "override.h"
+#include "suggestion.h"
 #include "written.h"
 
 #include "gti/hir.h"
@@ -21,10 +22,14 @@
 #include <ctime>
 #include <deque>
 #include <iostream>
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/BLAKE3.h>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace lang {
 namespace {
@@ -47,11 +52,79 @@ using Key = std::pair<MirBodyKind, std::size_t>;
 constexpr std::string_view notLoweredCompletely =
     "a body that was not lowered completely";
 
+// All of a problem. Symbols and run-time indexes are numbered across the
+// program, so they count in the order in which they appear.
+std::string digest(const Problem &problem) {
+  std::vector<std::uint64_t> all;
+  std::map<std::pair<Projection::Kind, std::uint64_t>, std::uint64_t> seen;
+  const auto add = [&](auto... values) {
+    (all.push_back(static_cast<std::uint64_t>(values)), ...);
+  };
+  const auto list = [&](const auto &values) {
+    add(values.size());
+    for (const auto value : values)
+      add(value);
+  };
+  const auto place = [&](const Place &one) {
+    add(one.root, one.projections.size());
+    for (const Projection &step : one.projections) {
+      const bool numbered =
+          step.id != 0 && (step.kind == Projection::Kind::Part ||
+                           step.kind == Projection::Kind::Element);
+      add(step.kind,
+          numbered ? seen.try_emplace({step.kind, step.id}, seen.size() + 1)
+                         .first->second
+                   : step.id);
+    }
+  };
+  add(problem.entry, problem.pointCount, problem.blocks.size());
+  for (const Block &block : problem.blocks) {
+    add(block.first, block.last);
+    list(block.successors);
+  }
+  add(problem.regions.size());
+  for (const RegionInfo &region : problem.regions)
+    add(region.variable, region.universal, region.writable);
+  add(problem.variables.size());
+  for (const regions::Variable &variable : problem.variables) {
+    list(variable.regions);
+    list(variable.observed);
+    list(variable.uses);
+    list(variable.definitions);
+    list(variable.moves);
+    list(variable.drops);
+  }
+  add(problem.flows.size());
+  for (const Flow &flow : problem.flows)
+    add(flow.at, flow.longer, flow.shorter);
+  add(problem.loans.size());
+  for (const Loan &loan : problem.loans) {
+    add(loan.region, loan.issued, loan.exclusive, loan.local);
+    place(loan.place);
+  }
+  add(problem.accesses.size());
+  for (const Access &access : problem.accesses) {
+    add(access.at, access.kind, access.through.has_value(),
+        access.through.value_or(0));
+    place(access.place);
+  }
+  for (const auto *pairs : {&problem.retired, &problem.known}) {
+    add(pairs->size());
+    for (const auto &[first, second] : *pairs)
+      add(first, second);
+  }
+  const auto *const bytes = reinterpret_cast<const std::uint8_t *>(all.data());
+  return llvm::toHex(llvm::BLAKE3::hash<16>(llvm::ArrayRef<std::uint8_t>(
+                         bytes, all.size() * sizeof(std::uint64_t))),
+                     true);
+}
+
 class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
-               RegionSchemeProvider &schemes)
-      : hir(hir), program(program), schemes(schemes), types(program, schemes),
+               RegionSchemeProvider &schemes, bool digests)
+      : hir(hir), program(program), schemes(schemes), digests(digests),
+        types(program, schemes),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -59,7 +132,7 @@ public:
   }
 
   RegionCheckReport run() {
-    const std::vector<Key> order = calleesFirst();
+    order = calleesFirst();
     std::deque<Key> pending(order.begin(), order.end());
     std::set<Key> queued(order.begin(), order.end());
     while (!pending.empty()) {
@@ -80,10 +153,22 @@ public:
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
+    suggest();
+    for (auto &[key, report] : reports)
+      if (report.verdict == RegionVerdict::Accepted) {
+        const auto signature = signatures.find(key);
+        report.row = determinedRegionRelations(
+            signature == signatures.end() || !signature->second
+                ? std::string()
+                : numbering(*signature->second),
+            report.inferred, lending.contains(key));
+      }
     RegionCheckReport result;
     for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
     countBodies(result);
+    countMissingConstants(result);
+    nameUninstantiated(result);
     // An empty override is listed only for its signature.
     if (listed.size() != order.size())
       result.skipped["empty"] -= listed.size() - order.size();
@@ -94,6 +179,7 @@ private:
   const HirProgram &hir;
   const MirProgram &program;
   RegionSchemeProvider &schemes;
+  const bool digests;
   TypeTable types;
   InferredTable inferred;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
@@ -102,8 +188,11 @@ private:
   std::set<Key> lending;
   std::set<Key> keeping;
   std::map<Key, std::vector<Key>> callers;
+  // Every body that is judged, with those it calls or converts, in order.
+  std::map<Key, std::vector<Key>> callees;
   // The bodies that make each closure.
   std::map<HirLambdaId, std::vector<Key>> makers;
+  std::vector<Key> order;
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
   std::set<Key> relating;
@@ -111,6 +200,25 @@ private:
   // For each error of a body, the missing relation it is about, if any.
   using Relation = std::pair<Region, Region>;
   std::map<Key, std::vector<std::optional<Relation>>> errorRelations;
+  // The same for a suggestion of what to write. Empty where the relation
+  // cannot be written in the signature.
+  std::map<Key, std::vector<std::optional<SuggestionNeed>>> errorNeeds;
+  // Where a body's result comes from.
+  struct ResultFacts {
+    // The inputs of each slot that the body shows, and `static` without one.
+    std::map<std::size_t, std::set<SuggestionEnd>> ends;
+    // The slots that the signature gives another lifetime, with their inputs.
+    std::vector<SuggestionNeed> sources;
+  };
+  std::map<Key, ResultFacts> resultFacts;
+  // Where slots of results come from, instead of what the signatures say.
+  using Results = std::map<Key, std::map<std::size_t, std::set<SuggestionEnd>>>;
+  // All that a body with such an error puts into the slots of its result, also
+  // where the signature allows it: a new name must not lose that.
+  std::map<Key, std::vector<SuggestionNeed>> resultNeeds;
+  // The precomputed edit depends on the complete set of missing relations.
+  // A surviving error alone cannot justify edits for the discarded ones.
+  std::set<Key> uncertainEdits;
   const WrittenTypes writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   std::map<Key, BodyWrites> writes;
@@ -180,6 +288,8 @@ private:
       if (i >= known->second.size() || !known->second[i] ||
           !provable.contains(*known->second[i]))
         certain.push_back(std::move(report.errors[i]));
+    if (certain.size() != report.errors.size())
+      uncertainEdits.insert(key);
     report.errors = std::move(certain);
     if (!report.errors.empty())
       return;
@@ -231,6 +341,47 @@ private:
              .borrow = declarationOf({MirBodyKind::Function, missing.method})});
       }
     }
+  }
+
+  // What a constant runs and the program does not have. No body may be left
+  // out in silence, so each counts as one that could not be checked.
+  void countMissingConstants(RegionCheckReport &result) const {
+    const HirConstantInstances *const constants = schemes.constantInstances();
+    if (!constants)
+      return;
+    for (const auto &one : constants->missingFrom(hir)) {
+      RegionBodyReport body;
+      body.address.kind = MirBodyKind::Function;
+      body.name =
+          "constant " + std::visit(
+                            [](const auto *source) {
+                              return source->name().lexeme + ':' +
+                                     std::to_string(source->name().line);
+                            },
+                            one.source);
+      body.verdict = RegionVerdict::Unsupported;
+      body.unsupported["a body that only a constant runs, without MIR"] = 1;
+      result.bodies.push_back(std::move(body));
+      ++result.programBodies;
+    }
+  }
+
+  void nameUninstantiated(RegionCheckReport &result) const {
+    std::unordered_set<const void *> made;
+    for (const HirFunctionInstance &one : hir.functionInstances())
+      made.insert(one.source);
+    for (const HirConstructorInstance &one : hir.constructorInstances())
+      made.insert(one.source);
+    for (const HirDestructorInstance &one : hir.destructorInstances())
+      made.insert(one.source);
+    for (const GenericBody &body : schemes.genericBodies())
+      if (std::ranges::none_of(body.sources, [&](const void *source) {
+            return source && made.contains(source);
+          }))
+        result.uninstantiated.push_back(
+            body.name + " (" + std::string(body.place->source.text()) + ":" +
+            std::to_string(body.place->line) + ")");
+    std::ranges::sort(result.uninstantiated);
   }
 
   // From the program's own tables, so that a body the loop above misses shows.
@@ -311,7 +462,6 @@ private:
   }
 
   std::vector<Key> calleesFirst() {
-    std::map<Key, std::vector<Key>> callees;
     std::vector<Key> all;
     for (const MirBodyAddress &address : enumerateMirBodyAddresses(program)) {
       const MirBody *body = findMirBody(program, address);
@@ -565,6 +715,7 @@ private:
       report.instructions = body.instructionCount();
     }
     report.errors.clear();
+    uncertainEdits.erase(key);
 
     auto start = Clock::now();
     const GeneratedBody generated =
@@ -572,6 +723,8 @@ private:
                      sourceBody(key), writesOf(key));
     report.generateMicroseconds += since(start);
     const Problem &problem = generated.problem;
+    if (digests)
+      report.constraints = digest(problem);
     report.points = problem.pointCount;
     report.regions = problem.regions.size();
     report.flows = problem.flows.size();
@@ -583,11 +736,15 @@ private:
         key.first == MirBodyKind::Lambda) {
       const SignatureShape *signature = generated.signature;
       signatures[key] = signature;
-      // A pointer in the result can hide what a body does with it, too.
-      if (!signature || signature->mayRelate() ||
-          (signature->result && !signature->result->regions.empty()))
+      if (!signature || signature->mayBeDoubted())
         relating.insert(key);
     }
+    // What a callee needs is only found if a change of it brings this body
+    // back.
+    for (const Key &callee : generated.withoutNeeds)
+      if (callees.contains(callee) &&
+          !std::ranges::binary_search(callees[key], callee))
+        ++report.unsupported["a call of a body that was not expected"];
     if (problem.blocks.empty())
       ++report.unsupported["a body without code to follow"];
 
@@ -601,9 +758,13 @@ private:
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
+      const auto thread = generated.threadLocals.find(conflict.loan);
       report.errors.push_back(
-          {.message = std::string(access.what) + " (i" +
-                      std::to_string(access.instruction) +
+          {.message = (thread == generated.threadLocals.end()
+                           ? std::string(access.what)
+                           : "the end of the thread that '" + thread->second +
+                                 "' belongs to") +
+                      " (i" + std::to_string(access.instruction) +
                       ") conflicts with a borrow made at i" +
                       std::to_string(generated.loans[conflict.loan]),
            .instruction = access.instruction,
@@ -638,8 +799,9 @@ private:
       infer(key, generated, missing, report);
     // What the callers provide can also prove what only `return` needs, such
     // as a parameter kept in the receiver and returned with it.
-    const std::set<std::pair<Region, Region>> proven =
-        closure(generated, report.inferred);
+    std::set<Relation> proven;
+    if (!report.inferred.empty())
+      proven = closure(generated, report.inferred);
     // What the callers might also provide if the callees without a body need
     // all they could.
     const bool lacksCallee =
@@ -672,9 +834,13 @@ private:
         !report.verification) {
       report.unsupported.clear();
       report.inferred.clear();
+      // Reconstructing a result slot below also inspects the original body.
+      if (certain.size() != report.errors.size())
+        uncertainEdits.insert(key);
       report.errors = std::move(certain);
       about = std::move(certainAbout);
     }
+    needsOf(key, generated, about);
     errorRelations[key] = std::move(about);
     // What stands in for an unsupported part says nothing about callers.
     if (!report.unsupported.empty())
@@ -704,6 +870,622 @@ private:
       lending.erase(key);
     else
       lending.insert(key);
+  }
+
+  bool consumes(const Key &key) const {
+    const auto *function = key.first == MirBodyKind::Function
+                               ? hir.findFunctionInstance(key.second)
+                               : nullptr;
+    return function && function->source &&
+           function->source->receiverMutability() ==
+               ReceiverMutability::Consuming;
+  }
+
+  void needsOf(const Key &key, const GeneratedBody &generated,
+               const std::vector<std::optional<Relation>> &about) {
+    auto &needs = errorNeeds[key];
+    needs.clear();
+    auto &whole = resultNeeds[key];
+    whole.clear();
+    // The slots of a type argument have no place in the written signature.
+    if (!generated.signature || generated.signature->names.size() !=
+                                    generated.signature->unwritten.size())
+      return;
+    const auto end = [&](Region region) -> std::optional<SuggestionEnd> {
+      using Kind = SuggestionEnd::Kind;
+      if (region == staticRegion)
+        return SuggestionEnd{Kind::Static};
+      if (const auto slot = generated.resultSlots.find(region);
+          slot != generated.resultSlots.end())
+        return SuggestionEnd{Kind::Result, slot->second};
+      if (const auto position = generated.positionOf.find(region);
+          position != generated.positionOf.end())
+        return SuggestionEnd{Kind::Position, position->second};
+      if (consumes(key))
+        return SuggestionEnd{Kind::Consumed};
+      return std::nullopt;
+    };
+    for (const std::optional<Relation> &relation : about) {
+      needs.emplace_back();
+      if (!relation)
+        continue;
+      const auto longer = end(relation->first);
+      const auto shorter = end(relation->second);
+      if (longer && shorter)
+        needs.back() = {*longer, *shorter};
+    }
+    // The slot of the result that a need is about.
+    const auto slotOf =
+        [](const SuggestionNeed &need) -> std::optional<std::size_t> {
+      for (const SuggestionEnd &one : {need.longer, need.shorter})
+        if (one.kind == SuggestionEnd::Kind::Result)
+          return one.index;
+      return std::nullopt;
+    };
+    std::set<std::size_t> renamed;
+    for (const auto &need : needs)
+      if (const auto slot = need ? slotOf(*need) : std::nullopt)
+        renamed.insert(*slot);
+    if (renamed.empty())
+      return;
+    Problem unwritten = generated.problem;
+    std::erase_if(unwritten.known, [&](const Relation &known) {
+      return generated.resultSlots.contains(known.first) ||
+             generated.resultSlots.contains(known.second);
+    });
+    const std::vector<MissingRelation> held = solve(unwritten).missing;
+    const std::set<Relation> known = closure(generated, {});
+    for (const MissingRelation &missing : held) {
+      const auto longer = end(missing.longer);
+      const auto shorter = end(missing.shorter);
+      if (!longer || !shorter || longer->kind == shorter->kind)
+        continue;
+      const SuggestionNeed need{*longer, *shorter};
+      const auto slot = slotOf(need);
+      // What outlives another lifetime in the slot needs no name there.
+      const bool implied =
+          std::ranges::any_of(held, [&](const MissingRelation &other) {
+            return other.shorter == missing.shorter &&
+                   known.contains({missing.longer, other.longer}) &&
+                   !known.contains({other.longer, missing.longer});
+          });
+      if (slot && renamed.contains(*slot) && !implied)
+        whole.push_back(need);
+    }
+  }
+
+  // For an error in a caller. Only a rejected program needs them.
+  const ResultFacts &factsOf(const Key &key) {
+    using End = SuggestionEnd::Kind;
+    const auto [entry, added] = resultFacts.try_emplace(key);
+    ResultFacts &facts = entry->second;
+    const MirBody *body =
+        findMirBody(program, {.kind = key.first, .owner = key.second});
+    if (!added || dispatched(key) || !body || !hasBody(*body))
+      return facts;
+    const GeneratedBody generated = generateBody(
+        hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
+        lending, sourceBody(key), writesOf(key));
+    const SignatureShape *signature = generated.signature;
+    if (!signature || !signature->result ||
+        signature->names.size() != signature->unwritten.size())
+      return facts;
+    std::unordered_map<Region, std::vector<Region>> longer;
+    std::set<Region> kept;
+    for (const Flow &flow : generated.problem.flows) {
+      longer[flow.shorter].push_back(flow.longer);
+      kept.insert(flow.longer);
+    }
+    for (const auto &[copy, slot] : generated.resultSlots) {
+      std::set<SuggestionEnd> ends;
+      std::vector<Region> pending{copy};
+      std::set<Region> seen{copy};
+      bool known = !kept.contains(copy);
+      while (!pending.empty()) {
+        const Region next = pending.back();
+        pending.pop_back();
+        for (const Region from : longer[next]) {
+          if (!seen.insert(from).second)
+            continue;
+          const auto position = generated.positionOf.find(from);
+          if (position != generated.positionOf.end())
+            ends.insert({End::Position, position->second});
+          else if (from != staticRegion &&
+                   generated.problem.regions[from].universal)
+            known = false;
+          else if (from != staticRegion)
+            pending.push_back(from);
+        }
+      }
+      if (!known)
+        continue;
+      if (ends.empty())
+        ends.insert({End::Static});
+      facts.ends.emplace(slot, ends);
+      const auto promised =
+          generated.positionOf.find(signature->result->regions[slot]);
+      if (promised == generated.positionOf.end() ||
+          ends.contains({End::Position, promised->second}))
+        continue;
+      for (const SuggestionEnd &from : ends)
+        facts.sources.push_back({from, {End::Result, slot}});
+    }
+    return facts;
+  }
+
+  Results resultsOf(const std::set<Key> &callees) {
+    Results results;
+    for (const Key &callee : callees) {
+      const ResultFacts &facts = factsOf(callee);
+      for (const SuggestionNeed &need : facts.sources)
+        results[callee].emplace(need.shorter.index,
+                                facts.ends.at(need.shorter.index));
+    }
+    return results;
+  }
+
+  // The problem of a body as it is when what it calls has these results.
+  static Problem corrected(const MirBody &body, const GeneratedBody &generated,
+                           const Results &results) {
+    Problem problem = generated.problem;
+    std::vector<Flow> flows;
+    for (std::size_t i = 0; i < problem.flows.size(); ++i) {
+      const Flow flow = problem.flows[i];
+      const FlowOrigin &origin = generated.flows[i];
+      const auto callee = calledAt(body, origin.instruction);
+      const auto input = [&] {
+        const auto found = generated.callPositions.find(flow.longer);
+        return found != generated.callPositions.end()
+                   ? found
+                   : generated.callPositions.find(flow.shorter);
+      }();
+      const bool gives =
+          input != generated.callPositions.end() && input->first == flow.longer;
+      const auto slot = generated.receivedSlots.find(
+          {origin.instruction, gives ? flow.shorter : flow.longer});
+      if (origin.what != "the result of a call" || !callee ||
+          !results.contains(*callee) ||
+          input == generated.callPositions.end() ||
+          slot == generated.receivedSlots.end()) {
+        flows.push_back(flow);
+        continue;
+      }
+      const auto &slots = results.at(*callee);
+      const auto ends = slots.find(slot->second);
+      if (ends == slots.end()) {
+        flows.push_back(flow);
+        continue;
+      }
+      // One call's lifetimes are numbered one after the other.
+      const Region first = input->first - static_cast<Region>(input->second);
+      for (const SuggestionEnd &end : ends->second) {
+        const Region from = end.kind == SuggestionEnd::Kind::Position
+                                ? first + static_cast<Region>(end.index)
+                                : staticRegion;
+        flows.push_back(gives ? Flow{flow.at, from, flow.shorter}
+                              : Flow{flow.at, flow.longer, from});
+      }
+    }
+    problem.flows = std::move(flows);
+    return problem;
+  }
+
+  static std::optional<Key> calledAt(const MirBody &body,
+                                     MirInstructionId instruction) {
+    for (const auto &block : body.blocks)
+      for (const MirInstruction &one : block.instructions)
+        if (one.id == instruction && one.functionTarget)
+          return Key{MirBodyKind::Function, *one.functionTarget};
+    return std::nullopt;
+  }
+
+  // Where something was borrowed, as a line and a place, and the operation that
+  // conflicts with it. The report shows such a pair as one error.
+  using WrongPairs = std::set<std::tuple<int, std::size_t, MirInstructionId>>;
+
+  WrongPairs wrongPairs(const Key &key, const GeneratedBody &generated,
+                        const Solution &solution) const {
+    WrongPairs wrong;
+    for (const Conflict &conflict : solution.conflicts) {
+      const MirInstructionId loan = generated.loans[conflict.loan];
+      const auto from = sourceOf(key, loan, true);
+      wrong.emplace(from ? from->line : 0, from ? from->start : loan,
+                    generated.accesses[conflict.access].instruction);
+    }
+    return wrong;
+  }
+
+  // The functions without whose promise the body would have fewer errors, or
+  // ask less of its callers.
+  std::vector<Key> blamed(const Key &key, std::set<Key> &seen) {
+    if (!seen.insert(key).second)
+      return {};
+    const MirBodyAddress address{.kind = key.first, .owner = key.second};
+    const MirBody &body = *findMirBody(program, address);
+    const GeneratedBody generated =
+        generateBody(hir, program, types, address, inferred, lending,
+                     sourceBody(key), writesOf(key));
+    const Solution solution = solve(generated.problem);
+    std::set<Key> callees, stores;
+    const auto follow = [&](const std::vector<FlowIndex> &path) {
+      for (const FlowIndex index : path) {
+        const FlowOrigin &origin = generated.flows[index];
+        const bool result = origin.what == "the result of a call";
+        if (!result && origin.what != "a store in the callee")
+          continue;
+        const auto callee = calledAt(body, origin.instruction);
+        if (callee && !result)
+          stores.insert(*callee);
+        else if (callee && !factsOf(*callee).sources.empty())
+          callees.insert(*callee);
+      }
+    };
+    for (const Conflict &conflict : solution.conflicts)
+      follow(conflict.path);
+    for (const MissingRelation &missing : solution.missing)
+      follow(missing.path);
+    const auto errors = [&](const std::set<Key> &changed) {
+      const Solution other =
+          solve(corrected(body, generated, resultsOf(changed)));
+      return wrongPairs(key, generated, other).size() + other.missing.size();
+    };
+    std::vector<Key> result;
+    // Without those that change nothing, the rest are the reason.
+    const std::size_t least = callees.empty() ? 0 : errors(callees);
+    for (const Key &callee : std::set<Key>(callees)) {
+      callees.erase(callee);
+      if (errors(callees) == least)
+        continue;
+      callees.insert(callee);
+      result.push_back(callee);
+    }
+    for (const Key &callee : stores)
+      for (const Key &other : blamed(callee, seen))
+        result.push_back(other);
+    return result;
+  }
+
+  std::optional<SuggestionBody> suggestionBody(const Key &key) const {
+    using Owner = SchemeOwner::Kind;
+    const auto ownerOf = [&](HirClassInstanceId id) -> ClassId {
+      const auto found =
+          std::ranges::find(hir.classInstances(), id, &HirClassInstance::id);
+      return found == hir.classInstances().end() ? 0 : found->declaration;
+    };
+    if (key.first == MirBodyKind::Function) {
+      const auto *function = hir.findFunctionInstance(key.second);
+      if (function && function->source)
+        return SuggestionBody{
+            .owner = {Owner::Function, function->declaration},
+            .function = function->source,
+            .ownerClass = function->owner ? ownerOf(*function->owner) : 0};
+    }
+    if (key.first == MirBodyKind::Constructor) {
+      const auto *constructor = hir.findConstructorInstance(key.second);
+      if (constructor && constructor->source && constructor->declaration != 0)
+        return SuggestionBody{
+            .owner = {Owner::Constructor, constructor->declaration},
+            .constructor = constructor->source,
+            .ownerClass = ownerOf(constructor->owner)};
+    }
+    return std::nullopt;
+  }
+
+  static bool writesLifetimes(const TypeRef &type) {
+    return type.referenceLifetime || !type.lifetimeArguments.empty() ||
+           std::ranges::any_of(type.arguments, writesLifetimes);
+  }
+
+  // The program with some signatures changed.
+  struct Trial {
+    Results results;
+    // What the changed signatures say about their own lifetimes.
+    InferredTable same;
+    std::map<Key, std::set<std::size_t>> named;
+    // What the bodies ask of their callers then.
+    InferredTable needs;
+  };
+
+  struct Judged {
+    WrongPairs wrong;
+    // The relations that neither the signature nor a caller provides.
+    std::size_t missing = 0;
+    InferredRelations asks;
+
+    [[nodiscard]] std::size_t errors() const { return wrong.size() + missing; }
+  };
+
+  Judged judge(const Key &key, const Trial &trial) {
+    const MirBodyAddress address{.kind = key.first, .owner = key.second};
+    GeneratedBody generated =
+        generateBody(hir, program, types, address, trial.needs, lending,
+                     sourceBody(key), writesOf(key));
+    generated.problem =
+        corrected(*findMirBody(program, address), generated, trial.results);
+    // The body's own result.
+    std::set<Region> open;
+    if (const auto own = trial.results.find(key); own != trial.results.end())
+      for (const auto &[copy, slot] : generated.resultSlots)
+        if (const auto ends = own->second.find(slot);
+            ends != own->second.end()) {
+          std::erase_if(generated.problem.known, [&](const Relation &known) {
+            return known.first == copy || known.second == copy;
+          });
+          open.insert(copy);
+          for (const auto &[region, position] : generated.positionOf)
+            if (ends->second.size() == 1 &&
+                ends->second.contains(
+                    {SuggestionEnd::Kind::Position, position})) {
+              generated.problem.known.emplace_back(region, copy);
+              open.erase(copy);
+            }
+        }
+    const Solution solution = solve(generated.problem);
+    Judged result;
+    result.wrong = wrongPairs(key, generated, solution);
+    const auto same = trial.same.find(key);
+    if (same != trial.same.end())
+      result.asks = same->second;
+    const std::set<Relation> written = closure(generated, result.asks);
+    RegionBodyReport asks;
+    for (const MissingRelation &missing : solution.missing)
+      if (!written.contains({missing.longer, missing.shorter}))
+        infer(key, generated, missing, asks);
+    const auto named = trial.named.find(key);
+    for (const auto &relation : asks.inferred)
+      if (named == trial.named.end() ||
+          !named->second.contains(relation.second == staticSlotPosition
+                                      ? relation.first
+                                      : relation.second))
+        result.asks.push_back(relation);
+    const std::set<Relation> proven = closure(generated, result.asks);
+    for (const MissingRelation &missing : solution.missing)
+      if (!open.contains(missing.shorter) && !open.contains(missing.longer) &&
+          !proven.contains({missing.longer, missing.shorter}))
+        ++result.missing;
+    return result;
+  }
+
+  // The changed bodies and those that call them, directly or not, ask for
+  // something else.
+  Trial trialOf(Results results, InferredTable same = {},
+                std::map<Key, std::set<std::size_t>> named = {}) {
+    Trial trial{.results = std::move(results),
+                .same = std::move(same),
+                .named = std::move(named),
+                .needs = inferred};
+    std::vector<Key> pending;
+    for (const auto &[key, slots] : trial.results)
+      pending.push_back(key);
+    for (const auto &[key, relations] : trial.same)
+      pending.push_back(key);
+    std::set<Key> affected;
+    while (!pending.empty()) {
+      const Key key = pending.back();
+      pending.pop_back();
+      const auto report = reports.find(key);
+      if (report == reports.end() ||
+          report->second.verdict == RegionVerdict::Unsupported ||
+          !affected.insert(key).second)
+        continue;
+      if (const auto found = callers.find(key); found != callers.end())
+        pending.insert(pending.end(), found->second.begin(),
+                       found->second.end());
+    }
+    for (const Key &key : affected)
+      trial.needs.erase(key);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const Key &key : order) {
+        if (!affected.contains(key) || !publishes(key))
+          continue;
+        InferredRelations asks = judge(key, trial).asks;
+        InferredRelations &known = trial.needs[key];
+        if (asks.size() > known.size()) {
+          known = std::move(asks);
+          changed = true;
+        }
+      }
+    }
+    return trial;
+  }
+
+  // The program with a suggestion written.
+  Trial trialOf(const SuggestedLifetimes &suggested) {
+    Results results;
+    InferredTable same;
+    std::map<Key, std::set<std::size_t>> named;
+    for (const auto &[key, report] : reports)
+      if (const auto body = suggestionBody(key))
+        for (const SuggestedSignature &one : suggested.signatures) {
+          if (one.owner != body->owner)
+            continue;
+          named.emplace(key, one.named);
+          if (!one.same.empty())
+            same.emplace(key, one.same);
+          for (const auto &[slot, end] : one.result)
+            results[key][slot].insert(end);
+        }
+    return trialOf(std::move(results), std::move(same), std::move(named));
+  }
+
+  static const InferredRelations &asked(const Trial &trial, const Key &key) {
+    static const InferredRelations nothing;
+    const auto found = trial.needs.find(key);
+    return found == trial.needs.end() ? nothing : found->second;
+  }
+
+  std::vector<SuggestionReliance> reliancesOf(const Trial &trial) const {
+    std::vector<SuggestionReliance> reliances;
+    for (const auto &[key, relations] : trial.needs)
+      if (const auto body = suggestionBody(key))
+        reliances.push_back({*body, &relations});
+    return reliances;
+  }
+
+  // Whether new signatures of the callees take away all the errors of `key`
+  // that their results are the reason for, and make none in the bodies that
+  // change. One name for two lifetimes can ask too much of a caller.
+  bool helps(const Key &key, const std::set<Key> &callees,
+             const SuggestedLifetimes &suggested) {
+    const Trial trial = trialOf(suggested);
+    const std::size_t after = judge(key, trial).errors();
+    if (after >= judge(key, Trial{.needs = inferred}).errors() ||
+        after > judge(key, trialOf(resultsOf(callees))).errors())
+      return false;
+    return std::ranges::all_of(trial.named, [&](const auto &changed) {
+      return changed.second.empty() ||
+             reports.at(changed.first).verdict != RegionVerdict::Accepted ||
+             judge(changed.first, trial).errors() == 0;
+    });
+  }
+
+  // Whether something can be written for a function that promises less for its
+  // result than its body gives: every instance of it has to do so. A written
+  // lifetime is a promise that its author chose.
+  bool promisesLess(const Key &callee) {
+    const auto body = suggestionBody(callee);
+    const std::vector<SuggestionNeed> &needs = factsOf(callee).sources;
+    return body && body->function && !needs.empty() &&
+           !writesLifetimes(body->function->returnType()) &&
+           reports[callee].verdict == RegionVerdict::Accepted &&
+           std::ranges::all_of(reports, [&](const auto &other) {
+             const auto same = suggestionBody(other.first);
+             return !same || same->owner != body->owner ||
+                    factsOf(other.first).sources == needs;
+           });
+  }
+
+  // What to write for such functions, if that helps the body that calls them.
+  std::optional<LifetimeSuggestion>
+  resultSuggestion(const Key &caller, const std::set<Key> &callees) {
+    const Trial trial = trialOf(resultsOf(callees));
+    std::vector<SuggestionTarget> targets;
+    for (const Key &callee : callees)
+      targets.push_back({*suggestionBody(callee), factsOf(callee).sources,
+                         &asked(trial, callee)});
+    SuggestedLifetimes result =
+        suggestLifetimes(hir, schemes, targets, reliancesOf(trial));
+    const bool written = result.text.none.empty();
+    if (written &&
+        (result.text.declarations.empty() || !helps(caller, callees, result)))
+      return std::nullopt;
+    for (const Key &callee : callees)
+      if (std::ranges::find(result.text.callees, reports[callee].name) ==
+          result.text.callees.end())
+        result.text.callees.push_back(reports[callee].name);
+    return std::move(result.text);
+  }
+
+  // A class of the result that declares all its lifetimes gets a name for each
+  // of them, not only for those that an error is about.
+  void completeResult(const Key &key, const SuggestionBody &body,
+                      std::vector<SuggestionNeed> &needs) {
+    if (!body.function || writesLifetimes(body.function->returnType()))
+      return;
+    const RegionScheme scheme = schemes.regionScheme(body.owner);
+    if (scheme.incomplete || !scheme.result ||
+        scheme.result->erased.classId == 0)
+      return;
+    const RegionScheme &result = schemes.regionScheme(
+        {SchemeOwner::Kind::Class, scheme.result->erased.classId});
+    if (result.incomplete ||
+        std::ranges::count(result.regions, SchemeRegionKind::Declared,
+                           &SchemeRegionInfo::kind) !=
+            static_cast<std::ptrdiff_t>(scheme.result->regions.size()))
+      return;
+    const std::vector<SuggestionNeed> found = needs;
+    const auto about = [](std::size_t slot) {
+      return [slot](const SuggestionNeed &need) {
+        const SuggestionEnd end{SuggestionEnd::Kind::Result, slot};
+        return need.longer == end || need.shorter == end;
+      };
+    };
+    if (std::ranges::none_of(found, [](const SuggestionNeed &need) {
+          return need.longer.kind == SuggestionEnd::Kind::Result ||
+                 need.shorter.kind == SuggestionEnd::Kind::Result;
+        }))
+      return;
+    for (const SuggestionNeed &source : factsOf(key).sources)
+      if (source.shorter.index < scheme.result->regions.size() &&
+          std::ranges::none_of(found, about(source.shorter.index)))
+        needs.push_back(source);
+  }
+
+  // What to write for a body whose own signature is wrong.
+  LifetimeSuggestion ownSuggestion(const Key &key, const SuggestionBody &body,
+                                   const std::vector<SuggestionNeed> &needs) {
+    using End = SuggestionEnd::Kind;
+    Results results;
+    for (const SuggestionNeed &need : needs)
+      if (need.shorter.kind == End::Result)
+        results[key][need.shorter.index].insert(need.longer);
+      else if (need.longer.kind == End::Result)
+        results[key][need.longer.index].insert(need.shorter);
+    const Trial trial = trialOf(std::move(results));
+    return suggestLifetimes(hir, schemes, {{body, needs, &asked(trial, key)}},
+                            reliancesOf(trial))
+        .text;
+  }
+
+  // Says what to write for the bodies whose signature lacks a relation.
+  void suggest() {
+    for (auto &[key, report] : reports) {
+      if (report.verdict != RegionVerdict::Rejected)
+        continue;
+      if (uncertainEdits.contains(key)) {
+        report.suggestion = LifetimeSuggestion{
+            .none = "a lifetime requirement depends on an uncovered callee"};
+        continue;
+      }
+      std::vector<SuggestionNeed> needs;
+      const auto &found = errorNeeds[key];
+      const auto &about = errorRelations[key];
+      bool complete = true;
+      for (std::size_t i = 0; i < about.size(); ++i)
+        if (about[i] && i < found.size() && found[i])
+          needs.push_back(*found[i]);
+        else
+          complete = complete && !about[i];
+      const auto body = suggestionBody(key);
+      const bool promises =
+          std::ranges::any_of(report.errors, [](const auto &error) {
+            return error.kind == "relation-missing" ||
+                   error.kind == "not-static";
+          });
+      // What an override lacks may be a relation of the base's signature.
+      const bool overrides =
+          body && body->function && body->function->isOverride();
+      const auto &whole = resultNeeds[key];
+      needs.insert(needs.end(), whole.begin(), whole.end());
+      if (body && complete)
+        completeResult(key, *body, needs);
+      if (body && promises && (overrides || (!needs.empty() && complete)))
+        report.suggestion = ownSuggestion(key, *body, needs);
+      if (report.suggestion && report.suggestion->none.empty())
+        continue;
+      // The signature that is wrong can be that of a function it calls, or
+      // of several together.
+      std::set<Key> seen, all;
+      for (const Key &callee : blamed(key, seen))
+        if (promisesLess(callee))
+          all.insert(callee);
+      std::vector<std::set<Key>> choices;
+      if (!all.empty())
+        choices.push_back(all);
+      if (all.size() > 1)
+        for (const Key &callee : all)
+          choices.push_back({callee});
+      for (const std::set<Key> &callees : choices)
+        if (auto written = resultSuggestion(key, callees)) {
+          const bool complete = written->none.empty();
+          // What cannot be written is said of one function.
+          if (complete || (!report.suggestion && callees.size() == 1))
+            report.suggestion = std::move(written);
+          if (complete)
+            break;
+        }
+    }
   }
 
   // LC-7: records a relation the callers must provide, if the signature
@@ -758,8 +1540,6 @@ private:
   static std::set<std::pair<Region, Region>>
   closure(const GeneratedBody &generated, const InferredRelations &inferred) {
     std::set<std::pair<Region, Region>> proven;
-    if (inferred.empty())
-      return proven;
     std::map<std::size_t, Region> regionAt{{staticSlotPosition, staticRegion}};
     for (const auto &[region, position] : generated.positionOf)
       regionAt.emplace(position, region);
@@ -902,8 +1682,8 @@ private:
   // The declarations of functions and classes are the program's own or a
   // namespace-level macro's; both outlive the check, as the analyzer does that
   // owns the latter. A body cannot declare one, so no instance makes any. What
-  // an instance's analysis does make, inside a body, the program retains for
-  // the check (HirLoweringScope::retainMadeSyntax).
+  // an instance's analysis does make, inside a body, the program keeps
+  // (HirProgram::sourceStatementOwners).
   std::optional<std::string> written(const Key &key) {
     const auto known = writtenBodies.find(key);
     if (known != writtenBodies.end())
@@ -918,9 +1698,10 @@ private:
     const auto search = [&](const auto *instance) {
       WrittenTypes::Judged judged;
       addJudged(key, judged);
-      if (instance)
-        result = writtenTypes.reason(instance->source, owner(instance->owner),
-                                     instance->body, judged);
+      result = instance ? writtenTypes.reason(instance->source,
+                                              owner(instance->owner),
+                                              instance->body, judged)
+                        : "a body without its source";
     };
     const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
       result = writtenTypes.initializerReason(type, body);
@@ -981,6 +1762,24 @@ private:
     return std::nullopt;
   }
 
+  // Whether the error is about a result that several inputs could lend: then
+  // its lifetime is none of theirs, only bounded by them (LC-6).
+  bool ambiguousResult(const Key &key, const GeneratedBody &generated,
+                       const MissingRelation &missing) const {
+    auto copy = generated.resultSlots.find(missing.shorter);
+    if (copy == generated.resultSlots.end())
+      copy = generated.resultSlots.find(missing.longer);
+    const auto body = suggestionBody(key);
+    if (copy == generated.resultSlots.end() || !body || !body->function ||
+        writesLifetimes(body->function->returnType()))
+      return false;
+    const SignatureShape &signature = *generated.signature;
+    const Region promised = signature.result->regions[copy->second];
+    const auto position = generated.positionOf.find(promised);
+    return position != generated.positionOf.end() &&
+           !signature.input[position->second];
+  }
+
   void relationError(const Key &key, const GeneratedBody &generated,
                      const MissingRelation &missing, RegionBodyReport &report) {
     const auto longer = generated.positionOf.find(missing.longer);
@@ -989,7 +1788,9 @@ private:
       if (region == staticRegion || generated.staticResults.contains(region))
         return "static";
       if (position == generated.positionOf.end())
-        return "the result's lifetime";
+        return generated.resultSlots.contains(region) || !consumes(key)
+                   ? "the result's lifetime"
+                   : "the object that the method consumes";
       const std::vector<std::string> &names = generated.signature->names;
       if (position->second < names.size() && !names[position->second].empty())
         return "'" + names[position->second] + "'";
@@ -1019,9 +1820,12 @@ private:
                          generated.staticResults.contains(missing.shorter)
                      ? "not-static"
                      : "relation-missing",
-         .message = name(missing.longer, longer) + " must outlive " +
-                    name(missing.shorter, shorter) +
-                    ", and the signature does not say so",
+         .message = ambiguousResult(key, generated, missing)
+                        ? "the signature does not say which lifetime of its "
+                          "parameters the result has"
+                        : name(missing.longer, longer) + " must outlive " +
+                              name(missing.shorter, shorter) +
+                              ", and the signature does not say so",
          .instruction = at,
          .source = std::move(source),
          .borrow = std::move(origin),
@@ -1032,9 +1836,9 @@ private:
 } // namespace
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
-                               RegionSchemeProvider &schemes) {
+                               RegionSchemeProvider &schemes, bool digests) {
   const auto start = Clock::now();
-  RegionCheckReport report = ProgramCheck(hir, mir, schemes).run();
+  RegionCheckReport report = ProgramCheck(hir, mir, schemes, digests).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
@@ -1059,7 +1863,8 @@ std::string formatRegionSummary(const RegionCheckReport &report) {
 }
 
 std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                               const SourceManager *sources) {
+                               const SourceManager *sources,
+                               const std::set<std::string> &foreign) {
   std::ostringstream out;
   out << formatRegionSummary(report);
   std::map<std::string, std::size_t> reasons;
@@ -1102,6 +1907,32 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       for (const std::string &step : error.path)
         out << "    through " << step << '\n';
     }
+    if (body.suggestion)
+      for (const std::string &callee : body.suggestion->callees)
+        out << "  the result of " << callee
+            << " does not borrow what its signature says\n";
+    if (body.suggestion && !body.suggestion->none.empty())
+      out << "  no signature is suggested: " << body.suggestion->none << '\n';
+    else if (body.suggestion &&
+             std::ranges::any_of(
+                 body.suggestion->declarations, [&](const auto &declaration) {
+                   return foreign.contains(declaration.name.source);
+                 }))
+      out << "  no signature is suggested: it is in the library or in another "
+             "package\n";
+    else if (body.suggestion && sources)
+      if (const auto written = writeSuggestion(*body.suggestion, *sources)) {
+        for (const WrittenSuggestion::Head &head : written->heads)
+          out << "  write at " << head.source << ':' << head.line << ": "
+              << head.text << '\n';
+        for (const WrittenSuggestion::Use &use : written->uses)
+          out << "  the body writes '" << use.name << "' too, at " << use.source
+              << ':' << use.line << ", and may have to change with it\n";
+        for (const WrittenSuggestion::Edit &edit : written->edits)
+          out << "region-check edit: start=" << edit.start
+              << " end=" << edit.end << " file=" << edit.source
+              << " text=" << edit.replacement << '\n';
+      }
     if (body.verdict == RegionVerdict::Rejected) {
       // One line for one place: a scope's end is several accesses.
       std::set<std::string> lines;
@@ -1167,14 +1998,12 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       << " generate-us=" << total.generateMicroseconds
       << " solve-us=" << total.solveMicroseconds
       << " verify-us=" << total.verifyMicroseconds << '\n';
-  if (!report.constantOnly.empty())
-    out << "region-check constant only: bodies=" << report.constantOnly.size()
-        << '\n';
-  std::map<std::string, std::size_t> constants;
-  for (const std::string &name : report.constantOnly)
-    ++constants[name];
-  for (const auto &[name, count] : constants)
-    out << "region-check constant only: " << name << " x" << count << '\n';
+  if (!report.uninstantiated.empty())
+    out << "region-check uninstantiated: " << report.uninstantiated.size()
+        << " generic bodies without a verdict\n";
+  if (everyBody)
+    for (const std::string &name : report.uninstantiated)
+      out << "region-check uninstantiated: " << name << '\n';
   for (const auto &[reason, count] : reasons)
     out << "region-check unsupported: " << reason << ": " << count
         << " bodies\n";
@@ -1249,6 +2078,20 @@ std::string refusal(const Diagnostic &error) {
             std::to_string(related.span.line) + ": " + related.message;
   return text;
 }
+
+// The files outside the package that is compiled.
+std::set<std::string> foreignFiles(const SourceGraph &graph) {
+  std::set<std::string> foreign;
+  const auto &units = graph.sourceUnits();
+  const auto entry = std::ranges::find(units, true, &SourceUnit::entry);
+  if (entry != units.end())
+    for (const SourceUnit &unit : units)
+      if (unit.role != entry->role ||
+          unit.packageIdentity != entry->packageIdentity)
+        foreign.insert(unit.path.string());
+  return foreign;
+}
+
 } // namespace
 
 std::string formatRegionCheck(const FrontendResult &result,
@@ -1265,6 +2108,7 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!internal && diagnostic.phase == DiagnosticPhase::Backend)
       internal = &diagnostic;
   }
+  const std::set<std::string> foreign = foreignFiles(result.sourceGraph);
   std::string reason;
   if (internal)
     reason = "internal error: " + internal->message;
@@ -1279,15 +2123,27 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!report || !result.hirValid)
       return text + "beside-error NO MIR\n";
     // No line may look like one that a tool counts as a verdict.
-    return text +
-           marked(formatRegionReport(*report, everyBody, &result.sources),
-                  "beside-error ");
+    return text + marked(formatRegionReport(*report, everyBody, &result.sources,
+                                            foreign),
+                         "beside-error ");
   }
-  return formatRegionReport(*report, everyBody, &result.sources);
+  return formatRegionReport(*report, everyBody, &result.sources, foreign);
 }
 
 bool regionCheckRequested() {
   return std::getenv("GTI_REGION_CHECK") != nullptr;
+}
+
+namespace {
+bool hasWord(const std::string &setting, std::string_view word) {
+  return (',' + setting + ',').find(',' + std::string(word) + ',') !=
+         std::string::npos;
+}
+} // namespace
+
+bool regionRecordsRequested() {
+  const char *const setting = std::getenv("GTI_REGION_CHECK");
+  return setting && hasWord(setting, "records");
 }
 
 void printUnreachedTarget(std::string_view target) {
@@ -1302,32 +2158,23 @@ struct BuildRegionCheck::State {
   std::optional<RegionCheckReport> report;
   std::string text;
   bool keepsText = false;
-  ConstantBodies constants;
   std::vector<Diagnostic> overlooked;
 
-  bool asks(std::string_view name) const {
-    return (',' + setting + ',').find(',' + std::string(name) + ',') !=
-           std::string::npos;
-  }
+  bool asks(std::string_view name) const { return hasWord(setting, name); }
 
   void inspect(FrontendOptions &options) {
     keepsText = [] {
       const std::lock_guard lock(checkedMirMutex);
       return checkedMirWanted;
     }();
-    options.onConstantProgram = [this](const HirProgram &program,
-                                       const FunctionDecl *entry) {
-      constants.note(program, entry);
-    };
     options.inspectMir = [this](RegionSchemeProvider &schemes,
                                 const HirProgram &hir, const MirProgram &mir) {
       if (keepsText)
         text = MirPrinter().print(mir);
       const PhaseTimeScope timeScope("region-check");
       const UncountedWork uncounted;
-      report = checkRegions(hir, mir, schemes);
+      report = checkRegions(hir, mir, schemes, asks("records"));
       settleRegionBodies(hir, mir, schemes, *report);
-      report->constantOnly = constants.notIn(hir);
     };
   }
 
@@ -1344,8 +2191,10 @@ struct BuildRegionCheck::State {
     std::cerr << message;
     const bool judged = !message.starts_with("region-check NOT JUDGED");
     if (judged && !result.inspectionGap.empty())
-      std::cerr << "region-check NOT JUDGED: constructors that nothing calls: "
-                << result.inspectionGap << '\n';
+      std::cerr
+          << "region-check NOT JUDGED: what nothing calls or only a constant "
+             "runs: "
+          << result.inspectionGap << '\n';
     return accountedRegionBodies(judged && result.hirValid ? checked : nullptr);
   }
 };
@@ -1372,6 +2221,11 @@ std::set<std::string> BuildRegionCheck::print(const FrontendResult &result) {
   return state->print(result);
 }
 
+void BuildRegionCheck::record(FrontendResult &result, bool part) {
+  if (state->asks("records") && state->report && result.hirValid)
+    std::cerr << recordRegionRows(result, *state->report, part);
+}
+
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
@@ -1396,6 +2250,9 @@ std::optional<std::set<std::string>> printRegionCheck(
   BuildRegionCheck::State state;
   state.setting = requested;
   state.inspect(options);
+  // Rows are compared with those of a build's own analysis.
+  if (state.asks("records"))
+    options.inspectionOnly = false;
   if (state.asks("past-refusals"))
     options.overlook = [&](const Diagnostic &error) {
       static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
@@ -1413,7 +2270,11 @@ std::optional<std::set<std::string>> printRegionCheck(
       return true;
     };
   const UncountedWork uncounted;
-  return state.print(analyze(options));
+  FrontendResult checked = analyze(options);
+  std::set<std::string> judged = state.print(checked);
+  if (state.asks("records") && state.report && checked.hirValid)
+    std::cerr << recordRegionRows(checked, *state.report, false);
+  return judged;
 }
 
 } // namespace lang

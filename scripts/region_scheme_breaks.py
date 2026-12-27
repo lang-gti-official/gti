@@ -205,13 +205,13 @@ brk('destructor: object swapped','  scheme.destructor = open.destructor;\n','  s
 brk('destructor: object fresh','  scheme.destructor = open.destructor;\n','  scheme.destructor = open.destructor;\n  if (BROKEN) '+FRESH % 'scheme.receiver->regions'+'\n')
 # --- lambdas
 brk("closure: a by-value capture's region not shown",'    self.arguments.push_back(type);\n','    self.arguments.push_back(BROKEN ? skeleton(capture.type, frame) : type);\n')
-brk('closure result: captures ignored','''      for (const SchemeMember &capture : scheme.members)
-        freeTerms(capture.type, suppliers);''','''      if (!BROKEN) for (const SchemeMember &capture : scheme.members)
-        freeTerms(capture.type, suppliers);''')
+brk('closure result: captures ignored','''    for (const SchemeMember &capture : scheme.members)
+      freeTerms(capture.type, suppliers);''','''    if (!BROKEN) for (const SchemeMember &capture : scheme.members)
+      freeTerms(capture.type, suppliers);''')
 brk('closure result: parameters ignored','''    Suppliers suppliers = resultSuppliers(inputs);
-    // A returned''','''    if (BROKEN) inputs.clear();
+    // A result can also''','''    if (BROKEN) inputs.clear();
     Suppliers suppliers = resultSuppliers(inputs);
-    // A returned''')
+    // A result can also''')
 brk('closure task: closure borrow missing','    inputs.regions.push_back(closure);\n','    if (!BROKEN) inputs.regions.push_back(closure);\n')
 brk("closure's signature: bounds missing",'contentsOf(self.binder).bounds.push_back(std::move(mapped));','if (!BROKEN) contentsOf(self.binder).bounds.push_back(std::move(mapped));')
 brk("closure's signature: parameters unbound",'    if (region < firstCall || region >= lastCall)\n      return region;','    if (region < firstCall || region >= lastCall || BROKEN)\n      return region;')
@@ -359,8 +359,10 @@ def build(directory, jobs, scratch):
         objects.append(f"{copy}.o")
         for option, value in (("-o", objects[-1]), ("-MF", f"{copy}.d"), ("-c", str(copy))):
             command[command.index(option) + 1] = value
-        # The copy still includes headers that are beside the original.
-        script.append(shlex.join([command[0], f"-I{(ROOT / path).parent}", *command[1:]]))
+        # Put the local header path among the compiler arguments. Ninja
+        # may prefix the compiler with a launcher and its own arguments.
+        command.insert(command.index("-c"), f"-I{(ROOT / path).parent}")
+        script.append(shlex.join(command))
     links = [line for line in commands if " -o gti_unit_tests " in line]
     if len(links) != 1:
         sys.exit("error: the build tree does not link gti_unit_tests once")

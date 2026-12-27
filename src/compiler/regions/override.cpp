@@ -200,4 +200,73 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
   return result;
 }
 
+OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
+                               const InferredRelations *needs,
+                               const SignatureShape &promised) {
+  OverrideResult result;
+  const auto fail = [&](std::string reason) {
+    result.unsupported.push_back(std::move(reason));
+  };
+  if (target.parameters.size() != promised.parameters.size() ||
+      target.result.has_value() != promised.result.has_value()) {
+    fail("a conversion to a callable whose signature has another form");
+    return result;
+  }
+  Problem problem;
+  problem.regions.push_back({.universal = true});
+  problem.blocks.push_back({.first = 0, .last = 1, .successors = {}});
+  problem.pointCount = 2;
+  const auto add = [&](bool universal) {
+    problem.regions.push_back({.universal = universal});
+    return static_cast<Region>(problem.regions.size() - 1);
+  };
+  // The caller through the callable chooses its lifetimes, and the call finds
+  // the target's.
+  std::vector<Region> theirs, mine;
+  for (std::size_t i = 0; i < promised.unwritten.size(); ++i)
+    theirs.push_back(add(true));
+  for (std::size_t i = 0; i < target.unwritten.size(); ++i)
+    mine.push_back(add(false));
+  // How long the borrow of the target lasts is nobody's choice.
+  if (target.receiver)
+    for (const Region region : target.receiver->regions)
+      if (region != staticRegion)
+        problem.regions[mine[region - 1]].universal = true;
+  const auto at = [](const std::vector<Region> &regions, Region number) {
+    return number == staticRegion ? staticRegion : regions[number - 1];
+  };
+  const auto flow = [&](Region longer, Region shorter) {
+    if (longer != shorter && longer != staticRegion)
+      problem.flows.push_back({0, longer, shorter});
+  };
+  const auto relate = [&](const Typed &from, const Typed &to) {
+    if (!sameShape(from.type, to.type) || !types.flows(from, to, flow))
+      fail("a conversion to a callable whose types are not its own");
+  };
+  for (const auto &[longer, shorter] : promised.declared)
+    problem.known.emplace_back(at(theirs, longer), at(theirs, shorter));
+  for (const auto &[longer, shorter] : target.declared)
+    flow(at(mine, longer), at(mine, shorter));
+  if (needs)
+    for (const auto &[longer, shorter] : *needs)
+      flow(mine[longer],
+           shorter == staticSlotPosition ? staticRegion : mine[shorter]);
+  for (std::size_t i = 0; i < target.parameters.size(); ++i)
+    relate(renamed(promised.parameters[i], theirs),
+           renamed(target.parameters[i], mine));
+  if (target.result)
+    relate(renamed(*target.result, mine), renamed(*promised.result, theirs));
+
+  const Solution solution = solve(problem);
+  if (auto wrong = verifySolution(problem, solution))
+    result.verification = std::move(wrong);
+  const auto name = [&](Region region) {
+    return region == staticRegion ? std::string("static")
+                                  : "lifetime #" + std::to_string(region - 1);
+  };
+  for (const MissingRelation &missing : solution.missing)
+    result.missing.push_back({name(missing.longer), name(missing.shorter), 0});
+  return result;
+}
+
 } // namespace lang::regions

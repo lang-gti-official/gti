@@ -49,22 +49,33 @@ struct GeneratedBody {
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   std::vector<MirInstructionId> loans;
+  // The names of the `thread_local` variables among the loans.
+  std::map<LoanIndex, std::string> threadLocals;
   std::vector<FlowOrigin> accesses;
   std::map<std::string, std::size_t> unsupported;
   // All that a called function without its body could need, by function.
   InferredTable missingNeeds;
+  // The functions it calls or converts whose needs were not known. A function
+  // that is judged and needs nothing is among them.
+  std::set<CalleeKey> withoutNeeds;
   // The body's own signature: a caller lifetime for each position.
   const SignatureShape *signature = nullptr;
   // Position of each caller lifetime that has one.
   std::map<Region, std::size_t> positionOf;
   // The result's copies of `static`: what `return` needs is no store.
   std::set<Region> staticResults;
+  // The slot of the result that each of its copies stands for.
+  std::map<Region, std::size_t> resultSlots;
   // LC-5: whether the elements that this `operator*() mut` of a cursor returns
   // are made from what the cursor refers to, and never from the cursor itself.
   bool lends = false;
   // The one relation that the cursor's attribute then excuses: the element has
   // a written lifetime that the `mut` reference to the cursor doesn't outlive.
   std::optional<std::pair<Region, Region>> excused;
+  // The signature's position that each lifetime of a call stands for.
+  std::map<Region, std::size_t> callPositions;
+  // The slot of a call's result that a lifetime of this body receives there.
+  std::map<std::pair<MirInstructionId, Region>, std::size_t> receivedSlots;
 };
 
 // Where control can go after a block; 0 is nowhere.
