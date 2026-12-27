@@ -1350,9 +1350,44 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   };
   for (const GenericParameterId id : ownParameters) {
     SignatureShape::Argument &argument = shape.arguments.emplace_back();
+    argument.parameter = id;
     argument.pack = packIds.contains(id);
     for (const Region region : slotsOf(id))
       argument.regions.push_back(positionOf[region]);
+    if (argument.pack || argument.regions.empty())
+      continue;
+    // Check in the original namespace, before positionOf merges bound
+    // occurrences. Both ends of a forwarding edge must match the canonical
+    // type with the same binders, bounds and repeated free slots.
+    const auto &original = substitution.types.at(id);
+    Region serial = 0;
+    const auto plain =
+        schemes.freshRegionType(original.erased, [&] { return ++serial; });
+    std::vector<std::pair<Region, Region>> pairs;
+    if (plain.incomplete || plain.types.size() != 1 ||
+        !pairRegions(original, plain.types.front(), pairs) ||
+        !pairRegions(plain.types.front(), original, pairs))
+      continue;
+    std::vector<Region> left, right;
+    flatten(original, left, true);
+    flatten(plain.types.front(), right, true);
+    if (left.size() != right.size())
+      continue;
+    std::unordered_map<Region, Region> forward{{staticRegion, staticRegion}},
+        reverse = forward;
+    argument.canonical = true;
+    for (std::size_t i = 0; i < left.size(); ++i)
+      if (forward.emplace(left[i], right[i]).first->second != right[i] ||
+          reverse.emplace(right[i], left[i]).first->second != left[i])
+        argument.canonical = false;
+    if (scheme.result && scheme.result->erased.kind == Kind::RawPointer &&
+        scheme.result->arguments.size() == 1 && shape.result &&
+        shape.result->regions == argument.regions) {
+      const auto &pointee = scheme.result->arguments.front().erased;
+      argument.returnedPointee = pointee.kind == Kind::TypeParameter &&
+                                 !pointee.isAssociatedTypeProjection() &&
+                                 pointee.genericParameterId == id;
+    }
   }
   const RegionScheme *owner =
       object && !closure ? declaration(*object) : nullptr;
@@ -1692,6 +1727,27 @@ TypeTable::makeIntrinsic(IntrinsicKind kind,
       return shape;
     }
     break;
+  }
+  // Raw borrowing re-exposes the very same object. The flow description
+  // already checked both directions of binder correspondence. It omits
+  // locally bound slots from outlives edges, so keep each callable occurrence
+  // by position, including repeated occurrences of a single bound lifetime.
+  if (kind == IntrinsicKind::RawBorrow || kind == IntrinsicKind::RawBorrowMut) {
+    const auto &pointer = use.parameters.at(0);
+    const auto &object = pointer.arguments.at(0);
+    const auto &source = shape.parameters.front().regions;
+    const auto &target = shape.result.regions;
+    const auto &kinds = layout(object.erased).kinds;
+    if (pointer.erased.kind != Kind::RawPointer ||
+        result.kind != Kind::Reference ||
+        object.erased != use.result.arguments.at(0).erased ||
+        source.size() != kinds.size() || target.size() != 1 + kinds.size()) {
+      fail("a raw borrow without matching pointee slots");
+      return shape;
+    }
+    for (std::size_t i = 0; i < kinds.size(); ++i)
+      if (kinds[i] != SlotKind::Value)
+        shape.callableIdentities.emplace_back(source[i], target[i + 1]);
   }
   for (const SchemeOutlives &relation : flow.relations)
     shape.relations.emplace_back(numberOf(relation.longer),

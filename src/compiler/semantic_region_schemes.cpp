@@ -3860,7 +3860,12 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
               result.type->erased.kind == SemanticType::Kind::Class &&
               !impl.classInfo(result.type->erased.classId).bases.empty();
           if (!result.inherits)
-            result = {};
+            result.type.reset();
+          for (std::size_t i = 0; i < result.arguments.size(); ++i) {
+            const SemanticType &arg = result.arguments[i].erased;
+            if (arg.kind == SemanticType::TypeParameter && isParameter(arg))
+              result.forwarded.emplace_back(i, arg.genericParameterId);
+          }
           result.arguments.clear();
           result.lifetimes.clear();
         });

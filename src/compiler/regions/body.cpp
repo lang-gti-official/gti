@@ -3558,12 +3558,66 @@ private:
       shown.insert(parameter.regions.begin(), parameter.regions.end());
     std::vector<Region> pointed;
     behindPointers(*signature.result, false, pointed);
+    if (!pointed.empty())
+      recoverPointee(instruction, signature, positions, shown, at);
     for (const Region region : pointed)
       if (region != staticRegion && region != boundRegion &&
           !shown.contains(region))
         regained.push_back(positions[region - 1]);
     finishResult(instruction, result, at);
     return true;
+  }
+
+  // A written type parameter can identify a recovered lifetime even when
+  // the call spells no lifetime. Use the actual parameter identities on
+  // both sides, never a search for a type of the same layout.
+  void recoverPointee(const MirInstruction &instruction,
+                      const SignatureShape &signature,
+                      const std::vector<Region> &fresh,
+                      const std::unordered_set<Region> &shown, Point at) {
+    if (!source || !output.signature || !instruction.functionTarget ||
+        !instruction.hirValue || writes.forwarded.empty())
+      return;
+    const auto *value = source->findValue(instruction.hirValue);
+    if (!value || value->functionTarget != instruction.functionTarget)
+      return;
+    const auto *target = hir.findFunctionInstance(*instruction.functionTarget);
+    const auto found = writes.forwarded.find(value->source);
+    if (!target || found == writes.forwarded.end() ||
+        target->typeArguments.size() != signature.arguments.size() ||
+        std::ranges::any_of(signature.arguments,
+                            [](const auto &arg) { return arg.pack; }))
+      return;
+    const auto &outer = *output.signature;
+    for (const auto &[index, id] : found->second) {
+      if (index >= signature.arguments.size())
+        continue;
+      const auto &arg = signature.arguments[index];
+      if (!arg.canonical || !arg.returnedPointee)
+        continue;
+      const auto actual = std::ranges::find(
+          outer.arguments, id, &SignatureShape::Argument::parameter);
+      if (actual == outer.arguments.end() || !actual->canonical ||
+          actual->regions.size() != arg.regions.size() ||
+          outer.substitution.types.at(id).erased !=
+              target->typeArguments[index] ||
+          signature.substitution.types.at(arg.parameter).erased !=
+              target->typeArguments[index])
+        continue;
+      for (std::size_t i = 0; i < arg.regions.size(); ++i) {
+        const auto slot = arg.regions[i], origin = actual->regions[i];
+        if (slot == staticRegion || slot == boundRegion ||
+            slot > fresh.size() || shown.contains(slot) ||
+            (origin != boundRegion && origin > positions.size()))
+          continue;
+        const auto from = callerPosition(origin), to = fresh[slot - 1];
+        if (isCallable(from) || isCallable(to))
+          joinCallables(at, from, to, SlotKind::FixedCallable,
+                        "a forwarded pointee");
+        else
+          relateBoth(at, {to}, {from});
+      }
+    }
   }
 
   void behindPointers(const Typed &value, bool behind,
@@ -3921,6 +3975,9 @@ private:
     };
     for (const auto &[longer, shorter] : shape.relations)
       flow(at, region(longer), region(shorter), "an operation");
+    for (const auto &[from, to] : shape.callableIdentities)
+      joinCallables(at, region(from), region(to), SlotKind::FixedCallable,
+                    "a raw borrow");
     for (const Region number : shape.unverified) {
       regained.push_back(region(number));
       leave({.type = {}, .regions = {region(number)}}, Unrelated::Untyped);

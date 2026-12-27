@@ -553,6 +553,14 @@ brk('an accessor reserves its receiver again during the store', BODY,
     '        !BROKEN && index && call.functionTarget == value->functionTarget &&')
 
 
+brk('a forwarded pointer uses argument order instead of the written type', BODY,
+    '          outer.arguments, id, &SignatureShape::Argument::parameter);',
+    '          outer.arguments, BROKEN && index < outer.arguments.size() ? outer.arguments[index].parameter : id, &SignatureShape::Argument::parameter);')
+brk('a raw borrow drops the identity of a callable slot', TYPES,
+    '        shape.callableIdentities.emplace_back(source[i], target[i + 1]);',
+    '        if (!BROKEN) shape.callableIdentities.emplace_back(source[i], target[i + 1]);')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

@@ -71,6 +71,13 @@ takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
 
+The comparison checker uses the caller’s numbered lifetime slots when a
+call explicitly forwards a type parameter and recovers a typed pointer.
+A raw borrow preserves each callable slot of the pointee, including repeated
+bound occurrences. The owner still bounds the reference and mutable borrows
+still require retention. Missing identity evidence leaves the ordinary
+pointer recovery checks in force.
+
 For a store through an overloaded subscript, MIR lowering and the comparison
 checker use the same argument selection. The index evaluates under the
 receiver reservation. The returned mutable reference protects the subsequent

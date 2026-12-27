@@ -12,6 +12,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <regex>
 #include <set>
 #include <string>
@@ -27,6 +28,7 @@ struct Expected {
   RegionVerdict verdict;
   // Part of the first error.
   std::string_view error = {};
+  std::optional<std::set<std::pair<std::size_t, std::size_t>>> required = {};
 };
 constexpr RegionVerdict accepted = RegionVerdict::Accepted;
 constexpr RegionVerdict rejected = RegionVerdict::Rejected;
@@ -117,6 +119,11 @@ int check(std::string_view what, const std::string &source,
       if (body.verdict != one.verdict) {
         fail(one.function, "unexpected verdict");
         std::cerr << formatRegionReport({{body}}, true);
+      } else if (one.required &&
+                 (one.required->size() != body.inferred.size() ||
+                  *one.required !=
+                      std::set(body.inferred.begin(), body.inferred.end()))) {
+        fail(one.function, "unexpected caller lifetime requirements");
       } else if (!one.error.empty()) {
         // An unsupported body has reasons and no errors.
         std::string all;
@@ -9691,4 +9698,99 @@ int main() {
                source(false), independent, {}, {}, true) +
          check("written and material errors beside uncertain callable ties",
                source(true), alongside, {}, {}, true);
+}
+
+// A shared payload has a callback signature with lifetimes chosen at each
+// invocation. Both borrowing the payload and destroying it preserve that type.
+GTI_UNIT_TEST(region_check_shared_callback_storage) {
+  const std::string source = R"fixture(
+import std.memory;
+import std.functional;
+struct Ctx {
+  int& value;
+  Ctx(int& x) : value(x) {}
+};
+using Callback = std::move_only_function<void(mut Ctx&)>;
+void paint(std::shared_ptr<Callback>& cb, mut Ctx& ctx) {
+  (*cb)(ctx);
+}
+int main() {
+  int x = 1;
+  mut Ctx ctx{x};
+  auto cb = std::make_shared<Callback>([](mut Ctx& c) -> void {});
+  paint(cb, ctx);
+  return 0;
+}
+)fixture";
+  return check("shared callback storage", source,
+               {{"dispose_shared", accepted},
+                {"shared_control::constructor", accepted},
+                {"shared_ptr::__gti_operator_dereference", accepted}}) +
+         check("no written type evidence", source,
+               {{"dispose_shared", unsupported, "a pointer that hides"}},
+               [](const HirProgram &hir, MirProgram &mir) {
+                 for (auto &block : bodyOf(hir, mir, "dispose_shared").blocks)
+                   for (auto &instruction : block.instructions)
+                     if (instruction.functionTarget)
+                       instruction.hirValue = 0;
+               });
+}
+
+// Equal erasures do not equate T and U. A swapped pointer needs the caller
+// to prove both directions; an unused type argument must add no requirement.
+GTI_UNIT_TEST(region_check_forwarded_pointee_positions) {
+  using Edges = std::set<std::pair<std::size_t, std::size_t>>;
+  return check("explicit pointer type arguments", R"fixture(
+import std.memory;
+class V<lifetime a> {
+public:
+  int&<a> value;
+  V(int&<a> value) : value(value) {}
+};
+unsafe B* recover<A,B>(void* raw) { return std::typed_address<B>(raw); }
+unsafe T* same<T,U>(void* raw) { unsafe { return recover<U,T>(raw); } }
+unsafe U* swapped<T,U>(void* raw) { unsafe { return recover<U,T>(raw); } }
+int main() {
+  unsafe {
+    auto a = same<V<_>,V<_>>(nullptr);
+    auto b = swapped<V<_>,V<_>>(nullptr);
+  }
+  return 0;
+}
+)fixture",
+               {{"recover", accepted, {}, Edges{}},
+                {"same", accepted, {}, Edges{}},
+                {"swapped", accepted, {}, Edges{{0, 1}, {1, 0}}},
+                {"main", unsupported, "a pointer that hides"}});
+}
+
+// The callback's bound slots stay with the same storage. The owner still
+// determines the lifetime of the outer reference, including for mutation.
+GTI_UNIT_TEST(region_check_raw_callback_owner) {
+  return check("raw callback owner", R"fixture(
+import std.memory;
+import std.functional;
+class V<lifetime a> {
+public:
+  int&<a> value;
+  V(int&<a> value) : value(value) {}
+};
+using Callback = std::function_ptr<void(V<_>, V<_>)>;
+Callback&<o> read_bound<lifetime o>(const Callback* address, Callback&<o> owner) {
+  unsafe { return std::assume_ref(address, owner); }
+}
+mut Callback&<o> write_bound<lifetime o>(Callback* address, mut Callback&<o> owner) {
+  unsafe { return std::assume_mut(address, owner); }
+}
+mut Callback&<a> wrong_owner<lifetime a, lifetime b>(Callback* address, mut Callback&<b> owner, int&<a> other) {
+  unsafe { return std::assume_mut(address, owner); }
+}
+int main() { return 0; }
+)fixture",
+               {{"read_bound", accepted},
+                {"write_bound", accepted},
+                {"assume_ref", accepted},
+                {"assume_mut", accepted},
+                {"wrong_owner", rejected, "must outlive"}},
+               {}, {}, true);
 }
