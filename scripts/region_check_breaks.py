@@ -734,6 +734,10 @@ brk('dispatch: force ordinary inference on caller-specific helpers', CHECK,
     '      if (!required.contains(key) || contextualOnly.contains(key))',
     '      if (!required.contains(key) || (!BROKEN && contextualOnly.contains(key)))')
 
+brk('dispatch: omit concrete forwarding calls with no rank inputs', BODY,
+    '(rankCalls->forwarders && rankCalls->forwarders->contains(key))',
+    '(!BROKEN && rankCalls->forwarders && rankCalls->forwarders->contains(key))')
+
 
 def broken_sources():
     texts = {}

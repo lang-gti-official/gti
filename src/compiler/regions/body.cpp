@@ -3530,7 +3530,9 @@ private:
     const RankSignature *rank = nullptr;
     const CalleeKey key{MirBodyKind::Function, callee->id};
     if (rankCalls && rankCalls->eligible &&
-        rankCalls->eligible->contains(key) && !signature->rankInputs.empty() &&
+        rankCalls->eligible->contains(key) &&
+        (!signature->rankInputs.empty() ||
+         (rankCalls->forwarders && rankCalls->forwarders->contains(key))) &&
         !callee->virtualMethod && !callee->overrideMethod &&
         !callee->pureVirtual && callee->linkage == LanguageLinkage::Gti &&
         callee->definitionKind == MirDefinitionKind::Source &&

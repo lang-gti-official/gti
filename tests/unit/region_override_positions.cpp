@@ -1786,7 +1786,7 @@ int main() {
 namespace {
 int checkForwardingCaller(const std::string &source, bool member, bool expired,
                           unsigned expectedErrors,
-                          bool independentStore = false) {
+                          bool independentStore = false, bool direct = false) {
   using namespace lang;
   using namespace lang::regions;
   int failures = 0, inspected = 0;
@@ -1826,6 +1826,8 @@ int checkForwardingCaller(const std::string &source, bool member, bool expired,
       if (independentStore)
         continue;
       for (const std::string_view name : {"main", "run", "outer", "forward"}) {
+        if (direct && name == "outer")
+          continue;
         if (name != "main" && (name == "run") != member)
           continue;
         for (bool indirect : {false, true}) {
@@ -2040,4 +2042,59 @@ GTI_UNIT_TEST(region_check_dispatch_mutable_store) {
 
 GTI_UNIT_TEST(region_check_dispatch_shared_store) {
   return forwardingStore(false, false) + forwardingStore(false, true);
+}
+
+// A forwarding call with distinct elided list positions has one fixed
+// pattern. Both mutable arguments still carry the swap's store obligations.
+namespace {
+int concreteForwardingCaller(bool writable, bool expired) {
+  std::string source = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+void swap(mut List& a, mut List& b) { a.swap(b); }
+)";
+  source += writable ? R"(
+void forward(mut std::move_only_function<void(mut List&, mut List&) mut>& f,
+)"
+                     : R"(
+void forward(std::function<void(mut List&, mut List&)>& f,
+)";
+  source += R"(
+             mut List& a, mut List& b) { f(a, b); }
+int main() {
+)";
+  source += writable ? R"(
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+      [](mut List& a, mut List& b) { a.swap(b); unsafe { free(nullptr); } }};
+)"
+                     : R"(
+  std::function<void(mut List&, mut List&)> exchange{swap};
+)";
+  const std::string owner = "  std::string owner{\"text\"};\n";
+  if (!expired)
+    source += owner;
+  source += "  mut List out{};\n  {\n";
+  if (expired)
+    source += owner;
+  source += R"(
+    mut List in{};
+    in.push_back(owner.view());
+    forward(exchange, out, in);
+  }
+  return out[0u64] == "text" ? 0 : 1;
+}
+)";
+  return checkForwardingCaller(source, false, expired, writable ? 2 : 1, false,
+                               true);
+}
+} // namespace
+
+GTI_UNIT_TEST(region_check_dispatch_concrete_forwarding) {
+  return concreteForwardingCaller(false, false) +
+         concreteForwardingCaller(false, true) +
+         concreteForwardingCaller(true, false) +
+         concreteForwardingCaller(true, true);
 }

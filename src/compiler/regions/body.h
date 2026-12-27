@@ -37,6 +37,8 @@ using CalleeKey = std::pair<MirBodyKind, std::size_t>;
 // additional requirements on each call. These positions are contextual.
 struct RankCallPlan {
   const std::set<CalleeKey> *eligible = nullptr;
+  // A concrete forwarding call still needs a proof, even with no choices.
+  const std::set<CalleeKey> *forwarders = nullptr;
   std::map<MirInstructionId, std::optional<std::vector<bool>>> patterns;
   std::map<std::pair<CalleeKey, std::vector<bool>>, InferredRelations> needs;
 };

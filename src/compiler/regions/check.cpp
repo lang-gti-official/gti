@@ -407,7 +407,9 @@ private:
 
   GeneratedBody generateRanked(const Key &key,
                                const RankSignature *context = nullptr) {
-    RankCallPlan plan{.eligible = &rankEligible};
+    RankCallPlan plan{.eligible = &rankEligible,
+                      .forwarders =
+                          contextualOnly.empty() ? nullptr : &contextualOnly};
     std::set<std::pair<decltype(plan.patterns), decltype(plan.needs)>> seen;
     const auto generate = [&](const RankCallPlan *calls) {
       if (context)
@@ -1781,7 +1783,8 @@ ProgramCheck::deriveDispatch(RegionBodyReport *caller) {
       if (invocationRoutes.contains(key) && !dispatched(key) &&
           key.first == MirBodyKind::Function && found != signatures.end() &&
           found->second && found->second->invocationInputs.empty() &&
-          !found->second->rankInputs.empty())
+          (!found->second->rankInputs.empty() ||
+           found->second->generic.empty()))
         contextualOnly.insert(key);
     }
     for (const Key &key : visited)
