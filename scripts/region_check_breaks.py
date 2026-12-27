@@ -777,6 +777,14 @@ brk('dispatch: allow overlapping allocation spans', CHECK,
     'span.first < end ||', '(!BROKEN && span.first < end) ||')
 
 
+brk('dispatch: skip the signature allocation start', CHECK,
+    'call.base != span.formalFirst ||',
+    '(!BROKEN && call.base != span.formalFirst) ||')
+brk('dispatch: skip the signature allocation end', CHECK,
+    'call.base + call.count != span.formalEnd)',
+    '(!BROKEN && call.base + call.count != span.formalEnd))')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

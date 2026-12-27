@@ -146,12 +146,13 @@ public:
           receiverOperand =
               instruction.receiver ? &*instruction.receiver : nullptr;
           const auto firstRegion = output.problem.regions.size();
+          formalRange.reset();
           generate(instruction, at);
-          if (rankCalls && !rankCalls->needs.empty() &&
-              output.storeInputs.contains(instruction.id))
+          if (formalRange)
             output.storeSpans.emplace(
-                instruction.id, InstructionSpan{at, firstRegion,
-                                                output.problem.regions.size()});
+                instruction.id,
+                InstructionSpan{at, firstRegion, output.problem.regions.size(),
+                                formalRange->first, formalRange->second});
           stagedAt = stagedEnd;
           makesLoan = false;
           if (instruction.result) {
@@ -247,6 +248,7 @@ private:
   RankCallState *passingRank = nullptr;
   std::size_t passingInput = 0;
   GeneratedBody output;
+  std::optional<std::pair<std::size_t, std::size_t>> formalRange;
   MirInstructionId current = 0;
 
   std::vector<Storage> storages;
@@ -3335,9 +3337,16 @@ private:
                                      std::pair<MirBodyKind, std::size_t> callee,
                                      Point at,
                                      const RankSignature *rank = nullptr) {
+    const auto firstFormal = output.problem.regions.size();
     std::vector<Region> positions;
     for (std::size_t i = 0; i < shape.unwritten.size(); ++i)
       positions.push_back(temporaryRegion());
+    if (rank && rankCalls &&
+        rankCalls->needs.contains({callee, rank->pattern})) {
+      if (formalRange)
+        unsupported("multiple contextual signatures for one instruction");
+      formalRange.emplace(firstFormal, output.problem.regions.size());
+    }
     const InferredRelations *const needs = needsOf(callee);
     for (const Region number : rank ? std::vector<Region>{} : shape.generic)
       if (!isNeeded(needs, number))

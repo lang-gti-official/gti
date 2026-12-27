@@ -251,8 +251,10 @@ staged point and its fresh region range, recorded separately from the solver
 edges. Argument slots must match that range. Every contextual store edge must
 belong to its own instruction's recorded interval. The MIR scheduler records
 the point and region allocation span around each such instruction. These
-spans must be disjoint in execution-point order. The probe checks each store
-against its span and checks the edge's typed role independently of its label.
+spans must be disjoint in generation order. Each mapping must use exactly
+the signature allocator's subrange within its instruction, excluding operand
+and result temporaries. The probe also checks each edge's typed role
+independently of its label.
 
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make

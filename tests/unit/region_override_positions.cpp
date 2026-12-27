@@ -2179,8 +2179,8 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
   const InferredRelations needs{{0, 1}, {1, staticSlotPosition}};
   body.problem.regions.resize(5);
   body.problem.pointCount = 6;
-  body.storeSpans.emplace(7, InstructionSpan{3, 1, 3});
-  body.storeSpans.emplace(9, InstructionSpan{5, 3, 5});
+  body.storeSpans.emplace(7, InstructionSpan{3, 1, 3, 1, 3});
+  body.storeSpans.emplace(9, InstructionSpan{5, 3, 5, 3, 5});
   body.storeInputs.emplace(7, StoreInputs{3, 1, 2});
   body.storeInputs.emplace(9, StoreInputs{5, 3, 2});
   body.stores.emplace(7, StoreSite{3, {1, 2}, 0, 2});
@@ -2247,6 +2247,19 @@ GTI_UNIT_TEST(region_check_dispatch_store_evidence) {
     b.problem.flows[2].longer = 1;
     b.problem.flows[2].shorter = b.problem.flows[3].longer = 2;
   });
+  // A result temporary is fresh and inside this instruction, but is not
+  // one of the signature's formal regions.
+  damage([](auto &b) {
+    b.problem.regions.resize(6);
+    b.storeSpans.at(9).end = 6;
+    b.storeInputs.at(9).base = 4;
+    b.stores.at(9).positions = {4, 5};
+    b.problem.flows[2].longer = 4;
+    b.problem.flows[2].shorter = b.problem.flows[3].longer = 5;
+  });
+  damage([](auto &b) { b.storeSpans.at(9).first = 4; });
+  damage([](auto &b) { b.storeSpans.at(9).formalFirst = 2; });
+  damage([](auto &b) { b.storeSpans.at(9).formalEnd = 4; });
   damage([](auto &b) { b.stores.at(9).first = 5; });
   damage([](auto &b) { b.problem.flows.pop_back(); });
   damage([](auto &b) { b.flows.pop_back(); });

@@ -77,7 +77,8 @@ bool regions::GeneratedBody::verifiesStore(
     return false;
   const auto &span = scheduled->second;
   if (span.point != call.point || call.base < span.first ||
-      call.base > span.end || call.count > span.end - call.base)
+      call.base > span.end || call.count > span.end - call.base ||
+      call.base != span.formalFirst || call.base + call.count != span.formalEnd)
     return false;
   if (call.point != point || point >= problem.pointCount || !call.base ||
       call.count != positions.size() || call.base > problem.regions.size() ||

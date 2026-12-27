@@ -90,6 +90,9 @@ struct InstructionSpan {
   Point point;
   std::size_t first;
   std::size_t end;
+  // The allocator's exact subrange, excluding operand and result temporaries.
+  std::size_t formalFirst;
+  std::size_t formalEnd;
 };
 struct GeneratedBody {
   std::map<MirInstructionId, InstructionSpan> storeSpans;
