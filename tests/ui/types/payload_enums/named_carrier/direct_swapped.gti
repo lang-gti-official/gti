@@ -1,0 +1,9 @@
+// A constructor-built enum maps swapped result fields to their exact suppliers.
+//@ run-pass
+struct Pair<lifetime a, lifetime b> {
+ int&<a> first; int&<b> second;
+ Pair(int&<a> x, int&<b> y):first(x),second(y){}
+};
+enum Choice<lifetime a, lifetime b>{none,some(Pair<a,b> value)};
+Choice<b,a> wrap<lifetime a,lifetime b>(int&<a>x,int&<b>y){return Choice<b,a>::some(Pair<b,a>(y,x));}
+int main(){int x=2;int y=40;auto result=wrap(x,y);switch(result){case Choice::none:return 1;case Choice::some(auto&pair):return pair.first*10+pair.second-402;}}

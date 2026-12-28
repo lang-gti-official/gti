@@ -1,0 +1,24 @@
+// The enum owns one member and carries an independent borrowed reference.
+//@ run-pass
+class Item<lifetime a> {
+public:
+  int&<a> borrowed;
+  int owned = 4;
+  Item(int&<a> n) : borrowed(n) {}
+};
+enum class Choice<lifetime a> { left(Item<a> x), right(Item<a> x) };
+
+int&<k> field<lifetime k, lifetime a>(Choice<a>&<k> value) {
+  switch (value) {
+  case Choice::left(auto& item): { return item.owned; }
+  case Choice::right(auto& item): { return item.owned; }
+  }
+}
+
+int main() {
+  int n = 17;
+  Choice<_> first = Choice<_>::left(Item<_>(n));
+  Choice<_> second = Choice<_>::right(Item<_>(n));
+  if (field(first) != 4 || field(second) != 4) { return 1; }
+  return 0;
+}

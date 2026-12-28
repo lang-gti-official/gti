@@ -1,0 +1,12 @@
+// A direct accessor chain keeps the span's external element owner.
+//@ run-pass
+//@ exit-code: 0
+import std.span;
+import std.vector;
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(7);
+  mut std::vector<std::span<int>> views{};
+  views.push_back(owner.as_span());
+  return views[0u64][0u64] - 7;
+}

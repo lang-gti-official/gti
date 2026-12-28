@@ -1,0 +1,25 @@
+// A whole-input contract retains the physical referent through an alias.
+//@ run-pass
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+struct Pair<lifetime a, lifetime b> {
+  mut int&<a> first;
+  mut int&<b> second;
+  Pair(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
+};
+View<a> pick<lifetime a, lifetime b>(Pair<a,b>&<a> pair) {
+  return View<_>(pair.first);
+}
+int main() {
+  mut int first=3;
+  mut int second=4;
+  Pair<_,_> pair{first,second};
+  auto& alias=pair;
+  auto view=pick(alias);
+  int result=view.value;
+  first=9;
+  second=7;
+  return result-3;
+}
