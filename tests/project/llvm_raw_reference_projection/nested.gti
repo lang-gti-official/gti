@@ -1,0 +1,5 @@
+// Raw native object reference projection: nested.
+struct Cell { int values[3]; Cell():values({2,4,9}){} };
+class View<lifetime a>{public:Cell&<a> cell;View(Cell&<a> x):cell(x){}};
+int read(const View<_>* p){unsafe{return (*p).cell.values[2];}}
+int main(){Cell c{};View<_> v{c};return read(&v)-9;}

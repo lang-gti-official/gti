@@ -3826,7 +3826,12 @@ bindings) is a place access through the pointer: the same native raw place
 proof that admits a class pointee's field reads admits it, under
 `NativeClassRawAccess`. That proof also admits a by-value argument copied from
 a field read through a raw class pointer (`f(p->field)`), the same read a load
-of the field performs.
+of the field performs. A reference field can then be dereferenced and projected
+further when its exact reference type has one represented referent. That step
+intersects the reference's access permission with the enclosing path's
+permission, so a read-only receiver never becomes mutable. It does not admit ownership-wrapper
+dereferences or malformed projection types; the unsafe raw-access obligation
+remains attached to the operation.
 
 `PolymorphicStorage` now implements private construct, has-value, read/read-mut,
 reset and relocation operations using instructions owned by the sealed session.
