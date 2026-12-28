@@ -1,6 +1,7 @@
 #include "override.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -196,9 +197,19 @@ OverrideResult compareOverrideShapes(TypeTable &types,
   return result;
 }
 
-OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
-                               const MirFunctionInstance &function) {
-  OverrideResult result;
+namespace {
+
+using Overridden = std::function<void(const SignatureShape &own,
+                                      const SignatureShape &base,
+                                      const Typed &baseInOwn,
+                                      HirFunctionInstanceId method)>;
+
+// Visits every method that `function` overrides. Returns why one was missed.
+std::vector<std::string> visitOverridden(const MirProgram &program,
+                                         TypeTable &types,
+                                         const MirFunctionInstance &function,
+                                         const Overridden &visit) {
+  std::vector<std::string> missed;
   const std::set<FunctionId> roots(function.virtualRoots.begin(),
                                    function.virtualRoots.end());
   std::set<FunctionId> open = roots;
@@ -206,14 +217,11 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
   const MirClassInstance *owner =
       function.owner ? program.findClassInstance(*function.owner) : nullptr;
   if (open.empty())
-    return result;
-  if (!owner) {
-    result.unsupported.push_back("an override without its owning class");
-    return result;
-  }
-  types.setReport([&](std::string reason) {
-    result.unsupported.push_back(std::move(reason));
-  });
+    return missed;
+  if (!owner)
+    return {"an override without its owning class"};
+  types.setReport(
+      [&](std::string reason) { missed.push_back(std::move(reason)); });
   const auto signature = [&](const MirFunctionInstance &method,
                              const SemanticType &object) {
     return types.signature({SchemeOwner::Kind::Function, method.declaration},
@@ -251,18 +259,9 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
             open.erase(method.declaration);
             for (const FunctionId root : method.virtualRoots)
               open.erase(root);
-            auto compared =
-                compareOverrideShapes(types, *own, *base, inner, method.id);
-            result.missing.insert(result.missing.end(),
-                                  compared.missing.begin(),
-                                  compared.missing.end());
-            result.unsupported.insert(result.unsupported.end(),
-                                      compared.unsupported.begin(),
-                                      compared.unsupported.end());
-            if (compared.verification)
-              result.verification = std::move(compared.verification);
+            visit(*own, *base, inner, method.id);
           } else {
-            result.unsupported.push_back(
+            missed.push_back(
                 "an override without the signature of its base method");
           }
         }
@@ -270,9 +269,101 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
     }
   }
   if (!open.empty())
-    result.unsupported.push_back("an override without the method it overrides");
+    missed.push_back("an override without the method it overrides");
   types.setReport({});
+  return missed;
+}
+
+} // namespace
+
+OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
+                               const MirFunctionInstance &function) {
+  OverrideResult result;
+  const auto missed = visitOverridden(
+      program, types, function,
+      [&](const SignatureShape &own, const SignatureShape &base,
+          const Typed &inner, HirFunctionInstanceId method) {
+        auto compared = compareOverrideShapes(types, own, base, inner, method);
+        result.missing.insert(result.missing.end(), compared.missing.begin(),
+                              compared.missing.end());
+        result.unsupported.insert(result.unsupported.end(),
+                                  compared.unsupported.begin(),
+                                  compared.unsupported.end());
+        if (compared.verification)
+          result.verification = std::move(compared.verification);
+      });
+  result.unsupported.insert(result.unsupported.end(), missed.begin(),
+                            missed.end());
   return result;
+}
+
+std::optional<std::vector<DispatchedNeeds>>
+dispatchNeeds(const MirProgram &program, TypeTable &types,
+              const MirFunctionInstance &function,
+              const InferredRelations &needs) {
+  std::vector<DispatchedNeeds> all;
+  bool complete = true;
+  const auto missed = visitOverridden(
+      program, types, function,
+      [&](const SignatureShape &own, const SignatureShape &base,
+          const Typed &inner, HirFunctionInstanceId method) {
+        // Classes with a virtual method are invariant in what they name, so
+        // the base's lifetimes and the override's are the same ones. Those of
+        // the parameters are the caller's choice for both. The first one of a
+        // receiver that is a reference is the borrow of the object.
+        const std::size_t skip =
+            base.receiver && base.receiver->type.kind == Kind::Reference;
+        bool same = base.receiver &&
+                    base.receiver->regions.size() ==
+                        inner.regions.size() + skip &&
+                    own.parameters.size() == base.parameters.size();
+        for (std::size_t i = 0; same && i < own.parameters.size(); ++i)
+          same = own.parameters[i].regions.size() ==
+                 base.parameters[i].regions.size();
+        if (!same) {
+          complete = false;
+          return;
+        }
+        // What the base calls the override's lifetime at `position`.
+        const auto named = [&](std::size_t position) {
+          std::vector<std::size_t> found;
+          const auto pair = [&](Region mine, Region other) {
+            if (mine == position + 1 && other != staticRegion &&
+                other != boundRegion &&
+                std::ranges::find(found, other - 1) == found.end())
+              found.push_back(other - 1);
+          };
+          for (std::size_t i = 0; i < inner.regions.size(); ++i)
+            pair(inner.regions[i], base.receiver->regions[i + skip]);
+          for (std::size_t i = 0; i < own.parameters.size(); ++i)
+            for (std::size_t j = 0; j < own.parameters[i].regions.size(); ++j)
+              pair(own.parameters[i].regions[j], base.parameters[i].regions[j]);
+          return found;
+        };
+        DispatchedNeeds one{.method = method};
+        for (const auto &[longer, shorter] : needs) {
+          const std::vector<std::size_t> from = named(longer);
+          const std::vector<std::size_t> to =
+              shorter == staticSlotPosition
+                  ? std::vector<std::size_t>{staticSlotPosition}
+                  : named(shorter);
+          complete = complete && !from.empty() && !to.empty();
+          for (const std::size_t first : from)
+            for (const std::size_t second : to) {
+              if (first == second)
+                continue;
+              complete = complete && (second == staticSlotPosition
+                                          ? base.inferableStatic(first)
+                                          : base.inferableOutlives(first,
+                                                                   second));
+              one.needs.emplace_back(first, second);
+            }
+        }
+        all.push_back(std::move(one));
+      });
+  if (!complete || !missed.empty())
+    return std::nullopt;
+  return all;
 }
 
 OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,

@@ -847,7 +847,8 @@ const SignatureShape *TypeTable::signature(
   return signature({kind, instance}, [&] {
     const RegionScheme *found = scheme(owner.kind, owner.id);
     return found ? makeSignature(*found, object, typeArguments, parameters,
-                                 result, bindsCallables(kind, instance))
+                                 result, bindsCallables(kind, instance),
+                                 dispatches(kind, instance))
                  : std::nullopt;
   });
 }
@@ -859,6 +860,9 @@ bool TypeTable::bindsCallables(MirBodyKind kind, std::size_t instance) const {
   if (binding.contains({kind, instance}))
     return true;
   // Whoever calls a virtual method doesn't know which body runs.
+  return dispatches(kind, instance);
+}
+bool TypeTable::dispatches(MirBodyKind kind, std::size_t instance) const {
   if (kind != MirBodyKind::Function)
     return false;
   const MirFunctionInstance *function = program.findFunctionInstance(instance);
@@ -893,7 +897,8 @@ std::optional<SignatureShape>
 TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
                          const std::vector<SemanticType> &typeArguments,
                          const std::vector<SemanticType> &parameters,
-                         const SemanticType *result, bool binds) {
+                         const SemanticType *result, bool binds,
+                         bool dispatched) {
   const bool closure = object && object->kind == Kind::Lambda;
   Region next = 0;
   const RegionSource fresh = [&] { return ++next; };
@@ -1186,6 +1191,67 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         unmatched.erase(region);
   }
 
+  // What the object's type only names in the signature of a callable is chosen
+  // anew by each call. So a parameter's lifetime is not the object's, even if
+  // one type argument brings both; a body that needs more has to say so. The
+  // interface behind an erased callable names such a lifetime like any other,
+  // so its virtual methods do the same.
+  std::vector<Region> perObject;
+  std::vector<Region> perCallable;
+  if (shape.receiver && !closure &&
+      scheme.owner.kind != SchemeOwner::Kind::Constructor) {
+    std::unordered_set<Region> tied;
+    for (const Own &one : own)
+      tied.insert(one.region);
+    if (shape.result)
+      tied.insert(shape.result->regions.begin(), shape.result->regions.end());
+    std::unordered_set<Region> passedIn;
+    for (const Typed &parameter : shape.parameters) {
+      const std::vector<SlotKind> &kinds = layout(parameter.type).kinds;
+      for (std::size_t i = 0; i < kinds.size(); ++i)
+        if (kinds[i] == SlotKind::Value)
+          passedIn.insert(parameter.regions[i]);
+        else
+          tied.insert(parameter.regions[i]);
+    }
+    const std::vector<SlotKind> &kinds = layout(shape.receiver->type).kinds;
+    for (std::size_t i = 0; i < kinds.size(); ++i)
+      if (kinds[i] == SlotKind::Value && !dispatched)
+        tied.insert(shape.receiver->regions[i]);
+    const auto apart = [&](Region region) {
+      return region != staticRegion && region != boundRegion &&
+             passedIn.contains(region) && !tied.contains(region);
+    };
+    // What the signature says about two of them holds for both pairs.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const auto &[longer, shorter] : bounds)
+        if (apart(longer) != apart(shorter)) {
+          tied.insert({longer, shorter});
+          changed = true;
+        }
+    }
+    std::unordered_map<Region, Region> objects;
+    for (std::size_t i = 0; i < kinds.size(); ++i) {
+      Region &region = shape.receiver->regions[i];
+      if (!apart(region))
+        continue;
+      const auto [known, added] = objects.try_emplace(region, staticRegion);
+      if (added) {
+        known->second = fresh();
+        (kinds[i] == SlotKind::Value ? perObject : perCallable)
+            .push_back(known->second);
+      }
+      region = known->second;
+    }
+    for (std::size_t i = 0, count = bounds.size(); i < count; ++i) {
+      const auto longer = objects.find(bounds[i].first);
+      const auto shorter = objects.find(bounds[i].second);
+      if (longer != objects.end() && shorter != objects.end())
+        bounds.emplace_back(longer->second, shorter->second);
+    }
+  }
+
   // Number the lifetimes in signature order.
   std::vector<Region> positionOf(next + 1, staticRegion);
   const auto number = [&](Region region, bool unwritten) {
@@ -1413,6 +1479,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   shape.passesCallables = !passed.empty();
   if (!binds)
     made.insert(made.end(), passed.begin(), passed.end());
+  made.insert(made.end(), perCallable.begin(), perCallable.end());
   for (const Region region : made)
     if (positionOf[region] == staticRegion) {
       number(region, true);
@@ -1437,6 +1504,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   for (const SchemeTypeParameter &parameter : scheme.typeParameters)
     for (const Region region : slotsOf(parameter.id))
       number(region, true);
+  for (const Region region : perObject)
+    number(region, true);
   // A nested callable can bind a result slot without an ordinary supplier.
   // Decide its rank first: a generic or material occurrence can instead make
   // that same slot an outside lifetime, which still needs a supplier.

@@ -134,6 +134,13 @@ public:
   }
 
   RegionCheckReport run() {
+    const auto omitted = [](const auto &instances) {
+      return std::ranges::any_of(
+          instances, [](const auto &one) { return one.bodyOmitted; });
+    };
+    compiledElsewhere = omitted(hir.functionInstances()) ||
+                        omitted(hir.constructorInstances()) ||
+                        omitted(hir.destructorInstances());
     order = calleesFirst();
     std::deque<Key> pending(order.begin(), order.end());
     std::set<Key> queued(order.begin(), order.end());
@@ -151,10 +158,22 @@ public:
       if (!binds && report.inferred.size() == before &&
           lent == lending.contains(key))
         continue;
-      inferred[key] = report.inferred;
-      for (const Key &caller : callers[key])
-        if (queued.insert(caller).second)
-          pending.push_back(caller);
+      const auto revisit = [&](const Key &changed) {
+        for (const Key &caller : callers[changed])
+          if (queued.insert(caller).second)
+            pending.push_back(caller);
+      };
+      publish(key, report.inferred);
+      revisit(key);
+      // Whoever calls through a base calls this body too.
+      if (!report.inferred.empty() && dispatched(key))
+        if (const auto bases =
+                dispatchNeeds(program, types,
+                              *program.findFunctionInstance(key.second),
+                              report.inferred))
+          for (const DispatchedNeeds &base : *bases)
+            if (publish({MirBodyKind::Function, base.method}, base.needs))
+              revisit({MirBodyKind::Function, base.method});
     }
     std::vector<Key> listed = order;
     checkOverrides(listed);
@@ -167,12 +186,15 @@ public:
     suggest();
     for (auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Accepted) {
+        // With what the overrides that a call can reach ask for.
+        const auto asked = inferred.find(key);
         const auto signature = signatures.find(key);
         report.row = determinedRegionRelations(
             signature == signatures.end() || !signature->second
                 ? std::string()
                 : numbering(*signature->second),
-            report.inferred, lending.contains(key));
+            asked == inferred.end() ? report.inferred : asked->second,
+            lending.contains(key));
       }
     for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
@@ -193,6 +215,19 @@ private:
   const NativeConstantCoverage *constantCoverage;
   TypeTable types;
   InferredTable inferred;
+  // Adds to what callers of `key` provide. Overrides add to their bases, so
+  // nothing may be taken back here.
+  bool publish(const Key &key, const InferredRelations &needs) {
+    InferredRelations &known = inferred[key];
+    const std::size_t before = known.size();
+    for (const auto &need : needs)
+      if (std::ranges::find(known, need) == known.end())
+        known.push_back(need);
+    return known.size() != before;
+  }
+  // Whether the program calls bodies that were judged without the overrides
+  // that exist here.
+  bool compiledElsewhere = false;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
   // cursor: their bodies lend what it refers to, and were excused nothing. One
   // that did not once stays out, so that bodies which call each other settle.
@@ -286,6 +321,21 @@ private:
                 return problem.body.missingNeeds.contains(tie.second);
               }))
         doubted.push_back(key);
+    // Callers through a base cannot see what an override compiled elsewhere
+    // asks for.
+    if (compiledElsewhere)
+      for (const MirFunctionInstance &function : program.functionInstances()) {
+        const HirFunctionInstance *const source =
+            hir.findFunctionInstance(function.id);
+        const RegionRelations *const row = program.regionRelations(
+            {.kind = MirBodyKind::Function, .owner = function.id});
+        if (function.virtualRoots.empty() || !source || !source->bodyOmitted ||
+            (row && row->determined && row->pairs.empty()))
+          continue;
+        const Key key{MirBodyKind::Function, function.id};
+        relating.insert(key);
+        doubted.push_back(key);
+      }
     std::set<Key> seen(doubted.begin(), doubted.end());
     while (!doubted.empty()) {
       const Key key = doubted.back();
@@ -316,12 +366,30 @@ private:
           signature != signatures.end() && signature->second &&
           relating.contains(key) && publishes(key))
         needs.insert_or_assign(key, signature->second->everyNeed());
+    // Any override of an uncertain one's root can be what a call runs.
+    for (const Key &key : uncertainTargets)
+      if (dispatched(key))
+        if (const SignatureShape *const shape = methodShape(key))
+          needs.insert_or_assign(key, shape->everyNeed());
     for (const Key &key : seen)
-      if (reports.at(key).verdict == RegionVerdict::Rejected) {
+      if (const auto known = reports.find(key);
+          known != reports.end() &&
+          known->second.verdict == RegionVerdict::Rejected) {
         keepCertainErrors(key, needs, uncertainTargets);
         diagnosticProblems.erase(key);
       }
     diagnosticProblems.clear();
+  }
+
+  const SignatureShape *methodShape(const Key &key) {
+    const MirFunctionInstance &method =
+        *program.findFunctionInstance(key.second);
+    const MirClassInstance *const owner =
+        method.owner ? program.findClassInstance(*method.owner) : nullptr;
+    return types.signature({SchemeOwner::Kind::Function, method.declaration},
+                           MirBodyKind::Function, method.id,
+                           owner ? &owner->type : nullptr, method.typeArguments,
+                           method.parameterTypes, &method.returnType);
   }
 
   void keepCertainErrors(const Key &key, const InferredTable &needs,
@@ -672,6 +740,25 @@ private:
     return function && (function->virtualMethod || function->overrideMethod);
   }
 
+  // A virtual method's own lifetimes follow its signature. What its class's
+  // type arguments owe each other is for the caller, who chose them, as long
+  // as every base that a call can go through names them too.
+  bool asksThroughBase(const Key &key, const GeneratedBody &generated,
+                       const MissingRelation &missing) {
+    if (compiledElsewhere || !dispatched(key) ||
+        !isArgument(generated, missing.longer) ||
+        (missing.shorter != staticRegion &&
+         !isArgument(generated, missing.shorter)))
+      return false;
+    return dispatchNeeds(
+               program, types, *program.findFunctionInstance(key.second),
+               {{generated.positionOf.at(missing.longer),
+                 missing.shorter == staticRegion
+                     ? staticSlotPosition
+                     : generated.positionOf.at(missing.shorter)}})
+        .has_value();
+  }
+
   // Whether a caller lifetime arrived inside a type argument.
   static bool isArgument(const GeneratedBody &generated, Region region) {
     const auto found = generated.positionOf.find(region);
@@ -939,9 +1026,8 @@ private:
       provable = mostProvable(key, inferred);
     for (const MissingRelation &missing : solution.missing)
       if (!proven.contains({missing.longer, missing.shorter})) {
-        // A virtual method has no callers to ask. What its type arguments
-        // owe each other, as in an erased callable, belongs to the call
-        // through the interface, which is not covered yet.
+        // Not all callers of such a virtual method can be asked, or they
+        // cannot name both: one belongs to what the object holds.
         if (dispatched(key) && isArgument(generated, missing.longer) &&
             (missing.shorter == staticRegion ||
              isArgument(generated, missing.shorter)))
@@ -1408,7 +1494,8 @@ private:
                        found->second.end());
     }
     for (const Key &key : affected)
-      trial.needs.erase(key);
+      if (!dispatched(key))
+        trial.needs.erase(key);
     for (bool changed = true; changed;) {
       changed = false;
       for (const Key &key : order) {
@@ -1630,7 +1717,8 @@ private:
              const MissingRelation &missing, RegionBodyReport &report) {
     const auto longer = generated.positionOf.find(missing.longer);
     const auto shorter = generated.positionOf.find(missing.shorter);
-    if (longer == generated.positionOf.end() || !publishes(key))
+    if (longer == generated.positionOf.end() ||
+        !(publishes(key) || asksThroughBase(key, generated, missing)))
       return;
     std::pair relation{longer->second, staticSlotPosition};
     if (missing.shorter == staticRegion) {

@@ -312,6 +312,8 @@ public:
   void bindCallables(MirBodyKind kind, std::size_t instance);
   [[nodiscard]] bool bindsCallables(MirBodyKind kind,
                                     std::size_t instance) const;
+  // Whether a call through a base can run this body.
+  [[nodiscard]] bool dispatches(MirBodyKind kind, std::size_t instance) const;
 
   // That of a closure's call, with the closure as its receiver.
   [[nodiscard]] const SignatureShape *
@@ -455,7 +457,8 @@ private:
   makeSignature(const RegionScheme &scheme, const SemanticType *object,
                 const std::vector<SemanticType> &typeArguments,
                 const std::vector<SemanticType> &parameters,
-                const SemanticType *result, bool binds = false);
+                const SemanticType *result, bool binds = false,
+                bool dispatched = false);
   [[nodiscard]] IntrinsicShape
   makeIntrinsic(IntrinsicKind kind, const std::vector<SemanticType> &parameters,
                 const SemanticType &result);

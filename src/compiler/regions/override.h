@@ -42,6 +42,18 @@ compareOverrideShapes(TypeTable &types, const SignatureShape &own,
 compareOverride(const MirProgram &program, TypeTable &types,
                 const MirFunctionInstance &function);
 
+// What an override's body needs between the lifetimes in its class's type
+// arguments, as each method it overrides names them. A caller through the base
+// has to provide that (LC-7). Nothing if a base cannot name one of them.
+struct DispatchedNeeds {
+  HirFunctionInstanceId method = 0;
+  InferredRelations needs;
+};
+[[nodiscard]] std::optional<std::vector<DispatchedNeeds>>
+dispatchNeeds(const MirProgram &program, TypeTable &types,
+              const MirFunctionInstance &function,
+              const InferredRelations &needs);
+
 // Whether a function or closure with the signature `target`, whose body needs
 // `needs`, does what calls through a callable with the signature `promised`
 // count on. Nobody calls it with more than that says.
