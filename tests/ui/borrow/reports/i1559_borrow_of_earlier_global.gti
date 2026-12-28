@@ -1,4 +1,4 @@
-// #1559: A global vector holds a borrow of a global that is declared before it.
+// #1559: A global vector holds a borrow of earlier global storage; neither is destroyed.
 //@ run-pass
 import std.memory;
 import std.panic;
@@ -23,7 +23,7 @@ std::vector<int> numbers() {
 }
 
 std::vector<int> name = numbers();
-mut std::vector<Late<static>> held{};
+mut std::vector<Late<static>> held{};  //~ WARN GTI-S2143
 
 int main() {
   held.push_back(Late<static>(name[0]));

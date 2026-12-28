@@ -1,4 +1,4 @@
-// RFC 0021: Globals end in reverse order. The destructor of the first one reads text of the second, which ended before.
+// RFC 0021: A global carrier assignment requires the persistent-storage lifetime contract.
 import std.io;
 import std.string;
 import std.string_view;
@@ -10,7 +10,7 @@ public:
   void set(std::string_view next) mut { this.seen = next; }
   ~Reporter() { std::println(this.seen); }
 };
-mut Reporter reporter = Reporter("");
+mut Reporter reporter = Reporter("");  //~ WARN GTI-S2143
 std::string text = "a text that is long enough for the heap";
 
 int main() {
