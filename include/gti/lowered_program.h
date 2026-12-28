@@ -21,6 +21,7 @@
 namespace lang {
 
 class LoweredProgramBuilder;
+class NativeRegionProof;
 struct LoweredProgramTestAccess;
 
 using LoweredDeclarationId = std::size_t;
@@ -1028,6 +1029,10 @@ private:
 
   TargetInfo target_;
   MirProgram mir_;
+  // Source authority and its untrusted rewrite claims travel together.
+  // Contents verification replays them independently of construction seals.
+  std::shared_ptr<const NativeRegionProof> nativeProof_;
+  std::vector<MirTransformRecord> nativeTransformations_;
   ProgramKind programKind_ = ProgramKind::Executable;
   std::optional<LoweredEmbeddingPlan> embeddingPlan_;
   std::vector<LoweredBody> bodies_;

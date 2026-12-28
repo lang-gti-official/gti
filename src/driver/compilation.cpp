@@ -55,6 +55,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
       .requireEntryPoint = request.requiresEntryPoint(),
       .requireFunctionDefinitions = request.requiresFunctionDefinitions(),
       .progress = progress};
+  options.retainNativeProof = artifact && regionCheckRequired();
   options.recordWrittenUses = inputs.recordWrittenUses;
   options.rawPointerAudit = request.rawPointerAudit();
   options.reportLibraryAuditFindings = request.rawPointerAuditLibraryFindings();
@@ -288,7 +289,8 @@ LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
   return LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir,
       optimizedProgram.sourceMir(), std::move(optimizedProgram.mir),
-      optimizedProgram.report.transformations, request.target(), verified);
+      optimizedProgram.report.transformations, request.target(), verified,
+      optimizedProgram.nativeRegionProof());
 }
 
 } // namespace
@@ -328,7 +330,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
         .level = request.optimization(),
         .target = request.target(),
         .options = {.verifyMir = loweredProgramSealValidation()},
-        .compatibility = &optimizations});
+        .compatibility = &optimizations,
+        .nativeProof = frontend.nativeRegionProof()});
   }();
   optimizationProgress.finish();
   if (!optimizedProgram.valid()) {

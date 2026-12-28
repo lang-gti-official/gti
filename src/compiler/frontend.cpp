@@ -4591,8 +4591,13 @@ void Frontend::retainNativeRegionProof(const std::filesystem::path &entryPath,
     return;
   std::vector<std::pair<MirBodyAddress, RegionRelations>> rows;
   rows.reserve(report.bodies.size());
-  for (auto &body : report.bodies)
+  for (auto &body : report.bodies) {
+    if (body.address.kind == MirBodyKind::Function ||
+        body.address.kind == MirBodyKind::Constructor ||
+        body.address.kind == MirBodyKind::Destructor)
+      result.mir.recordRegionRelations(body.address, body.row);
     rows.emplace_back(body.address, std::move(body.row));
+  }
 
   // Freeze by moving the exact checked graph. The compatibility field is a
   // distinct working copy; later optimizer adoption must compare it exactly

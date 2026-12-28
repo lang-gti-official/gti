@@ -2,6 +2,7 @@
 #include "gti/application_functions.h"
 #include "gti/mir_effects.h"
 #include "gti/mir_verifier.h"
+#include "gti/native_region_proof.h"
 #include "gti/support.h"
 
 #include "gti/ast.h"
@@ -2026,9 +2027,11 @@ LoweredProgramBuild LoweredProgramBuilder::build(
     const HirProgram &hir, const MirProgram &sourceMir,
     const MirProgram &optimizedMir,
     const std::vector<MirTransformRecord> &transformations,
-    const TargetInfo &target, LoweredProgramVerifiedInputs verified) const {
+    const TargetInfo &target, LoweredProgramVerifiedInputs verified,
+    std::shared_ptr<const NativeRegionProof> nativeProof) const {
   return buildImpl(program, semantics, hir, sourceMir, optimizedMir,
-                   transformations, target, verified, nullptr);
+                   transformations, target, verified, nullptr,
+                   std::move(nativeProof));
 }
 
 LoweredProgramBuild LoweredProgramBuilder::build(
@@ -2036,9 +2039,11 @@ LoweredProgramBuild LoweredProgramBuilder::build(
     const HirProgram &hir, const MirProgram &sourceMir,
     MirProgram &&optimizedMir,
     const std::vector<MirTransformRecord> &transformations,
-    const TargetInfo &target, LoweredProgramVerifiedInputs verified) const {
+    const TargetInfo &target, LoweredProgramVerifiedInputs verified,
+    std::shared_ptr<const NativeRegionProof> nativeProof) const {
   return buildImpl(program, semantics, hir, sourceMir, optimizedMir,
-                   transformations, target, verified, &optimizedMir);
+                   transformations, target, verified, &optimizedMir,
+                   std::move(nativeProof));
 }
 
 LoweredProgramBuild LoweredProgramBuilder::buildImpl(
@@ -2047,8 +2052,14 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     const MirProgram &optimizedMir,
     const std::vector<MirTransformRecord> &transformations,
     const TargetInfo &target, LoweredProgramVerifiedInputs verified,
-    MirProgram *ownedMir) const {
+    MirProgram *ownedMir,
+    std::shared_ptr<const NativeRegionProof> nativeProof) const {
   LoweredProgramBuild build;
+  if (nativeProof && sourceMir != nativeProof->sourceMir()) {
+    addIssue(build.issues, LoweredProgramIssueKind::InvalidSourceMir,
+             "native proof does not match lowered-program source MIR");
+    return build;
+  }
   if (!target.supported()) {
     addIssue(build.issues, LoweredProgramIssueKind::UnsupportedTarget,
              "lowered program requires a supported target data layout");
@@ -2146,6 +2157,9 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   }
 
   LoweredProgram lowered;
+  lowered.nativeProof_ = std::move(nativeProof);
+  if (lowered.nativeProof_)
+    lowered.nativeTransformations_ = transformations;
   lowered.target_ = target;
   lowered.identities_ = persistentInstanceIdentities(semantics, hir);
   // Recompute after discovery. Editor-only omissions have no record, and
@@ -2485,8 +2499,9 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   else
     lowered.mir_ = optimizedMir;
   lowered.indexDeclarations();
-  // The backend checks the same program when it takes it.
-  if (loweredProgramSealValidation()) {
+  // Native lineage is an admission requirement even when compiler checking
+  // is disabled. The backend also checks its independently owned snapshot.
+  if (lowered.nativeProof_ || loweredProgramSealValidation()) {
     const PhaseTimeScope timeScope("lowered-verify-contents");
     build.issues = lowered_detail::verifyLoweredProgramContents(lowered);
   }

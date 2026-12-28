@@ -182,8 +182,14 @@ shares the certified source instead of copying another graph. Ordinary
 non-retained codegen therefore needs two graphs; returning a mutable source to
 a retained frontend can require an additional copy while the proof remains
 alive. Early-copy peak memory and this retained path require measurement.
-Source adoption does not bypass existing verification or establish final
-native backend admission.
+Source adoption does not bypass existing checks. When a native proof is
+provided, the lowered-program builder checks exact source correspondence and
+replays all transformation claims; immutable lowered-program admission repeats
+that content check on its owned value. Compiler-validation settings and caller
+verification hints cannot skip this proof lineage. The proof and records are
+retained by the lowered program. This optional path still does not delegate
+legacy rules or make missing native proofs acceptable for native-required
+execution; that policy must be introduced before the checker switch.
 
 The frontend verifies the source MIR of every program it accepts: that is the
 borrow checker, and it always runs. Everything this document says the optimizer

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/mir_source.h"
+#include "gti/mir_verifier.h"
 #include "gti/region_relations.h"
 
 #include <utility>
@@ -22,6 +23,15 @@ public:
     return source_.program();
   }
   [[nodiscard]] const auto &relations() const { return relations_; }
+
+  // Replay untrusted transformation claims from this exact owned source.
+  // This check is independent of compiler-validation and caller check flags.
+  [[nodiscard]] MirVerificationResult verifyOptimized(
+      const MirProgram &optimized,
+      const std::vector<MirTransformRecord> &transformations) const {
+    return verifyMirOptimizationCoherence(sourceMir(), optimized,
+                                          transformations);
+  }
 
 private:
   NativeRegionProof(

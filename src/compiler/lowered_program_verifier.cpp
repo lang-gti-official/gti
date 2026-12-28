@@ -1,6 +1,7 @@
 #include "gti/compiled_scalar_unit.h"
 #include "gti/lowered_program.h"
 #include "gti/mir_verifier.h"
+#include "gti/native_region_proof.h"
 
 #include "gti/failure_metadata.h"
 #include "gti/lowered_program_printer.h"
@@ -751,6 +752,15 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
                  "root");
       }
     }
+  }
+  // A native proof's lineage is mandatory content verification, not a
+  // construction-seal or optional compiler-validation check.
+  if (program.nativeProof_) {
+    const auto native = program.nativeProof_->verifyOptimized(
+        program.mir_, program.nativeTransformations_);
+    if (!native.valid())
+      addIssue(issues, LoweredProgramIssueKind::InvalidOptimization,
+               "native proof lineage failed: " + native.errors.front().message);
   }
   // The frontend verified the MIR this program was built from. Verifying the
   // optimized copy again checks the compiler, not the source.

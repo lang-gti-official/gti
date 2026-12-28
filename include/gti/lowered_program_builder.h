@@ -10,6 +10,7 @@ namespace lang {
 class HirProgram;
 class Program;
 class SemanticModel;
+class NativeRegionProof;
 
 struct LoweredProgramBuild {
   std::optional<LoweredProgram> program;
@@ -41,8 +42,8 @@ public:
         const HirProgram &hir, const MirProgram &sourceMir,
         const MirProgram &optimizedMir,
         const std::vector<MirTransformRecord> &transformations,
-        const TargetInfo &target,
-        LoweredProgramVerifiedInputs verified = {}) const;
+        const TargetInfo &target, LoweredProgramVerifiedInputs verified = {},
+        std::shared_ptr<const NativeRegionProof> nativeProof = {}) const;
   // Transfer storage only after checks and collection finish reading both MIR
   // inputs.
   [[nodiscard]] LoweredProgramBuild
@@ -50,8 +51,8 @@ public:
         const HirProgram &hir, const MirProgram &sourceMir,
         MirProgram &&optimizedMir,
         const std::vector<MirTransformRecord> &transformations,
-        const TargetInfo &target,
-        LoweredProgramVerifiedInputs verified = {}) const;
+        const TargetInfo &target, LoweredProgramVerifiedInputs verified = {},
+        std::shared_ptr<const NativeRegionProof> nativeProof = {}) const;
 
 private:
   [[nodiscard]] LoweredProgramBuild
@@ -60,7 +61,8 @@ private:
             const MirProgram &optimizedMir,
             const std::vector<MirTransformRecord> &transformations,
             const TargetInfo &target, LoweredProgramVerifiedInputs verified,
-            MirProgram *ownedMir) const;
+            MirProgram *ownedMir,
+            std::shared_ptr<const NativeRegionProof> nativeProof) const;
 };
 
 } // namespace lang

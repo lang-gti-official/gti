@@ -548,8 +548,10 @@ std::string recordRegionRows(FrontendResult &result,
   // An inspection may have succeeded before a later step failed. Even then
   // its observations are useful for comparison, never for a later build.
   const bool store =
-      mode == RegionRecordMode::Store && report.hasMir &&
-      result.canGenerateCode() && !result.cancelled &&
+      // Private native issuance already froze the final exact rows. An
+      // observation report cannot replace them after publication.
+      mode == RegionRecordMode::Store && !result.nativeRegionProof() &&
+      report.hasMir && result.canGenerateCode() && !result.cancelled &&
       !result.hadSuppressedDiagnostics && result.inspectionGap.empty() &&
       !result.mirBorrowRejected &&
       std::ranges::none_of(result.diagnostics, [](const Diagnostic &d) {

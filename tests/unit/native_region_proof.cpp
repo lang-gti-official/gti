@@ -2,11 +2,14 @@
 // MIR.
 #include "gti/native_region_proof.h"
 #include "gti/frontend.h"
+#include "gti/lowered_program_builder.h"
 #include "gti/optimizer.h"
+#include "gti/region_check.h"
 #include "unit_test.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -30,10 +33,12 @@ GTI_UNIT_TEST(native_region_proof) {
   const std::string source =
       "int&<a> pick<lifetime a>(int&<a> x) { return x; } "
       "T unused<T>(T x) { return x; } "
-      "int main() { int x=1; return pick(x)-1; }";
+      "int grouped() { return (((0))); } "
+      "int main() { int x=1; return pick(x)-1+grouped(); }";
   FrontendOptions options;
   options.requireRegions = true;
   options.retainNativeProof = true;
+  options.retainApplicationBodies = true;
   auto frontend = Frontend(options).analyze("native.gti", source);
   for (const auto &d : frontend.diagnostics)
     std::cerr << d.code << ": " << d.message << '\n';
@@ -47,6 +52,26 @@ GTI_UNIT_TEST(native_region_proof) {
                   frontend.mir.functionInstances().data(),
           "certified source is not an independent exact snapshot");
   require(!proof->relations().empty(), "final native relations were lost");
+
+  for (const auto &[body, row] : proof->relations())
+    if (body.kind == MirBodyKind::Function ||
+        body.kind == MirBodyKind::Constructor ||
+        body.kind == MirBodyKind::Destructor) {
+      const auto *stored = frontend.mir.regionRelations(body);
+      require(stored && *stored == row,
+              "frozen MIR omitted a final native relation");
+    }
+  require(bool(frontend.qualifiedRegions),
+          "missing observation-report control");
+  if (frontend.qualifiedRegions) {
+    auto observation = *frontend.qualifiedRegions;
+    for (auto &body : observation.bodies)
+      body.row.lends = !body.row.lends;
+    (void)recordRegionRows(frontend, observation, false,
+                           RegionRecordMode::Store, false);
+    require(frontend.mir == proof->sourceMir(),
+            "an observation report overwrote certified compatibility rows");
+  }
 
   const auto *workingAllocation = frontend.mir.functionInstances().data();
   const auto *sourceAllocation = proof->sourceMir().functionInstances().data();
@@ -71,6 +96,99 @@ GTI_UNIT_TEST(native_region_proof) {
   require(!refused.valid() && !refused.nativeRegionProof() &&
               !refused.report.inputVerification.errors.empty(),
           "mismatched source adopted proof with validation disabled");
+
+  const char *validation = std::getenv("GTI_COMPILER_VALIDATION");
+  const std::string savedValidation = validation ? validation : "";
+  const bool hadValidation = validation != nullptr;
+  setenv("GTI_COMPILER_VALIDATION", "0", 1);
+  const LoweredProgramVerifiedInputs claimedChecks{true, true, true};
+  auto lowered = LoweredProgramBuilder().build(
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
+      optimized.mir, optimized.report.transformations, TargetInfo::host(),
+      claimedChecks, proof);
+  require(lowered.valid(), "valid native lineage did not reach lowering");
+  if (lowered.program) {
+    require(verifyLoweredProgram(*lowered.program).empty(),
+            "valid native lowered contents failed validation");
+    auto &mir = const_cast<MirProgram &>(lowered.program->mir());
+    findMirBody(mir, address)->blocks.clear();
+    const auto errors = verifyLoweredProgram(*lowered.program);
+    require(std::ranges::any_of(errors,
+                                [](const auto &e) {
+                                  return e.detail.find(
+                                             "native proof lineage failed") !=
+                                         std::string::npos;
+                                }),
+            "mutated native output escaped mandatory lineage verification");
+  }
+  auto wrongSource = proof->sourceMir();
+  findMirBody(wrongSource, address)->blocks.clear();
+  auto wrongPair = LoweredProgramBuilder().build(
+      frontend.program, frontend.semantics, frontend.hir, wrongSource,
+      optimized.mir, optimized.report.transformations, TargetInfo::host(),
+      claimedChecks, proof);
+  require(!wrongPair.valid() &&
+              std::ranges::any_of(wrongPair.issues,
+                                  [](const auto &e) {
+                                    return e.detail.find(
+                                               "native proof does not match") !=
+                                           std::string::npos;
+                                  }),
+          "caller verification flags admitted a different source");
+  auto optimizedO3 =
+      OptimizationPipeline().run({.hir = frontend.hir,
+                                  .mir = proof->sourceMir(),
+                                  .level = OptimizationLevel::O3,
+                                  .options = {.verifyMir = false},
+                                  .nativeProof = proof});
+  require(optimizedO3.valid(), "valid O3 native optimization failed");
+  auto loweredO3 = LoweredProgramBuilder().build(
+      frontend.program, frontend.semantics, frontend.hir,
+      optimizedO3.sourceMir(), optimizedO3.mir,
+      optimizedO3.report.transformations, TargetInfo::host(), claimedChecks,
+      proof);
+  require(loweredO3.valid(), "canonical O3 native rewrites did not replay");
+  require(!optimizedO3.report.transformations.empty(),
+          "O3 control exercised no actual canonical rewrites");
+  auto changedRow = optimized.mir;
+  require(!proof->relations().empty(), "no relation to mutate");
+  if (!proof->relations().empty()) {
+    auto [body, row] = proof->relations().front();
+    row.lends = !row.lends;
+    changedRow.recordRegionRelations(body, row);
+    require(verifyMirProgram(changedRow).valid(),
+            "row mutation did not remain structurally valid");
+    auto changed = LoweredProgramBuilder().build(
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), changedRow, optimized.report.transformations,
+        TargetInfo::host(), claimedChecks, proof);
+    require(!changed.valid() &&
+                std::ranges::any_of(
+                    changed.issues,
+                    [](const auto &e) {
+                      return e.detail.find("native proof lineage failed") !=
+                             std::string::npos;
+                    }),
+            "valid but unrecorded native row edit escaped replay");
+  }
+  std::vector<LoweredProgramIssue> admissionIssues;
+  auto admitted = loweredO3.program
+                      ? verifiedLoweredProgram(std::move(*loweredO3.program),
+                                               admissionIssues)
+                      : std::optional<VerifiedLoweredProgram>{};
+  require(admitted.has_value() && admissionIssues.empty(),
+          "valid native output did not receive immutable admission");
+  auto forgedRecords = optimized.report.transformations;
+  forgedRecords.push_back({});
+  auto forged = LoweredProgramBuilder().build(
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
+      optimized.mir, forgedRecords, TargetInfo::host(), claimedChecks, proof);
+  require(!forged.valid(),
+          "caller flags admitted forged native rewrite records");
+  if (hadValidation)
+    setenv("GTI_COMPILER_VALIDATION", savedValidation.c_str(), 1);
+  else
+    unsetenv("GTI_COMPILER_VALIDATION");
 
   options.retainNativeProof = false;
   auto diagnostic = Frontend(options).analyze("native.gti", source);
@@ -130,5 +248,18 @@ GTI_UNIT_TEST(native_region_proof) {
   require(proof->sourceMir().functionInstances().data() == sourceAllocation &&
               !proof->relations().empty(),
           "proof did not retain source after frontend and optimizer release");
+  optimizedO3 = {};
+  lowered = {};
+  loweredO3 = {};
+  proof.reset();
+  if (admitted) {
+    setenv("GTI_COMPILER_VALIDATION", "0", 1);
+    require(verifyLoweredProgram(admitted->program()).empty(),
+            "detached native admission lost its proof owner or records");
+    if (hadValidation)
+      setenv("GTI_COMPILER_VALIDATION", savedValidation.c_str(), 1);
+    else
+      unsetenv("GTI_COMPILER_VALIDATION");
+  }
   return failures;
 }

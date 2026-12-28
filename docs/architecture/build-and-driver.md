@@ -99,10 +99,18 @@ public compatibility MIR and diagnostic reports. No caller-supplied provider,
 validity flag, report, or fingerprint can issue it. Optimizer adoption compares
 the entire mutable input with the certified source, even when compiler
 validation is disabled, and shares source ownership while consuming the
-existing working copy. This checkpoint does not remove any legacy rule or
-authorize backend admission: mandatory proof transfer through canonical
-rewrites, lowered-program verification, constants, macros and package reuse
-remains required before native rules can replace legacy rules. A complete
+existing working copy. Qualification artifact requests opt into this transfer.
+The final accepted relation rows are written before freezing; later observation
+reports cannot overwrite them. The lowered-program builder and immutable
+admission both replay transformation claims from the retained source, even
+when compiler validation is disabled or callers claim all prior checks passed.
+The proof and rewrite records remain owned by the detached lowered program.
+
+This checkpoint does not remove any legacy rule. Absence of a proof still
+selects the ordinary legacy path; it is not native-required enforcement.
+Mandatory native authority for constants, macros, archives and reuse, and the
+explicit delegation of owned legacy rules, remain required before native
+rules can replace legacy rules. A complete
 native program proof can replace an explicitly owned legacy rule without
 reconstructing a second per-loan provenance graph; a partial bridge would
 need exact obligation correspondence.
@@ -111,8 +119,10 @@ Qualification rechecks source-backed records. For a detached library the
 bundle configuration identifies the required checker and rules version.
 A comparison build cannot supply that bundle, even when its exported
 functions have accepted rows. Every dependency needs the same producer
-check. A qualified library records the relations of each accepted concrete
-callable after the driver applies its final warning policy. Without the
+check. A qualified library publishes the relations of each accepted concrete
+callable only after the driver applies its final warning policy. When a private
+proof exists, its final rows are already frozen in the frontend's MIR; an
+observation report cannot change them. Without the
 required row, a call across the boundary remains unproved.
 
 Both modes below and qualification use
