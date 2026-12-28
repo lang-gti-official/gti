@@ -6,6 +6,7 @@
 #include "gti/driver/artifact.h"
 #include "gti/driver/compiled_scalar_library.h"
 #include "gti/driver/project_records.h"
+#include "gti/region_check.h"
 
 #include <algorithm>
 #include <exception>
@@ -44,6 +45,14 @@ CheckedLibrary::CheckedLibrary(const ExecutableBuildRequest &request)
   };
   add(request.cache()->compilerIdentity);
   add(request.cache()->projectModelIdentity);
+  if (regionCheckRequired()) {
+    add("region-check.required");
+    add(regionRulesVersion);
+  }
+  if (nativeBorrowCheckRequested()) {
+    add("region-check.native-caller-store");
+    add(regionRulesVersion);
+  }
   add(compilation.entry().string());
   add(compilation.standardLibrary().root.string());
   add(request.toolchain().runtimeLibrary.string());

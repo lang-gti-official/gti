@@ -1883,6 +1883,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   identity.add("cache.schema", buildCacheSchema(request));
   if (regionCheckRequired())
     identity.add("region-check.required", regionRulesVersion);
+  if (nativeBorrowCheckRequested())
+    identity.add("region-check.native-caller-store", regionRulesVersion);
   const auto records = regionRecordMode();
   if (records != RegionRecordMode::Disabled)
     identity.add(records == RegionRecordMode::Store ? "region-check.rows"

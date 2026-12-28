@@ -1,6 +1,7 @@
 #include "gti/optimizer.h"
 #include "gti/native_region_proof.h"
 #include "gti/support.h"
+#include "mir_native_verification.h"
 
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
@@ -1356,7 +1357,11 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
   } else {
     result = OptimizedProgram(std::move(request.mir));
   }
-  result.report.verificationEnabled = request.options.verifyMir;
+  const auto nativeContext = result.nativeProof_
+                                 ? result.nativeProof_->verificationContext()
+                                 : nullptr;
+  result.report.verificationEnabled =
+      request.options.verifyMir || bool(nativeContext);
 
   // Vocabulary admission is unconditional. Disabling expensive verification
   // must never let an unknown terminator masquerade as a CFG exit.
@@ -1376,10 +1381,14 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
       break;
   }
 
-  if (request.options.verifyMir && result.report.inputVerification.valid()) {
+  if ((request.options.verifyMir || nativeContext) &&
+      result.report.inputVerification.valid()) {
     const PhaseTimeScope timeScope("mir-verify-input");
     result.report.inputVerification =
-        request.level == OptimizationLevel::O0
+        nativeContext
+            ? mir_detail::verifyMirProgramWithVerifiedBodies(
+                  result.sourceMir(), nullptr, nullptr, nativeContext.get())
+        : request.level == OptimizationLevel::O0
             ? verifyMirProgram(result.sourceMir())
             : mir_detail::verifyMirOptimizationInput(result.sourceMir());
   }
@@ -1398,6 +1407,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
       compatibility = &localCompatibility;
     }
     MirBodyAnalysisManager analyses;
+    analyses.nativeVerification = nativeContext.get();
     analyses.verifyEdits = request.options.verifyMir;
     if (request.options.verifyMir)
       analyses.verifiedInput = &result.sourceMir();
@@ -1502,13 +1512,13 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
             : 0;
   }
 
-  if (request.options.verifyMir) {
+  if (request.options.verifyMir || nativeContext) {
     // The source snapshot is the input verified above.
     const PhaseTimeScope timeScope("mir-verify-output-coherence");
     result.report.outputVerification =
         mir_detail::verifyVerifiedMirOptimizationCoherence(
             result.sourceMir(), result.mir, result.report.transformations, true,
-            false);
+            false, nativeContext.get());
   }
   return result;
 }

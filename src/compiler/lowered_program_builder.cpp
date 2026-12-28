@@ -2099,6 +2099,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
                "source MIR debug facts differ from exact accepted HIR facts");
   }
   const MirVerificationResult sourceVerification = [&] {
+    if (nativeProof)
+      return nativeProof->verifyOptimized(sourceMir, {});
     if (verified.sourceMirVerified)
       return MirVerificationResult{};
     const PhaseTimeScope timeScope("lowered-verify-source-mir");
@@ -2114,6 +2116,13 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   // program is identical to its source.
   const MirVerificationResult optimizedVerification = [&] {
     const PhaseTimeScope timeScope("lowered-verify-optimized-mir");
+    if (nativeProof) {
+      auto checked =
+          nativeProof->verifyOptimized(optimizedMir, transformations);
+      for (auto &error : checked.errors)
+        error.message = "native proof lineage failed: " + error.message;
+      return checked;
+    }
     if (verified.optimizedMirVerified)
       return MirVerificationResult{};
     return optimizedMir == sourceMir ? sourceVerification
@@ -2136,6 +2145,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
                  : failureVerification.errors.front());
   }
   const MirVerificationResult optimization = [&] {
+    if (nativeProof)
+      return optimizedVerification;
     if (verified.optimizationCoherenceVerified &&
         sourceMir.sourceDebugProfile() == SourceDebugProfile::None)
       return MirVerificationResult{};

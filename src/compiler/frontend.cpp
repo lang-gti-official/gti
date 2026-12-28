@@ -3,6 +3,9 @@
 #include "gti/background_release.h"
 #include "gti/instance_identities.h"
 #include "gti/native_region_proof.h"
+#include "mir_native_verification.h"
+#include "mir_verification_support.h"
+#include "native_region_proof_support.h"
 
 #include "application_body_cache.h"
 #include "diagnostic_registry.h"
@@ -2486,7 +2489,9 @@ bool Frontend::appendTestDispatcher(
 }
 
 Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
-  options.requireRegions |= regionCheckRequired();
+  options.nativeBorrowCheck |= nativeBorrowCheckRequested();
+  options.requireRegions |= regionCheckRequired() || options.nativeBorrowCheck;
+  options.retainNativeProof |= options.nativeBorrowCheck;
   if (options.requireRegions) {
     // Qualification must see the original errors and the full definitions.
     // A saved analysis without a checked region row cannot certify a body.
@@ -4187,7 +4192,21 @@ void Frontend::verifyLowering(
   };
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
+  // The capability never leaves this exact lowering transaction. Observers
+  // can mutate the semantic provider, so they cannot request native authority.
+  if (options.nativeBorrowCheck &&
+      (options.inspectMir || options.inspectSemantics)) {
+    result.diagnostics.push_back(makeDiagnostic(
+        DiagnosticId::RegionProofIncomplete,
+        SourceSpan{entryPath.string(), 0, 0, 1},
+        {"native admission with a mutable inspection callback"}));
+    result.mirValid = false;
+    return;
+  }
+  const mir_detail::NativeBorrowVerification nativeContext;
+  const auto *native = options.nativeBorrowCheck ? &nativeContext : nullptr;
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
+  lowerer.nativeVerification = native;
   verification.lowerings = reuse;
   verification.bodyJobs = options.mirLoweringJobs;
   verification.producesPackage = options.retainApplicationBodies;
@@ -4244,6 +4263,7 @@ void Frontend::verifyLowering(
   // until structural validation, the existing borrow checks and await checks
   // have succeeded. A retry gets a new judgment.
   std::optional<std::vector<Diagnostic>> regionErrors;
+  std::unique_ptr<const NativeConstantCoverage> constantCoverage;
   std::shared_ptr<const RegionCheckReport> qualifiedRegions;
   bool inspected = false;
   const auto inspect = [&](const HirProgram &source,
@@ -4260,6 +4280,23 @@ void Frontend::verifyLowering(
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
           proof && std::string_view(proof) == "1");
+      if (regionErrors->empty() && options.retainNativeProof &&
+          !options.inspectMir && !options.inspectSemantics) {
+        // This widest graph was structurally checked by the same lowerer and
+        // freshly judged above. Preserve only exact represented instances;
+        // a constant discovered later must still receive its own judgment.
+        if (const auto *constants = semantics.constantInstances()) {
+          auto proven = constants->all();
+          const auto missing = constants->missingFrom(source);
+          std::erase_if(proven, [&](const auto &one) {
+            return std::ranges::any_of(missing, [&](const auto &absent) {
+              return absent.sameBody(one);
+            });
+          });
+          constantCoverage.reset(
+              new NativeConstantCoverage(semantics, std::move(proven)));
+        }
+      }
       if (options.retainApplicationBodies && regionErrors->empty())
         qualifiedRegions =
             std::make_shared<RegionCheckReport>(std::move(report));
@@ -4276,6 +4313,7 @@ void Frontend::verifyLowering(
     FailureMetadataBuildResult metadata = FailureMetadataBuilder().build(
         result.sourceGraph, result.sources, *hir.inspected, entryPath);
     MirLowerer apart;
+    apart.nativeVerification = native;
     apart.functionJobs = options.mirLoweringJobs;
     apart.recordScopeEnds = true;
     if (metadata.valid()) {
@@ -4545,20 +4583,25 @@ void Frontend::verifyLowering(
     result.mir.setHiddenImplementations(*executableHidden);
     result.hir.setHiddenImplementations(*std::move(executableHidden));
   }
-  retainNativeRegionProof(entryPath, result, semantics);
+  retainNativeRegionProof(entryPath, result, semantics, native,
+                          constantCoverage.get());
 }
 
-void Frontend::retainNativeRegionProof(const std::filesystem::path &entryPath,
-                                       FrontendResult &result,
-                                       SemanticVisitor &semantic) const {
+void Frontend::retainNativeRegionProof(
+    const std::filesystem::path &entryPath, FrontendResult &result,
+    SemanticVisitor &semantic,
+    const mir_detail::NativeBorrowVerification *native,
+    const NativeConstantCoverage *constantCoverage) const {
   result.nativeRegionProof_.reset();
   // Observers can access the live provider, so this transaction cannot
   // establish unchanged pairing when either callback is configured. Keep
   // their diagnostic behavior, but do not issue execution authority.
   if (!options.requireRegions || !options.retainNativeProof ||
       options.inspectMir || options.inspectSemantics ||
-      !result.canGenerateCode() || result.cancelled ||
-      result.hadSuppressedDiagnostics || !result.inspectionGap.empty() ||
+      !(result.sourceValid && result.syntaxValid && result.semanticValid &&
+        result.hirValid && result.failureMetadataValid && result.mirValid) ||
+      result.cancelled || result.hadSuppressedDiagnostics ||
+      !result.inspectionGap.empty() ||
       hasErrorDiagnostics(result.diagnostics) ||
       (options.cancellation &&
        options.cancellation->load(std::memory_order_relaxed)))
@@ -4567,7 +4610,11 @@ void Frontend::retainNativeRegionProof(const std::filesystem::path &entryPath,
   // This is the final pair, after executable trimming and hidden-target
   // replacement. An earlier diagnostic graph's report cannot certify it.
   const PhaseTimeScope timeScope("region-check-final-proof");
-  if (!verifyMirProgram(result.mir).valid()) {
+  const auto structural = native
+                              ? mir_detail::verifyMirProgramWithVerifiedBodies(
+                                    result.mir, nullptr, nullptr, native)
+                              : verifyMirProgram(result.mir);
+  if (!structural.valid()) {
     result.diagnostics.push_back(makeDiagnostic(
         "GTI-B0001", DiagnosticPhase::Backend,
         SourceSpan{entryPath.string(), 0, 0, 1},
@@ -4575,7 +4622,8 @@ void Frontend::retainNativeRegionProof(const std::filesystem::path &entryPath,
     result.mirValid = false;
     return;
   }
-  auto report = checkRegions(result.hir, result.mir, semantic);
+  auto report = checkRegionsWithConstantCoverage(result.hir, result.mir,
+                                                 semantic, constantCoverage);
   settleRegionBodies(result.hir, result.mir, semantic, report);
   auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
                                        result.sources, entryPath.string());

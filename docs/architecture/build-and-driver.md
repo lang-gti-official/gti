@@ -106,14 +106,28 @@ admission both replay transformation claims from the retained source, even
 when compiler validation is disabled or callers claim all prior checks passed.
 The proof and rewrite records remain owned by the detached lowered program.
 
-This checkpoint does not remove any legacy rule. Absence of a proof still
-selects the ordinary legacy path; it is not native-required enforcement.
-Mandatory native authority for constants, macros, archives and reuse, and the
-explicit delegation of owned legacy rules, remain required before native
-rules can replace legacy rules. A complete
-native program proof can replace an explicitly owned legacy rule without
-reconstructing a second per-loan provenance graph; a partial bridge would
-need exact obligation correspondence.
+The off-by-default qualification switch `GTI_NATIVE_BORROW_CHECK=1` (or
+`FrontendOptions::nativeBorrowCheck`) enables native admission for the exact
+witnessed caller-store rule. It requires a fresh complete native judgment,
+retained source authority and canonical optimizer replay. Other legacy rules
+remain active. Missing authority rejects instead of selecting a legacy path.
+This does not switch the compiler default or complete the RFC acceptance gates.
+
+The provisional verification context is private to the frontend transaction
+or retained-proof replay. It passes explicitly through body lowering, endpoint
+relowering, cleanup retries, whole-program verification and persistent storage
+checks. It may defer only that caller-store obligation; structural, address,
+storage and all other lifetime checks remain mandatory. Contextual checking
+neither consumes nor publishes ordinary success receipts. The context alone
+cannot authorize execution.
+
+Compile-time-only instances can be absent from final executable MIR. Only a
+successful structural and complete native judgment of the wider paired graph
+can record supplemental coverage. That coverage is private to the current
+semantic provider and uses exact declaration, owner, type and value arguments.
+An omitted body, a different instance or provider, and a newly discovered
+constant not in the snapshot remain unproven. Final issuance consumes the
+coverage without retaining compile-time syntax MIR in the executable.
 
 MIR also has an explicit native-proof-required admission marker. It records
 an obligation, not a successful check. Ordinary whole-program, program-aware
@@ -121,13 +135,17 @@ body, loan and optimization-coherence verification reject it before receipt
 lookup or caller verification hints. Optimization, frontend success and lowered
 admission likewise require authority. Legacy staged encoding, macro identity
 construction/restoration and constant execution reject it rather than erase
-the requirement or treat a trusted-staging flag as proof. The marker is not
-yet set by production lowering, and no legacy rule is deferred by this
-checkpoint. A later native candidate path needs an explicit private
-verification context isolated from ordinary success caches.
+the requirement or treat a trusted-staging flag as proof. Native qualification
+sets the marker before lowering creates retaining snapshots. Constant/macro
+execution and serialized native authority still require their own connected
+admission paths; ordinary staging does not inherit contextual authority.
 
-Qualification rechecks source-backed records. For a detached library the
-bundle configuration identifies the required checker and rules version.
+Qualification rechecks source-backed records. Executable/object keys,
+build-script host input records, checked-library shortcuts and detached bundle
+configurations distinguish ordinary, additive qualification and native
+caller-store policies. Disabling the native switch cannot reuse a native
+success receipt before ordinary analysis. For a detached library the bundle
+configuration identifies the required checker, policy and rules version.
 A comparison build cannot supply that bundle, even when its exported
 functions have accepted rows. Every dependency needs the same producer
 check. A qualified library publishes the relations of each accepted concrete
@@ -5328,15 +5346,3 @@ package version, copies the executable, and applies a local ad-hoc signature.
 Packaging runs on cache hits so resource-only edits are reflected. A failed
 packaging step preserves the previous application. Third-party dynamic library
 embedding, Developer ID signing and notarization are separate distribution steps.
-
-
-The provisional native verification context is private to a frontend lowering
-transaction or retained-proof replay. It is explicit through body lowering,
-endpoint relowering, cleanup retries, whole-program workers, and persistent
-storage verification. It may defer only the exact witnessed caller-store
-obligation; all other lifetime, structural, address and storage checks remain.
-A contextual graph keeps its native-proof-required marker. Ordinary entry
-points reject it, and contextual checks neither reuse nor publish ordinary
-success receipts. This is not a certificate and does not enable code generation.
-The initial implementation has no production caller; tests exercise the private
-transaction directly before frontend and canonical replay are connected.

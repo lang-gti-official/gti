@@ -1,3 +1,4 @@
+#include "../native_region_proof_support.h"
 // Checks every body of a program and finds the relations signatures do not
 // write (RFC 0021 LC-7).
 //
@@ -122,9 +123,10 @@ std::string digest(const Problem &problem) {
 class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
-               RegionSchemeProvider &schemes, bool digests)
+               RegionSchemeProvider &schemes, bool digests,
+               const NativeConstantCoverage *constantCoverage = nullptr)
       : hir(hir), program(program), schemes(schemes), digests(digests),
-        types(program, schemes, digests),
+        constantCoverage(constantCoverage), types(program, schemes, digests),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -188,6 +190,7 @@ private:
   const MirProgram &program;
   RegionSchemeProvider &schemes;
   const bool digests;
+  const NativeConstantCoverage *constantCoverage;
   TypeTable types;
   InferredTable inferred;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
@@ -466,6 +469,8 @@ private:
     if (!constants)
       return;
     for (const auto &one : constants->missingFrom(hir)) {
+      if (constantCoverage && constantCoverage->covers(one, schemes))
+        continue;
       RegionBodyReport body;
       body.address.kind = MirBodyKind::Function;
       body.missingConstant = std::visit(
@@ -1975,6 +1980,18 @@ RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
   return report;
 }
 
+RegionCheckReport
+checkRegionsWithConstantCoverage(const HirProgram &hir, const MirProgram &mir,
+                                 RegionSchemeProvider &schemes,
+                                 const NativeConstantCoverage *coverage) {
+  const auto start = Clock::now();
+  RegionCheckReport report =
+      ProgramCheck(hir, mir, schemes, false, coverage).run();
+  report.hasMir = true;
+  report.microseconds = since(start);
+  return report;
+}
+
 std::string formatRegionSummary(const RegionCheckReport &report) {
   std::size_t counts[3] = {};
   std::size_t errors = 0;
@@ -2322,9 +2339,15 @@ std::string formatRegionCheck(const FrontendResult &result,
                             compilation);
 }
 
+bool nativeBorrowCheckRequested() {
+  const char *value = std::getenv("GTI_NATIVE_BORROW_CHECK");
+  return value && std::string_view(value) == "1";
+}
+
 bool regionCheckRequired() {
   const char *value = std::getenv("GTI_REQUIRE_REGIONS");
-  return value && std::string_view(value) == "1";
+  return nativeBorrowCheckRequested() ||
+         (value && std::string_view(value) == "1");
 }
 
 bool regionCheckRequested() {

@@ -651,6 +651,7 @@ add_library(
   "src/compiler/format_config.cpp"
   "src/compiler/formatter.cpp"
   "src/compiler/frontend.cpp"
+  "src/compiler/native_region_proof.cpp"
   "src/compiler/include_suggestions.cpp"
   "src/compiler/frontend_cache.cpp"
   "src/compiler/instance_analysis_cache.cpp"

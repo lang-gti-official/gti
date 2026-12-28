@@ -349,6 +349,9 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // Neither a diagnostic-only run nor a qualification build can use an old
 // executable as evidence that the current checker visited all of its bodies.
 [[nodiscard]] bool regionCheckRequired();
+// Opt-in native caller-store admission, with all complete-proof requirements.
+// This is a qualification switch; the compiler default remains unchanged.
+[[nodiscard]] bool nativeBorrowCheckRequested();
 [[nodiscard]] inline bool needsFreshRegionAnalysis() {
   return regionCheckRequested() || regionCheckRequired();
 }

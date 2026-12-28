@@ -55,7 +55,7 @@ canRewriteVerifiedMirDeadInstruction(const MirProgram &program,
 [[nodiscard]] MirVerificationResult verifyVerifiedMirOptimizationCoherence(
     const MirProgram &source, const MirProgram &optimized,
     const std::vector<MirTransformRecord> &records, bool sourceVerified,
-    bool optimizedVerified);
+    bool optimizedVerified, const NativeBorrowVerification *native = nullptr);
 
 // Draft RFC 0015: every lowered async function's frame table against its
 // resume body, including an independent re-derivation of frame residency.

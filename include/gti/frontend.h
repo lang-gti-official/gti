@@ -33,6 +33,10 @@
 #include <vector>
 
 namespace lang {
+class NativeConstantCoverage;
+namespace mir_detail {
+class NativeBorrowVerification;
+}
 
 struct RegionCheckReport;
 class NativeRegionProof;
@@ -120,6 +124,9 @@ struct FrontendOptions {
   // Diagnostic-only clients leave this off. Observer callbacks make proof
   // issuance unavailable; they still run. It never disables legacy rules.
   bool retainNativeProof = false;
+  // Opt-in execution qualification for the native caller-store rule. A
+  // complete privately retained native proof is mandatory; default is off.
+  bool nativeBorrowCheck = false;
   [[nodiscard]] bool needsRegionFacts() const {
     return requireRegions || inspectMir;
   }
@@ -499,9 +506,11 @@ private:
                  LoweringReuse *reuse,
                  std::unordered_set<const FunctionDecl *> &retrySources) const;
 
-  void retainNativeRegionProof(const std::filesystem::path &entryPath,
-                               FrontendResult &result,
-                               SemanticVisitor &semantic) const;
+  void
+  retainNativeRegionProof(const std::filesystem::path &entryPath,
+                          FrontendResult &result, SemanticVisitor &semantic,
+                          const mir_detail::NativeBorrowVerification *native,
+                          const NativeConstantCoverage *constantCoverage) const;
 
   FrontendOptions options;
 };

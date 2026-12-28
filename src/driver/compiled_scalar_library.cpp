@@ -454,6 +454,10 @@ environment(const CompilationRequest &request,
     field(config, "gti.required-regions");
     field(config, regionRulesVersion);
   }
+  if (nativeBorrowCheckRequested()) {
+    field(config, "gti.native-caller-store");
+    field(config, regionRulesVersion);
+  }
   // A package object can call the toolchain's package, and so needs the same
   // one wherever it links.
   if (profile == LibraryProfile::Project)

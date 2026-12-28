@@ -386,10 +386,10 @@ MirBodyAnalysisManager::findEntry(MirBodyAddress address) const {
 
 MirVerificationResult
 MirBodyAnalysisManager::verifyEditedProgram(const MirProgram &candidate) const {
-  if (!verifyEdits)
+  if (!verifyEdits && !candidate.requiresNativeBorrowProof())
     return {};
-  return mir_detail::verifyMirProgramWithVerifiedBodies(candidate,
-                                                        verifiedInput);
+  return mir_detail::verifyMirProgramWithVerifiedBodies(
+      candidate, verifiedInput, nullptr, nativeVerification);
 }
 
 bool MirBodyAnalysisManager::accepts(const MirProgram &program) {

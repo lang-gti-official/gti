@@ -8,6 +8,9 @@
 #include <vector>
 
 namespace lang {
+namespace mir_detail {
+class NativeBorrowVerification;
+}
 
 class Frontend;
 class OptimizationPipeline;
@@ -15,8 +18,8 @@ class OptimizationPipeline;
 // A successful fresh judgment of one final frontend lowering transaction.
 // Only Frontend can issue it, while the exact HIR and semantic provider used
 // by that lowering are alive. Reports, providers and arbitrary MIR supplied
-// by callers cannot construct this object. This checkpoint does not grant
-// permission to omit any legacy check.
+// by callers cannot construct this object. Only the explicitly selected
+// native policy may omit its owned legacy caller-store rule.
 class NativeRegionProof {
 public:
   [[nodiscard]] const MirProgram &sourceMir() const {
@@ -26,14 +29,14 @@ public:
 
   // Replay untrusted transformation claims from this exact owned source.
   // This check is independent of compiler-validation and caller check flags.
-  [[nodiscard]] MirVerificationResult verifyOptimized(
-      const MirProgram &optimized,
-      const std::vector<MirTransformRecord> &transformations) const {
-    return verifyMirOptimizationCoherence(sourceMir(), optimized,
-                                          transformations);
-  }
+  [[nodiscard]] MirVerificationResult
+  verifyOptimized(const MirProgram &optimized,
+                  const std::vector<MirTransformRecord> &transformations) const;
 
 private:
+  [[nodiscard]] std::unique_ptr<const mir_detail::NativeBorrowVerification>
+  verificationContext() const;
+
   NativeRegionProof(
       MirSource source,
       std::vector<std::pair<MirBodyAddress, RegionRelations>> rows)
