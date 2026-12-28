@@ -10,6 +10,7 @@
 // its last point transfers control. A fact "at" a point describes the state
 // on entry to it, before that point's own effects.
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -144,6 +145,26 @@ struct RegionInfo {
 // Region 0 is `static`.
 inline constexpr Region staticRegion = 0;
 
+// A single opaque position opened by an operation. Suppliers protect
+// reads of its result. They do not prove outlives relations with the slot.
+struct OpenedSlot {
+  Point at;
+  std::uint32_t position;
+  Region opaque;
+  Region result;
+  std::vector<Region> suppliers;
+  // Subset evaluated at this very event. No storage and no incoming
+  // liveness, even if control reaches this instruction a second time.
+  std::vector<Region> evaluated;
+};
+
+struct ProtectionStep {
+  Point at;
+  Region supplier;
+  Region opaque;
+  std::size_t beforeFlow;
+};
+
 struct Problem {
   std::vector<Block> blocks;
   std::uint32_t entry = 0;
@@ -151,6 +172,7 @@ struct Problem {
   std::vector<RegionInfo> regions;
   std::vector<Variable> variables;
   std::vector<Flow> flows;
+  std::vector<OpenedSlot> openings;
   std::vector<Loan> loans;
   std::vector<Access> accesses;
   // Points after which a loan's place names something else, because a
@@ -171,6 +193,7 @@ struct Conflict {
   std::vector<FlowIndex> path;
   // That lifetime.
   Region holder = 0;
+  std::vector<ProtectionStep> protections;
 };
 
 // A caller lifetime must outlive another and nothing says that it does.
@@ -179,6 +202,7 @@ struct MissingRelation {
   Region shorter = 0;
   // The flows that require it.
   std::vector<FlowIndex> path;
+  std::vector<ProtectionStep> protections;
 };
 
 // While `region` is needed, or by a flow at one of these points, it holds
@@ -224,6 +248,7 @@ struct Solution {
 
   // Work done, for performance reports.
   std::uint64_t nodeVisits = 0;
+  bool invalidOpening = false;
 };
 
 [[nodiscard]] Solution solve(const Problem &problem);
@@ -232,5 +257,57 @@ struct Solution {
 // the first thing that is wrong. Shares only the declarations above.
 [[nodiscard]] std::optional<std::string>
 verifySolution(const Problem &problem, const Solution &solution);
+
+// Each carrier is one independently addressable, whole value slot. No
+// provenance comes from a relation or a loan. Each point has an explicit
+// inventory, even when it has no effect. Simultaneous transfers read the
+// pre-state. Moves are a copy and an explicit kill of the source.
+using Carrier = std::uint32_t;
+struct StorageEffect {
+  enum class Kind : std::uint8_t {
+    Static,      // whole assignment of a proven static value
+    Copy,        // whole assignment from another carrier
+    Read,        // whole assignment from this opaque slot
+    Kill,        // move, end or assignment of an unknown value
+    Store,       // obligation on the original value, not evidence
+    Close,       // the slot's authority ends
+    Unsupported, // unmodelled alias, partial write or effect
+  };
+  Kind kind = Kind::Unsupported;
+  Carrier value = 0;
+  // Copy source or opaque region for Read, Store and Close.
+  std::uint32_t source = 0;
+};
+
+struct StorageInventory {
+  std::uint32_t carriers = 0;
+  std::vector<std::optional<std::vector<StorageEffect>>> effects;
+};
+
+// Separate from solving ordinary lifetime flow. Input requires the validated
+// opening and flow problem. Neither proof replaces the loan checks.
+[[nodiscard]] bool proveStorage(const Problem &, const StorageInventory &);
+[[nodiscard]] bool verifyStorage(const Problem &, const StorageInventory &);
+
+// Separate, non-authoritative check after solve + verifySolution on a valid
+// graph. The MIR producer still has to establish completeness of the inputs.
+// A missing inventory is different from a proven empty one.
+struct BorrowedPlace {
+  Point issued;
+  Place place;
+  std::vector<Region> exposed;
+};
+
+struct ReentryInventory {
+  std::vector<std::optional<BorrowedPlace>> loans;
+  // Extra constraints for equality, including writes and implied bounds.
+  // Neither write permission nor an edge for transferring protection.
+  std::optional<std::vector<std::pair<Region, Region>>> requirements;
+};
+
+[[nodiscard]] bool proveFreshOpenings(const Problem &, const Solution &,
+                                      const ReentryInventory &);
+[[nodiscard]] bool verifyFreshOpenings(const Problem &, const Solution &,
+                                       const ReentryInventory &);
 
 } // namespace lang::regions

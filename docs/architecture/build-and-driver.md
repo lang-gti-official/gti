@@ -163,6 +163,19 @@ borrow must live. The checker reports a restoration as unsupported if mutable
 access can replace a borrow, or if shared access reaches a lifetime slot
 that is not covariant. This verdict appears in the comparison report only.
 
+The internal solver can represent an operation opening a hidden lifetime slot.
+Its suppliers transfer read protection without becoming an outlives promise
+to that hidden slot. The independent verifier checks exact opening/result
+identity, evaluated operands, caller origins and the protection paths. Separate
+forward and backward storage checks require a write to come from static data
+or the same current opening. Independent re-entry checks account for live
+variables, observing cleanup and borrowed places at loop edges.
+These kernels require a structurally validated problem and complete effect
+inventories. They are not executable authority on their own. Production MIR
+does not yet emit openings: exact supplier/result schemes, complete MIR
+inventories and their admission checks remain prerequisites. Until those are
+connected and verified, restoration keeps the conservative refusal above.
+
 Semantic lifetime schemes record both material storage and callable-signature
 occurrences of a type parameter, including specialization patterns and nested
 fields, bases and payloads. The experimental checker uses a positive signature
