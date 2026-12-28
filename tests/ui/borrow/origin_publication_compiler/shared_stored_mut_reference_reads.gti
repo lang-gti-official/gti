@@ -1,0 +1,31 @@
+// Shared views, their element loans and a direct shared alias permit mutation after the final read.
+//@ check-pass
+import std.vector;
+
+struct Keep<lifetime a> {
+  std::vector<int>&<a> items;
+  Keep(std::vector<int>&<a> items) : items(items) {}
+};
+
+struct Holder<lifetime a> {
+  mut std::vector<int>&<a> items;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  void grow() mut { this.items.push_back(1); }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  Keep<_> keep{holder.items};
+  int immediate = keep.items[0u64];
+  int& first = keep.items[0u64];
+  int& second = keep.items[0u64];
+  int seen = immediate + first + second;
+  holder.grow();
+
+  std::vector<int>& alias = holder.items;
+  int readThroughAlias = alias[0u64];
+  holder.grow();
+  return seen + readThroughAlias - 164;
+}
