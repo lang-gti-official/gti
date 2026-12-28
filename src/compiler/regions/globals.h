@@ -81,24 +81,6 @@ checkWithCallbackEffects(const HirProgram &, const MirProgram &,
     const std::map<MirInstructionId, RegionGlobalEffects> &calls, TypeTable &,
     const HirProgram &);
 
-// Symbolic conditions only; never discharges a family or accepts a body.
-// Requires fresh generateBody and solve results for this same MIR body.
-// Replays invocation rows from exact MIR and compares the entire supplied map.
-// Callee rows and the MIR/generated-body binding remain caller-verified inputs.
-// Sites are externally validated persistent identities in this body's owner.
-// nullopt is refusal; a known empty row still retains invoked-family flags.
-[[nodiscard]] std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
-    const GeneratedBody &, const Solution &,
-    const std::map<MirInstructionId, RegionGlobalEffects> &calls, TypeTable &,
-    const HirProgram &, const MirBody &, const MirProgram &,
-    const GlobalEffectsTable &,
-    const std::map<MirInstructionId, std::string> &stableSites);
-
-struct GlobalInvocation {
-  MirInstructionId instruction = 0;
-  RegionGlobalEffects direct{.known = true};
-  std::vector<CalleeKey> invokes;
-};
 // What a call can reach that does not name its callee: a virtual method, a
 // function pointer or C code. A complete program shows all of them.
 class ClosedCalls {
@@ -119,6 +101,25 @@ private:
   std::vector<CalleeKey> native;
 };
 
+// Symbolic conditions only; never discharges a family or accepts a body.
+// Requires fresh generateBody and solve results for this same MIR body.
+// Replays invocation rows from exact MIR and compares the entire supplied map.
+// Callee rows and the MIR/generated-body binding remain caller-verified inputs.
+// Sites are externally validated persistent identities in this body's owner.
+// nullopt is refusal; a known empty row still retains invoked-family flags.
+[[nodiscard]] std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
+    const GeneratedBody &, const Solution &,
+    const std::map<MirInstructionId, RegionGlobalEffects> &calls, TypeTable &,
+    const HirProgram &, const MirBody &, const MirProgram &,
+    const GlobalEffectsTable &,
+    const std::map<MirInstructionId, std::string> &stableSites,
+    const ClosedCalls * = nullptr);
+
+struct GlobalInvocation {
+  MirInstructionId instruction = 0;
+  RegionGlobalEffects direct{.known = true};
+  std::vector<CalleeKey> invokes;
+};
 // Actual invocation points and their sealed ambient effects. A missing boundary
 // is an explicit unknown event; pure formation contributes no invocation.
 [[nodiscard]] std::vector<GlobalInvocation>

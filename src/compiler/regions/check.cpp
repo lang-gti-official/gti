@@ -1044,7 +1044,8 @@ private:
       const auto calls = bodyGlobalCallEffects(*body, hir, program, types, globalRows,
                                                &closedCalls);
       const auto extra = bodyGlobalCallbackObligations(
-          generated, solution, calls, types, hir, *body, program, globalRows, sites);
+          generated, solution, calls, types, hir, *body, program, globalRows, sites,
+          &closedCalls);
       if (!extra) {
         row = {};
         continue;

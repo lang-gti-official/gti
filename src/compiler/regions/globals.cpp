@@ -116,6 +116,19 @@ class Origins {
   std::vector<Origin> place(const Place &source, References references,
                             Point at, std::optional<std::size_t> widenAt,
                             std::optional<LoanIndex> issuing = std::nullopt) {
+    // What a raw pointer leads to is for the unsafe code to answer, as it is
+    // for a local.
+    const auto reached =
+        source.projections.begin() +
+        static_cast<std::ptrdiff_t>(
+            references.empty() ? 0
+                               : std::min(references.back().first,
+                                          source.projections.size()));
+    if (std::any_of(reached, source.projections.end(),
+                    [](const Projection &step) {
+                      return step.kind == Projection::Kind::Raw;
+                    }))
+      return {};
     if (!references.empty()) {
       const auto [projection, region] = references.back();
       if (projection >= source.projections.size()) {
@@ -173,8 +186,7 @@ class Origins {
     }
     if (std::ranges::any_of(source.projections, [](const Projection &p) {
           return p.kind == Projection::Kind::SharedReference ||
-                 p.kind == Projection::Kind::MutableReference ||
-                 p.kind == Projection::Kind::Raw;
+                 p.kind == Projection::Kind::MutableReference;
         })) {
       complete = false;
       return {};
@@ -267,6 +279,26 @@ public:
                AccessKind::Read, std::nullopt,
                hop == 0 && body.globalRoots.contains(prefix.root)});
       }
+      // So does every raw pointer on the way.
+      for (std::size_t i = 0; complete && i < access.place.projections.size();
+           ++i) {
+        if (access.place.projections[i].kind != Projection::Kind::Raw)
+          continue;
+        const auto hops = static_cast<std::size_t>(
+            std::ranges::find_if(references, [&](const auto &hop) {
+              return hop.first >= i;
+            }) - references.begin());
+        if (i == 0 && !body.globalRoots.contains(access.place.root))
+          continue;
+        Place prefix = access.place;
+        prefix.projections.resize(i);
+        for (auto &origin :
+             place(prefix, references.first(hops), access.at, access.widenAt))
+          result.accesses.push_back(
+              {access.at, access.instruction, std::move(origin),
+               AccessKind::Read, std::nullopt,
+               hops == 0 && body.globalRoots.contains(prefix.root)});
+      }
     }
     for (const auto &access : result.accesses)
       (void)projectRegionGlobalOutput({RegionGlobalOutput::Kind::Result, 0,
@@ -356,7 +388,8 @@ std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
     const std::map<MirInstructionId, RegionGlobalEffects> &calls,
     TypeTable &types, const HirProgram &hir, const MirBody &mirBody,
     const MirProgram &mirProgram, const GlobalEffectsTable &calleeEffects,
-    const std::map<MirInstructionId, std::string> &stableSites) {
+    const std::map<MirInstructionId, std::string> &stableSites,
+    const ClosedCalls *closedCalls) {
   // Includes construction, cleanup and reached TLS/runtime boundaries from
   // the owning MIR invocation query. Unknown boundaries remain refusal.
   // Exact comparison rejects omitted, extra and altered invocation rows.
@@ -367,7 +400,8 @@ std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
           !instructionIds.insert(instruction.id).second)
         return std::nullopt;
   const auto replayed =
-      bodyGlobalCallEffects(mirBody, hir, mirProgram, types, calleeEffects);
+      bodyGlobalCallEffects(mirBody, hir, mirProgram, types, calleeEffects,
+                            closedCalls);
   if (replayed != calls)
     return std::nullopt;
   // This contribution is intentionally narrower than body acceptance.
@@ -858,12 +892,34 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           // other thread writes one: a program with threads has no mutable
           // global. What an operation does through a raw pointer is for the
           // unsafe code to answer, as it is for a borrow of a local.
-          const auto ambient = [&](const MirEffectTraits &effect) {
-            if (effect.invokesUserCode)
+          switch (instruction.intrinsic) {
+          case IntrinsicKind::ObjectDestroy:
+          case IntrinsicKind::OptionalStorageReset:
+            // The MIR names every destructor that this runs, unless the
+            // object's class is not known.
+            if (instruction.elementCleanup &&
+                mirDropHasPolymorphicCleanup(*instruction.elementCleanup)) {
               all();
-          };
-          ambient(effects(instruction.intrinsic));
-          ambient(effects(instruction.synchronization.kind));
+              boundary = false;
+            }
+            break;
+          case IntrinsicKind::ObjectConstruct:
+          case IntrinsicKind::ObjectConstructOwned:
+          case IntrinsicKind::OptionalStorageConstruct:
+          case IntrinsicKind::AllocateUniqueOwner:
+            // Without a constructor this makes a plain value, or a default,
+            // copy or move that the compiler generates. None runs user code:
+            // a copy or move constructor cannot have a body.
+            if (instruction.constructorTarget)
+              node.invokes.emplace_back(MirBodyKind::Constructor,
+                                        *instruction.constructorTarget);
+            break;
+          default:
+            if (effects(instruction.intrinsic).invokesUserCode)
+              all();
+          }
+          if (effects(instruction.synchronization.kind).invokesUserCode)
+            all();
         }
         break;
       }
