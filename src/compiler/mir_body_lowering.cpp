@@ -10405,7 +10405,8 @@ private:
     return groups;
   }
 
-  [[nodiscard]] MirLoanId storedDependencyForPlace(MirPlaceId id) const {
+  [[nodiscard]] MirLoanId
+  storedDependencyForPlace(MirPlaceId id, bool readShell = false) const {
     const MirPlace *place = output.findPlace(id);
     if (place == nullptr)
       return 0;
@@ -10477,8 +10478,23 @@ private:
           loan.kind == MirLoanKind::Stored ? loan.id : loan.storedDependency;
       if (dependency == 0)
         continue;
-      if (result != 0 && result != dependency)
+      if (result != 0 && result != dependency) {
+        // Carrier attachments record the entire body, including replaced
+        // values. The current lowering state may still prove a single group.
+        if (readShell && place->root == MirPlaceRootKind::Binding &&
+            place->projections.empty() && place->traits.containsBorrowedState &&
+            place->type.kind != SemanticType::Reference)
+          if (const auto current = bindingLoans.find(place->binding);
+              current != bindingLoans.end()) {
+            const auto *held = output.findLoan(current->second.exact());
+            if (held && held->kind == MirLoanKind::Stored && !held->entry &&
+                !held->escapes && held->access == AccessMode::ReadOnly &&
+                std::ranges::find(held->carriers, place->binding) !=
+                    held->carriers.end())
+              return held->id;
+          }
         return 0;
+      }
       result = dependency;
     }
     return result;
@@ -14226,6 +14242,15 @@ private:
         value.borrowOrigin != BorrowOriginKind::None && origin != 0 &&
         (!textFieldResult || heldTextField)) {
       const bool shellReference = borrowsCarrierStorage(value);
+      const bool readShell =
+          value.borrowAccess == AccessMode::ReadOnly &&
+          value.info.category == ValueCategory::Place &&
+          value.borrowArguments.empty() &&
+          (value.borrowOrigin == BorrowOriginKind::Receiver ||
+           (value.borrowOrigin == BorrowOriginKind::Argument &&
+            value.borrowArgument < value.parameterTypes.size() &&
+            value.parameterTypes[value.borrowArgument].kind ==
+                SemanticType::Reference));
       const bool takenTask = value.intrinsic == IntrinsicKind::AsyncTaskTake;
       // RFC 0003 M6: a result holding borrows only in storage no stored
       // reference path describes (a container's elements) is a stored group
@@ -14830,7 +14855,7 @@ private:
             output.loans[parent - 1].storedDependency;
       } else if (shellReference) {
         output.loans[loan - 1].storedDependency =
-            storedDependencyForPlace(origin);
+            storedDependencyForPlace(origin, readShell);
         if (output.loans[loan - 1].storedDependency == 0 &&
             value.restoresReferenceResult &&
             !value.restoredBorrowFields.empty())
@@ -14857,7 +14882,7 @@ private:
         // from a callee that reads that formal's owned contents, keeps what
         // the local holds there, as a receiver accessor's result does.
         output.loans[loan - 1].storedDependency =
-            storedDependencyForPlace(origin);
+            storedDependencyForPlace(origin, readShell);
       } else if (parent != 0) {
         // A referent returned through an existing carrier reference remains
         // a child of that physical reference. Preserve its already-verified
