@@ -1,0 +1,4 @@
+// `x++` is an argument in the step of a loop.
+int one(int& value) { return value; }
+int small(int& value) { return value; }
+int main() { mut int x = 1; mut int steps = 0; for (x = 0; x < 6; steps = one(x++)) { } return steps - 5; }

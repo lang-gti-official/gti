@@ -1,0 +1,3 @@
+// `++x` is an argument in the condition of a loop.
+int one(int& value) { return value; }
+int main() { mut int x = 1; mut int rounds = 0;  while (one(++x) < 4) { rounds++; } return rounds - 2; }

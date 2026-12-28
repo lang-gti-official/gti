@@ -1,0 +1,7 @@
+// A call in an initializer changes the global that the first argument borrows.
+import std.string;
+mut std::string name = std::string("a name that is long enough for the heap");
+int change() { name = std::string("b"); return 1; }
+int both(std::string_view a, int b) { return int(a.size()) + b; }
+int total = both(name.view(), change());
+int main() { return total; }

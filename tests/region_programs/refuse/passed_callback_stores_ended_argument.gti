@@ -1,0 +1,13 @@
+// The same through a function that takes the callback.
+import std.functional;
+import std.vector;
+struct View { int& value; View(int& value) : value(value) {} };
+using Callback = std::function_ref<void(mut std::vector<std::vector<View>>&, std::vector<View>)>;
+void run(Callback f, mut std::vector<std::vector<View>>& out, std::vector<View> in) { f(out, std::move(in)); }
+int main() {
+  auto store = [](mut std::vector<std::vector<View>>& out, std::vector<View> input) -> void { out.push_back(std::move(input)); };
+  Callback first{store};
+  mut std::vector<std::vector<View>> out{};
+  { int x = 3; mut std::vector<View> in{}; in.push_back(View(x)); run(first, out, std::move(in)); }
+  return out[0u64][0u64].value;
+}

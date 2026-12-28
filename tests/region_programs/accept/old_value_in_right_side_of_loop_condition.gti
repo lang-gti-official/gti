@@ -1,0 +1,4 @@
+// The old value has a new temporary in each round.
+int one(int& value) { return value; }
+int small(int& value) { return value; }
+int main() { mut int x = 1; mut int gone = 0; for (mut int i = 0; i < 3 && one(gone++) >= 0; i++) { } return gone - 3; }

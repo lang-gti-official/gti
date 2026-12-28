@@ -1,0 +1,6 @@
+// The result may come from the argument that ended.
+import std.functional;
+int&<a> choose<lifetime a>(int&<a> l, int&<a> r, bool f) { if (f) { return l; } return r; }
+int&<a> one<lifetime a, lifetime b>(int&<a> l, int&<b> r, bool f) { return l; }
+using Selection = for<lifetime a> int&<a>(int&<a>, int&<a>, bool);
+int main() { int left = 1; std::function_ptr<Selection> pointer{choose}; int& kept = pointer(left, int(2), false); return kept - 2; }

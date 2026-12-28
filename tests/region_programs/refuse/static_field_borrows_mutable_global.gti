@@ -1,0 +1,5 @@
+// A static field keeps text of a global that changes.
+import std.string;
+mut std::string name = std::string("a name that is long enough for the heap");
+struct Names { static std::string_view<static> first = name.view(); };
+int main() { name = std::string("b"); return int(Names::first.size()); }

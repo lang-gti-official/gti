@@ -1,0 +1,3 @@
+// A payload is made on one side of `&&`.
+enum class Any { Plain(int value), Text(std::string_view value), Empty };
+int main() { Any b = Any::Text("x"); int k = 1; return k == 1 && b == Any::Text("abc") ? 1 : 0; }

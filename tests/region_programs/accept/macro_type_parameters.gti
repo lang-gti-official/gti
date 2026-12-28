@@ -1,0 +1,5 @@
+// A macro's body names the macro's type parameters.
+class Hold<T> { public: T v; Hold(T v) : v(v) {} T get() { return this.v; } };
+#macro same<T>(T a, T b) { Hold<T> x{a}; if (x.v != b) { std::println("bad"); } }
+#macro cast<T>(T a) { bool k = a == T(7); if (!k) { std::println("bad"); } }
+int main() { same!(4, 2 + 2); cast!(7); std::string_view v = "a"; same!(v, v); return 0; }

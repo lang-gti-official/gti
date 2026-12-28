@@ -1,0 +1,12 @@
+// A generic closure stores text that ends first.
+import std.functional;
+import std.string;
+class Slot<A> { public: mut A v; Slot(A v) : v(std::move(v)) {} };
+std::function_ptr<void(mut Slot<A>&, A)> make<A>() {
+  return std::function_ptr<void(mut Slot<A>&, A)>([](mut Slot<A>& l, A v) -> void { l.v = std::move(v); }); }
+int main() {
+  std::function_ptr<void(mut Slot<std::string_view>&, std::string_view)> f = make<std::string_view>();
+  mut Slot<std::string_view> list{"x"};
+  { std::string s{"gone gone gone gone gone gone"}; f(list, s.view()); }
+  return int(list.v.size());
+}

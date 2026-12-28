@@ -1,0 +1,3 @@
+// The result of `x += 2` is an argument in a branch.
+int one(int& value) { return value; }
+int main() { mut int x = 1; int third = x < 0 ? 0 : one(x += 2); return third - 3; }

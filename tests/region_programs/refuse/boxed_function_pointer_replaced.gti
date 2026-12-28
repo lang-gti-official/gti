@@ -1,0 +1,10 @@
+// A boxed function pointer is replaced by one that stores its argument.
+import std.functional;
+import std.string;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+void push(mut std::vector<V<_>>& l, V<_> v) { l.push_back(v); }
+void look(mut std::vector<V<_>>& l, V<_> v) { }
+class Box<T> { public: mut T v; Box(T v) : v(std::move(v)) {} void set(T x) mut { this.v = std::move(x); } void nop() mut {} };
+using Fn = std::function_ptr<void(mut std::vector<V<_>>&, V<_>)>;
+int main() { mut Box<Fn> b{Fn(look)}; b.set(Fn(push)); int j = 1; mut std::vector<V<_>> list{}; list.push_back(V(j)); { int k = 2; b.v(list, V(k)); } return list[1].n; }

@@ -1,0 +1,7 @@
+// A global keeps text of a temporary string.
+import std.string;
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };
+int peek(int& x) { return x; }
+std::string_view<static> g = std::string("some text that is long").view();
+int main() { return int(g.size()) - 22; }

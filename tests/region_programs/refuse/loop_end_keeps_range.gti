@@ -1,0 +1,22 @@
+// The end of a loop leaves a borrow of the range in a global.
+import std.vector;
+class Stop { public: Stop() {} };
+struct Ref { int& item; Ref(int& item) : item(item) {} };
+mut std::vector<Ref<static>> kept{};
+class Walk {
+  mut Bag& bag; mut int at = 0;
+public:
+  Walk(mut Bag& bag) : bag(bag) {}
+  mut int& operator*() mut { return this.bag.items[0]; }
+  void operator++() mut { this.at++; }
+  bool operator!=(Stop end) { return this.at < 1; }
+  void grow() mut { this.bag.items.push_back(3); }
+};
+class Bag {
+public:
+  mut std::vector<int> items{};
+  Bag() {}
+  Walk begin_mut() mut { return Walk(this); }
+  Stop end() { kept.push_back(Ref(this.items[0])); return Stop(); }
+};
+int main() { mut Bag bag{}; bag.items.push_back(1); for (mut int& x : bag) { x = 2; } int k = kept[0].item; return k; }

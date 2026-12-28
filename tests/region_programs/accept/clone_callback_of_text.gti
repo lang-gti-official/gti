@@ -1,0 +1,9 @@
+// A cloned callback takes text of any lifetime.
+import std.functional;
+import std.string;
+int main() {
+  std::function<int(std::string_view)> f{[](std::string_view a) -> int { return 1; }};
+  std::function<int(std::string_view)> g = f.clone();
+  std::string s{"a text"};
+  return g(s.view()) - 1;
+}

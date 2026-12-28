@@ -1,0 +1,5 @@
+// A called function changes a borrowed global.
+class Reader { int& value; public: Reader(int& value) : value(value) {} ~Reader() {} int get() { return this.value; } };
+mut int shared = 1;
+void change() { shared = 2; }
+int main() { int& seen = shared; change(); return seen; }

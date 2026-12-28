@@ -1,0 +1,7 @@
+// A global object borrows a temporary of its initializer.
+import std.string;
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };
+int peek(int& x) { return x; }
+Held<static> g = Held(Num(3).ref());
+int main() { return g.read() - 3; }

@@ -1,0 +1,4 @@
+// A base keeps a number that it read through a reference.
+class Base { public: int e; Base(int& e, int n) : e(e + n) {} };
+class Derived : public Base { public: Derived(int& a) : Base(a, 1) {} };
+int main() { int k = 2; Derived b{k}; return b.e - 3; }

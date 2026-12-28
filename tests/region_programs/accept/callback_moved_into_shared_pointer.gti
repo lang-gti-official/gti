@@ -1,0 +1,9 @@
+// A callback for any lifetime moves into a `shared_ptr` and is called there.
+import std.functional;
+import std.memory;
+import std.string;
+using Listener = std::function<void(std::string_view)>;
+struct Props { mut Listener listener{}; Props() = default; };
+struct Holder { std::shared_ptr<Listener> l; };
+void run(mut Props props) { std::shared_ptr<Listener> l = std::make_shared<Listener>(std::move(props.listener)); (*l)("hi"); }
+int main() { Props p{}; run(std::move(p)); return 0; }

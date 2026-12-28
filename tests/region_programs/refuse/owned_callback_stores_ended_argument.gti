@@ -1,0 +1,12 @@
+// The same with a callback that owns its closure.
+import std.functional;
+import std.vector;
+struct View { int& value; View(int& value) : value(value) {} };
+using Callback = std::move_only_function<void(mut std::vector<std::vector<View>>&, std::vector<View>)>;
+int main() {
+  auto store = [](mut std::vector<std::vector<View>>& out, std::vector<View> input) -> void { out.push_back(std::move(input)); };
+  mut Callback first = Callback(store);
+  mut std::vector<std::vector<View>> out{};
+  { int x = 3; mut std::vector<View> in{}; in.push_back(View(x)); first(out, std::move(in)); }
+  return out[0u64][0u64].value;
+}

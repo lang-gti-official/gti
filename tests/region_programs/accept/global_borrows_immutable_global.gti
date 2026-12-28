@@ -1,0 +1,5 @@
+// A global object borrows a global that never changes.
+struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };
+int number = 3;
+Held<static> held = Held(number);
+int main() { return held.read() - 3; }

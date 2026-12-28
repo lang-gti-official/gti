@@ -1,0 +1,10 @@
+// A callback with reference parameters is called again and again.
+import std.functional;
+import std.string;
+class Ev { public: mut int n = 1; Ev() = default; };
+int twice(mut std::move_only_function<int(mut Ev&, std::string&)>& f, mut Ev& e, std::string& s) { return f(e, s) + f(e, s); }
+int main() {
+  mut std::move_only_function<int(mut Ev&, std::string&)> f{[](mut Ev& e, std::string& s) { e.n = e.n + 1; return e.n; }};
+  mut Ev e{}; std::string s = "x";
+  return twice(f, e, s) - 5;
+}

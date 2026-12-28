@@ -1,0 +1,5 @@
+// A function returns a reference to a global that changes.
+import std;
+mut int counter = 1;
+int& look() { return counter; }
+int main() { int& a = look(); counter = 2; return a; }

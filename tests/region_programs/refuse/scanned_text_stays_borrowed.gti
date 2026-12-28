@@ -1,0 +1,4 @@
+// The scanned text is borrowed, whatever happens to the position.
+import std.string;
+std::string_view next(std::string_view value, mut uint64_t& cursor) { cursor = cursor + 1; return value; }
+int main() { mut uint64_t c = 0; mut std::string o = "z"; auto a = next(o.view(), c); o = "q"; return a == "ab" ? 0 : 1; }

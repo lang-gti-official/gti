@@ -1,0 +1,4 @@
+// A `thread_local` borrows from a local variable.
+import std.string;
+std::string_view pick(std::string_view a) { return a; }
+int main() { std::string owner{"abc"}; thread_local mut std::string_view kept = pick(owner.view()); return int(kept.size()) - 3; }

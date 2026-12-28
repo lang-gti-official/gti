@@ -1,0 +1,6 @@
+// An object keeps a borrow of a global that changes.
+import std.string;
+mut int counter = 1;
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+class Holder<lifetime a> { public: View<a> view = View<a>(counter); Holder() {} };
+int main() { Holder<_> h{}; counter = 2; return h.view.value; }

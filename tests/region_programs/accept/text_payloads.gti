@@ -1,0 +1,12 @@
+// Payloads that are static text and payloads that borrow.
+import std.string;
+enum class Item { Plain(int value), Text(std::string_view<static> value), Empty };
+enum class Any { Plain(int value), Text(std::string_view value), Empty };
+int main() {
+  Item a = Item::Text("abc");
+  constexpr Item c = Item::Text("abc");
+  std::string s{"abc"};
+  Any b = Any::Text(s.view());
+  Any e = Any::Text("x");
+  return a == Item::Text("abc") && b == Any::Text("abc") ? 0 : 1;
+}

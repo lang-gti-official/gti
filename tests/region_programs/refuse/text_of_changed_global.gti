@@ -1,0 +1,5 @@
+// Text of a global is used after the global changes.
+import std;
+mut std::string text = std::string("a name long enough to live on the heap");
+std::string_view look() { return text.view(); }
+int main() { std::string_view v = look(); text = std::string("b"); std::println(v); return 0; }

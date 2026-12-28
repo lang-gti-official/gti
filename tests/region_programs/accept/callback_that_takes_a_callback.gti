@@ -1,0 +1,8 @@
+// A callback takes another one whose parameter has any lifetime.
+import std.functional;
+class Ev { public: mut int n = 1; Ev() = default; };
+int main() {
+  mut std::move_only_function<int(std::move_only_function<int(mut Ev&)>)> f{[](std::move_only_function<int(mut Ev&)> g) { mut Ev e{}; return g(e); }};
+  std::move_only_function<int(mut Ev&)> h{[](mut Ev& e) { return e.n; }};
+  return f(std::move(h)) - 1;
+}

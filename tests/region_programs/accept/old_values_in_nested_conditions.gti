@@ -1,0 +1,4 @@
+// `x++` in nested conditions.
+int one(int& value) { return value; }
+int small(int& value) { return value; }
+int main() { mut int x = 1; bool nested = (one(x++) > 0 && (one(x) > 5 || one(++x) > 0)) && one(x++) == 3; return nested ? 0 : 1; }

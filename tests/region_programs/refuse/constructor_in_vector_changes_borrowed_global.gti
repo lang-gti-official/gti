@@ -1,0 +1,5 @@
+// A constructor that the vector runs changes a borrowed global.
+import std;
+mut std::string text = std::string("a name long enough to live on the heap");
+class C { public: C(int x) { text = std::string("x"); } };
+int main() { mut std::vector<C> o{}; std::string_view v = text.view(); o.emplace_back(1); std::println(v); return 0; }

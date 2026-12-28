@@ -1,0 +1,9 @@
+// A defaulted object stores text that ends first.
+import std.vector;
+import std.string;
+struct Bag<lifetime a> { mut std::vector<std::string_view<a>> items{}; Bag() = default; };
+int main() {
+  mut Bag<_> bag = Bag<_>();
+  { std::string t{"a text that is long enough"}; bag.items.push_back(t.view()); }
+  return int(bag.items[0u64].size());
+}

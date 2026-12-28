@@ -1,0 +1,12 @@
+// Reflection describes a class whose type argument nothing made concrete.
+import std.meta;
+struct Cell<T> { T value; Cell(T input) : value(input) {} T& operator*() { return value; } };
+constexpr bool has<T>() {
+  mut bool found = false;
+  constexpr for (auto member : std::meta::lookup_operators_of<T>()) { if constexpr (member.name() == "operator*") { found = member.result().is_reference(); } }
+  return found;
+}
+concept rc<T> = has<T>();
+int consume<rc C>(C& cell) { return 1; }
+int forward<T>(Cell<T>& cell) { return consume(cell); }
+int main() { Cell<int> value{1}; return forward(value) - 1; }

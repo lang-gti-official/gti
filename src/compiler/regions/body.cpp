@@ -1708,6 +1708,19 @@ private:
   // Such a place is found through the closure, and never by itself.
   static bool isCaptured(const MirPlace &place) { return place.capture != 0; }
 
+  // The body that initializes the globals names each like a local variable.
+  // What it stores there still has to live as long as the program, and calls
+  // can reach it.
+  [[nodiscard]] SymbolId globalOf(const MirPlace &place) const {
+    if (body.kind != MirBodyKind::Module ||
+        place.root != MirPlaceRootKind::Binding)
+      return 0;
+    const auto &steps = program.programInitializationPlan().steps;
+    const auto step = std::ranges::find(
+        steps, place.binding, &MirProgramInitializationStep::binding);
+    return step == steps.end() || place.binding == 0 ? 0 : step->symbol;
+  }
+
   std::uint32_t rootStorage(const MirPlace &place) {
     if (place.capture != 0) {
       unsupported("a captured variable apart from its closure");
@@ -1719,15 +1732,18 @@ private:
       return found != storageIndex.end() ? found->second
                                          : addStorage(root, id, type(), false);
     };
+    const auto bindingType = [&] {
+      const auto type = bindingTypes.find(place.binding);
+      if (type != bindingTypes.end())
+        return type->second;
+      unsupported("a variable without a type");
+      return SemanticType(Kind::Unknown);
+    };
+    if (const SymbolId global = globalOf(place); global != 0)
+      return existing(Root::Symbol, global, bindingType);
     switch (place.root) {
     case MirPlaceRootKind::Binding:
-      return existing(Root::Binding, place.binding, [&] {
-        const auto type = bindingTypes.find(place.binding);
-        if (type != bindingTypes.end())
-          return type->second;
-        unsupported("a variable without a type");
-        return SemanticType(Kind::Unknown);
-      });
+      return existing(Root::Binding, place.binding, bindingType);
     case MirPlaceRootKind::Temporary:
       if (const auto result = heldResults.find(place.temporary);
           result != heldResults.end())
