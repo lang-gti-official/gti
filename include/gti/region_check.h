@@ -142,6 +142,15 @@ struct RegionBodyReport {
   double verifyMicroseconds = 0;
 };
 
+// LC-4 observation only. An empty set is a real lookup with no matching
+// implementation in this snapshot. It says nothing about another link.
+struct RegionClassQueries {
+  using Instances = std::map<HirClassInstanceId, std::set<HirClassInstanceId>>;
+  Instances local;
+  bool incomplete = false;
+  std::map<std::string, std::set<std::string>> named;
+};
+
 struct RegionCheckReport {
   std::vector<RegionBodyReport> bodies;
   // Bodies that need no verdict, because they have no code.
@@ -167,6 +176,8 @@ struct RegionCheckReport {
   bool hasMir = false;
   // All of the check, its shared tables included.
   double microseconds = 0;
+  std::map<std::pair<MirBodyKind, std::size_t>, RegionClassQueries>
+      classQueries;
 };
 
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
