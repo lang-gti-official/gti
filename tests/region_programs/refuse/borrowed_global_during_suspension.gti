@@ -1,0 +1,12 @@
+// Other tasks run while this one waits, and one changes the global.
+//! read: what runs during a suspension
+import std.async;
+import std.string;
+mut std::string name = std::string("a name long enough to live on the heap");
+async void rename() { name = std::string("x"); }
+async int read() {
+    std::string_view seen = name.view();
+    await std::async::yield_now();
+    return int(seen.size());
+}
+async int main() { auto one = read(); auto two = rename(); await two; return await one; }

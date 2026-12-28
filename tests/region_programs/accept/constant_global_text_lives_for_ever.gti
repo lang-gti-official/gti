@@ -1,0 +1,7 @@
+// What a global that cannot change refers to lives as long as the program.
+import std.string;
+std::string_view greeting = "hello";
+std::string_view greet() { return greeting; }
+class Kept { public: std::string_view text; Kept() : text(greeting) {} };
+Kept keep() { return Kept(); }
+int main() { return int(greet().size() + keep().text.size()); }

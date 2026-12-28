@@ -1,0 +1,13 @@
+// A task that has finished no longer borrows its argument.
+import std.async;
+import std.vector;
+class counter { int32_t base; public: counter(int32_t base) : base(base) {}
+  async int32_t add(int32_t& amount) { await std::async::yield_now(); return this.base + amount; } };
+async int32_t once(mut std::vector<counter>& all) {
+  mut int32_t amount = 2;
+  auto pending = all[uint64_t(0)].add(amount);
+  int32_t sum = await pending;
+  amount = 3;
+  return sum + amount;
+}
+async int main() { mut std::vector<counter> v{}; v.push_back(counter(1)); return await once(v); }

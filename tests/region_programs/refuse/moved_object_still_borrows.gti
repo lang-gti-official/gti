@@ -1,0 +1,6 @@
+// A move takes the borrow along to an object whose destructor reads it.
+//! main: an assignment
+import std.io;
+class Seen { int& n; public: Seen(int& n) : n(n) {} Seen(Seen&& other) = default; Seen(Seen& other) = delete; ~Seen() { std::println(this.n); } };
+void take(Seen s) {}
+int main() { mut int n = 1; Seen a{n}; Seen b = std::move(a); n = 2; return 0; }

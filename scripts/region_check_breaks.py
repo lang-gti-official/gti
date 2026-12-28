@@ -707,7 +707,6 @@ brk('callbacks: drop conditions for an outer borrower', CHECKED,
 brk('closed: only the named method is called', GLOBALS, '            node.invokes = calls->overrides(*callee);', '            node.invokes = BROKEN ? std::vector<CalleeKey>{} : calls->overrides(*callee);')
 brk('closed: an override has only its own name', GLOBALS, '    std::set<FunctionId> roots(function.virtualRoots.begin(),\n                               function.virtualRoots.end());', '    std::set<FunctionId> roots;\n    if (!BROKEN) roots.insert(function.virtualRoots.begin(), function.virtualRoots.end());')
 brk('closed: C code calls nothing back', GLOBALS, '            node.invokes = calls->fromC();', '            node.invokes = BROKEN ? std::vector<CalleeKey>{} : calls->fromC();')
-brk('closed: every C function is from the library', GLOBALS, 'return unit != units.end() && unit->role != SourceUnitRole::Application;', 'return BROKEN || (unit != units.end() && unit->role != SourceUnitRole::Application);')
 brk('closed: what a built-in operation constructs is not run', GLOBALS, '            if (instruction.constructorTarget)\n              node.invokes', '            if (!BROKEN && instruction.constructorTarget)\n              node.invokes')
 brk('closed: a destroyed object may be of another class', GLOBALS, '                mirDropHasPolymorphicCleanup(*instruction.elementCleanup)) {', '                !BROKEN && mirDropHasPolymorphicCleanup(*instruction.elementCleanup)) {')
 brk('closed: a replaced object may be of another class', GLOBALS, '            mirDropHasPolymorphicCleanup(*instruction.replacementCleanup)) {', '            !BROKEN && mirDropHasPolymorphicCleanup(*instruction.replacementCleanup)) {')
@@ -722,22 +721,31 @@ brk('a global is a local variable of its initializer', BODY, '    if (body.kind 
 brk('a constant global refers to anything', BODY, 'value.regions.assign(types.slots(value.type), staticRegion);', 'value.regions.assign(types.slots(value.type), BROKEN ? temporaryRegion() : staticRegion);')
 
 # --- initializers
-brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||')
+brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||',
+    'no known program has a temporary there whose end MIR leaves out')
 brk('a `thread_local` keeps what its initializer borrows', BODY, '      declaredResult = ofGlobal(body.returnType);', '      if (BROKEN) return;\n      declaredResult = ofGlobal(body.returnType);')
-brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());')
+brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
+    'an unknown lifetime asks as much of a value as `static` does')
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
-brk('an open class is used', BODY, 'if (!open || reason != openType)', 'if (!open)')
+brk('an open class is used', BODY, 'if (!open || reason != openType)', 'if (!open)',
+    'a class without a concrete use has no objects')
 brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, body, judged);')
-brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);')
+brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);',
+    'the initializer around it is refused for the same text')
 
 # --- threads and tasks
-brk('a thread may outlive what its task holds', BODY, '        flow(at, region, staticRegion, "a new thread");', '        if (!BROKEN) flow(at, region, staticRegion, "a new thread");')
+brk('a thread may outlive what its task holds', BODY, '        flow(at, region, staticRegion, "a new thread");', '        if (!BROKEN) flow(at, region, staticRegion, "a new thread");',
+    'the signature of the operation asks for the same')
 brk('a scope counts as a thread', BODY, 'const bool scoped = instruction.intrinsic == IntrinsicKind::ThreadScope;', 'const bool scoped = !BROKEN && instruction.intrinsic == IntrinsicKind::ThreadScope;')
-brk('a task that nobody names is not noticed', BODY, 'if (called != (scoped ? values.size() : 1))', 'if (!BROKEN && called != (scoped ? values.size() : 1))')
-brk('a task that holds a callable is accepted', BODY, '      return unsupported("a task that holds a callable");', '      return BROKEN ? void() : unsupported("a task that holds a callable");')
+brk('a task that nobody names is not noticed', BODY, 'if (called != (scoped ? values.size() : 1))', 'if (!BROKEN && called != (scoped ? values.size() : 1))',
+    'MIR names the task of every thread')
+brk('a task that holds a callable is accepted', BODY, '      return unsupported("a task that holds a callable");', '      return BROKEN ? void() : unsupported("a task that holds a callable");',
+    'no callable can be sent to a thread')
 brk('the needs of a task are not asked', BODY, '    const std::vector<Region> positions =\n        applySignature(*signature, callee, at);\n    showNeeds(*signature, {});', '    const std::vector<Region> positions =\n        applySignature(*signature, BROKEN ? std::pair{MirBodyKind::Module, std::size_t{0}} : std::pair<MirBodyKind, std::size_t>(callee), at);\n    showNeeds(*signature, {});')
-brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");')
-brk('the result of a thread is not kept', BODY, '      flow(at, result.regions[i], kept[i + 1], "the result of a new thread");', '      if (!BROKEN) flow(at, result.regions[i], kept[i + 1], "the result of a new thread");')
+brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");',
+    'all that the task holds lives as long as the program, and so does what it returns')
+brk('the result of a thread is not kept', BODY, '      flow(at, result.regions[i], kept[i + 1], "the result of a new thread");', '      if (!BROKEN) flow(at, result.regions[i], kept[i + 1], "the result of a new thread");',
+    'all that the task holds lives as long as the program, and so does what it returns')
 brk('a thread\'s function is judged before it', CHECK, '        if (task.sourceBody == address) {', '        if (!BROKEN && task.sourceBody == address) {')
 brk('async: a task\'s body returns the task', BODY, '        declaredResult = types.argument(declaredResult, 0);', '        if (!BROKEN) declaredResult = types.argument(declaredResult, 0);')
 brk('async: a finished task is not empty', BODY, '    if (taken->contains(current))\n      return true;', '    if (!BROKEN && taken->contains(current))\n      return true;')

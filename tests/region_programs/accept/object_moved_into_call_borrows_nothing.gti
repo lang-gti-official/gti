@@ -1,0 +1,5 @@
+// The object ended in the call that it was moved into.
+import std.io;
+class Seen { int& n; public: Seen(int& n) : n(n) {} Seen(Seen&& other) = default; Seen(Seen& other) = delete; ~Seen() { std::println(this.n); } };
+void take(Seen s) {}
+int main() { mut int n = 1; mut Seen a{n}; take(std::move(a)); n = 2; return 0; }

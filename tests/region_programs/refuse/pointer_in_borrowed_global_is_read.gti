@@ -1,0 +1,11 @@
+// Reading through a pointer reads the pointer, which is borrowed to be changed.
+//! main: a called body's access to global storage
+mut int first = 1;
+mut int* place = &first;
+int peek() { unsafe { return *place; } }
+int main() {
+    mut int*& own = place;
+    int seen = peek();
+    own = &first;
+    return seen;
+}

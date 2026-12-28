@@ -455,6 +455,9 @@ def main():
                 missed += not caught
                 unnoticed += bool(caught) and caught[0].startswith(NOTHING_YET)
                 print(f"{number}\t{breaks[number - 1][0]}\t{' '.join(caught) or 'NOT CAUGHT'}", flush=True)
+        # The tests read the library and their programs from the tree.
+        if failing := caught_by(binary, cases, 0):
+            sys.exit("error: these results count for nothing, for the tree changed: " + " ".join(failing))
     coverage = sum(breaks[number - 1][0] in COVERAGE for number in numbers)
     print(f"{len(numbers)} breaks: {len(numbers) - missed - unnoticed} caught, "
           f"{coverage} of all can cost coverage only, "
