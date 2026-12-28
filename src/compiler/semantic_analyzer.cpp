@@ -29,6 +29,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->memberCompletionQuery = memberCompletionQuery;
   fresh->reuseConstantEvaluations = reuseConstantEvaluations;
   fresh->recordsLambdaSchemes = recordsLambdaSchemes;
+  fresh->recordsProjectedStores = recordsProjectedStores;
   fresh->constantInstances = constantInstances;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
@@ -108,6 +109,10 @@ void SemanticVisitor::setApplicationBodies(ApplicationBodyRequest *request) {
 
 void SemanticVisitor::setLambdaSchemeRecording(bool record) {
   impl->recordsLambdaSchemes = record;
+}
+
+void SemanticVisitor::setProjectedStoreRecording(bool record) {
+  impl->setProjectedStoreRecording(record);
 }
 
 void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
