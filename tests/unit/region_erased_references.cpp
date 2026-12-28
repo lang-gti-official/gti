@@ -880,7 +880,10 @@ void good_span<lifetime a>(std::span<std::string_view<static>>& value, mut std::
 void want_function_ref<lifetime a>(std::function_ref<void(std::string_view<a>)>& value, mut std::string_view<a>& exact) {}
 void bad_function_ref<lifetime a>(std::function_ref<void(std::string_view<static>)>& value, mut std::string_view<a>& exact) { want_function_ref(value, exact); }
 void want_function_ref_result<lifetime a>(std::function_ref<std::string_view<a>()>& value, mut std::string_view<a>& exact) {}
-void good_function_ref_result<lifetime a>(std::function_ref<std::string_view<static>()>& value, mut std::string_view<a>& exact) { want_function_ref_result(value, exact); }
+// A reference to a callable object retains its exact output signature.
+// This is not a new adapted function pointer with a shortened result lifetime.
+void bad_function_ref_result<lifetime a>(std::function_ref<std::string_view<static>()>& value, mut std::string_view<a>& exact) { want_function_ref_result(value, exact); }
+void good_function_ref_result_exact<lifetime a>(std::function_ref<std::string_view<a>()>& value, mut std::string_view<a>& exact) { want_function_ref_result(value, exact); }
 int main() { return 0; }
 )gti",
                {{"Keeps::put", {unsupported}},
@@ -888,7 +891,7 @@ int main() { return 0; }
                 {"bad_class_store", {unsupported}},
                 {"bad_counted", {rejected}},
                 {"bad_ended", {rejected}},
-                {"bad_function_ref", {unsupported}},
+                {"bad_function_ref", {rejected}},
                 {"bad_grown", {rejected}},
                 {"bad_half_written", {unsupported}},
                 {"bad_kept", {unsupported}},
@@ -901,7 +904,7 @@ int main() { return 0; }
                 {"bad_text_copied_out", {rejected}},
                 {"bad_text_ended", {rejected}},
                 {"bad_through_direct", {unsupported}},
-                {"bad_through_pointer", {unsupported}},
+                {"bad_through_pointer", {rejected}},
                 {"bad_through_unwritten", {unsupported}},
                 {"bad_through_written", {unsupported}},
                 {"bad_typed", {rejected}},
@@ -910,7 +913,8 @@ int main() { return 0; }
                 {"good", {accepted}},
                 {"good_copy_outlives_list", {accepted}},
                 {"good_empty", {accepted}},
-                {"good_function_ref_result", {unsupported}},
+                {"bad_function_ref_result", {rejected}},
+                {"good_function_ref_result_exact", {accepted}},
                 {"good_grown_after", {accepted}},
                 {"good_literal_list", {accepted}},
                 {"good_named_store", {rejected}},
@@ -928,8 +932,8 @@ int main() { return 0; }
                 {"safe_written", {unsupported}},
                 {"trusted_second_ended", {unsupported}},
                 {"trusted_short_store_writer", {unsupported}},
-                {"want_function_ref", {unsupported}},
-                {"want_function_ref_result", {unsupported}}},
+                {"want_function_ref", {accepted}},
+                {"want_function_ref_result", {accepted}}},
                {});
 }
 
