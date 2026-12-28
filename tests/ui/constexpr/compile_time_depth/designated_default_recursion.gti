@@ -2,10 +2,11 @@
 //@ check-fail
 struct Node {
   int value;
-  int next = visit({.value = 1});
+  int next = visit({.value = 1});  //~ ERROR GTI-S2057 call depth exceeded
+  //~^ ERROR GTI-S2057 call depth exceeded
 };
 constexpr int visit(Node node) { return 0; }
-constexpr Node node = {.value = 1};  //~ ERROR GTI-S2057
+constexpr Node node = {.value = 1};
 constexpr int inside() {
   Node local = {.value = 1};
   return local.value;
