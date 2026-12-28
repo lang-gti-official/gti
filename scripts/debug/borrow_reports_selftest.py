@@ -526,6 +526,58 @@ class NewCheckerRunTest(unittest.TestCase):
 
 
 class StrictQualification(unittest.TestCase):
+    def test_strict_measure_rejects_foreign_same_basename(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            source = work / "original.gti"
+            source.write_text("int main() { return 0; }")
+            entry = tool.Entry("a", "reject", "why", source,
+                               place={"in": "main", "lines": [1]})
+            options = tool.Options(["gti"], new=True, execute=False, strict=True)
+            for file, expected in ((str(work / "a.gti"), "reject"),
+                                   ("/imports/a.gti", tool.WRONG_PLACE)):
+                report = region_check.Report(True, {}, rejections=[
+                    region_check.Rejection("loan", "main", file, 1)])
+                with mock.patch.object(tool, "invoke", return_value=(0, "")), \
+                     mock.patch.object(tool, "shadow_verdict", return_value=Verdict("reject")), \
+                     mock.patch.object(region_check, "read", return_value=report):
+                    self.assertEqual(tool.measure(entry, options, work).got, expected)
+
+    def test_primary_sites_preserve_location_and_file_identity(self):
+        def report(file, line=5, column=1):
+            return region_check.Report(True, {}, rejections=[
+                region_check.Rejection("loan", "main", file, line, column=column)])
+        first = tool.primary_sites(report("/tmp/a.gti"), Path("/tmp/a.gti"))
+        self.assertEqual(first, tool.primary_sites(report("/src/original.gti"), Path("/src/original.gti")))
+        for changed in (report("wrong.gti"), report("/imports/a.gti"), report("/tmp/a.gti", 6),
+                        report("/tmp/a.gti", column=2)):
+            self.assertNotEqual(first, tool.primary_sites(changed, Path("/tmp/a.gti")))
+        self.assertNotEqual(first, tool.primary_sites(region_check.Report(True, {}), Path("/tmp/a.gti")))
+
+    def test_strict_rejection_requires_all_primary_sites(self):
+        entry = tool.Entry("a", "reject", "why", Path("a.gti"),
+                           place={"in": "main", "lines": [5]})
+        good = region_check.Rejection("loan", "main", "a.gti", 5)
+        for extra in (region_check.Rejection("loan", "main", "a.gti", 100),
+                      region_check.Rejection("loan", "main", "other.gti", 5),
+                      region_check.Rejection("loan", "main", "a.gti", None)):
+            report = region_check.Report(True, {"accepted": 0, "rejected": 2, "unsupported": 0},
+                                         rejections=[good, extra])
+            with mock.patch.object(tool, "judge_new", return_value=(Verdict("reject"), report)), \
+                 mock.patch.object(region_check, "audit_instances"):
+                result = tool.shadow_verdict(entry, 0, "", "", None, strict=True)
+            self.assertTrue(result.kind != "reject" or result.message, extra)
+
+    def test_strict_mixed_unsupported_is_unjudged(self):
+        entry = tool.Entry("a", "reject", "why", Path("a.gti"),
+                           place={"in": "main", "lines": [5]})
+        report = region_check.Report(True, {"accepted": 0, "rejected": 1, "unsupported": 1},
+                                     rejections=[region_check.Rejection("loan", "main", "a.gti", 5)])
+        with mock.patch.object(tool, "judge_new", return_value=(Verdict("reject"), report)), \
+             mock.patch.object(region_check, "audit_instances"):
+            result = tool.shadow_verdict(entry, 0, "", "", None, strict=True)
+        self.assertEqual(result.kind, tool.NOT_JUDGED)
+
     def test_known_gap_and_taken_back_are_not_qualification(self):
         entry = next(entry for entry in tool.load() if entry.expect == "accept")
         for got in ("unsupported", tool.TAKEN_BACK, "ice", "new unknown verdict"):

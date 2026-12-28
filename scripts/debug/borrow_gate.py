@@ -985,8 +985,13 @@ class Gate:
                     self.problems += inventory_problems("past bugs", {entry.name for entry in entries}, data["inventory"])
                     for entry in entries:
                         replay = self.check(entry.program, "all")
-                        if replay.kind != data["results"].get(entry.name, {}).get("got"):
+                        original = data["results"].get(entry.name, {})
+                        if replay.kind != original.get("got"):
                             self.problems.append(f"past bugs: {entry.name}: fresh replay differs from original result")
+                        sites = (borrow_reports.primary_sites(replay.report, entry.program)
+                                 if replay.report else None)
+                        if sites is None or original.get("primary_sites") != sites:
+                            self.problems.append(f"past bugs: {entry.name}: fresh primary locations differ or are missing")
         if self.args.output:
             (self.args.output / "past_bugs.txt").write_text(text, encoding="utf-8")
         print("past bugs: " + "\n".join(re.findall(r"^\d+ programs\b.*|^  must .*|^  \d+ .*", text, re.M)), flush=True)

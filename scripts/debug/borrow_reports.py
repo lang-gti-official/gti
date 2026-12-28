@@ -348,10 +348,12 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str,
             if report is None:
                 raise region_check.NotJudged("no instance report")
             region_check.audit_instances(report)
+            if report.counts.get("unsupported", 0):
+                raise region_check.NotJudged("unsupported bodies in qualification report")
         except region_check.NotJudged as error:
             return Verdict(NOT_JUDGED, message=str(error))
     if verdict.kind == REJECT:
-        return placed(entry, report.rejections)
+        return placed(entry, report.rejections, strict=strict)
     if report and accepts_wrong_function(entry, verdict.kind, report):
         return Verdict(WRONG_FUNCTION, message=f"{entry.place['in']} is accepted; {verdict.message}")
     return verdict
@@ -362,7 +364,7 @@ def accepts_wrong_function(entry: Entry, kind: str, report: region_check.Report)
                 and region_check.accepts(report, entry.place["in"]))
 
 
-def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:
+def placed(entry: Entry, rejections: list[region_check.Rejection], strict: bool = False) -> Verdict:
     """A program is rejected rightly only if that is where its rule is broken."""
     if entry.expect == ACCEPT:
         return Verdict(REJECT)
@@ -371,6 +373,15 @@ def placed(entry: Entry, rejections: list[region_check.Rejection]) -> Verdict:
     here = [r.line for r in rejections if r.function == entry.place["in"]
             and (r.line is None or Path(r.file).name == f"{entry.name.replace('/', '-')}.gti")]
     if set(here) & set(entry.place["lines"]):
+        if strict:
+            unexpected = [r for r in rejections
+                          if r.function != entry.place["in"]
+                          or Path(r.file).name != f"{entry.name.replace('/', '-')}.gti"
+                          or r.line not in entry.place["lines"]]
+            if unexpected:
+                return Verdict(WRONG_PLACE, message="unexpected primary rejection: " +
+                               ", ".join(f"{r.file}:{r.function}:{r.line or '?'}"
+                                         for r in unexpected))
         # The program has one fault, so an error in another function is a false one.
         others = sorted({f"{r.function}:{r.line or '?'}" for r in rejections
                          if r.function != entry.place["in"]})
@@ -387,6 +398,19 @@ def profile(source: str) -> list[str]:
     return ["--execution-profile", chosen[1]] if chosen else []
 
 
+def primary_sites(report: region_check.Report, source: Path) -> list[list]:
+    """Preserve primary identity while normalizing the copied source filename."""
+    source = source.resolve()
+    def identity(file: str) -> str:
+        path = Path(file)
+        if not path.is_absolute():
+            path = source.parent / path
+        return "$source" if path.resolve() == source else str(path.resolve())
+    return sorted([[r.kind, r.function, identity(r.file),
+                    r.line, r.column] for r in report.rejections],
+                  key=lambda row: json.dumps(row))
+
+
 @dataclass
 class Measured:
     got: str
@@ -398,6 +422,7 @@ class Measured:
     behind: str = ""
     # The new checker accepts it, and it did not run, because today's compiler does not build it.
     unbuilt: bool = False
+    primary: list | None = None
 
 
 def behind_stop(entry: Entry, output: str) -> str:
@@ -431,6 +456,14 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
         verdict = shadow_verdict(
             entry, status, output, source,
             mir.read_text(encoding="utf-8") if mir.exists() else None, options.strict)
+    primary = None
+    if options.new:
+        try:
+            primary = primary_sites(region_check.read(output), work / f"{name}.gti")
+            if options.strict and any(site[2] != "$source" for site in primary):
+                verdict = Verdict(WRONG_PLACE, message="primary rejection belongs to a different source file")
+        except region_check.NotJudged:
+            pass
     mir.unlink(missing_ok=True)
     if options.execute and verdict.kind == ACCEPT and entry.expect == ACCEPT:
         binary = work / name
@@ -450,7 +483,7 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
         behind = behind_stop(entry, invoke([
             region_check.ENVIRONMENT + ",past-refusals,beside-errors" if part == region_check.ENVIRONMENT else part
             for part in command] + ["--emit-mir", "-o", os.devnull], work)[1])
-    return Measured(result(entry, verdict, exit_status), verdict, todays, behind, unbuilt)
+    return Measured(result(entry, verdict, exit_status), verdict, todays, behind, unbuilt, primary)
 
 
 def select(args: argparse.Namespace) -> list[Entry]:
@@ -574,7 +607,8 @@ def run(args: argparse.Namespace) -> int:
             "inventory": [entry.name for entry in entries], "skipped": skipped,
             "results": {entry.name: {"expected": entry.expect, "got": results[entry.name],
                 "unbuilt": measured[entry.name].unbuilt, "behind": measured[entry.name].behind,
-                "message": measured[entry.name].verdict.message} for entry in entries},
+                "message": measured[entry.name].verdict.message,
+                "primary_sites": measured[entry.name].primary} for entry in entries},
             "problems": problems}, indent=1) + "\n", encoding="utf-8")
     for name in skipped if strict else []:
         print(f"FAIL {name}: skipped in qualification")

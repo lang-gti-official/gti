@@ -666,6 +666,13 @@ second fault alone cannot pass. Written-lifetime counterparts still provide the
 separate single-fault coverage. A final native compiler run must resolve any
 placement differences before these cases qualify.
 
+Strict historical reports require every primary rejection to name an expected
+function and line in the actual compiled source. Unsupported bodies disqualify
+the report even when another body was rejected. Recorded primary identities
+include kind, function, resolved file, line and column. Fresh replay must match
+these identities as well as the verdict. Only the actual copied source path is
+normalized between compilations. Missing identities require fresh evidence.
+
 ## Breaking the checker on purpose
 
 `scripts/debug/borrow_breaks.py` asks which program would show a mistake in the checker. It
