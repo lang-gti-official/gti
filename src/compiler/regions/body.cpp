@@ -3320,6 +3320,7 @@ private:
     if (body.kind == MirBodyKind::Constructor)
       checkInitializers();
     decideCallables();
+    checkRestored();
     checkRegained();
     checkEnded();
     retireLoans();
@@ -3555,6 +3556,12 @@ private:
         MirBodyKind::Function, target->id, owner ? &owner->type : nullptr,
         target->typeArguments, target->parameterTypes, &target->returnType);
     // The declaration of an `extern` function is all there is.
+    if (const auto kind = wrappedRestoration(*target);
+        kind && (*kind == IntrinsicKind::None ||
+                 replaceable(*kind, target->returnType))) {
+      unsupported(std::string(replacedInside));
+      return std::nullopt;
+    }
     if (signature && target->linkage == LanguageLinkage::Gti)
       needBody(target->definitionKind == MirDefinitionKind::Source,
                target->body, *signature, {MirBodyKind::Function, target->id});
@@ -3604,6 +3611,15 @@ private:
     }
     if (callee->async) {
       unsupported("a call of an async function");
+      return;
+    }
+    if (const auto kind = wrappedRestoration(*callee);
+        kind && (*kind == IntrinsicKind::None ||
+                 replaceable(*kind, callee->returnType))) {
+      if (*kind == IntrinsicKind::None)
+        unsupported(std::string(replacedInside));
+      else
+        intrinsic(instruction, std::move(values), at, *kind);
       return;
     }
     const MirClassInstance *owner =
@@ -4229,9 +4245,159 @@ private:
       flow(at, result.regions[i], kept[i + 1], "the result of a new thread");
   }
 
+  // ---- Restored objects ----
+
+  // An erased reference says how long its object lives, and not which lifetimes
+  // the object has inside. The function that restores it knows of each only
+  // that it outlives the erased reference. What is read can be used as long as
+  // that. Nothing can be stored there but `static` and what was read from the
+  // same place of the object: no other lifetime is known to be long enough.
+  struct Restored {
+    Region inside = staticRegion;
+    // Carries what the erased reference holds to `inside`.
+    Region known = staticRegion;
+    MirInstructionId instruction = 0;
+  };
+  std::vector<Restored> restored;
+
+  static bool restores(IntrinsicKind kind) {
+    return kind == IntrinsicKind::RestoreReference ||
+           kind == IntrinsicKind::RestoreReferenceMut;
+  }
+
+  // Where a lifetime inside may be shortened, the object only gives it out.
+  [[nodiscard]] bool replaceable(IntrinsicKind kind,
+                                 const SemanticType &result) {
+    if (!restores(kind))
+      return false;
+    const auto &variances =
+        types.layout(types.referent({.type = result}).type).variance;
+    return kind == IntrinsicKind::RestoreReferenceMut
+               ? !variances.empty()
+               : std::ranges::any_of(variances, [](RegionVariance variance) {
+                   return variance != RegionVariance::Covariant;
+                 });
+  }
+
+  // The operation that a library function only wraps. Its signature cannot say
+  // what a restored object's lifetimes are, so a call of it is the operation.
+  [[nodiscard]] static std::optional<IntrinsicKind>
+  wrappedRestoration(const MirFunctionInstance &function) {
+    std::optional<IntrinsicKind> found;
+    for (const MirBlock &block : function.body.blocks)
+      for (const MirInstruction &instruction : block.instructions)
+        if (restores(instruction.intrinsic)) {
+          if (found || function.parameterTypes.size() != 1 || function.owner ||
+              instruction.receiver || instruction.operands.size() != 1)
+            return IntrinsicKind::None;
+          found = instruction.intrinsic;
+        }
+    return found;
+  }
+
+  // One name for a restored object's lifetimes is right for one object only.
+  [[nodiscard]] bool repeats(MirInstructionId instruction) const {
+    std::vector<MirBlockId> pending;
+    std::unordered_set<MirBlockId> seen;
+    const auto follow = [&](const MirBlock &block) {
+      for (const MirBlockId next : successors(block.terminator))
+        if (next != 0 && seen.insert(next).second)
+          pending.push_back(next);
+    };
+    const MirBlock *start = nullptr;
+    for (const MirBlock &block : body.blocks)
+      if (std::ranges::any_of(block.instructions, [&](const auto &each) {
+            return each.id == instruction;
+          }))
+        start = &block;
+    if (!start)
+      return true;
+    follow(*start);
+    while (!pending.empty()) {
+      const MirBlockId id = pending.back();
+      pending.pop_back();
+      if (id == start->id)
+        return true;
+      if (const MirBlock *block = body.findBlock(id))
+        follow(*block);
+    }
+    return false;
+  }
+
+  static constexpr std::string_view replacedInside =
+      "a restored object whose borrows a store could replace";
+
+  void enterRestored(const Typed &result, Region reference, Point at) {
+    const TypeLayout &inside = types.layout(types.referent(result).type);
+    // The wrapper hands the object out. Its callers have the operation.
+    if (body.kind == MirBodyKind::Function)
+      if (const auto *self = program.findFunctionInstance(address.owner);
+          self && wrappedRestoration(*self))
+        return;
+    if (repeats(current) ||
+        std::ranges::any_of(inside.kinds, [](SlotKind kind) {
+          return kind != SlotKind::Value;
+        })) {
+      unsupported(std::string(replacedInside));
+      return;
+    }
+    const std::size_t outer = result.regions.size() - inside.count;
+    for (std::size_t i = outer; i < result.regions.size(); ++i) {
+      const Region known = temporaryRegion();
+      flow(at, reference, known, "an operation");
+      flow(at, known, result.regions[i], "an operation");
+      restored.push_back({result.regions[i], known, current});
+    }
+  }
+
+  void checkRestored() {
+    if (restored.empty())
+      return;
+    std::unordered_set<Region> origins;
+    for (Region region = 1; region < output.problem.regions.size(); ++region)
+      if (output.problem.regions[region].universal)
+        origins.insert(region);
+    for (const Loan &loan : output.problem.loans)
+      origins.insert(loan.region);
+    std::unordered_set<Region> known;
+    for (const Restored &one : restored) {
+      origins.insert(one.inside);
+      known.insert(one.known);
+    }
+    std::unordered_map<Region, std::vector<Region>> sources;
+    for (const Flow &each : output.problem.flows)
+      sources[each.shorter].push_back(each.longer);
+    // What every call may choose is no lifetime of the object either.
+    std::unordered_set<Region> chosen;
+    for (const CallableFlow &tie : callableFlows)
+      if (tie.from != staticRegion)
+        chosen.insert(tie.to);
+    for (const Restored &one : restored) {
+      std::unordered_set<Region> reached{one.inside};
+      std::vector<Region> pending{one.inside};
+      while (!pending.empty()) {
+        const Region region = pending.back();
+        pending.pop_back();
+        if (chosen.contains(region) ||
+            (region != one.inside && origins.contains(region))) {
+          current = one.instruction;
+          unsupported(std::string(replacedInside));
+          return;
+        }
+        for (const Region source : sources[region])
+          if (!known.contains(source) && source != staticRegion &&
+              reached.insert(source).second)
+            pending.push_back(source);
+      }
+    }
+  }
+
   void intrinsic(const MirInstruction &instruction, std::vector<Typed> values,
                  Point at) {
-    const IntrinsicKind kind = instruction.intrinsic;
+    intrinsic(instruction, std::move(values), at, instruction.intrinsic);
+  }
+  void intrinsic(const MirInstruction &instruction, std::vector<Typed> values,
+                 Point at, IntrinsicKind kind) {
     const IntrinsicEffect effect = effectOf(kind);
     if (kind == IntrinsicKind::FunctionPointerFromItem) {
       const SemanticType pointer = instruction.result
@@ -4359,18 +4525,11 @@ private:
       for (const SlotKind kind : kinds)
         result.regions.push_back(slotRegion(kind));
     }
-    // An erased reference does not show what its object holds. So nothing would
-    // tell the owner of a borrow that is stored through the restored one.
-    if (kind == IntrinsicKind::RestoreReference ||
-        kind == IntrinsicKind::RestoreReferenceMut) {
-      const auto &variances =
-          types.layout(types.referent(result).type).variance;
-      if (kind == IntrinsicKind::RestoreReferenceMut
-              ? !variances.empty()
-              : std::ranges::any_of(variances, [](RegionVariance variance) {
-                  return variance != RegionVariance::Covariant;
-                }))
-        unsupported("a restored object whose borrows a store could replace");
+    if (replaceable(kind, result.type)) {
+      if (values.size() != 1 || values[0].regions.size() != 1)
+        unsupported(std::string(replacedInside));
+      else
+        enterRestored(result, values[0].regions.front(), at);
     }
     regions.insert(regions.end(), result.regions.begin(), result.regions.end());
     const auto region = [&](Region number) {
@@ -4378,8 +4537,14 @@ private:
                  ? number
                  : regions[number - 1];
     };
+    const auto inside = [&](Region region) {
+      return std::ranges::any_of(restored, [&](const Restored &one) {
+        return one.instruction == current && one.inside == region;
+      });
+    };
     for (const auto &[longer, shorter] : shape.relations)
-      flow(at, region(longer), region(shorter), "an operation");
+      if (!inside(region(shorter)))
+        flow(at, region(longer), region(shorter), "an operation");
     for (const auto &[from, to] : shape.callableIdentities)
       joinCallables(at, region(from), region(to), SlotKind::FixedCallable,
                     "a raw borrow");
