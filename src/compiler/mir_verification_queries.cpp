@@ -3327,6 +3327,48 @@ functionPointerSignatureOrigin(const MirProgram &program,
   return origin;
 }
 
+bool callerTextResult(const MirBody &body, const MirInstruction &call) {
+  if (call.kind != MirInstructionKind::Call || call.loan || call.borrowPlace ||
+      call.info.category != ValueCategory::Value ||
+      call.borrowAccess != AccessMode::ReadOnly ||
+      !textFieldResult(call.info.type, call.borrowOrigin, call.borrowArgument,
+                       call.borrowFields))
+    return false;
+  const bool receiver = call.borrowOrigin == BorrowOriginKind::Receiver;
+  if (receiver ? !call.receiver : call.borrowArgument >= call.operands.size())
+    return false;
+  const MirOperand *held =
+      receiver ? &*call.receiver : &call.operands[call.borrowArgument];
+  if (held->kind == MirOperandKind::Value) {
+    const MirInstruction *input = definitionFor(body, held->value);
+    if (!input || input->kind != MirInstructionKind::CallInput ||
+        input->callSite != call.callSite || input->operands.size() != 1)
+      return false;
+    held = &input->operands.front();
+  }
+  if (held->kind == MirOperandKind::Value)
+    return false;
+  const MirLoan *loan =
+      held->kind == MirOperandKind::Loan ? body.findLoan(held->loan) : nullptr;
+  const MirPlace *place = body.findPlace(loan ? loan->source : held->place);
+  if (!place || place->capture)
+    return false;
+  // Only the formal reference itself may be followed: another reference could
+  // lead to an object that is not the caller's.
+  std::span<const MirPlaceProjection> path = place->projections;
+  if (place->root == MirPlaceRootKind::Binding) {
+    if (!place->initiallyAvailable)
+      return false;
+    if (!path.empty() && path.front().kind == MirProjectionKind::Dereference)
+      path = path.subspan(1);
+  } else if (place->root != MirPlaceRootKind::This) {
+    return false;
+  }
+  return std::ranges::all_of(path, [](const auto &part) {
+    return part.kind == MirProjectionKind::Field;
+  });
+}
+
 bool textFieldResult(const SemanticType &returnType, BorrowOriginKind origin,
                      std::size_t parameter,
                      std::span<const BorrowedFieldOrigin> fields) {

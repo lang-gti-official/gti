@@ -102,6 +102,9 @@ struct FrontendOptions {
   std::function<void(RegionSchemeProvider &, const HirProgram &,
                      const MirProgram &)>
       inspectMir;
+  // Private comparison observations for freshly analyzed projected stores.
+  // Missing observations (including reused bodies) are not coverage.
+  bool recordProjectedStores = false;
   // The analysis is made for `inspectMir` alone. Otherwise its result is also
   // compiled, and must be what it is without the inspection: the bodies that
   // only the inspection needs are lowered apart, and no key of a cache that

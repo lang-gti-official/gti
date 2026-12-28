@@ -1,0 +1,45 @@
+// A macro makes an expression in a constructor's initializer list. Neither the
+// class nor the macro's result is generic (#1428).
+//@ run-pass
+// --- main.gti
+import "library.gti";
+
+class Holder {
+public:
+  int kept;
+  int start = twice!({3});
+  Holder(int number) : kept(twice!({number})) {}
+};
+
+int main() {
+  Holder holder{4};
+  return holder.kept + holder.start - 14;
+}
+// --- library.gti
+export module library;
+import std.string;
+import std.syntax;
+
+constexpr std::syntax::tokens sign(std::syntax::tokens before,
+                                   std::string_view text,
+                                   std::syntax::span at) {
+  return std::syntax::join(before, std::syntax::punctuation(text, at));
+}
+
+// `twice!({value})` is `[](int saved) -> int { return saved + saved; }(value)`.
+export #macro(proc) std::syntax::expr twice(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto saved = std::syntax::reference(std::syntax::fresh("saved", at));
+  auto number = std::syntax::keyword("int", at);
+  auto value = std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64);
+  mut auto output = sign(std::syntax::punctuation("[", at), "]", at);
+  output = std::syntax::join(sign(output, "(", at), number);
+  output = sign(std::syntax::join(output, saved), ")", at);
+  output = std::syntax::join(sign(output, "->", at), number);
+  output = std::syntax::join(sign(output, "{", at),
+                             std::syntax::keyword("return", at));
+  output = sign(std::syntax::join(output, saved), "+", at);
+  output = sign(std::syntax::join(output, saved), ";", at);
+  output = std::syntax::join(sign(sign(output, "}", at), "(", at), value);
+  return std::syntax::parse(sign(output, ")", at));
+}
