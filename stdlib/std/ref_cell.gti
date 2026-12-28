@@ -124,7 +124,7 @@ public:
 /// move to another thread when `T` can, but threads cannot share one; use
 /// `std::mutex<T>` for that. `T` must be movable and hold no checked borrows.
 /// Constructing a cell allocates.
-export [[unsafe_owned, unsafe_transfer(T), no_share, unsafe_drop_unobserved]]
+export [[unsafe_owned, unsafe_transfer(T), no_share, unsafe_drop_unobserved, releases_memory_only]]
 class ref_cell<T> {
   // Releases the node's memory after the destructor below ends its lifetime.
   mut std::detail::process_lease lease{};

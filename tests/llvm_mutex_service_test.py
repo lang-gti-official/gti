@@ -19,7 +19,7 @@ def source_fixtures():
         "guard": "mutex_basic.gti",
         "guard-cleanup": "llvm_mutex_guard_lifecycle.gti",
         "array-cleanup": "llvm_mutex_array_lifecycle.gti",
-        "process-retirement": "llvm_native_process_storage.gti",
+        "process-storage": "llvm_native_process_storage.gti",
         "payload-cleanup": "llvm_mutex_source_lifecycle.gti",
         "relocation": "mutex_relocation.gti",
         "owned-pointees": "mutex_owned_pointees.gti",
@@ -100,9 +100,8 @@ def main():
         (evidence / "results.json").write_text(json.dumps(records, indent=2) + "\n")
         # A malformed private token or retired storage ends through
         # std::terminate, as the generated C++ representation does, which
-        # aborts without a host handler. A pinned unload remains a trap.
-        valid = (result.returncode == -signal.SIGABRT if death == "terminate"
-                 else result.returncode in (-signal.SIGILL, -signal.SIGTRAP) if death
+        # aborts without a host handler.
+        valid = (result.returncode == -signal.SIGABRT if death
                  else result.returncode == expected)
         if not valid:
             detail = (result.stdout + result.stderr)[-8192:]
@@ -219,29 +218,17 @@ def main():
                            "-o", output / f"mutex-{mode}.o"])
         run(f"active-ir-{mode}", [args.llvm_cc, "-x", "ir", f"-{mode}", *instrumentation, "-c",
                                   output / "mutex-active.ll", "-o", output / f"mutex-active-{mode}.o"])
-        run(f"process-ir-{mode}", [args.llvm_cc, "-x", "ir", f"-{mode}", *instrumentation, "-c",
-                                   output / "mutex-process.ll", "-o", output / f"mutex-process-{mode}.o"])
         if args.sanitize:
             marker = "__tsan_read" if args.sanitize == "thread" else "__asan_report_"
-            for family in ("mutex", "mutex-active", "mutex-process"):
+            for family in ("mutex", "mutex-active"):
                 symbols = run(f"{family}-instrumentation-{mode}",
                               ["nm", "-u", output / f"{family}-{mode}.o"])
-                # Fixed internal process roots need global redzones, not a
-                # surviving bounds check for statically proved field accesses.
-                global_family = "image" if sys.platform == "darwin" else "elf"
-                instrumented = (f"__asan_register_{global_family}_globals" in symbols and
-                                f"__asan_unregister_{global_family}_globals" in symbols
-                                if family == "mutex-process" and
-                                args.sanitize == "address,undefined"
-                                else marker in symbols)
-                if not instrumented:
+                if marker not in symbols:
                     raise AssertionError(
                         f"generated {mode} {family} access lacks {args.sanitize} instrumentation")
         program = output / f"mutex-{mode}"
         run(f"link-{mode}", [args.cxx, "-pthread", *instrumentation, output / "fixture.o", output / "runtime.o",
                              output / f"mutex-{mode}.o", output / f"mutex-active-{mode}.o",
-                             output / f"mutex-process-{mode}.o",
-                             *worker_objects,
                              runtime_library, "-o", program])
         run(f"execute-{mode}", [program])
         run(f"source-ir-{mode}", [args.llvm_cc, "-x", "ir", f"-{mode}", *instrumentation,
@@ -294,13 +281,13 @@ def main():
         run(f"array-source-execute-{mode}", [array_program])
         run(f"array-source-bounds-{mode}", [array_program],
             expected=70, failure_mode="array-bounds")
-        for fault in ("active-lock", "wrong-owner", "inactive-read", "retired-lock", "quarantined-unload"):
+        for fault in ("active-lock", "wrong-owner", "inactive-read", "retired-lock"):
             run(f"{fault}-{mode}", [program, fault],
-                death=True if fault == "quarantined-unload" else "terminate")
+                death=True)
 
         if args.public_gti:
             for family, fixture, observer, runtime, failure, faults in (
-                ("process", fixtures["process-retirement"], "source-observer.o",
+                ("process", fixtures["process-storage"], "source-observer.o",
                  "runtime.o", "failure-runtime.o", ("before", "partial-first", "partial-last",
                                        "after", "entry", "quarantine")),
                 ("payload", fixtures["payload-cleanup"], "active-source-observer.o",

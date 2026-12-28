@@ -821,8 +821,7 @@ std::string sharedConstantSymbol(const LoweredSymbol &symbol,
       symbol.generated || symbol.internalLinkage || symbol.staticMember ||
       symbol.qualifiedName.empty() || !step.dataConstant ||
       step.storageKind != ProgramStorageKind::NamespaceGlobal ||
-      step.requiresActiveCleanup || step.nativeRetirement ||
-      step.sourceCleanup || global.isThreadLocal() ||
+      step.requiresActiveCleanup || global.isThreadLocal() ||
       !global.hasInitializer() || !localConstant(*global.getInitializer()) ||
       global.getDataLayout().getTypeAllocSize(global.getValueType()) > 65536)
     return {};

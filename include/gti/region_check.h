@@ -6,6 +6,7 @@
 #include "gti/diagnostic.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
+#include "gti/region_relations.h"
 #include "gti/region_scheme.h"
 
 #include <cstdint>
@@ -42,11 +43,76 @@ struct RegionCheckError {
 inline constexpr std::size_t staticSlotPosition =
     std::numeric_limits<std::size_t>::max();
 
+// Lifetimes to write in the source. Every edit names one lifetime.
+struct LifetimeSuggestion {
+  struct Edit {
+    enum class Place {
+      // `<name>` behind the token, or `name` instead of it.
+      Behind,
+      Instead,
+      // The type or declaration that the token names gets `name` as the
+      // lifetime with the number `index` in its angle brackets.
+      Argument,
+      Parameter,
+    };
+    Place place = Place::Behind;
+    SourceSpan token;
+    std::string name;
+    std::size_t index = 0;
+    // How many of them the type has already.
+    std::size_t written = 0;
+  };
+  struct Declaration {
+    // Something inside the declaration, on its first line.
+    SourceSpan start;
+    SourceSpan name;
+    std::vector<Edit> edits;
+  };
+  // The one with the error first.
+  std::vector<Declaration> declarations;
+  // Where the error is in a caller: the functions whose results are not
+  // written as their bodies make them.
+  std::vector<std::string> callees;
+  // Set instead: why nothing is suggested.
+  std::string none;
+};
+
+// The same as text.
+struct WrittenSuggestion {
+  // A declaration up to its body, with the edits made.
+  struct Head {
+    std::string source;
+    int line = 0;
+    std::string text;
+  };
+  struct Edit {
+    std::string source;
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::string replacement;
+  };
+  // The body still writes a lifetime that its result had before.
+  struct Use {
+    std::string source;
+    int line = 0;
+    std::string name;
+  };
+  std::vector<Head> heads;
+  std::vector<Edit> edits;
+  std::vector<Use> uses;
+};
+
+[[nodiscard]] std::optional<WrittenSuggestion>
+writeSuggestion(const LifetimeSuggestion &suggestion,
+                const SourceManager &sources);
+
 struct RegionBodyReport {
   MirBodyAddress address;
   std::string name;
   RegionVerdict verdict = RegionVerdict::Accepted;
   std::vector<RegionCheckError> errors;
+  // What to write if the errors are about a relation that is not written.
+  std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
   // Set when the independent verifier refuses the solver's answer.
@@ -55,6 +121,12 @@ struct RegionBodyReport {
   // signature's list of slots.
   // The second is `staticSlotPosition` when a type argument must be static.
   std::vector<std::pair<std::size_t, std::size_t>> inferred;
+  // What a later build can know of a body that it does not lower again. Not
+  // determined unless the body was accepted.
+  RegionRelations row;
+  // Digest of all that the solver was given, with program-wide numbers replaced
+  // by their order of appearance. Only if asked for.
+  std::string constraints;
 
   std::size_t instructions = 0;
   std::size_t points = 0;
@@ -88,39 +160,19 @@ struct RegionCheckReport {
   // judged. A declaration without code here is no body.
   std::size_t programBodies = 0;
   std::map<std::string, std::size_t> skipped;
-  // The bodies that run only while a constant is evaluated, a macro among
-  // them. The program does not have them, so they are not judged.
-  std::vector<std::string> constantOnly;
+  // Bodies in the program's own generic code that nothing instantiates, as
+  // "NAME (FILE:LINE)". They have no MIR, and rustc would judge them.
+  std::vector<std::string> uninstantiated;
   // False when the program was rejected before it had MIR.
   bool hasMir = false;
   // All of the check, its shared tables included.
   double microseconds = 0;
 };
 
-// Collects the written bodies that constants are evaluated from, to name those
-// that the program itself does not have.
-class ConstantBodies {
-public:
-  void note(const HirProgram &constant, const FunctionDecl *entry);
-  [[nodiscard]] std::vector<std::string> notIn(const HirProgram &program) const;
-
-private:
-  struct Row {
-    MirBodyKind kind;
-    const void *source;
-    std::vector<SemanticType> types;
-    std::vector<CompileTimeValue> values;
-    std::string name;
-
-    [[nodiscard]] bool sameBody(const Row &other) const;
-  };
-  static std::vector<Row> rows(const HirProgram &program);
-  std::vector<Row> noted;
-};
-
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
                                              const MirProgram &mir,
-                                             RegionSchemeProvider &schemes);
+                                             RegionSchemeProvider &schemes,
+                                             bool digests = false);
 
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends
@@ -138,10 +190,13 @@ private:
 //       incomplete=N
 //   region-check reject: kind=KIND function=NAME line=N column=N
 //       borrow-line=N borrow-column=N file=PATH
-//   region-check constant only: bodies=N
-//   region-check constant only: NAME xN
 //
-// each on one line, the last two only if there are such bodies. `unaccounted`
+// each on one line. If generic code of the program has no instance, also
+//
+//   region-check uninstantiated: N generic bodies without a verdict
+//   region-check uninstantiated: NAME (FILE:LINE)
+//
+// with the names if `everyBody` is set. `unaccounted`
 // is 0 unless a body was neither judged nor skipped for a named reason.
 // `incomplete` counts the unsupported bodies that lowering stopped in, most of
 // them after an error of today's checker. A line or column that is not known is
@@ -149,9 +204,13 @@ private:
 // written-while-borrowed, borrowed-while-mutably-borrowed,
 // mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
 // relation-missing.
+//
+// `foreign` has the files that the program's author cannot change, so nothing
+// is written into them.
 [[nodiscard]] std::string
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                   const SourceManager *sources = nullptr);
+                   const SourceManager *sources = nullptr,
+                   const std::set<std::string> &foreign = {});
 
 // The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
 // in place of all of it: without `report` the analysis never reached the
@@ -196,6 +255,27 @@ accountedRegionBodies(const RegionCheckReport *report);
 formatLinkedBodies(const FrontendResult &built,
                    const std::set<std::string> &accounted);
 
+// Only a successful build's own analysis can publish reusable rows. A
+// diagnostic or second analysis can still report the exact same evidence.
+enum class RegionRecordMode { Disabled, CompareOnly, Store };
+
+// Enters the rows of `report` in the program of `result`, which may number its
+// instances differently, and lists them, one line for each body that has a name
+// of its own:
+//
+//   region-check record: VERDICT WHAT row=ROW constraints=DIGEST
+//       errors=DIGEST name=NAME
+//
+// on one line; `errors` covers all that the check says against the body.
+// The lines of a `part` of a program start with "region-check part record", and
+//
+//   region-check reused: WHAT row=ROW name=NAME
+//
+// lists the bodies it lacks, with the row that came with each.
+[[nodiscard]] std::string recordRegionRows(FrontendResult &result,
+                                           const RegionCheckReport &report,
+                                           bool part, RegionRecordMode mode);
+
 // Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
 // An empty value, `0` and `off` mean no check and remove the variable, so that
 // from then on it is set exactly when the check is on, here and in the
@@ -206,6 +286,16 @@ formatLinkedBodies(const FrontendResult &built,
 // Whether GTI_REGION_CHECK is set. A build then analyses every target: the
 // cache does not say whether this check judged what it holds.
 [[nodiscard]] bool regionCheckRequested();
+
+// Whether `records` is among the words of GTI_REGION_CHECK: a build then keeps
+// a row for each accepted body, uses the rows for what an edit leaves alone,
+// and prints both, so that they can be compared with a check of everything.
+// Its cache has keys of its own. The verdicts of a build still come from a
+// check of the whole program.
+[[nodiscard]] RegionRecordMode regionRecordMode();
+// Part of those keys. Raise it with every change of a verdict or of a row.
+inline constexpr std::string_view regionRulesVersion =
+    "13-structural-nonmaterial-identities";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);
@@ -241,6 +331,10 @@ public:
 
   [[nodiscard]] bool attach(FrontendOptions &options);
   std::set<std::string> print(const FrontendResult &result);
+  // For the word `records`: gives the program of the last analysis its rows
+  // and prints them. A `part` of a program lacks the bodies that packages or
+  // an earlier build supply; it is not reported otherwise.
+  void record(FrontendResult &result, bool part);
 
 private:
   struct State;
