@@ -1,0 +1,42 @@
+// #1566: A function writes a view of its local string into the raw bytes of an argument, by `initialize_owned_at`.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+enum class Slot { none, some(std::string_view value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 9;
+    case Slot::some(auto& value): return value[0u64] == 'a' ? 1 : 7;
+  }
+}
+struct Words {
+  mut int64_t first = 0;
+  mut int64_t second = 0;
+  mut int64_t third = 0;
+  mut int64_t fourth = 0;
+  Words() = default;
+};
+class Bytes {
+  mut std::uninitialized<Words> bytes{};
+
+public:
+  Bytes() {}
+  void move_in<std::layout_queryable T>(mut T value) mut requires std::move_constructible<T> {
+    unsafe { std::initialize_owned_at(std::typed_address<T>(std::erase_address(this.bytes.data())), this, std::move(value)); }
+  }
+  T& get<std::layout_queryable T>() {
+    unsafe { return std::assume_ref(std::typed_address<T>(std::erase_address(this.bytes.data())), this); }
+  }
+};
+void fill(mut Bytes& b) {
+  std::string o = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
+  b.move_in(Slot::some(o.view()));
+}
+int main() {
+  mut Bytes s{};
+  fill(s);
+  int seen = read(s.get<Slot>());
+  return seen - 1;
+}

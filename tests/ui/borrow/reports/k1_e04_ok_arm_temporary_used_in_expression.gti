@@ -1,0 +1,7 @@
+// RFC 0021: A view of an arm's temporary is used in the same expression.
+//@ check-pass
+import std.string;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+int main() { int n = int((yes() ? long_text() : other_text()).view().size()); return n - 36; }

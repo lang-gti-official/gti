@@ -1,0 +1,9 @@
+import std.async;
+async bool more(int& n) { return n > 5; }
+async int main() {
+  mut int n = 1;
+  int& kept = n;
+  while (await more(n)) {}
+  n = 2;
+  return kept - 1;
+}

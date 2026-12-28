@@ -1,0 +1,2 @@
+class C { public: mut int v = 0; C() = default; ~C() { mut int y = 1; int& r = y; y = 5; this.v = r; } };
+int main() { return 0; }

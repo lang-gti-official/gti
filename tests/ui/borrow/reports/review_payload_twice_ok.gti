@@ -1,0 +1,24 @@
+// RFC 0021: The first payload is not used after the second exists.
+//@ check-pass
+enum Cursor { at(mut int& target), done };
+
+class Writer {
+  mut Cursor cursor;
+public:
+  Writer(Cursor cursor) : cursor(std::move(cursor)) {}
+  void write(int value) mut {
+    switch (this.cursor) {
+    case Cursor::at(mut auto& target): target = value; break;
+    case Cursor::done: break;
+    }
+  }
+};
+
+int main() {
+  mut int value = 3;
+  mut Writer first = Writer(Cursor::at(value));
+  first.write(5);
+  mut Writer second = Writer(Cursor::at(value));
+  second.write(6);
+  return value - 6;
+}

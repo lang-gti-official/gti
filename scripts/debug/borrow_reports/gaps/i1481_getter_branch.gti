@@ -1,0 +1,34 @@
+// #1481: A generic getter returns a `T` that borrows the object's own storage, chosen by a compile-time branch, and the result outlives the object.
+import std.memory;
+import std.meta;
+struct Num<lifetime a> { int&<a> value; Num(int&<a> value) : value(value) {} };
+class Cell<T> {
+  mut T item;
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T& peek() { return this.item; }
+};
+class Source<T> {
+  std::unique_ptr<int> own;
+  T held;
+public:
+  Source(int own, T held) : own(std::make_unique<int>(own)), held(held) {}
+  T get() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return T(*this.own);
+    } else {
+      return this.held;
+    }
+  }
+};
+void mix<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.get()); }
+int main() {
+  int number = 4;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  {
+    Source<Num<_>> from = Source<Num<_>>(7, Num<_>(number));
+    mix(to, from);
+  }
+  return to.peek().value - 4;
+}

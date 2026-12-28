@@ -49,6 +49,69 @@ struct RegionCheckError {
 inline constexpr std::size_t staticSlotPosition =
     std::numeric_limits<std::size_t>::max();
 
+// Lifetimes to write in the source. Every edit names one lifetime.
+struct LifetimeSuggestion {
+  struct Edit {
+    enum class Place {
+      // `<name>` behind the token, or `name` instead of it.
+      Behind,
+      Instead,
+      // The type or declaration that the token names gets `name` as the
+      // lifetime with the number `index` in its angle brackets.
+      Argument,
+      Parameter,
+    };
+    Place place = Place::Behind;
+    SourceSpan token;
+    std::string name;
+    std::size_t index = 0;
+    // How many of them the type has already.
+    std::size_t written = 0;
+  };
+  struct Declaration {
+    // Something inside the declaration, on its first line.
+    SourceSpan start;
+    SourceSpan name;
+    std::vector<Edit> edits;
+  };
+  // The one with the error first.
+  std::vector<Declaration> declarations;
+  // Where the error is in a caller: the functions whose results are not
+  // written as their bodies make them.
+  std::vector<std::string> callees;
+  // Set instead: why nothing is suggested.
+  std::string none;
+};
+
+// The same as text.
+struct WrittenSuggestion {
+  // A declaration up to its body, with the edits made.
+  struct Head {
+    std::string source;
+    int line = 0;
+    std::string text;
+  };
+  struct Edit {
+    std::string source;
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::string replacement;
+  };
+  // The body still writes a lifetime that its result had before.
+  struct Use {
+    std::string source;
+    int line = 0;
+    std::string name;
+  };
+  std::vector<Head> heads;
+  std::vector<Edit> edits;
+  std::vector<Use> uses;
+};
+
+[[nodiscard]] std::optional<WrittenSuggestion>
+writeSuggestion(const LifetimeSuggestion &suggestion,
+                const SourceManager &sources);
+
 struct RegionBodyReport {
   MirBodyAddress address;
   std::string name;
@@ -57,6 +120,8 @@ struct RegionBodyReport {
   // A constant may have no MIR address. Keep its declaration for the
   // diagnostic without pretending that it has an executable proof.
   std::optional<SourceSpan> missingConstant;
+  // What to write if the errors are about a relation that is not written.
+  std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
   // Set when the independent verifier refuses the solver's answer.
@@ -86,6 +151,15 @@ struct RegionBodyReport {
   double verifyMicroseconds = 0;
 };
 
+// LC-4 observation only. An empty set is a real lookup with no matching
+// implementation in this snapshot. It says nothing about another link.
+struct RegionClassQueries {
+  using Instances = std::map<HirClassInstanceId, std::set<HirClassInstanceId>>;
+  Instances local;
+  bool incomplete = false;
+  std::map<std::string, std::set<std::string>> named;
+};
+
 struct RegionCheckReport {
   std::vector<RegionBodyReport> bodies;
   // Bodies that need no verdict, because they have no code.
@@ -104,6 +178,14 @@ struct RegionCheckReport {
     // available for the audit without attributing a judgment to them.
     enum class Coverage { Judged, Empty, Startup, External, Omitted, Unjudged };
     Coverage coverage = Coverage::Unjudged;
+    // Opt-in coverage evidence about actual function and enclosing-class type
+    // arguments. This is independent of whether the body has a judgment.
+    struct GenericArguments {
+      std::size_t count = 0;
+      std::size_t withLifetimes = 0;
+      bool complete = true;
+    };
+    std::optional<GenericArguments> genericArguments;
   };
   std::map<std::pair<MirBodyKind, std::size_t>, Name> names;
   // The bodies the program has, counted from its tables and not by the check:
@@ -118,6 +200,8 @@ struct RegionCheckReport {
   bool hasMir = false;
   // All of the check, its shared tables included.
   double microseconds = 0;
+  std::map<std::pair<MirBodyKind, std::size_t>, RegionClassQueries>
+      classQueries;
 };
 
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
@@ -167,9 +251,13 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
 // written-while-borrowed, borrowed-while-mutably-borrowed,
 // mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
 // relation-missing.
+//
+// `foreign` has the files that the program's author cannot change, so nothing
+// is written into them.
 [[nodiscard]] std::string
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
                    const SourceManager *sources = nullptr,
+                   const std::set<std::string> &foreign = {},
                    std::string_view compilation = {});
 
 // Machine-readable identity shared by shadow reports and native diagnostics.
@@ -202,8 +290,9 @@ formatPastRefusal(const std::vector<Diagnostic> &overlooked,
 // Fills in the bodies without a verdict, `settled` and `unjudged`, and the
 // names of all.
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
-                        const RegionSchemeProvider &schemes,
-                        RegionCheckReport &report);
+                        RegionSchemeProvider &schemes,
+                        RegionCheckReport &report,
+                        bool collectGenericArguments = false);
 
 // The bodies of one analysed program that `report` accounts for, named so that
 // another analysis of the same sources finds them again: judged, or without
@@ -271,7 +360,8 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // check of the whole program.
 [[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
-inline constexpr std::string_view regionRulesVersion = "2-unique-records";
+inline constexpr std::string_view regionRulesVersion =
+    "15-source-qualified-class-evidence";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);

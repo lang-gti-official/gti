@@ -834,7 +834,7 @@ as an operand such as `1 + die()`, is well-formed. When the call is
 evaluated, the terminal call ends the initializer and, for a failure such as
 `std::panic`, terminates through the hosted containment boundary like any
 other initializer failure. In program initialization the earlier completed
-steps are cleaned up, the step's storage is never published, and later steps
+steps are left alone, the step's storage is never published, and later steps
 and `main` never run; a `thread_local` value instead terminates at its first
 use on that thread. A call in an unselected conditional or short-circuit
 operand, as in `flag ? die() : 1`, does not terminate the initializer.
@@ -859,38 +859,58 @@ The `constexpr` specifier additionally permits constant-expression reads.
 Static declarations in generic bodies, lambdas and expanded constexpr loops
 require per-instance storage identities. First-use initialization is deferred.
 
-Hosted programs admit namespace objects and non-generic class static fields
-with source-defined destruction, including nested fields, bases and fixed
-arrays. Each successfully constructed root acquires one program-lifetime cleanup
-obligation. Shutdown destroys those roots in reverse successful initialization
-order; each root uses the ordinary class, field, base and element cleanup rules.
-A root is disarmed before its destructor starts, so a failed destructor is never
-retried. Initializer temporaries still receive ordinary full-expression cleanup.
+If the initialization of a namespace object or static field fails, the current
+partial object is rolled back. Objects completed before it are left alone: the
+program ends, and nothing destroys them.
 
-If initialization fails, the current partial object is rolled back and only
-completed earlier roots are destroyed. A failure from source `main` first
-cleans its local state. Hosted shutdown drains thread-local state and ends the
-C-thread runtime before destroying program roots; native resource retirement
-follows source destruction. A first cleanup failure preserves its failure
-record while remaining roots are cleaned. A second failure during cleanup uses
-the ordinary cleanup-emergency termination rule and abandons remaining
-lifetimes.
-
-The compiler proves a global destructor's transitive storage dependencies.
-It may access earlier program roots, which remain alive, but not later roots,
-its own root through a global name, or thread-local storage whose lifetime has
-ended. Receiver-relative access to the object being destroyed remains valid.
-Unknown cleanup effects fail this proof. Initialization retains its independent
-proof against accessing roots that have not yet completed, including accesses
-on failure paths.
+Initialization retains its proof against accessing roots that have not yet
+completed, including accesses on failure paths. The proof counts the destructor
+of every value that an initializer constructs.
 
 This does not permit runtime ownership in `constexpr` program storage or
 stored borrowed state in globals. The concurrent profile still requires
 immutable globals under the [sharing policy](ownership-and-lifetimes.md),
 including the constant text exception. Compiler-private unique-owner bindings retain
 their separate storage restrictions. Restricted persistent embedding contracts
-that disallow active-cleanup program storage remain restricted; hosted shutdown
-does not implicitly define an embedding/unload lifetime.
+that disallow active-cleanup program storage remain restricted.
+
+#### The end of a program
+
+Namespace objects, static fields and function-local statics are never
+destroyed, as in Rust: neither when `main` returns nor after a failure. Their
+destructors do not run, and the system takes the memory back. A thread that
+still runs, or a function that C calls at exit, can therefore read a global
+until the process ends. The locals of `main` and the `thread_local` values of
+the main thread are destroyed before the program ends, and standard output is
+flushed. After a normal return from `main`, the first destructor that fails does
+not keep the others from running; a second failure does.
+
+This also holds after a failure in `main`: its locals are destroyed first, then
+the `thread_local` values of the main thread, and then the failure is reported.
+If one of those destructors fails as well, the program ends at once: the
+remaining ones do not run, and the report names both failures.
+
+An effect of a destructor other than releasing memory is lost with it. A
+global that holds a `std::ofstream`, in a `std::vector` for example, does not
+write what is still buffered. Flush or close it before `main` returns, or keep
+the owner in `main`. The compiler warns at such a global (`GTI-S2143`, group
+`global-destructor`):
+
+```gti
+class Session {
+public:
+  Session() {}
+  ~Session() { std::println("saved"); }
+};
+Session session{}; // warning: the destructor of 'Session' never runs
+```
+
+It says "may never run" when a `std::unique_ptr` to an interface or a stored
+callable hides the type of the object. An empty destructor doesn't count. A destructor that only releases memory
+can say so with
+[`[[releases_memory_only]]`](ownership-and-lifetimes.md) on its class. There is
+no mark for a single global. `-Wno-global-destructor` turns the warning off for
+a whole build.
 
 ### 4.2.5 Required Traces
 
@@ -1898,8 +1918,7 @@ There are three containment policies:
 - The hosted program boundary completes invocation-owned cleanup, invokes the
   optional observer, writes the standard report to standard error, and
   terminates with status `70` through an
-  immediate target-equivalent exit. GTI currently does not admit cleanup-owning
-  global state, and native `atexit`, host static destruction, and C++ unwinding are not
+  immediate target-equivalent exit. Globals are not destroyed, and native `atexit`, host static destruction, and C++ unwinding are not
   additional GTI cleanup mechanisms. GTI module/static initializers and their
   temporaries execute inside this boundary in the Section 4.2.4 order. Native
   pre-`main` initialization is not a containment boundary, and the current

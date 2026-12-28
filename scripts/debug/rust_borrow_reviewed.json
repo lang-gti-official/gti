@@ -64,5 +64,217 @@
     "outcome": "UNSOUND?",
     "issue": 1385,
     "reason": "The result is a part of the argument. The caller ties it only to what the argument holds."
-  }
+  },
+  {
+    "match": "*/untyped_handle.*",
+    "outcome": "UNSOUND?",
+    "issue": 1387,
+    "reason": "A class stores a borrow through the untyped address that it keeps."
+  },
+  {
+    "match": "*/raw_bytes.*",
+    "outcome": "UNSOUND?",
+    "issue": 1387,
+    "reason": "An object keeps a value of any type in raw storage, and its own type shows no borrow."
+  },
+  {
+    "match": "*/body_elsewhere.keeps_silently/*",
+    "outcome": "relation?",
+    "reason": "The error belongs to the body, which this program does not have. The declaration shows no store."
+  },
+  {
+    "match": "*/temporary.field_kept/*",
+    "outcome": "UNSOUND?",
+    "issue": 1393,
+    "reason": "A borrow of a field of a temporary is used after the statement."
+  },
+  {
+    "match": "*/global_state.read_in_function/*",
+    "outcome": "UNSOUND?",
+    "reason": "The function only reads the global. RFC 0021 counts every use as one of a `mut` parameter; today's checker allows reads, which is safe."
+  },
+  {
+    "match": "*/global_state.part_of_global/*",
+    "outcome": "UNSOUND?",
+    "reason": "The function changes another part of the global. RFC 0021 counts it as a change of the whole; today's checker looks at the part, which is safe."
+  },
+  {
+    "match": "*/enum*/kept_unwritten/*",
+    "outcome": "too strict",
+    "issue": 1315,
+    "reason": "Today's checker cannot express that the owner must outlive the list, so it refuses the function that stores the payload. RFC 0021 infers the relation and rejects only the wrong caller."
+  },
+  {
+    "match": "*/*/kept_list/*",
+    "outcome": "too strict",
+    "issue": 1317,
+    "reason": "Today's checker cannot express that the owner must outlive the list, so it refuses the function that stores the inner list. RFC 0021 infers the relation and rejects only the wrong caller."
+  },
+  {
+    "match": "*/own_name.*",
+    "outcome": "too strict",
+    "reason": "In the result of a method, today's checker does not read the enclosing class's own name as the class with this object's lifetimes. RFC 0021 does."
+  },
+  {
+    "match": "*/own_name.other_class/*",
+    "outcome": "UNSOUND?",
+    "reason": "Today's checker sees that the result refers to text that outlives the receiver. By the signature, the result borrows the receiver, as in Rust. The owner really does outlive the read, so accepting these programs is safe."
+  },
+  {
+    "match": "*/own_name.parameter/*",
+    "outcome": "relation?",
+    "reason": "Today's checker follows the text through the call. The signature does not relate the argument to the result, which RFC 0021 and Rust require."
+  },
+  {
+    "match": "*/consumed.*_mut_temporary/*",
+    "outcome": "UNSOUND?",
+    "issue": 1438,
+    "reason": "A destructor writes through the stored reference that the result of a consuming method borrows. Only a method and a destructor in the same class are refused."
+  },
+  {
+    "match": "*/written_in_body.element_*/*",
+    "outcome": "relation?",
+    "reason": "Today's checker doesn't compare a lifetime written in the type of an empty container with what is put in. RFC 0021 LC-3 does.",
+    "issue": 1451
+  },
+  {
+    "match": "*/written_in_body.type_argument_*/*",
+    "outcome": "relation?",
+    "reason": "Nor a lifetime written in an explicit type argument.",
+    "issue": 1451
+  },
+  {
+    "match": "*/written_in_body.lambda_parameter_*/*",
+    "outcome": "relation?",
+    "reason": "Nor a lifetime written in the parameter of a lambda."
+  },
+  {
+    "match": "*/written_in_body.mut_container_longer/*",
+    "outcome": "relation?",
+    "reason": "Nor that a `mut` reference to a container needs exactly the lifetime it writes. Storing through it is still rejected."
+  },
+  {
+    "match": "*/*/payload_position.*_mixed_up/*",
+    "outcome": "relation?",
+    "issue": 1303,
+    "reason": "Two lifetimes swapped inside a payload enum are not compared, whichever field holds them."
+  },
+  {
+    "match": "*/*/from_temporary.field*/*",
+    "outcome": "ICE",
+    "issue": 1445,
+    "reason": "A local is bound to a reference field of a temporary object."
+  },
+  {
+    "match": "*/*/from_temporary.nested_argument/*",
+    "outcome": "ICE",
+    "issue": 1445,
+    "reason": "The field of a temporary's field is passed on."
+  },
+  {
+    "match": "*/*/written_in_body.associated_*_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {
+    "match": "*/*/written_in_body.alias_argument_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {
+    "match": "*/*/written_in_body.class_alias_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {
+    "match": "*/*/written_in_body.alias_called_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {
+    "match": "*/written_in_body.own_alias_called_unrelated/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "Nor is an alias of the class compared with it, when the body calls it."
+  },
+  {
+    "match": "*/*/written_in_body.class_alias_in_if_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {
+    "match": "*/*/written_in_body.class_default_not_static/*",
+    "outcome": "relation?",
+    "issue": 1451,
+    "reason": "The body names a type that has `static` in it, and the value isn't compared with it."
+  },
+  {"match": "*/type_slot.resource_vector_mut_iterator*/*", "outcome": "relation?", "reason": "Today's checker does not find the result ambiguous when the parameter's type holds two unwritten lifetimes, one behind a `mut` reference. RFC 0021 and Rust refuse the signature."},
+  {"match": "*/type_slot.two_mut_elided/*", "outcome": "relation?", "reason": "Today's checker does not find the result ambiguous when the parameter's type holds two unwritten lifetimes, one behind a `mut` reference. RFC 0021 and Rust refuse the signature."},
+  {
+    "match": "*/callable_owns_list.*/*",
+    "outcome": "UNSOUND?",
+    "issue": 1455,
+    "reason": "Today's checker does not see the borrows in a list that a stored callable owns. LC-9 wants them to be `static`."
+  },
+  {
+    "match": "*/callable_owns_list.*/*",
+    "outcome": "relation?",
+    "issue": 1455,
+    "reason": "Today's checker does not see the borrows in a list that a stored callable owns. LC-9 wants them to be `static`."
+  },
+  {
+    "match": "*/quiet_member.direct_*_writes/*",
+    "outcome": "UNSOUND?",
+    "issue": 1516,
+    "reason": "The destructor writes through a member whose class has no destructor. Today's checker asks for a destructor in the member's class; LC-8 counts the one of the local. The write ends before the result is read. The author of these pairs looked for a program that goes wrong: with an element of a vector or text, a unique_ptr, an optional or an object that owns one behind the member, today's checker refuses the result, and a payload that the destructor replaces ends in an internal error."
+  },
+  {
+    "match": "*/results_only.*/*",
+    "outcome": "too strict",
+    "reason": "Today's S2127 wants a parameter that supplies the result's lifetime. Rust doesn't, and lets the body decide. RFC 0021 follows Rust."
+  },
+  {
+    "match": "*/own_storage_given.*_wrong_*/*",
+    "outcome": "relation?",
+    "issue": 1508,
+    "reason": "A function gives out its argument's own storage with the lifetime of a reference that the argument holds."
+  },
+  {
+    "match": "*/own_storage_lent.*_wrong/*",
+    "outcome": "UNSOUND?",
+    "issue": 1496,
+    "reason": "The result borrows the argument itself, and the caller keeps only the borrow that the argument holds."
+  },
+  {
+    "match": "*/place_end.payload_destructor_wrong/*",
+    "outcome": "UNSOUND?",
+    "issue": 1515,
+    "reason": "A destructor reads the payload of an enum that ended before it. The enum itself has no destructor, so today's checker does not see its end."
+  },
+  {
+    "match": "*/lost_need.*_function_ptr_wrong/*",
+    "outcome": "UNSOUND?",
+    "issue": 1514,
+    "reason": "The function's body needs an argument that is static. The function pointer does not say so."
+  },
+  {
+    "match": "*/lost_need.*_wrong/*",
+    "outcome": "UNSOUND?",
+    "issue": 1519,
+    "reason": "The callable's body needs an argument that lives longer. A std::function_ref or a generic function calls it without that."
+  },
+ {"match": "*/statement_end.receiver_*_wrong/*", "outcome": "UNSOUND?", "issue": 1526, "reason": "The receiver of the call that gives the view is a temporary from `?:`, or from an expression with `?`, and the view is kept."},
+ {"match": "*/declared_operator.read_call_element_self/*", "outcome": "too strict", "issue": 1507, "reason": "A read-only call of a list's element takes the changing `operator[]`."},
+ {"match": "*/own_beside.*_wrong/*", "outcome": "UNSOUND?", "issue": 1385, "reason": "The result is tied to what the object's stored reference refers to, and not to the object. With written lifetimes it is #1496."},
+ {"match": "*/constructor_lifetime.*_wrong/*", "outcome": "relation?", "issue": 1187, "reason": "The constructor is accepted though its signature does not relate the two lifetimes. A caller that misuses the object is rejected."},
+ {"match": "*/static_storage.*_native_kept_wrong/*", "outcome": "UNSOUND?", "issue": 1537, "reason": "C runs a callback that it keeps, and the callback changes the borrowed storage."},
+ {"match": "*/static_storage.*_native_variable_wrong/*", "outcome": "UNSOUND?", "issue": 1537, "reason": "C runs the callback in one of its variables, and the callback changes the borrowed storage."},
+ {"match": "*/static_storage.*_native_argument_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "C runs the callback that it gets, and the callback changes the borrowed storage."},
+ {"match": "*/static_storage.*_native_value_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "A call through a callback value counts as no change of the storage."},
+ {"match": "*/static_storage.*_native_returned_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "A call through a callback value that C gives back counts as no change of the storage."}
 ]

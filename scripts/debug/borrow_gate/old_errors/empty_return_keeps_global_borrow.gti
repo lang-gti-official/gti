@@ -1,0 +1,13 @@
+int zero = 0;
+
+enum class Number { none, some(int& of) };
+
+class Holder {
+public:
+  Number of;
+  implicit Holder() : of(Number::some(zero)) {}
+};
+
+Holder make() { return; }
+
+int main() { return 0; }

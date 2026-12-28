@@ -1,0 +1,12 @@
+// RFC 0021 LC-3: A static method is called through its class with the lifetime `static`, and the argument is a local.
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+  static int read(int&<a> x) { return x; }
+};
+int zero = 0;
+int main() {
+  mut int y = 0;
+  return V<static>::read(y) + y;
+}

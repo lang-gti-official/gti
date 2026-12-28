@@ -1,0 +1,6 @@
+class V { public: mut int v; V(int v) : v(v) {} void operator+=(V& o) mut { this.v = this.v + o.v; } void add(V& o) mut { this.v = this.v + o.v; } };
+void plus(mut V& o) { o += o; }
+void added(mut V& o) { o.add(o); }
+void aliased(mut V& o) { V& alias = o; o.add(alias); }
+void aliased_plus(mut V& o) { V& alias = o; o += alias; }
+int main() { mut V x{1}; plus(x); added(x); x += x; return x.v - 8; }

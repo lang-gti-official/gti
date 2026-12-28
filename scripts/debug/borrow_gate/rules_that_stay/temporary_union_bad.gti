@@ -1,0 +1,15 @@
+union Number {
+  int whole;
+  float part;
+};
+
+int look(Number& of) { return 0; }
+
+Number make() {
+  Number made{};
+  return made;
+}
+
+int main() {
+  return look(make());
+}

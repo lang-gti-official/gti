@@ -1,0 +1,41 @@
+// RFC 0021 LC-8: The object ends before the number changes.
+//@ check-pass
+class Peek<lifetime a> {
+public:
+  int&<a> value;
+  Peek(int&<a> value) : value(value) {}
+  ~Peek() { int last = this.value; }
+};
+class D0<lifetime a> { public: Peek<a> item; D0(int&<a> x) : item(Peek<_>(x)) {} };
+class D1<lifetime a> { public: D0<a> item; D1(int&<a> x) : item(D0<_>(x)) {} };
+class D2<lifetime a> { public: D1<a> item; D2(int&<a> x) : item(D1<_>(x)) {} };
+class D3<lifetime a> { public: D2<a> item; D3(int&<a> x) : item(D2<_>(x)) {} };
+class D4<lifetime a> { public: D3<a> item; D4(int&<a> x) : item(D3<_>(x)) {} };
+class D5<lifetime a> { public: D4<a> item; D5(int&<a> x) : item(D4<_>(x)) {} };
+class D6<lifetime a> { public: D5<a> item; D6(int&<a> x) : item(D5<_>(x)) {} };
+class D7<lifetime a> { public: D6<a> item; D7(int&<a> x) : item(D6<_>(x)) {} };
+class D8<lifetime a> { public: D7<a> item; D8(int&<a> x) : item(D7<_>(x)) {} };
+class D9<lifetime a> { public: D8<a> item; D9(int&<a> x) : item(D8<_>(x)) {} };
+class D10<lifetime a> { public: D9<a> item; D10(int&<a> x) : item(D9<_>(x)) {} };
+class D11<lifetime a> { public: D10<a> item; D11(int&<a> x) : item(D10<_>(x)) {} };
+class D12<lifetime a> { public: D11<a> item; D12(int&<a> x) : item(D11<_>(x)) {} };
+class D13<lifetime a> { public: D12<a> item; D13(int&<a> x) : item(D12<_>(x)) {} };
+class D14<lifetime a> { public: D13<a> item; D14(int&<a> x) : item(D13<_>(x)) {} };
+class D15<lifetime a> { public: D14<a> item; D15(int&<a> x) : item(D14<_>(x)) {} };
+class D16<lifetime a> { public: D15<a> item; D16(int&<a> x) : item(D15<_>(x)) {} };
+class D17<lifetime a> { public: D16<a> item; D17(int&<a> x) : item(D16<_>(x)) {} };
+class D18<lifetime a> { public: D17<a> item; D18(int&<a> x) : item(D17<_>(x)) {} };
+class D19<lifetime a> { public: D18<a> item; D19(int&<a> x) : item(D18<_>(x)) {} };
+class D20<lifetime a> { public: D19<a> item; D20(int&<a> x) : item(D19<_>(x)) {} };
+class D21<lifetime a> { public: D20<a> item; D21(int&<a> x) : item(D20<_>(x)) {} };
+class D22<lifetime a> { public: D21<a> item; D22(int&<a> x) : item(D21<_>(x)) {} };
+class D23<lifetime a> { public: D22<a> item; D23(int&<a> x) : item(D22<_>(x)) {} };
+class D24<lifetime a> { public: D23<a> item; D24(int&<a> x) : item(D23<_>(x)) {} };
+class D25<lifetime a> { public: D24<a> item; D25(int&<a> x) : item(D24<_>(x)) {} };
+class D26<lifetime a> { public: D25<a> item; D26(int&<a> x) : item(D25<_>(x)) {} };
+int main() {
+  mut int x = 1;
+  { D26<_> deep{x}; }
+  x = 0;
+  return x;
+}

@@ -1,0 +1,43 @@
+// #1566: The object with the raw bytes moves out of the scope of the string, by `construct_owned_at`.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+enum class Slot { none, some(std::string_view value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 9;
+    case Slot::some(auto& value): return value[0u64] == 'a' ? 1 : 7;
+  }
+}
+struct Words {
+  mut int64_t first = 0;
+  mut int64_t second = 0;
+  mut int64_t third = 0;
+  mut int64_t fourth = 0;
+  Words() = default;
+};
+class Bytes {
+  mut std::uninitialized<Words> bytes{};
+
+public:
+  Bytes() {}
+  void put<std::layout_queryable T>(T value) mut {
+    unsafe { std::construct_owned_at(std::typed_address<T>(std::erase_address(this.bytes.data())), this, value); }
+  }
+  T& get<std::layout_queryable T>() {
+    unsafe { return std::assume_ref(std::typed_address<T>(std::erase_address(this.bytes.data())), this); }
+  }
+};
+int main() {
+  mut Bytes t{};
+  {
+    std::string o = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
+    mut Bytes s{};
+    s.put(Slot::some(o.view()));
+    t = std::move(s);
+    }
+    int seen = read(t.get<Slot>());
+    return seen - 1;
+}

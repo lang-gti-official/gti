@@ -1,0 +1,19 @@
+// A macro reads the index from a file. No source changes when the file does, but
+// `constant` then writes the element that it borrows (RFC 0021 LC-10).
+env GTI_REGION_CHECK=all
+$ gti build
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+$ sh -c "printf 0 > index.txt"
+$ gti build
+? 65
+stderr: region-check reject: kind=written-while-borrowed function=constant
+!stderr: NOT JUDGED
+$ sh -c "printf 1 > index.txt"
+$ gti build
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED

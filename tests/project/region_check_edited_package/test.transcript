@@ -1,0 +1,23 @@
+// `far` changes a signature, and `near` becomes wrong without an edit: `far`
+// now keeps its argument, and `near` gives it a local (RFC 0021 LC-10). The
+// archive of `near` was made with the old signature and must not be used.
+env GTI_REGION_CHECK=all
+$ cd app
+$ gti build
+stderr: region-check body pass
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED
+$ cp ../far/src/lib.gti ../far/first.gti
+$ cp ../far/second.gti ../far/src/lib.gti
+$ gti build
+? 65
+stderr: region-check reject: kind=destroyed-while-borrowed function=pass line=5
+stderr: region-check NOT JUDGED: the build stopped before target app
+$ cp ../far/first.gti ../far/src/lib.gti
+$ gti build
+stderr: region-check body main
+!stderr: ]: rejected
+!stderr: ]: unsupported
+!stderr: NOT JUDGED

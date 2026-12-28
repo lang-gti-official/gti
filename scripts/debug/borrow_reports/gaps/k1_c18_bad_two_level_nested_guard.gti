@@ -1,0 +1,6 @@
+// RFC 0021: The reference of a guard two members deep is returned, and its destructor writes through it.
+class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
+class In<lifetime a> { public: mut Guard<a> g; In(mut int&<a> v) : g(Guard<a>(v)) {} };
+class Out<lifetime a> { public: mut In<a> i; Out(mut int&<a> v) : i(In<a>(v)) {} };
+mut int&<a> f<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Out<a> v = Out<a>(s); return v.i.g.owner; }
+int main() { mut int x = 1; mut int y = 2; mut int& r = f(x, y); r = 5; return 0; }

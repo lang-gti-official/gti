@@ -5,6 +5,7 @@
 #include "gti/instance_identities.h"
 #include "gti/region_check.h"
 #include "gti/semantic_model.h"
+#include "regions/types.h"
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/BLAKE3.h>
@@ -92,6 +93,10 @@ class BodyNames {
 public:
   BodyNames(const HirProgram &hir, PersistentInstanceIdentities identities)
       : hir(hir), identities(std::move(identities)) {}
+
+  // Class indexes only have meaning in the analysis which made them.
+  // A repeated identity anywhere in that analysis is ambiguous.
+  const std::vector<std::string> &classes() const { return identities.classes; }
 
   // What the body is written as; several bodies can share it.
   std::string declaration(MirBodyAddress address) const {
@@ -255,13 +260,182 @@ private:
       bySource;
 };
 
+// Count only actual substitutions, never a function's parameter types or its
+// name. Methods and special members also instantiate their enclosing class.
+RegionCheckReport::Name::GenericArguments
+argumentCoverage(const HirProgram &hir, MirBodyAddress address,
+                 regions::TypeTable &types) {
+  RegionCheckReport::Name::GenericArguments result;
+  std::optional<HirClassInstanceId> owner;
+  const std::vector<SemanticType> *arguments = nullptr;
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    if (const auto *row = hir.findFunctionInstance(address.owner)) {
+      owner = row->owner;
+      arguments = &row->typeArguments;
+    } else
+      result.complete = false;
+    break;
+  case MirBodyKind::Constructor:
+    if (const auto *row = hir.findConstructorInstance(address.owner)) {
+      owner = row->owner;
+      arguments = &row->typeArguments;
+    } else
+      result.complete = false;
+    break;
+  case MirBodyKind::Destructor:
+    if (const auto *row = hir.findDestructorInstance(address.owner))
+      owner = row->owner;
+    else
+      result.complete = false;
+    break;
+  case MirBodyKind::FieldInitializers:
+  case MirBodyKind::StaticFieldInitializers:
+    owner = address.owner;
+    break;
+  case MirBodyKind::Lambda:
+    // Captures and signature types are not generic argument substitutions.
+    result.complete = false;
+    break;
+  default:
+    break;
+  }
+  const auto count = [&](const std::vector<SemanticType> &arguments) {
+    for (const auto &argument : arguments) {
+      ++result.count;
+      bool complete = true;
+      types.setReport([&](std::string) { complete = false; });
+      const auto slots = types.slots(argument);
+      types.setReport({});
+      result.complete = result.complete && complete;
+      if (complete && slots != 0)
+        ++result.withLifetimes;
+    }
+  };
+  if (arguments)
+    count(*arguments);
+  if (owner) {
+    const auto &classes = hir.classInstances();
+    if (*owner != 0 && *owner <= classes.size() &&
+        classes[*owner - 1].id == *owner)
+      count(classes[*owner - 1].typeArguments);
+    else
+      result.complete = false;
+  }
+  return result;
+}
+
+// A query is about the entire set of direct implementations, including
+// an empty set. Resolve identities before crossing an analysis boundary.
+// Matching old members individually would miss a newly added implementation.
+class ClassSnapshot {
+public:
+  ClassSnapshot(const HirProgram &hir, const MirProgram &mir,
+                const std::vector<std::string> &names)
+      : names(names) {
+    const auto &classes = mir.classInstances();
+    if (names.size() != classes.size() ||
+        hir.classInstances().size() != classes.size()) {
+      complete = false;
+      return;
+    }
+    for (std::size_t i = 0; i < classes.size(); ++i) {
+      const auto &row = classes[i];
+      const auto &source = hir.classInstances()[i];
+      if (row.id != i + 1 || source.id != row.id || source.type != row.type ||
+          source.bases != row.bases || source.polymorphic != row.polymorphic ||
+          source.abstract != row.abstract ||
+          mir.findClassByType(row.type) !=
+              classes.begin() + static_cast<std::ptrdiff_t>(i)) {
+        complete = false;
+        return;
+      }
+      if (!ids.emplace(names[i], row.id).second)
+        ids[names[i]] = 0;
+      if (row.polymorphic || row.abstract) {
+        open.insert(row.id);
+        derived.try_emplace(row.id);
+      }
+      for (const auto &base : row.bases) {
+        if (!base.instance || base.instance > classes.size() ||
+            classes[base.instance - 1].type != base.type ||
+            !derived[base.instance].insert(row.id).second) {
+          complete = false;
+          return;
+        }
+      }
+    }
+  }
+
+  bool nameQueries(RegionClassQueries &seen) const {
+    if (!complete || seen.incomplete || !seen.named.empty())
+      return false;
+    for (const auto &[base, children] : seen.local) {
+      const auto actual = derived.find(base);
+      if (!open.contains(base) || actual == derived.end() ||
+          actual->second != children || !unique(base))
+        return false;
+      auto &found = seen.named[names[base - 1]];
+      for (const auto child : children) {
+        if (!unique(child))
+          return false;
+        found.insert(names[child - 1]);
+      }
+    }
+    return true;
+  }
+
+  bool matches(const RegionClassQueries &seen) const {
+    if (!complete || seen.incomplete || !seen.local.empty())
+      return false;
+    for (const auto &[base, children] : seen.named) {
+      const auto id = ids.find(base);
+      if (base.empty() || id == ids.end() || !open.contains(id->second))
+        return false;
+      const auto found = derived.find(id->second);
+      if (found == derived.end() || found->second.size() != children.size())
+        return false;
+      for (const auto child : found->second)
+        if (!unique(child) || !children.contains(names[child - 1]))
+          return false;
+    }
+    return true;
+  }
+
+private:
+  const std::vector<std::string> &names;
+  bool complete = true;
+  std::map<std::string, HirClassInstanceId> ids;
+  std::set<HirClassInstanceId> open;
+  RegionClassQueries::Instances derived;
+
+  bool unique(HirClassInstanceId id) const {
+    return id && id <= names.size() && !names[id - 1].empty() &&
+           ids.at(names[id - 1]) == id;
+  }
+};
+
 } // namespace
 
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
-                        const RegionSchemeProvider &schemes,
-                        RegionCheckReport &report) {
+                        RegionSchemeProvider &schemes,
+                        RegionCheckReport &report,
+                        bool collectGenericArguments) {
   const BodyNames names(hir, schemes.instanceIdentities(hir));
   const Evaluated evaluated(hir, schemes.constantInstances());
+  std::optional<regions::TypeTable> argumentTypes;
+  if (collectGenericArguments)
+    argumentTypes.emplace(mir, schemes);
+  if (!report.classQueries.empty()) {
+    const ClassSnapshot snapshot(hir, mir, names.classes());
+    for (auto &[key, observation] : report.classQueries) {
+      if (!snapshot.nameQueries(observation)) {
+        observation.incomplete = true;
+        observation.named.clear();
+      }
+      observation.local.clear();
+    }
+  }
   std::set<std::pair<MirBodyKind, std::size_t>> judged;
   for (const RegionBodyReport &body : report.bodies)
     judged.emplace(body.address.kind, body.address.owner);
@@ -272,6 +446,8 @@ void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
              names.written(address) ? names.declaration(address) : "",
              regionDeclaration(hir, address), evaluated.contains(address),
              omitted(hir, address)};
+    if (argumentTypes)
+      entry.genericArguments = argumentCoverage(hir, address, *argumentTypes);
     if (judged.contains({address.kind, address.owner})) {
       entry.coverage = Coverage::Judged;
       continue;
@@ -381,19 +557,30 @@ std::string recordRegionRows(FrontendResult &result,
       });
   const BodyNames names(
       result.hir, persistentInstanceIdentities(result.semantics, result.hir));
+  // Compare observed class lookups by stable identity only. These lines
+  // are evidence for a later link check. They grant no saved verdict.
+  std::optional<ClassSnapshot> snapshot;
+  if (!report.classQueries.empty())
+    snapshot.emplace(result.hir, result.mir, names.classes());
   // Match by persistent instance, never by declaration or by the order of
   // lowering. Count even bodies without a verdict on both sides. A duplicate
   // makes all uses of the name ambiguous, including the first.
   struct Match {
     const RegionBodyReport *judgment = nullptr;
+    const RegionClassQueries *observations = nullptr;
     std::size_t sources = 0;
     std::size_t destinations = 0;
     bool ambiguous = false;
   };
   std::map<std::string, Match> matches;
   for (const auto &[address, name] : report.names)
-    if (!name.instance.empty())
-      ++matches[name.instance].sources;
+    if (!name.instance.empty()) {
+      auto &match = matches[name.instance];
+      ++match.sources;
+      if (const auto it = report.classQueries.find(address);
+          it != report.classQueries.end())
+        match.observations = &it->second;
+    }
   for (const RegionBodyReport &body : report.bodies) {
     const auto name =
         report.names.find({body.address.kind, body.address.owner});
@@ -428,6 +615,29 @@ std::string recordRegionRows(FrontendResult &result,
     // of them.
     if (part && address.kind == MirBodyKind::Module)
       continue;
+    // A successful override comparison may have no executable body.
+    // Observe its lookups separately, without manufacturing a body row.
+    if (match.sources == 1 && match.observations) {
+      const auto &observed = *match.observations;
+      const bool incomplete = !snapshot || !snapshot->matches(observed);
+      if (incomplete || !observed.named.empty()) {
+        out << (part ? "region-check part classes: " : "region-check classes: ")
+            << names.declaration(address) << " name=" << name
+            << " snapshot=" << (part ? "partial" : "source") << " body="
+            << (omitted(result.hir, address) ? "omitted"
+                : match.judgment             ? "judged"
+                                             : "signature-only");
+        if (incomplete)
+          out << " incomplete";
+        else
+          for (const auto &[base, children] : observed.named) {
+            out << " base=" << base << " count=" << children.size();
+            for (const auto &child : children)
+              out << " derived=" << child;
+          }
+        out << '\n';
+      }
+    }
     if (omitted(result.hir, address)) {
       if (!trace)
         continue;

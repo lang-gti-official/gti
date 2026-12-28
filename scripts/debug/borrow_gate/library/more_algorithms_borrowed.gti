@@ -1,0 +1,384 @@
+import std.algorithm;
+import std.utility;
+import std.vector;
+
+using size_t = uint64_t;
+using ptrdiff_t = int64_t;
+
+class Num<lifetime a> {
+public:
+  int&<a> of;
+  Num(int&<a> of) : of(of) {}
+  bool operator==(Num<_>& other) { return this.of == other.of; }
+  bool operator!=(Num<_>& other) { return this.of != other.of; }
+  bool operator<(Num<_>& other) { return this.of < other.of; }
+  bool operator<=(Num<_>& other) { return this.of <= other.of; }
+  bool operator>(Num<_>& other) { return this.of > other.of; }
+  bool operator>=(Num<_>& other) { return this.of >= other.of; }
+  uint64_t hash() { return uint64_t(this.of); }
+};
+
+int all_of() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += std::all_of(v, [](Num<_>& x) -> bool { return x.of > 1; }) ? 1 : 0;
+  return n;
+}
+
+int all_of_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += std::all_of(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; }) ? 1 : 0;
+  return n;
+}
+
+int any_of() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += std::any_of(v, [](Num<_>& x) -> bool { return x.of > 1; }) ? 1 : 0;
+  return n;
+}
+
+int any_of_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += std::any_of(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; }) ? 1 : 0;
+  return n;
+}
+
+int none_of() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += std::none_of(v, [](Num<_>& x) -> bool { return x.of > 1; }) ? 1 : 0;
+  return n;
+}
+
+int none_of_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += std::none_of(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; }) ? 1 : 0;
+  return n;
+}
+
+int is_partitioned() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += std::is_partitioned(v, [](Num<_>& x) -> bool { return x.of > 1; }) ? 1 : 0;
+  return n;
+}
+
+int is_partitioned_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += std::is_partitioned(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; }) ? 1 : 0;
+  return n;
+}
+
+int count_if() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += int(std::count_if(v, [](Num<_>& x) -> bool { return x.of > 1; }));
+  return n;
+}
+
+int count_if_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += int(std::count_if(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; }));
+  return n;
+}
+
+int find_if_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  auto i = std::find_if(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; });
+  n += i == v.end() ? 0 : 1;
+  return n;
+}
+
+int find_if_3() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  auto i = std::find_if(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; });
+  n += 1;
+  return n;
+}
+
+int find_if_not_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  auto i = std::find_if_not(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; });
+  n += i == v.end() ? 0 : 1;
+  return n;
+}
+
+int find_if_not_3() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  auto i = std::find_if_not(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; });
+  n += 1;
+  return n;
+}
+
+int partition_point_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  auto i = std::partition_point(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; });
+  n += i == v.end() ? 0 : 1;
+  return n;
+}
+
+int partition_point_3() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  auto i = std::partition_point(v.begin(), v.end(), [](Num<_>& x) -> bool { return x.of > 1; });
+  n += 1;
+  return n;
+}
+
+int binary_2() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  Num<_> k{a};
+  n += std::binary_search(v.begin(), v.end(), k) ? 1 : 0;
+  return n;
+}
+
+int copy_if() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  mut std::vector<Num<_>> w{};
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  std::copy_if(v.begin(), v.end(), w.begin_mut(), [](Num<_>& x) -> bool { return x.of > 1; });
+  n += w[size_t(0)].of;
+  return n;
+}
+
+int copy_n() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  mut std::vector<Num<_>> w{};
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  std::copy_n(v.begin(), size_t(2), w.begin_mut());
+  n += w[size_t(0)].of;
+  return n;
+}
+
+int remove_copy() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  mut std::vector<Num<_>> w{};
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  Num<_> k{a};
+  std::remove_copy(v.begin(), v.end(), w.begin_mut(), k);
+  n += w[size_t(0)].of;
+  return n;
+}
+
+int remove_copy_if() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  mut std::vector<Num<_>> w{};
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  w.push_back(Num<_>(a));
+  std::remove_copy_if(v.begin(), v.end(), w.begin_mut(), [](Num<_>& x) -> bool { return x.of > 1; });
+  n += w[size_t(0)].of;
+  return n;
+}
+
+int remove_if() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += int(std::remove_if(v, [](Num<_>& x) -> bool { return x.of > 1; }));
+  return n;
+}
+
+int search_n() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  Num<_> k{a};
+  auto i = std::search_n(v.begin(), v.end(), size_t(1), k);
+  n += 1;
+  return n;
+}
+
+int erase_if() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  n += int(std::erase_if(v, [](Num<_>& x) -> bool { return x.of > 1; }));
+  return n;
+}
+
+int make_pair() {
+  mut int n = 0;
+  int a = 1;
+  int b = 2;
+  mut std::vector<Num<_>> v{};
+  v.push_back(Num<_>(b));
+  v.push_back(Num<_>(a));
+  v.push_back(Num<_>(b));
+  auto p = std::make_pair(Num<_>(a), Num<_>(b));
+  n += p.first.of;
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += all_of();
+  sum += all_of_2();
+  sum += any_of();
+  sum += any_of_2();
+  sum += none_of();
+  sum += none_of_2();
+  sum += is_partitioned();
+  sum += is_partitioned_2();
+  sum += count_if();
+  sum += count_if_2();
+  sum += find_if_2();
+  sum += find_if_3();
+  sum += find_if_not_2();
+  sum += find_if_not_3();
+  sum += partition_point_2();
+  sum += partition_point_3();
+  sum += binary_2();
+  sum += copy_if();
+  sum += copy_n();
+  sum += remove_copy();
+  sum += remove_copy_if();
+  sum += remove_if();
+  sum += search_n();
+  sum += erase_if();
+  sum += make_pair();
+  return sum >= 0 ? 0 : 1;
+}

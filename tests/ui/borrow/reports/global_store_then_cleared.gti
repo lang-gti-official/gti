@@ -1,0 +1,13 @@
+// RFC 0021: Another function resets the global before the text ends; the call is refused already.
+//@ check-fail
+import std.string;
+import std.string_view;
+mut std::string_view kept = "none";
+void store(std::string_view text) { kept = text; }
+void clear() { kept = "none"; }
+int main() {
+  std::string s = "abc";
+  store(s.view());  //~ ERROR GTI-S2045
+  clear();
+  return 0;
+}

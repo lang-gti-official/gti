@@ -1,0 +1,14 @@
+// #1304: An enum that holds text stays with the caller: the text of a parameter passed by value.
+import std.string;
+import std.string_view;
+import std.vector;
+enum class V { none, r(std::string_view t) };
+void f(mut std::vector<V>& o, std::string s) {
+  o.push_back(V::r(s.view()));
+}
+int main() {
+  std::string z = std::string("0123456789");
+  mut std::vector<V> o{};
+  f(o, std::string("0123456789"));
+  return int(o.size()) - 1;
+}

@@ -1,0 +1,8 @@
+// RFC 0021: An object whose base keeps a local's text is returned.
+//@ check-fail
+import std.string;
+import std.string_view;
+class Named<lifetime a> { public: std::string_view<a> text; Named(std::string_view<a> text) : text(text) {} };
+class Text<lifetime a> : public Named<a> { public: Text(std::string_view text) : Named<a>(text) {} };
+Text<a> make<lifetime a>(std::string_view<a> anchor) { std::string local = std::string("a text long enough for the heap, yes"); return Text<a>(local.view()); }  //~ ERROR GTI-S2017
+int main() { std::string s = std::string("x"); Text<_> t = make(s.view()); return int(t.text.size()) - 36; }  //~ ERROR GTI-S2017

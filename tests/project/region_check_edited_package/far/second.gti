@@ -1,0 +1,3 @@
+export module far;
+export class V<lifetime a> { public: int&<a> at; V(int&<a> at) : at(at) {} };
+export void take<lifetime a>(mut V<a>& kept, V<a> one) { kept = one; }

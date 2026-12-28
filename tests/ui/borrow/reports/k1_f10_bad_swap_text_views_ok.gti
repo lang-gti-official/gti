@@ -1,0 +1,9 @@
+// RFC 0021: The owner outlives what keeps the borrow.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.utility;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
+bool yes() { return true; }
+int main() { std::string outer = long_text(); mut std::string_view keep = outer.view(); std::string local = other_text(); { mut std::string_view inner = local.view(); std::swap(keep, inner); } return int(keep.size()) - 68; }

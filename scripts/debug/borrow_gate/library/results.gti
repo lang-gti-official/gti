@@ -1,0 +1,227 @@
+// Uses of `results`: every function calls another part of the library.
+import std.string;
+
+int use_1() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = good(); if (r.has_value()) { n += r.value(); } else { n += r.error(); } };
+  return n;
+}
+
+int use_2() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = good(); n += r.value_or(4); };
+  return n;
+}
+
+int use_3() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = good(); r = 4; r = unexpected(5); };
+  return n;
+}
+
+int use_5() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = good(); { auto s = std::move(r).transform([](int x) -> int { return x + 1; }); } };
+  return n;
+}
+
+int use_7() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = good(); { auto s = std::move(r).transform_error([](int x) -> char { return 'a'; }); } };
+  return n;
+}
+
+int use_8() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = good(); { auto s = std::move(r).and_then([](int x) -> expected<char, int> { return 'a'; }); } };
+  return n;
+}
+
+int use_10() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = good(); n += std::move(r).value(); };
+  return n;
+}
+
+int use_12() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = good(); n += std::move(r).expect("text"); };
+  return n;
+}
+
+int use_13() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = bad(); if (r.has_value()) { n += r.value(); } else { n += r.error(); } };
+  return n;
+}
+
+int use_14() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = bad(); n += r.value_or(4); };
+  return n;
+}
+
+int use_15() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = bad(); r = 4; r = unexpected(5); };
+  return n;
+}
+
+int use_17() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = bad(); { auto s = std::move(r).transform([](int x) -> int { return x + 1; }); } };
+  return n;
+}
+
+int use_19() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = bad(); { auto s = std::move(r).transform_error([](int x) -> char { return 'a'; }); } };
+  return n;
+}
+
+int use_20() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = bad(); { auto s = std::move(r).and_then([](int x) -> expected<char, int> { return 'a'; }); } };
+  return n;
+}
+
+int use_23() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = bad(); n += std::move(r).error(); };
+  return n;
+}
+
+int use_25() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = none(); if (!r.has_value()) { n += r.error(); } };
+  return n;
+}
+
+int use_28() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = none(); r = unexpected(4); };
+  return n;
+}
+
+int use_29() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = none(); { auto s = std::move(r).transform([]() -> int { return 1; }); } };
+  return n;
+}
+
+int use_30() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = none(); { auto s = std::move(r).transform([]() -> void {}); } };
+  return n;
+}
+
+int use_31() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = none(); { auto s = std::move(r).transform_error([](int x) -> char { return 'a'; }); } };
+  return n;
+}
+
+int use_32() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = none(); { auto s = std::move(r).and_then([]() -> expected<char, int> { return 'a'; }); } };
+  return n;
+}
+
+int use_33() {
+  auto good = []() -> expected<int, int> { return 3; };
+  auto bad = []() -> expected<int, int> { return unexpected(3); };
+  auto none = []() -> expected<void, int> { return unexpected(3); };
+  mut int n = 0;
+  { mut auto r = none(); n += std::move(r).error(); };
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_5();
+  sum += use_7();
+  sum += use_8();
+  sum += use_10();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  sum += use_17();
+  sum += use_19();
+  sum += use_20();
+  sum += use_23();
+  sum += use_25();
+  sum += use_28();
+  sum += use_29();
+  sum += use_30();
+  sum += use_31();
+  sum += use_32();
+  sum += use_33();
+  return sum >= 0 ? 0 : 1;
+}

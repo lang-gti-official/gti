@@ -1,0 +1,24 @@
+// RFC 0021 LC-9: The override returns the view that its class was given.
+//@ check-pass
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+interface Get<lifetime a> {
+  V<a> get();
+};
+class Own<lifetime a> : public Get<a> {
+  int&<a> n;
+
+public:
+  Own(int&<a> n) : n(n) {}
+  V<a> get() override {
+    return V<_>(this.n);
+  }
+};
+int main() {
+  int x = 0;
+  Own<_> own{x};
+  return own.get().n + x;
+}

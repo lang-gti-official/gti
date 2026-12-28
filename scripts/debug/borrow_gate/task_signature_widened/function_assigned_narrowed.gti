@@ -1,0 +1,8 @@
+import std.async;
+import std.functional;
+import std.utility;
+import std.vector;
+
+void f(std::function<std::task<int, static>()> x) { std::function<std::task<int>()> call = std::move(x); }
+
+int main() { return 0; }

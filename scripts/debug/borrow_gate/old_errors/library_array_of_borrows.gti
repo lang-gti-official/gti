@@ -1,0 +1,13 @@
+import std.array;
+
+class Ref {
+public:
+  int& v;
+  Ref(int& v) : v(v) {}
+};
+
+int main() {
+  int zero = 0;
+  std::array<Ref, 2> both{Ref(zero), Ref(zero)};
+  return both[0].v;
+}

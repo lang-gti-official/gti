@@ -1,0 +1,5 @@
+// #1202: The owner ends before the list of lists that keeps the reference.
+import std.vector;
+class View<lifetime a> { public: int&<a> at; View(int&<a> r) : at(r) {} };
+void keep(mut std::vector<std::vector<View<_>>>& e, int& x) { mut std::vector<View<_>> l{}; l.push_back(View<_>(x)); e.push_back(std::move(l)); }
+int main() { mut std::vector<std::vector<View<_>>> e{}; { int x = 1; keep(e, x); } return e[0u64][0u64].at == 1 ? 0 : 1; }

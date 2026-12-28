@@ -1,0 +1,19 @@
+// RFC 0021: The text is declared first, so it ends after the object that reads it.
+//@ check-pass
+import std.io;
+import std.string;
+import std.string_view;
+
+class Reporter {
+  mut std::string_view seen;
+public:
+  Reporter(std::string_view seen) : seen(seen) {}
+  void set(std::string_view next) mut { this.seen = next; }
+  ~Reporter() { std::println(this.seen); }
+};
+std::string text = "a text that is long enough for the heap";
+Reporter reporter = Reporter(text.view());
+
+int main() {
+  return 0;
+}

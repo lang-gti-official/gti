@@ -1,0 +1,28 @@
+// #1400: A constructor builds an enum payload from a parameter's text, and the text is a local of the function that returns the object.
+import std.string;
+import std.string_view;
+
+enum Found { some(std::string_view text), none };
+
+class Wrap {
+public:
+  Found found;
+  Wrap(std::string& text) : found(Found::some(text.view())) {}
+  bool same() {
+    switch (this.found) {
+      case Found::some(auto& text): return text == "a text long enough for the heap, yes";
+      case Found::none: return false;
+    }
+  }
+};
+
+Wrap make() {
+  std::string owner = std::string("a text long enough for the heap, yes");
+  return Wrap(owner);
+}
+
+int main() {
+  Wrap wrap = make();
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  return wrap.same() ? 0 : 1;
+}

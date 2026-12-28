@@ -1,0 +1,4 @@
+import "m.gti";
+import std.vector;
+
+int main() { return 0; }

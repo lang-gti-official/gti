@@ -1,0 +1,377 @@
+// More parts of the library with views. Today's compiler refuses some of it, but after the new checker.
+import std.algorithm;
+import std.array;
+import std.experimental.optional;
+import std.format;
+import std.functional;
+import std.json;
+import std.memory;
+import std.paired_span;
+import std.regex;
+import std.resource;
+import std.resource_vector;
+import std.span;
+import std.string;
+import std.string_view;
+import std.testing;
+import std.unordered_map;
+import std.unordered_set;
+import std.utility;
+import std.vector;
+
+struct Count {
+  Count() = default;
+  uint64_t operator()(std::string_view& v) { return v.size(); }
+};
+
+int arena_parts() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_arena<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = int(c.capacity() + c.get(0u64).size());
+  if (c.empty()) { n += 1; }
+  c.get_mut(0u64) = text.view();
+  c.reset();
+  return n;
+}
+
+int pool_parts() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  if (c.contains(0u64)) { n += 1; }
+  if (c.begin() == c.end_iterator()) { n += 1; }
+  return n;
+}
+
+int storage_parts() {
+  std::string text{"ab"};
+  std::allocator a{};
+  mut auto s = a.try_storage<std::string_view>(4u64).value();
+  s.construct(0u64, text.view());
+  mut auto d = a.try_storage<std::string_view>(4u64).value();
+  s.relocate_to(d, 1u64);
+  mut int n = 0;
+  for (mut auto i = d.cbegin(); i != d.cend(); ++i) { n += int(i->size()); }
+  for (mut auto i = d.crbegin(); i != d.crend(); ++i) { n += int(i->size()); }
+  if (d.begin() == d.end_iterator()) { n += 1; }
+  d.release();
+  return n;
+}
+
+int shared_parts() {
+  std::string text{"ab"};
+  mut auto p = std::make_shared<std::string_view>(text.view());
+  auto q = p.clone();
+  mut int n = int(p.use_count() + (*q).size() + q->size());
+  if (p) { n += 1; }
+  return n;
+}
+
+int weak_parts() {
+  std::string text{"ab"};
+  mut auto p = std::make_shared<std::string_view>(text.view());
+  mut std::weak_ptr<std::string_view> w = p.downgrade();
+  mut auto x = w.clone();
+  x.swap(w);
+  mut int n = int(w.use_count());
+  if (w.expired()) { n += 1; }
+  auto q = w.lock();
+  x.reset();
+  return n;
+}
+
+int weak_of_shared() {
+  std::string text{"ab"};
+  mut auto p = std::make_shared<std::string_view>(text.view());
+  std::weak_ptr<std::string_view> w{p};
+  return int(w.use_count());
+}
+
+int shared_reset() {
+  std::string text{"ab"};
+  mut auto p = std::make_shared<std::string_view>(text.view());
+  p.reset();
+  return p == nullptr ? 1 : 0;
+}
+
+int paired_parts() {
+  std::string text{"ab"};
+  mut std::vector<std::string_view> l{};
+  l.push_back(text.view());
+  auto v = std::paired_span<std::string_view, std::string_view>(l.as_span(), l.as_span());
+  mut int n = 0;
+  if (v.empty()) { n += 1; }
+  n += int(v.first(0u64).size() + v.second(0u64).size());
+  for (auto& e : v) { n += int(e.first().size()); }
+  auto s = v.subspan(0u64, 1u64);
+  return n + int(s.size());
+}
+
+int paired_ends() {
+  std::string text{"ab"};
+  mut std::vector<std::string_view> l{};
+  l.push_back(text.view());
+  auto v = std::paired_span<std::string_view, std::string_view>(l.as_span(), l.as_span());
+  mut int n = 0;
+  if (v.begin() == v.end_iterator()) { n += 1; }
+  if (v.cbegin() != v.cend()) { n += 1; }
+  if (v.rbegin() != v.rend()) { n += 1; }
+  if (v.crbegin() != v.crend()) { n += 1; }
+  if (v.rbegin() == v.rend_iterator()) { n += 1; }
+  return n;
+}
+
+int experimental() {
+  std::string text{"ab"};
+  mut std::experimental::optional<std::string_view> o{text.view()};
+  mut int n = 0;
+  if (o) { n += 1; }
+  if (o.has_value()) { n += 1; }
+  n += int((*o).size() + o.value().size() + o->size());
+  o.reset();
+  return n;
+}
+
+int format_views() {
+  std::string text{"ab"};
+  std::string_view v = text.view();
+  mut std::string out{};
+  std::format_to(out, "{}", v);
+  [[discard]] std::try_format_to(out, "{}", v);
+  auto a = std::format("{} {}", v, text);
+  auto b = std::try_format("{}", v);
+  std::print("{}", v);
+  std::println("{}", v);
+  [[discard]] std::try_print("{}", v);
+  [[discard]] std::try_println("{}", v);
+  return int(a.size());
+}
+
+int format_runtime() {
+  std::string text{"ab"};
+  std::string_view v = text.view();
+  mut std::string out{};
+  std::runtime_format_to(out, "{}", v);
+  [[discard]] std::try_runtime_format_to(out, "{}", v);
+  auto a = std::runtime_format("{}", v);
+  auto b = std::try_runtime_format("{}", v);
+  std::runtime_print("{}", v);
+  std::runtime_println("{}", v);
+  [[discard]] std::try_runtime_print("{}", v);
+  [[discard]] std::try_runtime_println("{}", v);
+  return int(a.size());
+}
+
+int elements_eq() {
+  std::string text{"ab"};
+  mut std::vector<std::string_view> l{};
+  l.push_back(text.view());
+  auto a = l.as_span();
+  auto b = l.as_span();
+  std::testing::check_elements_eq(a, b);
+  return 1;
+}
+
+int json_views() {
+  std::string text{"ab"};
+  std::string_view v = text.view();
+  mut std::vector<std::string_view> l{};
+  l.push_back(v);
+  auto a = std::json::encode(v);
+  auto b = std::json::encode(l);
+  auto c = std::json::encode_pretty(l);
+  auto d = std::json::write_file("/nonexistent/file", l);
+  auto e = std::json::write_file_pretty("/nonexistent/file", l);
+  return 1;
+}
+
+int function_of_view() {
+  std::string text{"ab"};
+  mut std::function<int(std::string_view)> f{[](std::string_view v) -> int { return int(v.size()); }};
+  int k = f(text.view());
+  if (f.empty()) { return 0; }
+  f.reset();
+  f.replace([](std::string_view v) -> int { return 1; });
+  return k;
+}
+
+int move_only_of_view() {
+  std::string text{"ab"};
+  mut std::move_only_function<int(std::string_view)> f{[](std::string_view v) -> int { return int(v.size()); }};
+  int k = f(text.view());
+  if (f.empty()) { return 0; }
+  f.reset();
+  return k;
+}
+
+int function_ref_borrows() {
+  std::string text{"ab"};
+  auto act = [&text]() -> int { return int(text.size()); };
+  std::function_ref<int()> f{act};
+  return f();
+}
+
+int fill_views() {
+  std::string text{"ab"};
+  mut std::vector<std::string_view> l{};
+  l.push_back(text.view());
+  { mut auto s = l.as_mutable_span(); std::fill(s, text.view()); }
+  return int(l.size());
+}
+
+int replace_views() {
+  std::string text{"ab"};
+  mut std::vector<std::string_view> l{};
+  l.push_back(text.view());
+  { mut auto s = l.as_mutable_span(); std::replace_if(s, [](std::string_view& v) -> bool { return v.size() == 2u64; }, text.view()); }
+  return int(l.size());
+}
+
+int regex_callable() {
+  std::string text{"ab"};
+  std::regex re = std::regex::compile("a").value();
+  auto act = [&text](std::match_groups& m) -> std::string { return text.clone(); };
+  auto r = std::regex_replace_with(text.view(), re, act);
+  return int(r.size());
+}
+
+int array_rest() {
+  std::string text{"ab"};
+  mut std::array<std::string_view, 2> a{};
+  mut std::array<std::string_view, 2> b{};
+  a.at(0u64) = text.view();
+  auto k = a.at(0u64);
+  a.swap(b);
+  mut int n = int(k.size());
+  if (a == b) { n += 1; }
+  { mut auto i = a.rbegin_mut(); }
+  return n;
+}
+
+int shared_assigned() {
+  std::string text{"ab"};
+  mut auto p = std::make_shared<std::string_view>(text.view());
+  mut auto q = p.clone();
+  q.swap(p);
+  q = std::move(p);
+  return 1;
+}
+
+int weak_assigned() {
+  std::string text{"ab"};
+  mut auto p = std::make_shared<std::string_view>(text.view());
+  mut auto q = p.downgrade();
+  q = p.downgrade();
+  return 1;
+}
+
+int map_sized() {
+  std::string text{"ab"};
+  mut std::unordered_map<int, std::string_view> c{4u64};
+  c.insert(1, text.view());
+  return int(c.size());
+}
+
+int set_erase() {
+  std::string text{"ab"};
+  mut std::unordered_set<std::string_view, Count> c{};
+  [[discard]] c.insert(text.view());
+  [[discard]] c.erase(text.view());
+  [[discard]] c.erase_if([](std::string_view& v) -> bool { return v.size() > 9u64; });
+  [[discard]] std::erase_if(c, [](std::string_view& v) -> bool { return v.size() > 9u64; });
+  return int(c.size());
+}
+
+int replace_all() {
+  std::string text{"ab"};
+  mut std::vector<std::string_view> v{};
+  v.push_back(text.view());
+  v.push_back(text.view());
+  { mut auto s = v.as_mutable_span(); std::replace(s, text.view(), text.view()); }
+  std::reverse(v);
+  std::sort(v, [](std::string_view& a, std::string_view& b) -> bool { return a.size() < b.size(); });
+  return int(v.size());
+}
+
+int vector_sized() {
+  std::string text{"ab"};
+  mut std::vector<std::string_view> v{2u64};
+  v[0u64] = text.view();
+  return int(v.size());
+}
+
+int experimental_value() {
+  std::string text{"ab"};
+  std::experimental::optional<std::string_view> o{text.view()};
+  auto k = o.value();
+  return int(k.size());
+}
+
+int resource_written() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  c.get_mut(0u64) = text.view();
+  return int(c.size());
+}
+
+int resource_parts() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_storage<std::string_view, std::process_resource> s{bound};
+  [[discard]] s.try_allocate(4u64);
+  s.emplace(0u64, text.view());
+  auto k = s.get(0u64);
+  mut int n = int(k.size() + s.capacity());
+  for (mut auto i = s.begin(); i != s.end(); ++i) { n += 1; }
+  return n;
+}
+
+int uninitialized_data() {
+  mut std::uninitialized<std::string_view> c{};
+  auto k = c.data();
+  return 1;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += arena_parts();
+  sum += pool_parts();
+  sum += storage_parts();
+  sum += shared_parts();
+  sum += weak_parts();
+  sum += weak_of_shared();
+  sum += shared_reset();
+  sum += paired_parts();
+  sum += paired_ends();
+  sum += experimental();
+  sum += format_views();
+  sum += format_runtime();
+  sum += elements_eq();
+  sum += json_views();
+  sum += function_of_view();
+  sum += move_only_of_view();
+  sum += function_ref_borrows();
+  sum += fill_views();
+  sum += replace_views();
+  sum += regex_callable();
+  sum += array_rest();
+  sum += shared_assigned();
+  sum += weak_assigned();
+  sum += map_sized();
+  sum += set_erase();
+  sum += replace_all();
+  sum += vector_sized();
+  sum += experimental_value();
+  sum += resource_written();
+  sum += resource_parts();
+  sum += uninitialized_data();
+  return sum >= 0 ? 0 : 1;
+}

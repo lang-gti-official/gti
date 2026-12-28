@@ -1,0 +1,13 @@
+// #1578: A list keeps a reference to a field of an object that lives on.
+//@ run-pass
+import std.utility;
+import std.vector;
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+struct Plain { mut int n; Plain(int n) : n(n) {} };
+
+int main() {
+  Plain four{4};
+  mut std::vector<V<_>> kept{};
+  kept.push_back(V<_>(four.n));
+  return kept[0u64].p - 4;
+}

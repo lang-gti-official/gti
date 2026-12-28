@@ -1,0 +1,26 @@
+// A copied shared field retains the authority of its mutable accessor.
+//@ run-pass
+struct Cell { Cell()=default; mut int value=4; mut int& get() mut { return this.value; } };
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+struct Pair<lifetime a, lifetime b> {
+  mut int&<a> first;
+  int&<b> second;
+  Pair(mut int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+View<b> pick<lifetime a, lifetime b, lifetime c>(Pair<a,b>&<c> pair) {
+  return View<_>(pair.second);
+}
+int main() {
+  mut int first=3;
+  mut Cell second{};
+  Pair<_,_> pair{first,second.get()};
+  auto& alias=pair;
+  auto view=pick(alias);
+
+  int result=view.value;
+
+  return result-4;
+}

@@ -1,0 +1,511 @@
+// Uses of `callables`, with a borrowed number as the element.
+import std.functional;
+import std.string;
+
+/// A number that is borrowed. It compares and hashes like a number.
+class Num<lifetime a> {
+public:
+  int&<a> of;
+  Num(int&<a> of) : of(of) {}
+  bool operator==(Num<_>& other) { return this.of == other.of; }
+  bool operator!=(Num<_>& other) { return this.of != other.of; }
+  bool operator<(Num<_>& other) { return this.of < other.of; }
+  bool operator<=(Num<_>& other) { return this.of <= other.of; }
+  bool operator>(Num<_>& other) { return this.of > other.of; }
+  bool operator>=(Num<_>& other) { return this.of >= other.of; }
+  uint64_t hash() { return uint64_t(this.of); }
+};
+
+int worth(int value) { return value; }
+int worth(Num<_>& value) { return value.of; }
+
+int one(Num<_> x) { return x.of; }
+Num<_>& same(Num<_>& x) { return x; }
+mut Num<a>& same_mut<lifetime a>(mut Num<a>& x) { return x; }
+
+int use_1() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_2() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_3() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_4() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_5() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_6() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_7() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_8() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_9() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_10() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_11() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_12() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_13() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_14() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_15() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_16() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_17() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_18() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_19() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_20() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_21() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_22() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_23() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_24() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_25() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_26() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_27() {
+  int n4 = 4;
+  Num<_> v4{n4};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_28() {
+  int n4 = 4;
+  Num<_> v4{n4};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_29() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_30() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_31() {
+  int n4 = 4;
+  Num<_> v4{n4};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_32() {
+  int n4 = 4;
+  Num<_> v4{n4};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_33() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_34() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_35() {
+  int n3 = 3;
+  Num<_> v3{n3};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_36() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+  if (std::less<Num<_>>()(v1, v2)) { n += 1; };
+  return n;
+}
+
+int use_37() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+  if (std::greater<Num<_>>()(v1, v2)) { n += 1; };
+  return n;
+}
+
+int use_38() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+  if (std::equal_to<Num<_>>()(v1, v2)) { n += 1; };
+  return n;
+}
+
+int use_39() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  int n2 = 2;
+  Num<_> v2{n2};
+  mut int n = 0;
+  if (std::not_equal_to<Num<_>>()(v1, v2)) { n += 1; };
+  return n;
+}
+
+int use_40() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_41() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_42() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_43() {
+  mut int n = 0;
+  n += int(std::default_hash<int64_t>()(int64_t(1)) % uint64_t(9));;
+  return n;
+}
+
+int use_44() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_45() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_46() {
+  int n1 = 1;
+  Num<_> v1{n1};
+  mut int n = 0;
+
+  return n;
+}
+
+int use_47() {
+  mut int n = 0;
+  n += int(std::default_hash<uint64_t>()(uint64_t(1)) % uint64_t(9));;
+  return n;
+}
+
+int use_48() {
+  mut int n = 0;
+  n += int(std::default_hash<char>()('a') % uint64_t(9));;
+  return n;
+}
+
+int use_49() {
+  mut int n = 0;
+  n += int(std::default_hash<bool>()(true) % uint64_t(9));;
+  return n;
+}
+
+int use_50() {
+  mut int n = 0;
+  n += int(std::default_hash<std::string>()(std::string("a")) % uint64_t(9));;
+  return n;
+}
+
+int use_51() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_52() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_53() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_54() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_55() {
+  mut int n = 0;
+
+  return n;
+}
+
+int use_56() {
+  mut int n = 0;
+
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_9();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  sum += use_16();
+  sum += use_17();
+  sum += use_18();
+  sum += use_19();
+  sum += use_20();
+  sum += use_21();
+  sum += use_22();
+  sum += use_23();
+  sum += use_24();
+  sum += use_25();
+  sum += use_26();
+  sum += use_27();
+  sum += use_28();
+  sum += use_29();
+  sum += use_30();
+  sum += use_31();
+  sum += use_32();
+  sum += use_33();
+  sum += use_34();
+  sum += use_35();
+  sum += use_36();
+  sum += use_37();
+  sum += use_38();
+  sum += use_39();
+  sum += use_40();
+  sum += use_41();
+  sum += use_42();
+  sum += use_43();
+  sum += use_44();
+  sum += use_45();
+  sum += use_46();
+  sum += use_47();
+  sum += use_48();
+  sum += use_49();
+  sum += use_50();
+  sum += use_51();
+  sum += use_52();
+  sum += use_53();
+  sum += use_54();
+  sum += use_55();
+  sum += use_56();
+  return sum >= 0 ? 0 : 1;
+}

@@ -1,0 +1,4 @@
+// #1443: A result written `static` borrows the parameter.
+import std.string;
+std::string_view<static> f(std::string& s) { return s.view(); }
+int main() { std::string s{"abc"}; return f(s).size() == 3u64 ? 0 : 1; }

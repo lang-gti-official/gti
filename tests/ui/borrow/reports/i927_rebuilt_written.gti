@@ -1,0 +1,16 @@
+// #927: The owner changes while an object made from the result of a call is used.
+//@ check-fail
+import std.vector;
+class Point { public: int y; Point(int y) : y(y) {} };
+class Holder<lifetime a> { public: Point&<a> p; Holder(Point&<a> p) : p(p) {} };
+Point&<a> get<lifetime a>(Holder<a>& s) { return s.p; }
+void put(mut Holder& h, Holder src) { h = Holder<_>(get(src)); }
+int main() {
+  mut std::vector<Point> owners{};
+  owners.push_back(Point(0));
+  Point other{1};
+  mut Holder<_> v{other};
+  put(v, Holder<_>(owners[0u64]));
+  for (mut int i = 0; i < 1000; ++i) { owners.push_back(Point(7)); }  //~ ERROR GTI-S2017
+  return v.p.y;
+}

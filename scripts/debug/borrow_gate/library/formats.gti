@@ -1,0 +1,282 @@
+// Uses of `formats`: every function calls another part of the library.
+import std.format;
+import std.string;
+import std.charconv;
+
+int use_1() {
+  mut int n = 0;
+  mut std::string s = std::format("{} {}", 1, "x");
+  return n;
+}
+
+int use_2() {
+  mut int n = 0;
+  { mut std::string s{}; std::format_to(s, "{}", 1); };
+  return n;
+}
+
+int use_3() {
+  mut int n = 0;
+  { mut std::string s{}; [[discard]] std::try_format_to(s, "{:>4}", 1); };
+  return n;
+}
+
+int use_4() {
+  mut int n = 0;
+  [[discard]] std::try_format("{}", 1);
+  return n;
+}
+
+int use_5() {
+  mut int n = 0;
+  [[discard]] std::try_print("{}", 1);
+  return n;
+}
+
+int use_6() {
+  mut int n = 0;
+  [[discard]] std::try_println("{}", 1);
+  return n;
+}
+
+int use_7() {
+  mut int n = 0;
+  std::print("{}", 1);
+  return n;
+}
+
+int use_8() {
+  mut int n = 0;
+  std::println("{}", 1);
+  return n;
+}
+
+int use_9() {
+  mut int n = 0;
+  [[discard]] std::try_runtime_format("{}", 1);
+  return n;
+}
+
+int use_10() {
+  mut int n = 0;
+  { mut std::string s{}; [[discard]] std::try_runtime_format_to(s, "{}", 1); };
+  return n;
+}
+
+int use_11() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{}", 1); };
+  return n;
+}
+
+int use_12() {
+  mut int n = 0;
+  { mut std::string s{}; std::runtime_format_to(s, "{}", 1); };
+  return n;
+}
+
+int use_13() {
+  mut int n = 0;
+  [[discard]] std::try_runtime_print("{}", 1);
+  return n;
+}
+
+int use_14() {
+  mut int n = 0;
+  [[discard]] std::try_runtime_println("{}", 1);
+  return n;
+}
+
+int use_15() {
+  mut int n = 0;
+  std::runtime_print("{}", 1);
+  return n;
+}
+
+int use_16() {
+  mut int n = 0;
+  std::runtime_println("{}", 1);
+  return n;
+}
+
+int use_17() {
+  mut int n = 0;
+  { auto s = std::format("{}", int8_t(1)); };
+  return n;
+}
+
+int use_18() {
+  mut int n = 0;
+  { auto s = std::format("{}", int16_t(1)); };
+  return n;
+}
+
+int use_19() {
+  mut int n = 0;
+  { auto s = std::format("{}", int64_t(1)); };
+  return n;
+}
+
+int use_20() {
+  mut int n = 0;
+  { auto s = std::format("{}", uint8_t(1)); };
+  return n;
+}
+
+int use_21() {
+  mut int n = 0;
+  { auto s = std::format("{}", uint16_t(1)); };
+  return n;
+}
+
+int use_22() {
+  mut int n = 0;
+  { auto s = std::format("{}", uint32_t(1)); };
+  return n;
+}
+
+int use_23() {
+  mut int n = 0;
+  { auto s = std::format("{}", uint64_t(1)); };
+  return n;
+}
+
+int use_24() {
+  mut int n = 0;
+  { auto s = std::format("{}", 1.5); };
+  return n;
+}
+
+int use_26() {
+  mut int n = 0;
+  { auto s = std::format("{}", true); };
+  return n;
+}
+
+int use_27() {
+  mut int n = 0;
+  { auto s = std::format("{}", 'c'); };
+  return n;
+}
+
+int use_28() {
+  mut int n = 0;
+  { auto s = std::format("{}", std::string("a")); };
+  return n;
+}
+
+int use_29() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:04}", int8_t(1)); };
+  return n;
+}
+
+int use_30() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:x}", int16_t(1)); };
+  return n;
+}
+
+int use_31() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:+}", int64_t(1)); };
+  return n;
+}
+
+int use_32() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:#x}", uint8_t(1)); };
+  return n;
+}
+
+int use_33() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:b}", uint16_t(1)); };
+  return n;
+}
+
+int use_34() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:o}", uint32_t(1)); };
+  return n;
+}
+
+int use_35() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:<9}", uint64_t(1)); };
+  return n;
+}
+
+int use_36() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:.2}", 1.5); };
+  return n;
+}
+
+int use_38() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:s}", true); };
+  return n;
+}
+
+int use_39() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:c}", 'c'); };
+  return n;
+}
+
+int use_40() {
+  mut int n = 0;
+  { auto s = std::runtime_format("{:>5}", "a"); };
+  return n;
+}
+
+int use_41() {
+  mut int n = 0;
+  n += int(std::to_string(4).size());
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += use_1();
+  sum += use_2();
+  sum += use_3();
+  sum += use_4();
+  sum += use_5();
+  sum += use_6();
+  sum += use_7();
+  sum += use_8();
+  sum += use_9();
+  sum += use_10();
+  sum += use_11();
+  sum += use_12();
+  sum += use_13();
+  sum += use_14();
+  sum += use_15();
+  sum += use_16();
+  sum += use_17();
+  sum += use_18();
+  sum += use_19();
+  sum += use_20();
+  sum += use_21();
+  sum += use_22();
+  sum += use_23();
+  sum += use_24();
+  sum += use_26();
+  sum += use_27();
+  sum += use_28();
+  sum += use_29();
+  sum += use_30();
+  sum += use_31();
+  sum += use_32();
+  sum += use_33();
+  sum += use_34();
+  sum += use_35();
+  sum += use_36();
+  sum += use_38();
+  sum += use_39();
+  sum += use_40();
+  sum += use_41();
+  return sum >= 0 ? 0 : 1;
+}

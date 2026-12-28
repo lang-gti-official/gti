@@ -453,8 +453,8 @@ GTI_UNIT_TEST(region_check_constant_instances_missing) {
 }
 
 // The constructor of a class for one form of argument needs no arguments to be
-// chosen, so it is judged even if nothing calls it. For a class whose argument
-// is a borrow the checker says that it cannot judge the constructor yet.
+// chosen, so it is judged even if nothing calls it. Even when the argument
+// is a borrow, local use is valid and retaining a local in the caller is not.
 GTI_UNIT_TEST(region_check_specialized_constructors) {
   const std::string classes =
       "class Reading<lifetime a> { int&<a> value; public:\n"
@@ -484,8 +484,8 @@ GTI_UNIT_TEST(region_check_specialized_constructors) {
   };
   expect("Box", whole + reads, RegionVerdict::Accepted);
   expect("Box", whole + stores, RegionVerdict::Rejected);
-  expect("Fixed", borrow + reads, RegionVerdict::Unsupported);
-  expect("Fixed", borrow + stores, RegionVerdict::Unsupported);
+  expect("Fixed", borrow + reads, RegionVerdict::Accepted);
+  expect("Fixed", borrow + stores, RegionVerdict::Rejected);
   return failures;
 }
 
@@ -937,14 +937,15 @@ GTI_UNIT_TEST(region_check_proof_identity) {
   report.hasMir = true;
   const std::string firstIdentity =
       formatRegionProofIdentity(first.address, "a b.gti");
-  const std::string text = formatRegionReport(report, true, nullptr, "a b.gti");
+  const std::string text =
+      formatRegionReport(report, true, nullptr, {}, "a b.gti");
   if (firstIdentity != "compilation=6120622e677469 body-kind=3 body-owner=17" ||
       !contains(text,
                 "region-check proof: " + firstIdentity + " verdict=accepted") ||
       !contains(text, "body-kind=3 body-owner=18 verdict=unsupported") ||
       formatRegionProofIdentity(first.address, "other.gti") == firstIdentity ||
       !contains(formatRegionReport(report, true), "compilation=-") ||
-      contains(formatRegionReport(report, false, nullptr, "a b.gti"),
+      contains(formatRegionReport(report, false, nullptr, {}, "a b.gti"),
                "body-owner=17 verdict=accepted")) {
     std::cerr << text;
     return 1;
@@ -1246,7 +1247,8 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
                !distinct[0].hints.empty() && !distinct[1].hints.empty() &&
                distinct[0].hints.back() != distinct[1].hints.back(),
            "shortest witness and cross-file origins");
-    const auto shadow = formatRegionReport(report, true, &sources, "main.gti");
+    const auto shadow =
+        formatRegionReport(report, true, &sources, {}, "main.gti");
     expect(
         contains(shadow, "region-check origin: borrow-file=6d61696e2e677469") &&
             contains(shadow,
@@ -1300,7 +1302,7 @@ GTI_UNIT_TEST(region_check_source_identity) {
     ++(name.evaluated ? evaluated : ordinary);
   }
   const std::string text =
-      formatRegionReport(*report, true, nullptr, "main.gti");
+      formatRegionReport(*report, true, nullptr, {}, "main.gti");
   if (evaluated == 1 && ordinary == 1 &&
       contains(text, "region-check instance: body-kind=3 ") &&
       contains(text, " constant=yes omitted=no coverage=judged") &&
@@ -1313,4 +1315,64 @@ GTI_UNIT_TEST(region_check_source_identity) {
     return 0;
   std::cerr << text;
   return 1;
+}
+
+// Generic coverage comes from actual substitutions, including a method's owner.
+// Merely having a borrowed parameter is not evidence about a generic argument.
+GTI_UNIT_TEST(region_check_generic_arguments) {
+  const std::string source = R"GTI(
+struct View<lifetime a> { int&<a> value; };
+class Box<T> { public: Box() = default; int use() { return 0; } };
+int generic<T>(int value) { return value; }
+int ordinary(int& value) { return value; }
+int main() {
+  int value = 0;
+  Box<int> plain{};
+  Box<View<_>> borrowed{};
+  return generic<int>(0) + generic<View<_>>(0) +
+         generic<Box<View<_>>>(0) + plain.use() + borrowed.use() + ordinary(value);
+}
+)GTI";
+  std::optional<RegionCheckReport> report;
+  bool optInOnly = true;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    auto without = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, schemes, without);
+    for (const auto &[key, name] : without.names)
+      optInOnly = optInOnly && !name.genericArguments;
+    report = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, schemes, *report, true);
+  };
+  const auto result = Frontend(options).analyze("main.gti", source);
+  if (!result.canGenerateCode() || !report || !optInOnly)
+    return 1;
+  int freePlain = 0, freeBorrowed = 0, memberPlain = 0, memberBorrowed = 0;
+  bool ordinary = false;
+  for (const auto &[key, name] : report->names) {
+    if (key.first != MirBodyKind::Function || !name.place)
+      continue;
+    if (!name.genericArguments || !name.genericArguments->complete)
+      return 1;
+    const auto &arguments = *name.genericArguments;
+    if (name.place->start == source.find("generic")) {
+      if (arguments.count != 1)
+        return 1;
+      ++(arguments.withLifetimes ? freeBorrowed : freePlain);
+    } else if (name.place->start == source.find("use")) {
+      if (arguments.count != 1)
+        return 1;
+      ++(arguments.withLifetimes ? memberBorrowed : memberPlain);
+    } else if (name.place->start == source.find("ordinary")) {
+      ordinary = arguments.count == 0 && arguments.withLifetimes == 0;
+    }
+  }
+  const auto text = formatRegionReport(*report, true, nullptr, {}, "main.gti");
+  return !(
+      freePlain == 1 && freeBorrowed == 2 && memberPlain == 1 &&
+      memberBorrowed == 1 && ordinary &&
+      contains(
+          text,
+          "generic-arguments=1 lifetime-arguments=1 arguments-complete=yes"));
 }

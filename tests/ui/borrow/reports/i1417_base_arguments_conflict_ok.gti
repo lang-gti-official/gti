@@ -1,0 +1,6 @@
+// #1417: The object borrows another parameter.
+//@ check-pass
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Base { public: int n; Base(View<_> seen, mut int& target) : n(1) { target = 5; } };
+class Own : public Base { public: Own(int& y, mut int& x) : Base(View<_>(y), x) {} };
+int main() { int z = 1; mut int o = 1; Own d{z, o}; return d.n - 1; }

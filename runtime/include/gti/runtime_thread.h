@@ -173,8 +173,8 @@ uint32_t gti_rt_thread_cleanup_primary_copy_v2(
  * here. This clears the owned handle, but neither joins nor detaches the
  * worker. A quarantined worker can still access process storage: retirement
  * readiness becomes permanently false, including after that worker finishes.
- * Hosted terminal failure must leave native roots live; a host must reject
- * unload or context shutdown while readiness is false. Readiness is not a
+ * A host must reject unload or context shutdown while readiness is false; a
+ * program never retires its storage. Readiness is not a
  * substitute for the host's ordinary quiescence obligation for foreign/manual
  * callers. */
 void gti_rt_thread_quarantine_v1(gti_thread_state_v1 **state)

@@ -1,0 +1,5 @@
+import "m.gti";
+import std.vector;
+
+void f<lifetime b>(V<b> y) { mut std::vector<V<_>> q{}; q.push_back(y); for (observed<H>::element e : q) {} }
+int main() { return 0; }

@@ -1,0 +1,7 @@
+// RFC 0021: The condition of an if keeps a view of a temporary.
+//@ check-fail
+import std.string;
+import std.string_view;
+std::string long_text() { return std::string("a text long enough for the heap, yes"); }
+bool yes() { return true; }
+int main() { std::string keep = long_text(); mut std::string_view v = keep.view(); if ((v = long_text().view()).size() > 0u64) { return int(v.size()) - 36; } return 1; }  //~ ERROR GTI-S2045

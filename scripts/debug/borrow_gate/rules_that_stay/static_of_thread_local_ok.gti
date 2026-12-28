@@ -1,0 +1,5 @@
+int value = 7;
+int&<static> forever() { return value; }
+int main() {
+  return forever() - 7;
+}

@@ -1,0 +1,23 @@
+// #1568: The object drops its storage after the last read.
+//@ run-pass
+import std.vector;
+
+interface First { int& first(); };
+class Numbers<lifetime a> : public First {
+  int&<a> at;
+  mut std::vector<int> own{};
+
+public:
+  Numbers(int&<a> at) : at(at) { this.own.push_back(1); }
+  int& first() override { return this.own[0u64]; }
+  void drop() mut { this.own = std::vector<int>(); }
+};
+int& ask(First& x) { return x.first(); }
+int main() {
+  int n = 5;
+  mut Numbers<_> numbers{n};
+  int& kept = ask(numbers);
+  int seen = kept;
+  numbers.drop();
+  return seen - 1;
+}

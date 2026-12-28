@@ -1,0 +1,19 @@
+// RFC 0021 LC-7: The function keeps a text in a global, so that text is static. This proves nothing about its other two lifetimes.
+import std.string_view;
+mut std::string_view last = "none";
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  Own(int&<a> link) : link(link) {}
+  View<b> get<lifetime b>(int&<b> x) requires outlives<a, b> { return View<_>(x); }
+};
+View<c> use<lifetime a, lifetime c>(Own<a>& o, int&<c> x, std::string_view text) {
+  last = text;
+  return o.get(x);
+}
+int main() {
+  int n = 1;
+  Own<_> o{n};
+  return use(o, n, "text").value - 1;
+}

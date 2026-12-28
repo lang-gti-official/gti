@@ -1,0 +1,9 @@
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int f<lifetime a, lifetime b>(V<a> x, V<b> y) requires outlives<b, a> {
+  if constexpr (false) {
+    V<a> z = y;
+    return z.n;
+  }
+  return 0;
+}
+int main() { return 0; }

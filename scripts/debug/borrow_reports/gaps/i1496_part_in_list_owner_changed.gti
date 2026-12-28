@@ -1,0 +1,22 @@
+// #1496: The field is replaced while a list still holds the view of it.
+import std.string;
+import std.vector;
+struct View<lifetime a> {
+  std::string&<a> value;
+  View(std::string&<a> value) : value(value) {}
+};
+class Own<lifetime a> {
+public:
+  mut std::string text = std::string("a text long enough for the heap, not inline");
+  int&<a> link;
+  Own(int&<a> link) : link(link) {}
+};
+std::string&<a> part_of<lifetime a, lifetime h>(Own<h>&<a> own) { return own.text; }
+int main() {
+  int number = 1;
+  mut Own<_> own{number};
+  mut std::vector<View<_>> out{};
+  out.push_back(View<_>(part_of(own)));
+  own.text = std::string("short");
+  return out[0u64].value.size() == 43u64 ? 0 : 1;
+}

@@ -1,0 +1,9 @@
+// RFC 0021: An arm in the argument of a call in an arm makes the list through a temporary guard.
+import std.vector;
+bool yes() { return true; }
+class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } };
+class Guard<lifetime a> { public: mut int&<a> owner; Guard(mut int&<a> v) : owner(v) {} ~Guard() { this.owner = 0; } };
+std::vector<View<a>> list_of<lifetime a>(int&<a> x) { mut std::vector<View<a>> list{}; list.push_back(View<a>(x)); return list; }
+std::vector<View<a>> wrap<lifetime a>(std::vector<View<a>> l) { return l; }
+std::vector<View<a>> f<lifetime a>(mut int&<a> x, int&<a> y) { return yes() ? wrap(yes() ? list_of(y) : list_of(Guard<a>(x).owner)) : list_of(y); }
+int main() { mut int x = 1; int y = 2; return f(x, y)[0u64].get(); }

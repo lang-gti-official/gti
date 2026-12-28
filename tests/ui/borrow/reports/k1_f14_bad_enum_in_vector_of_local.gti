@@ -1,0 +1,6 @@
+// RFC 0021: A list keeps an enum with a reference to an inner scope's local.
+//@ check-fail
+import std.vector;
+enum Maybe<lifetime a> { some(int&<a> r), none };
+int read(Maybe<_> m) { switch (m) { case Maybe::some(auto& r): return r; case Maybe::none: return 0; } }
+int main() { mut std::vector<Maybe<_>> all{}; { int local = 2; all.push_back(Maybe<_>::some(local)); } return read(all[0u64]) - 2; }  //~ ERROR GTI-S2017

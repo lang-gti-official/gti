@@ -1,0 +1,15 @@
+import std.vector;
+
+std::vector<int> numbers() {
+  mut std::vector<int> all{};
+  all.push_back(41);
+  return all;
+}
+int read();
+
+std::vector<int> later = numbers();
+int first = read();
+
+int read() { return later[0]; }
+
+int main() { return first - 41; }

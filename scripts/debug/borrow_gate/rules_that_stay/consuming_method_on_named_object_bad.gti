@@ -1,0 +1,5 @@
+import std.utility;
+class Take { public: Take() {} int go() && { return 1; } };
+int main() {
+  Take t{}; return t.go() - 1;
+}

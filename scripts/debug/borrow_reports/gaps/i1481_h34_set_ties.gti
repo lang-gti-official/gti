@@ -1,0 +1,8 @@
+// #1481: A `T` that borrows the object's own `m` is made in the function that stores it, from a reference that a getter returned, and outlives the object.
+import std.utility;
+import std.vector;
+import std.meta;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Cell<T> { mut T item; mut int m = 1; public: Cell(T item) : item(item) {} void set(T next) mut { this.item = next; } T& peek() { return this.item; } int& own() { return this.m; } T get() { return this.item; } };
+void mix<T>(mut Cell<T>& to, mut Cell<T>& from) { if constexpr (std::meta::type_of<T>().is_struct()) { to.set(T(from.own())); } }
+int main() { int p = 1; int o = 1; mut Cell<View<_>> c = Cell<View<_>>(View<_>(p)); { mut Cell<View<_>> from = Cell<View<_>>(View<_>(o)); mix(c, from); } mut std::vector<int> junk{}; junk.push_back(9); return c.peek().value - 1; }

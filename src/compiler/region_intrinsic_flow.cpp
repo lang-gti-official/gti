@@ -456,6 +456,19 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
     case IntrinsicKind::MacroFileContents:
     case IntrinsicKind::MacroFilePath:
     case IntrinsicKind::MacroFileSpan:
+      // These calls execute inside procedural MIR; only the expansion is
+      // folded. Handles belong to that evaluation's syntax arena, and text
+      // results are owning strings copied by procedural_services. Neither
+      // borrows the body's inputs. TransientSyntax cannot cross the constant
+      // evaluator's publish/import boundary, and runtime uses are rejected.
+      flow.basis = Basis::Operation;
+      for (const SchemeOutlives::Term &term : freeTerms(use.result)) {
+        if (const auto *region = std::get_if<SchemeRegion>(&term))
+          relate(staticSchemeRegion, *region, flow.relations);
+        else
+          throw std::out_of_range("a procedural result with an unknown type");
+      }
+      break;
     case IntrinsicKind::SourceFileName:
     case IntrinsicKind::SourceFunctionName:
     case IntrinsicKind::SourceLine:

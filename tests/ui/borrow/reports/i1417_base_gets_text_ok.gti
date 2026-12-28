@@ -1,0 +1,14 @@
+// #1417: The owner changes after the last read.
+//@ check-pass
+import std.string;
+import std.string_view;
+struct View<lifetime a> { std::string_view<a> value; View(std::string_view<a> value) : value(value) {} };
+class Base<lifetime a> { public: View<a> item; Base(View<a> item) : item(item) {} };
+class Under<lifetime a> : public Base<a> { public: Under(std::string& x) : Base<a>(View<a>(x.view())) {} };
+int main() {
+  mut std::string o = std::string("a text long enough for the heap, yes");
+  Under<_> d{o};
+  bool same = d.item.value.size() == 36u64;
+  o = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  return same ? 0 : 1;
+}

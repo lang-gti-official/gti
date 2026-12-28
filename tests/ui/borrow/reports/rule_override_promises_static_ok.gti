@@ -1,0 +1,19 @@
+// RFC 0021 LC-9: The override returns a literal, as the base method promises.
+//@ check-pass
+import std.string_view;
+interface Name {
+  std::string_view<static> name();
+};
+class Own<lifetime a> : public Name {
+  std::string_view<a> text;
+
+public:
+  Own(std::string_view<a> text) : text(text) {}
+  std::string_view<static> name() override {
+    return "ab";
+  }
+};
+int main() {
+  Own<_> own{"ab"};
+  return int(own.name().size()) - 2;
+}

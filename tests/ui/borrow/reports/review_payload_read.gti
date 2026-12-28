@@ -1,0 +1,22 @@
+// RFC 0021: The payload holds a `mut` borrow of the variable, which is read before the borrow writes again.
+enum Cursor { at(mut int& target), done };
+
+class Writer {
+  mut Cursor cursor;
+public:
+  Writer(Cursor cursor) : cursor(std::move(cursor)) {}
+  void write(int value) mut {
+    switch (this.cursor) {
+    case Cursor::at(mut auto& target): target = value; break;
+    case Cursor::done: break;
+    }
+  }
+};
+
+int main() {
+  mut int value = 3;
+  mut Writer writer = Writer(Cursor::at(value));
+  int seen = value;  //~ ERROR GTI-S2017
+  writer.write(5);
+  return seen - 3;
+}

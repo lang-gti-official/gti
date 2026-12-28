@@ -1,0 +1,5 @@
+// #1443: The unwritten result borrows the parameter.
+//@ check-pass
+import std.string;
+std::string_view f(std::string& s) { return s.view(); }
+int main() { std::string s{"abc"}; return f(s).size() == 3u64 ? 0 : 1; }

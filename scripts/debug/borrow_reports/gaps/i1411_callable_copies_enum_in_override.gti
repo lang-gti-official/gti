@@ -1,0 +1,29 @@
+// #1411: The same in an override, called through the interface.
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+enum class Item { none, some(std::string_view text) };
+struct Box { mut std::vector<Item> items{}; Box() = default; };
+interface Mover { void go(mut Box& from, mut Box& to) mut; };
+class Plain : public Mover { public: Plain() = default; void go(mut Box& from, mut Box& to) mut override {
+  mut auto store = std::move_only_function<void(Item, mut std::vector<Item>&)>([](Item x, mut std::vector<Item>& v) -> void { v.push_back(x); });
+  store(from.items[0u64], to.items);
+} };
+int main() {
+  mut Box to{};
+  mut Plain plain{};
+  mut Mover& mover = plain;
+  {
+    std::string owner = std::string("a text long enough for the heap, yes");
+    mut Box from{};
+    from.items.push_back(Item::some(owner.view()));
+    mover.go(from, to);
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  switch (to.items[0u64]) {
+    case Item::some(text): return text == "a text long enough for the heap, yes" ? 0 : 1;
+    case Item::none: return 2;
+  }
+  return 3;
+}

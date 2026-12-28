@@ -1,0 +1,2 @@
+int f(int x) { if (false) { mut int y = x; int& r = y; y = 5; return r; } return x; }
+int main() { return f(0); }

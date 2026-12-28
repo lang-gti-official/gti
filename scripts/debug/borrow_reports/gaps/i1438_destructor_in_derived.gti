@@ -1,0 +1,20 @@
+// #1438: A method of the base consumes a temporary whose own destructor then writes through the reference that the result borrows.
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Holder<lifetime o> {
+protected:
+  mut Box&<o> direct;
+public:
+  Holder(mut Box&<o> direct) : direct(direct) {}
+  int&<o> consumed() && { return this.direct.value; }
+};
+class Loud<lifetime o> : public Holder<o> {
+public:
+  Loud(mut Box&<o> direct) : Holder<o>(direct) {}
+  ~Loud() { this.direct.value = 99; }
+};
+int main() {
+  mut Box b{3};
+  int& r = Loud<_>(b).consumed();
+  int first = r;
+  return first - 3;
+}

@@ -1,0 +1,233 @@
+import std.array;
+import std.deque;
+import std.experimental.optional;
+import std.forward_list;
+import std.list;
+import std.map;
+import std.queue;
+import std.ref_cell;
+import std.set;
+import std.span;
+import std.string;
+import std.unordered_map;
+import std.vector;
+
+using size_t = uint64_t;
+using ptrdiff_t = int64_t;
+
+struct P { mut int n; constexpr P(int n) : n(n) {} constexpr P() : n(0) {} };
+
+int arrows_vector() {
+  mut int n = 0;
+  mut std::vector<P> v{};
+  v.push_back(P(1));
+  { mut auto i = v.begin_mut(); n += i->n; i->n = 2; }
+  auto i = v.begin();
+  n += i->n;
+  return n;
+}
+
+int read_arrow_vector() {
+  mut int n = 0;
+  mut std::vector<P> v{};
+  v.push_back(P(1));
+  auto i = v.begin_mut();
+  n += i->n;
+  return n;
+}
+
+int arrows_deque() {
+  mut int n = 0;
+  mut std::deque<P> v{};
+  v.push_back(P(1));
+  { mut auto i = v.begin_mut(); n += i->n; i->n = 2; }
+  auto i = v.begin();
+  n += i->n;
+  return n;
+}
+
+int read_arrow_deque() {
+  mut int n = 0;
+  mut std::deque<P> v{};
+  v.push_back(P(1));
+  auto i = v.begin_mut();
+  n += i->n;
+  return n;
+}
+
+int arrows_list() {
+  mut int n = 0;
+  mut std::list<P> v{};
+  v.push_back(P(1));
+  { mut auto i = v.begin_mut(); n += i->n; i->n = 2; }
+  auto i = v.begin();
+  n += i->n;
+  return n;
+}
+
+int read_arrow_list() {
+  mut int n = 0;
+  mut std::list<P> v{};
+  v.push_back(P(1));
+  auto i = v.begin_mut();
+  n += i->n;
+  return n;
+}
+
+int arrows_forward_list() {
+  mut int n = 0;
+  mut std::forward_list<P> v{};
+  v.push_front(P(1));
+  { mut auto i = v.begin_mut(); n += i->n; i->n = 2; }
+  auto i = v.begin();
+  n += i->n;
+  return n;
+}
+
+int read_arrow_forward_list() {
+  mut int n = 0;
+  mut std::forward_list<P> v{};
+  v.push_front(P(1));
+  auto i = v.begin_mut();
+  n += i->n;
+  return n;
+}
+
+int arrow_array() {
+  mut int n = 0;
+  mut std::array<P, 1> v{};
+  { mut auto i = v.begin_mut(); i->n = 2; }
+  { auto i = v.begin_mut(); n += i->n; }
+  auto i = v.begin();
+  n += i->n;
+  return n;
+}
+
+int arrow_span() {
+  mut int n = 0;
+  mut std::vector<P> v{};
+  v.push_back(P(1));
+  mut auto s = v.as_mutable_span();
+  auto i = s.begin_mut();
+  n += i->n;
+  return n;
+}
+
+int arrow_map() {
+  mut int n = 0;
+  mut std::map<int, int> m{};
+  m.insert(1, 2);
+  auto i = m.begin_mut();
+  n += i->second;
+  return n;
+}
+
+int arrow_unordered_map() {
+  mut int n = 0;
+  mut std::unordered_map<int, int> m{};
+  m.insert(1, 2);
+  auto i = m.begin_mut();
+  n += i->second;
+  return n;
+}
+
+int arrow_guard() {
+  mut int n = 0;
+  mut std::ref_cell<P> c{P(1)};
+  auto g = c.borrow_mut();
+  n += g->n;
+  return n;
+}
+
+int arrow_optional() {
+  mut int n = 0;
+  mut std::experimental::optional<P> o{P(1)};
+  n += o->n;
+  o->n = 2;
+  (*o).n = 3;
+  return n;
+}
+
+int arrow_optional_read() {
+  mut int n = 0;
+  std::experimental::optional<P> o{P(1)};
+  n += o->n;
+  return n;
+}
+
+int distance_vector() {
+  mut int n = 0;
+  mut std::vector<int> v = {1, 2};
+  auto b = v.begin_mut();
+  n += int(b - b);
+  return n;
+}
+
+int distance_deque() {
+  mut int n = 0;
+  mut std::deque<int> v{};
+  v.push_back(1);
+  auto b = v.begin_mut();
+  n += int(b - b);
+  return n;
+}
+
+int distance_span() {
+  mut int n = 0;
+  mut std::vector<int> v = {1, 2};
+  mut auto s = v.as_mutable_span();
+  auto b = s.begin_mut();
+  n += int(b - b) + (b == b ? 1 : 0) + (b != b ? 1 : 0);
+  return n;
+}
+
+int distance_string() {
+  mut int n = 0;
+  mut std::string v{"ab"};
+  auto b = v.begin_mut();
+  n += int(b - b) + (b == b ? 1 : 0) + (b != b ? 1 : 0);
+  return n;
+}
+
+int literal_deque() {
+  mut int n = 0;
+  std::deque<int> v = {1, 2};
+  n += v[size_t(0)];
+  return n;
+}
+
+int swapped_queue() {
+  mut int n = 0;
+  mut std::queue<int> a{};
+  mut std::queue<int> b{};
+  a.push(1);
+  a.swap(b);
+  n += int(b.size());
+  return n;
+}
+
+int main() {
+  mut int sum = 0;
+  sum += arrows_vector();
+  sum += read_arrow_vector();
+  sum += arrows_deque();
+  sum += read_arrow_deque();
+  sum += arrows_list();
+  sum += read_arrow_list();
+  sum += arrows_forward_list();
+  sum += read_arrow_forward_list();
+  sum += arrow_array();
+  sum += arrow_span();
+  sum += arrow_map();
+  sum += arrow_unordered_map();
+  sum += arrow_guard();
+  sum += arrow_optional();
+  sum += arrow_optional_read();
+  sum += distance_vector();
+  sum += distance_deque();
+  sum += distance_span();
+  sum += distance_string();
+  sum += literal_deque();
+  sum += swapped_queue();
+  return sum >= 0 ? 0 : 1;
+}

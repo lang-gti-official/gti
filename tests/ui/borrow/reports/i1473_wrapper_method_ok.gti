@@ -1,0 +1,20 @@
+// #1473: A local wrapper calls a method of the caller's object, which stores its own reference.
+//@ check-pass
+import std.string;
+import std.vector;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+class Sink<lifetime a> {
+  mut std::vector<Guard<a>>&<a> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut { this.out.push_back(Guard<a>(this.s)); return 0; }
+};
+struct Wrapper { mut Sink<_>& sink; Wrapper(mut Sink<_>& sink) : sink(sink) {} int flush() mut { return this.sink.flush(); } };
+int run(mut Sink<_>& sink) { mut Wrapper w = Wrapper(sink); return w.flush(); }
+int main() { return 0; }

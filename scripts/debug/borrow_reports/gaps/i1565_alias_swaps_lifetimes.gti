@@ -1,0 +1,18 @@
+// #1565: A body swaps the two borrows of a class behind an alias that swaps its lifetimes.
+class Both<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Both(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+using Flip<lifetime a, lifetime b> = Both<b, a>;
+Flip<a, b> make<lifetime a, lifetime b>(int&<a> left, int&<b> right) {
+  return Both<_, _>(left, right);
+}
+int&<a> first<lifetime a, lifetime b>(Both<a, b> both) { return both.first; }
+int main() {
+  int right = 1;
+  mut int left = 1;
+  int& r = first(make(left, right));
+  return r - 1;
+}

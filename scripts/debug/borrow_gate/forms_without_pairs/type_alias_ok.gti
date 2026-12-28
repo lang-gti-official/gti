@@ -1,0 +1,8 @@
+class Held<lifetime a> { public: int&<a> at; Held(int&<a> at) : at(at) {} };
+using Other<lifetime a> = Held<a>;
+Other<a> make<lifetime a>(int&<a> n) { return Other<a>(n); }
+int main() {
+  mut int n = 1;
+  Held<_> held = make(n);
+  return held.at - 1;
+}

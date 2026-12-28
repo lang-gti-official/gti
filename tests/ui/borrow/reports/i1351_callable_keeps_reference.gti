@@ -1,0 +1,21 @@
+// #1351: The same with an object that holds a reference.
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+struct View { int& r; View(int& r) : r(r) {} };
+struct Owned { mut std::move_only_function<void(int&)> keep{}; Owned() = default; };
+int main() {
+  auto kept = std::make_shared<std::ref_cell<std::vector<View>>>(std::vector<View>());
+  mut Owned owned{};
+  owned.keep = std::move_only_function<void(int&)>([target = kept.clone()](int& x) -> void { target->borrow_mut()->push_back(View(x)); });  //~ ERROR GTI-S2017
+  {
+    mut std::vector<int> o{}; o.push_back(41);
+    owned.keep(o[0u64]);
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  auto values = kept->borrow();
+  return values->at(0u64).r - 41;
+}

@@ -1,0 +1,2 @@
+int f(int a, int b = [](int x) -> int { mut int y = x; int& r = y; y = 5; return r; }(1)) { return a + b; }
+int main() { return f(0); }

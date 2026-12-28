@@ -1,0 +1,5 @@
+import "m.gti";
+import std.vector;
+class C { public: class I { public: using S = V<static>; I() {} }; C() {} };
+void f<lifetime b>(V<b> y) { take<C::I::S>(y); }
+int main() { return 0; }

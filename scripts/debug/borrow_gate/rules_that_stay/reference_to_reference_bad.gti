@@ -1,0 +1,4 @@
+class Box<T> { using Given = T&(T&); public: Box() = default; };
+int main() {
+  Box<int&> b{}; return 0;
+}

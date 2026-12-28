@@ -1,0 +1,14 @@
+import std.string;
+import std.string_view;
+
+enum class Message { none, some(std::string_view text) };
+
+Message make(std::string& text) { return Message::some(text.view()); }
+
+int main() {
+  Message message = make(std::string("a text that is too long to be kept inside the string"));
+  switch (message) {
+  case Message::none: return 1;
+  case Message::some(auto& text): return int(text.size());
+  }
+}

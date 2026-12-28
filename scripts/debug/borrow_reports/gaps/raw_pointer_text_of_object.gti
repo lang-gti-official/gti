@@ -1,0 +1,18 @@
+// RFC 0021: What a raw pointer points to holds a borrow; text of object.
+import std.string;
+import std.string_view;
+class Note<lifetime a> {
+public:
+  std::string_view<a> text;
+  Note(std::string_view<a> text) : text(text) {}
+};
+std::string_view at(const Note<_>* item) { unsafe { return item->text; } }
+int main() {
+  mut std::string_view out = "n";
+  {
+    std::string s = "a string on the heap that is long enough";
+    Note<_> v = Note<_>(s.view());
+    unsafe { out = at(&v); }
+  }
+  return out[0u64] == 'a' ? 0 : 1;
+}

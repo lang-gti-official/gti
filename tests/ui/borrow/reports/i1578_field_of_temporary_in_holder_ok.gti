@@ -1,0 +1,10 @@
+// #1578: An object keeps a reference to a field of an object that lives on.
+//@ run-pass
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+struct Plain { mut int n; Plain(int n) : n(n) {} };
+
+int main() {
+  Plain four{4};
+  V<_> kept = V<_>(four.n);
+  return kept.p - 4;
+}

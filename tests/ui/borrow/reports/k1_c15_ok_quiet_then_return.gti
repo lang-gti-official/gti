@@ -1,0 +1,5 @@
+// RFC 0021: An object without a destructor gives up its reference.
+//@ check-pass
+class Quiet<lifetime a> { public: mut int&<a> owner; Quiet(mut int&<a> v) : owner(v) {} };
+mut int&<a> f<lifetime a>(mut int&<a> s, mut int&<a> t) { mut Quiet<a> v = Quiet<a>(s); return v.owner; }
+int main() { mut int x = 1; mut int y = 2; mut int& r = f(x, y); r = 5; return 0; }

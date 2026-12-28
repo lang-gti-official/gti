@@ -1,0 +1,25 @@
+// #1351: A stored callable keeps an enum with text in a list that it captures. Its type does not say that it keeps the text.
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.vector;
+enum class Item { none, some(std::string_view text) };
+struct Owned { mut std::move_only_function<void(Item)> keep{}; Owned() = default; };
+int main() {
+  auto kept = std::make_shared<std::ref_cell<std::vector<Item>>>(std::vector<Item>());
+  mut Owned owned{};
+  owned.keep = std::move_only_function<void(Item)>([target = kept.clone()](Item x) -> void { target->borrow_mut()->push_back(x); });
+  {
+    std::string owner = std::string("a text long enough for the heap, yes");
+    owned.keep(Item::some(owner.view()));
+  }
+  std::string other = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  auto values = kept->borrow();
+  switch (values->at(0u64)) {
+    case Item::some(text): return text == "a text long enough for the heap, yes" ? 0 : 1;
+    case Item::none: return 2;
+  }
+  return 3;
+}

@@ -1,0 +1,4 @@
+import std.panic;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+void f<lifetime a>(mut View<a>& out, int&<a> given) { out = View<_>(given); std::panic("x"); }
+int main() { return 0; }

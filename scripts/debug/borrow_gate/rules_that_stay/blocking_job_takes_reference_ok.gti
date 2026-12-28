@@ -1,0 +1,12 @@
+//@ execution-profile: concurrent
+import std.io;
+import std.string;
+import std.string_view;
+import std.async;
+import std.async.blocking;
+
+int main() {
+  mut std::string local{"a text that is far too long to be kept inside the string itself"};
+  auto job = std::async::blocking([text = std::move(local)]() -> int { return int(text.size()); });
+  return std::async::run(std::move(job)).value() - 63;
+}

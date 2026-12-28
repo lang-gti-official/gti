@@ -1,0 +1,6 @@
+struct View { int value; View(int value) : value(value) {} };
+int base = 1;
+thread_local mut View kept{base};
+int main() {
+  return kept.value - 1;
+}

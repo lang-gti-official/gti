@@ -1,0 +1,41 @@
+// #1369: What a virtual method returns by reference may be the object's own
+// field, so a function cannot store it for a caller that then changes the
+// object.
+import std.vector;
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Base {
+public:
+  int& held;
+  mut int count = 1;
+  Base(int& held) : held(held) {}
+  virtual int& get() { return this.count; }
+};
+
+class Derived : public Base {
+public:
+  Derived(int& held) : Base(held) {}
+  void bump() mut { this.count = 9; }
+};
+
+void add(mut std::vector<View>& out, Derived& object) {
+  out.push_back(View(object.get()));  //~ ERROR GTI-S2045
+}
+
+int readall(std::vector<View>& v) { return v[0u64].value; }
+int readone(View& v) { return v.value; }
+int take(std::vector<View> v) { return v[0u64].value; }
+struct Hold { std::vector<View> v; Hold(std::vector<View> v) : v(std::move(v)) {} int first() { return this.v[0u64].value; } };
+int main() {
+  int x = 7;
+  mut Derived object{x};
+  mut std::vector<View> out{};
+  add(out, object);
+  object.bump();
+  auto f = [&out]() -> int { return readall(out); }; return f();
+}

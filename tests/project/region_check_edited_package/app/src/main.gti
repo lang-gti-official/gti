@@ -1,0 +1,7 @@
+import near;
+
+int main() {
+  int one = 1;
+  int two = 1;
+  return pass(one, two) - 1;
+}

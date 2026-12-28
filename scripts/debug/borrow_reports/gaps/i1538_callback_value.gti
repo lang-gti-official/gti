@@ -1,0 +1,15 @@
+// #1538: The function behind the callback value changes the global that is viewed.
+import std.io;
+import std.string;
+import std.string_view;
+using Hook = () -> void;
+mut std::string text = std::string("a name long enough to live on the heap");
+mut int count = 0;
+void change() { text = std::string("another name long enough to live on the heap"); }
+int main() {
+  Hook hook = change;
+  std::string_view v = text.view();
+  unsafe { hook(); }
+  std::println(v);
+  return 0;
+}

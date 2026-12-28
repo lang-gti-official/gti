@@ -1,0 +1,41 @@
+// #1385: A list holds a part of an object that a function returned, and another field of the object changes.
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+bool yes() { return true; }
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+struct Outer<lifetime a> {
+  int tag;
+  View<a> inner;
+  Outer(View<a> inner) : tag(3), inner(inner) {}
+};
+int read(Outer& c) { return c.inner.value; }
+struct Inner { mut int n = 1; Inner() = default; };
+class Own<lifetime a> {
+public:
+  mut Inner inner{};
+  mut int n = 1;
+  mut int m = 5;
+  int&<a> link;
+  Own(int&<a> link) : link(link) {}
+  int& part() { return this.n; }
+};
+void take_own<lifetime a>(Own<a> value) {}
+int&<a> part_of<lifetime a, lifetime h>(Own<h>&<a> h) { return h.n; }
+
+int main() {
+  mut int x = 1;
+  mut int y = 1;
+  mut Own<_> p{y};
+  mut Own<_> o{x};
+  mut std::vector<Outer<_>> out{};
+  out.push_back(Outer<_>(View<_>(part_of(o))));
+  o.m = 6;
+  int seen = (out.size() > 0u64 ? 1 : 2);
+  return seen - 1;
+}

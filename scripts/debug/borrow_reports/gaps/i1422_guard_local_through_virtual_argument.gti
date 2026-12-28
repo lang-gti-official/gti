@@ -1,0 +1,32 @@
+// #1422: Another virtual call stores a guard that borrows a local of the block.
+import std.string;
+import std.vector;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+interface Bin { int flush() mut; };
+class Sink<lifetime a, lifetime b> : public Bin {
+  mut std::vector<Guard<a>>&<b> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<b> out, std::string&<a> s) : out(out), s(s) {}
+  int flush() mut override { this.out.push_back(Guard<a>(this.s)); return 0; }
+};
+interface Poller { int poll(mut Bin& b) mut; };
+class Plainly : public Poller {
+public:
+  Plainly() = default;
+  int poll(mut Bin& b) mut override { return b.flush(); }
+};
+int main() {
+  mut std::vector<Guard<_>> out{};
+  {
+    std::string x{"a heap allocated local"};
+    mut Sink<_, _> b{out, x};
+    mut Plainly p{}; mut Poller& poller = p; int d = poller.poll(b);
+  }
+  return 0;
+}

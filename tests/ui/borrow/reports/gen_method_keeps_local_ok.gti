@@ -1,0 +1,35 @@
+// #1315: The method stores its argument.
+//@ check-pass
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+bool yes() { return true; }
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+int read(Wrap& c) { switch (c) {
+    case Wrap::none: return 9;
+    case Wrap::some(auto& view): return view.value;
+  } }
+class Sink<lifetime a> {
+public:
+  mut std::vector<Wrap<a>> items{};
+  Sink() = default;
+  void add(int&<a> x) mut { int local = 1; this.items.push_back(Wrap<_>::some(View<_>(x))); }
+};
+
+int main() {
+  mut int p = 1;  //~ WARN GTI-S2096
+  mut int o = 1;
+  mut Sink<_> sink{};
+  if (yes()) {
+  sink.add(o);
+  }
+  int seen = (sink.items.size() > 0u64 ? 1 : 2);
+  o = 2;
+  return seen - 1;
+}

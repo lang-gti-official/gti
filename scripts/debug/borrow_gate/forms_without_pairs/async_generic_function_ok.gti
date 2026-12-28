@@ -1,0 +1,7 @@
+import std.async;
+async int read<T>(T& n) { return 1; }
+async int main() {
+  mut int n = 1;
+  auto task = read(n);
+  return await std::move(task) - 1;
+}

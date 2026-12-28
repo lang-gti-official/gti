@@ -4496,6 +4496,15 @@ a `this`-region result, lives in the carrier's own storage: the reference's
 region for a carrier reference (GTI-S2127 unless it outlives the result),
 and, for a by-value parameter, storage that MIR reports escaping.
 
+For checker comparisons, `FrontendOptions::recordProjectedStores` records
+direct assignments through mutable reference parameters in free functions.
+`mapProjectedStoreRegions` follows each resolved field declaration from its
+parameter through the current analysis's region schemes. This distinguishes
+siblings even when they have the same erased type. An absent observation or
+an unresolved source leaves the mapping unknown. The observations belong to
+one semantic snapshot. They neither discharge a lifetime obligation nor
+replace the conservative whole-parameter retention contract used by callers.
+
 A function may return a fresh value that holds one of its by-value text
 formals in a direct text field. Its `publishedTextFields` lists
 each such (formal, field) relay; it is a callee fact, not a return-borrow
@@ -4715,20 +4724,17 @@ origin, or anchor. `MirLowerer::lowerHostedStartup` builds the executable
 hosted-startup body from that retained plan; this is an implemented verified
 MIR schedule, not a future backend-to-MIR cutover.
 
-M-LIFE-01 adds the v1 restriction on cleanup-owning namespace globals and
-static fields after the existing more-specific unique-owner, storage, and
-borrowed-state checks. The recursive semantic trait follows arrays, aliases,
-bases, fields, captures, and concrete generic substitutions,
-and treats declared cleanup as an active obligation. A native resource shell
-is independently active even with a passive payload. Process storage permits
-only structural native retirement: the same recursive query excludes the shell
-itself but still follows its payload and every source base/field. Source
-destructors and owning allocation release remain forbidden even when failure
-free; no public type spelling grants an exception. `GTI-S2061` reports the
-outer declaration plus the first available declared-cleanup/base/field cause.
-HIR and MIR can therefore rely on the absence of source global/static drop
-obligations. The initialization plan marks native-retirement roots explicitly;
-this is not a general source-destructor shutdown policy.
+Program storage is never destroyed. An initialization step records with
+`requiresActiveCleanup` whether its type has something to clean up; no later
+stage plans that cleanup. `GTI-S2061` refuses such a type for `constexpr`
+program storage and for function-local `static` constants, and names the first
+declared cleanup, base or field as the cause. For any other root
+`effectiveDestructor` looks for a destructor that does more than release memory,
+through arrays, captures, payloads, bases, fields and what an owner holds, and
+`GTI-S2143` warns that it never runs. A class declares
+`[[releases_memory_only]]` to say that its own destructor has no other effect;
+the walk then continues with its type arguments. The dynamic type behind an
+owner of a polymorphic class isn't known, so that warning says "may".
 
 ## Bounded Aggregate Constant Evaluation
 
