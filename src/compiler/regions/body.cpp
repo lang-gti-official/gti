@@ -2247,6 +2247,17 @@ private:
     const auto text = [](Kind kind) {
       return kind == Kind::StringView || kind == Kind::CString;
     };
+    // A closure with `auto` parameters has one type for each kind of argument.
+    // They hold the same captures.
+    const auto closure = [&](const SemanticType &type) -> const SemanticType & {
+      return type.kind == Kind::Reference ? type.arguments.front() : type;
+    };
+    if (from.type.kind == to.type.kind &&
+        from.regions.size() == to.regions.size() &&
+        types.sameCaptures(closure(from.type), closure(to.type))) {
+      relate(at, {to.type, from.regions}, to, what);
+      return;
+    }
     if (text(from.type.kind) && text(to.type.kind)) {
       relate(at, {to.type, from.regions}, to, what);
       return;
@@ -2726,8 +2737,13 @@ private:
         placed.push_back(&operand);
       }
     };
+    // A borrow that can fail ends its block, and the store is in the next one.
+    std::unordered_map<MirBlockId, MirLoanId> waitingIn;
     for (const MirBlock &block : body.blocks) {
       std::unordered_set<MirLoanId> waiting;
+      if (const auto before = waitingIn.find(block.id);
+          before != waitingIn.end())
+        waiting.insert(before->second);
       for (const MirInstruction &instruction : block.instructions) {
         if (instruction.tombstone)
           continue;
@@ -2769,6 +2785,11 @@ private:
           named(operand);
       }
       makesLoan = false;
+      if (block.terminator.invokeInstruction != 0 && !block.instructions.empty())
+        if (const MirInstruction &last = block.instructions.back();
+            last.id == block.terminator.invokeInstruction && last.loan &&
+            waiting.contains(*last.loan))
+          waitingIn.emplace(block.terminator.target, *last.loan);
       if (block.terminator.value)
         named(*block.terminator.value);
       for (const auto *list :
@@ -4882,7 +4903,12 @@ private:
       return;
     }
     case MirOperation::PayloadConstruct: {
-      if (resultSlots == 0) {
+      // The enum can have no slot for a payload that has to be `static`.
+      if (resultSlots == 0 &&
+          std::ranges::all_of(
+              instruction.operands, [&](const MirOperand &operand) {
+                return types.slots(operand.type) == 0;
+              })) {
         evaluateAll();
         copyOut(values);
         return;
@@ -4904,6 +4930,9 @@ private:
       for (const Region region : whole.regions)
         if (!filled.contains(region))
           leave({.type = {}, .regions = {region}}, Unrelated::Nothing);
+      // One that only a branch makes is kept in a temporary.
+      if (instruction.destination)
+        store(*instruction.destination, whole, at, false, "a payload");
       return;
     }
     case MirOperation::PayloadExtract:

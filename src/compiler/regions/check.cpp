@@ -2177,7 +2177,12 @@ private:
       initializers(nullptr, hir.module());
     // Its text is a part of the body around it, whose names it can use.
     if (key.first == MirBodyKind::Lambda) {
-      const auto made = makers.find(key.second);
+      auto made = makers.find(key.second);
+      // A closure with `auto` parameters is made once, and has a body for each
+      // kind of argument.
+      if (const HirLambda *closure = hir.findLambda(key.second);
+          made == makers.end() && closure && closure->environment)
+        made = makers.find(*closure->environment);
       if (made == makers.end())
         result = "a closure without the body around it";
       else

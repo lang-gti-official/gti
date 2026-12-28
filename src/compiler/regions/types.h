@@ -357,6 +357,9 @@ public:
   [[nodiscard]] std::size_t captures(const SemanticType &closure) const;
   [[nodiscard]] Typed capture(const Typed &closure, std::size_t index);
 
+  // Whether two closures hold the same variables in the same way.
+  [[nodiscard]] bool sameCaptures(const SemanticType &one,
+                                  const SemanticType &other) const;
   // Whether it is `std::task<T>`.
   [[nodiscard]] bool isTask(const SemanticType &type) const;
   // The slots a value's destruction may observe (LC-8).

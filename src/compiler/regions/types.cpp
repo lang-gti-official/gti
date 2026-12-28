@@ -206,6 +206,17 @@ const RegionScheme *TypeTable::declaration(const SemanticType &type) {
   return nullptr;
 }
 
+bool TypeTable::sameCaptures(const SemanticType &one,
+                             const SemanticType &other) const {
+  if (one.kind != Kind::Lambda || other.kind != Kind::Lambda)
+    return false;
+  const MirLambdaInstance *first = program.findLambdaForType(one);
+  const MirLambdaInstance *second = program.findLambdaForType(other);
+  return first && second && first->captureSymbols == second->captureSymbols &&
+         first->captureModes == second->captureModes &&
+         first->captureTypes == second->captureTypes;
+}
+
 bool TypeTable::isTask(const SemanticType &type) const {
   if (type.kind != Kind::Class)
     return false;

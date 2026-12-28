@@ -388,6 +388,7 @@ public:
         bound.insert(binding.info.symbol);
     for (const HirValue &value : body.values)
       if (value.source) {
+        lowered.insert(value.source);
         if (const auto *name = exprAs<Variable>(value.source);
             name && bound.contains(value.symbol))
           variables.insert(&name->name());
@@ -435,10 +436,15 @@ public:
       if (const auto *call = exprAs<Call>(&expression))
         // As a token, a name is caught only when it is known to be harmful by
         // itself. An alias that names a lifetime of its own class and a callee
-        // that nothing declares are caught only here.
+        // that nothing declares are caught only here. The latter is harmless
+        // where this body doesn't run it, as in a branch that was discarded,
+        // and where the scheme could read it, as a macro's type parameter.
         if (const auto *name = exprAs<Variable>(call->callee().get());
             name && !this->judged.contains(name) &&
-            !values.contains(name->name().lexeme))
+            !values.contains(name->name().lexeme) &&
+            (this->names.find(name->name().lexeme, true, scope) ||
+             (lowered.contains(&expression) &&
+              !this->judged.contains(&expression))))
           note(this->names.harm(NamePath({name->name()}), scope, false));
       return nullptr;
     };
@@ -514,6 +520,8 @@ private:
   Scope scope;
   NameSet values;
   std::unordered_set<const Token *> variables;
+  // What this body runs.
+  std::unordered_set<const Expr *> lowered;
   AstCloneOptions options;
   std::unordered_set<const Expr *> seen;
   std::unordered_set<const Stmt *> seenStatements;
@@ -676,6 +684,16 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       found.judged.insert(name);
       found.judged.insert(&name->name());
     }
+  // A field that is called without `this.` is no declaration's name, either.
+  // Its type is the class's to describe.
+  const auto isValue = [&](const Expr *callee) {
+    return std::ranges::any_of(body.values, [&](const HirValue &value) {
+      return value.source == callee && value.symbol != 0 &&
+             (value.kind == HirValueKind::Variable ||
+              value.kind == HirValueKind::MemberAccess) &&
+             value.info.category == ValueCategory::Place;
+    });
+  };
   // The name of a call's callee is a part of the call.
   std::unordered_set<const Expr *> callees;
   for (const HirValue &value : body.values)
@@ -704,6 +722,7 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       addType(cast->targetType(), found.judged);
     const auto *name = call ? exprAs<Variable>(call->callee().get()) : nullptr;
     if (call) {
+      found.judged.insert(value.source);
       for (const auto *arguments :
            {&call->typeArguments(), &call->lifetimeArguments()})
         for (const TypeRef &argument : *arguments)
@@ -727,7 +746,7 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
         found.judged.insert(&segments[i]);
       found.judged.insert(path);
     }
-    if (name && !function) {
+    if (name && (!function || (!value.functionTarget && isValue(name)))) {
       found.judged.insert(&name->name());
       found.judged.insert(name);
     }

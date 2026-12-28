@@ -847,6 +847,21 @@ auto SemanticVisitor::Impl::RegionSchemes::withLifetimes(
 auto SemanticVisitor::Impl::RegionSchemes::describe(const TypeRef &type,
                                                     Frame &frame)
     -> RegionType {
+  // A macro's body is read where the macro is declared, and the lifetimes that
+  // the code around its use names are not there.
+  if (!type.name.segments.empty())
+    if (const auto *expansion = impl.macroContext(type.name.segments.front());
+        expansion &&
+        (expansion->sourceUnit != impl.currentSourceUnit ||
+         expansion->namespaceScope != impl.currentNamespace ||
+         (expansion->definition && !frame.names.empty()))) {
+      const Scope scope(impl, expansion->sourceUnit, expansion->namespaceScope,
+                        expansion->ownerClass.value_or(0), {});
+      Frame inner = frame;
+      if (expansion->definition)
+        inner.names.clear();
+      return describe(type, inner);
+    }
   std::optional<SchemeRegion> region;
   if (type.reference)
     region = type.referenceLifetime
@@ -1449,6 +1464,15 @@ auto SemanticVisitor::Impl::RegionSchemes::describeBase(const TypeRef &type,
       throw Incomplete{"a qualified type is unresolved"};
     return describeAlias(*alias, type, frame);
   }
+  // A macro's type parameter is the type that this expansion has for it. The
+  // expansion belongs to the body around it, so its lifetimes are unwritten.
+  if (type.name.segments.size() == 1 && type.arguments.empty() &&
+      type.lifetimeArguments.empty())
+    if (const auto *expansion = impl.macroContext(type.name.last()))
+      if (const auto bound =
+              expansion->types.find(type.name.last().lexeme);
+          bound != expansion->types.end())
+        return skeleton(bound->second, frame);
   const auto slot = [&](SemanticType::Kind kind) {
     // `std::string_view<a>` names an alias, which has read its lifetime.
     if (!type.lifetimeArguments.empty())
