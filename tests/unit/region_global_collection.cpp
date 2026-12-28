@@ -205,7 +205,7 @@ int forwarding() { return external(); }
 // it.
 GTI_UNIT_TEST(region_global_native_boundary_of_a_program) {
   using namespace lang;
-  const auto verdict = [](std::string_view given) {
+  const auto verdict = [](std::string_view before, std::string_view during) {
     std::optional<RegionVerdict> found;
     FrontendOptions options;
     options.inspectMir = [&](RegionSchemeProvider &schemes,
@@ -223,15 +223,21 @@ mut int changed = 0;
 mut int other = 0;
 void changes() { changed = 1; }
 void leaves() { other = 1; }
-int borrowed() { int& ref = changed; unsafe { notify(); } return ref; }
-int main() { )" + std::string(given) + " return borrowed(); }\n");
+int borrowed() { int& ref = changed; unsafe { )" +
+                                        std::string(during) +
+                                        R"( } return ref; }
+int main() { )" + std::string(before) + " return borrowed(); }\n");
     return found;
   };
-  if (verdict("") != RegionVerdict::Accepted)
+  if (verdict("", "notify();") != RegionVerdict::Accepted)
     return 1;
-  if (verdict("unsafe { hook(leaves); }") != RegionVerdict::Accepted)
+  if (verdict("", "hook(leaves);") != RegionVerdict::Accepted)
     return 2;
-  if (verdict("unsafe { hook(changes); }") != RegionVerdict::Rejected)
+  if (verdict("", "hook(changes);") != RegionVerdict::Rejected)
     return 3;
+  // The `unsafe` code that gave C the function answers for when it runs.
+  if (verdict("unsafe { hook(changes); }", "notify();") !=
+      RegionVerdict::Accepted)
+    return 4;
   return 0;
 }

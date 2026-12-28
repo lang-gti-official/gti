@@ -838,20 +838,33 @@ bool foreignDeclaration(const MirFunctionInstance &target,
          instance->parameterTypes == target.parameterTypes;
 }
 
-// The C functions behind the standard library call nothing but what a call
-// gives them. Those of a program can also run a callback that they kept.
-bool runtimeDeclaration(const MirFunctionInstance &target,
-                        const HirProgram &hir) {
-  const auto *instance = hir.findFunctionInstance(target.id);
-  if (!instance || instance->declaration != target.declaration ||
-      std::ranges::any_of(target.parameterTypes, [](const auto &type) {
-        return type.hasNativeFunctionShape();
-      }))
-    return false;
-  const auto &units = hir.analysisSeal().sourceGraph.units;
-  const auto unit = std::ranges::find_if(
-      units, [&](const auto &one) { return one.id == instance->sourceUnit; });
-  return unit != units.end() && unit->role != SourceUnitRole::Application;
+// Whether a value of the type can hold a function that C can call.
+bool holdsNativeFunction(const SemanticType &type, const MirProgram &program,
+                         std::set<HirClassInstanceId> &seen) {
+  if (type.kind == SemanticType::NativeFunction)
+    return true;
+  if (type.kind == SemanticType::Class) {
+    const auto found = program.findClassByType(type);
+    if (found == program.classInstances().end() ||
+        !seen.insert(found->id).second)
+      return false;
+    return std::ranges::any_of(found->declaredFields, [&](const auto &field) {
+      return holdsNativeFunction(field.type, program, seen);
+    });
+  }
+  return std::ranges::any_of(type.arguments, [&](const auto &part) {
+    return holdsNativeFunction(part, program, seen);
+  });
+}
+
+// Whether a call of a C function can call back into the program. It takes
+// `unsafe` to give C a function. When C runs one that an earlier call gave it
+// is for that code to answer, so this asks only for what this call gives.
+bool callsBack(const MirFunctionInstance &target, const MirProgram &program) {
+  std::set<HirClassInstanceId> seen;
+  return std::ranges::any_of(target.parameterTypes, [&](const auto &type) {
+    return holdsNativeFunction(type, program, seen);
+  });
 }
 
 // A base whose generated default constructor has nothing to do has none that
@@ -912,6 +925,33 @@ ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program)
       byRoot[root].emplace_back(MirBodyKind::Function, function.id);
   }
   native.assign(callable.begin(), callable.end());
+  for (const HirFunctionInstance &one : hir.functionInstances()) {
+    const auto index = one.source ? one.source->destroysOnlyParameter()
+                                  : std::optional<std::size_t>{};
+    const auto *function = program.findFunctionInstance(one.id);
+    if (index && *index < one.typeArguments.size() && function &&
+        function->declaration == one.declaration)
+      destroyers.emplace(&function->body, SemanticType::uniqueOwnerOf(
+                                              one.typeArguments[*index]));
+  }
+  for (const auto address : enumerateMirBodyAddresses(program))
+    if (const MirBody *body = findMirBody(program, address))
+      for (const MirBlock &block : body->blocks)
+        for (const MirInstruction &one : block.instructions) {
+          if (one.tombstone)
+            continue;
+          std::optional<CalleeKey> callee;
+          if (one.functionPointerFunctionTarget)
+            callee.emplace(MirBodyKind::Function,
+                           *one.functionPointerFunctionTarget);
+          if (one.functionPointerLambdaTarget)
+            callee.emplace(MirBodyKind::Lambda,
+                           *one.functionPointerLambdaTarget);
+          if (callee &&
+              std::ranges::find(addressed, std::pair{one.info.type, *callee}) ==
+                  addressed.end())
+            addressed.emplace_back(one.info.type, *callee);
+        }
   for (const auto &type : program.classInstances()) {
     std::set<HirClassInstanceId> seen;
     std::vector<HirClassInstanceId> pending{type.id};
@@ -927,6 +967,27 @@ ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program)
             pending.push_back(base.instance);
     }
   }
+}
+
+std::vector<CalleeKey>
+ClosedCalls::pointees(const MirBody &body, const SemanticType &pointer) const {
+  if (const auto known = destroyers.find(&body); known != destroyers.end())
+    if (const auto recipe = mirUniqueCleanupType(program, known->second))
+      if (auto run = destructors(*recipe))
+        return *run;
+  const SemanticType &own =
+      pointer.kind == SemanticType::Reference && pointer.arguments.size() == 1
+          ? pointer.arguments.front()
+          : pointer;
+  std::vector<CalleeKey> result;
+  for (const auto &[type, callee] : addressed)
+    if (type == own)
+      result.push_back(callee);
+  // A type that nobody made is a surprise, so any of them can be behind it.
+  if (result.empty())
+    for (const auto &[type, callee] : addressed)
+      result.push_back(callee);
+  return result;
 }
 
 ClosedCalls::Cleanup ClosedCalls::cleanupOf(const MirDropType &type) {
@@ -1038,6 +1099,10 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
         } else if (closed && instruction.intrinsic ==
                                  IntrinsicKind::FunctionPointerInvoke) {
           // Without any function to call, only a null pointer can be called.
+          node.invokes =
+              calls->pointees(body, instruction.operands.empty()
+                                        ? SemanticType{}
+                                        : instruction.operands[0].type);
           boundary = false;
         } else if (closed &&
                    (instruction.nativeCalleeType ||
@@ -1050,7 +1115,7 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           boundary = false;
           node.invokes.clear();
           if (!callee || instruction.nativeCallbackAdapter ||
-              !runtimeDeclaration(*callee, hir))
+              callsBack(*callee, program))
             node.invokes = calls->fromC();
           node.direct.accesses.readsForeign = true;
           node.direct.accesses.writesForeign = true;
@@ -1072,8 +1137,8 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
                    types &&
                    !unknownGlobalAcquisition(callee, program, *types)) {
           // There is no GTI body at this edge. Foreign storage is directly
-          // accessible, and any callback handed out earlier can run now.
-          // The linked family remains required even for a no-argument call.
+          // accessible. Without the whole program, any callback handed out
+          // earlier counts as well.
           boundary = false;
           node.invokes.clear();
           node.direct.accesses.readsForeign = true;
@@ -1106,6 +1171,8 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
               boundary = false;
             }
             break;
+          // `T()` where `T` is no class. The MIR names the constructor of one.
+          case IntrinsicKind::DefaultTypeParameterConstruction:
           case IntrinsicKind::ObjectConstruct:
           case IntrinsicKind::ObjectConstructOwned:
           case IntrinsicKind::OptionalStorageConstruct:

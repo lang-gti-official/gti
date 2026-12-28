@@ -1521,6 +1521,8 @@ accesses. A future checked effect contract or exact dynamic target set can
 generalize that structural boundary. Foreign calls and unsafe raw-pointer
 retention continue to use their explicit unsafe obligations, not inferred safe
 reference promises.
+See [native callback types](native-c-interop.md#native-callback-types) for what
+the code that gives C a function has to ensure.
 
 Thread-local does not mean that its referent can never be read by another
 thread. A shared, transfer-appropriate borrow may be lent to a joined scoped

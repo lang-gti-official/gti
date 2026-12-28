@@ -1,0 +1,12 @@
+// This call gives C no function. When C runs an earlier one is for the `unsafe` code to answer that gave it.
+import std.string;
+using Visitor = (int32_t) -> void;
+extern "C" { void keep(Visitor visitor); int32_t ticks(); }
+mut std::string name = std::string("a name that is long enough for the heap");
+void rename(int32_t value) { name = std::string("x"); }
+int main() {
+    unsafe { keep(rename); }
+    std::string_view seen = name.view();
+    int32_t now = ticks();
+    return int(seen.size()) + now;
+}

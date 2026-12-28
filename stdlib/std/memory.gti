@@ -522,12 +522,14 @@ public:
   std::atomic<uint64_t> strong{uint64_t(1)};
   // Includes one implicit credit while any strong owner exists.
   std::atomic<uint64_t> weak{uint64_t(1)};
-  void* object = nullptr;
-  // The same allocation-specific thunk checks exact type on a null
-  // address, or disposes the payload/block on a non-null address.
-  gti_internal::function_pointer<bool(void*, bool, std::string_view)> dispatch;
-  shared_control<F>(void* object, F dispatch)
-      : object(object), dispatch(gti_internal::function_pointer_from_item<bool(void*, bool, std::string_view)>(dispatch)) {}
+  // Destroys the payload of this block and nothing else. Only destroy_erased
+  // calls it, which tells the borrow checker what that can run.
+  gti_internal::function_pointer<void(void*)> destroy;
+  // Checks the exact type on a null address, or releases the block.
+  gti_internal::function_pointer<bool(void*, std::string_view)> manage;
+  shared_control<D, M>(D destroy, M manage)
+      : destroy(gti_internal::function_pointer_from_item<void(void*)>(destroy)),
+        manage(gti_internal::function_pointer_from_item<bool(void*, std::string_view)>(manage)) {}
 };
 size_t shared_payload_offset<std::storage_element T>() {
   auto control = std::layout_of<shared_control>();
@@ -540,6 +542,18 @@ std::layout shared_allocation_layout<std::storage_element T>() {
   auto alignment = control.alignment > payload.alignment ? control.alignment : payload.alignment;
   return std::layout(shared_payload_offset<T>() + payload.bytes, alignment);
 }
+// The payload of a block that was allocated for exactly this type.
+unsafe T* shared_payload<std::storage_element T>(shared_control* block) {
+  unsafe {
+    auto bytes = std::typed_address<uint8_t>(std::erase_address(block));
+    return std::typed_address<T>(std::erase_address(&bytes[shared_payload_offset<T>()]));
+  }
+}
+// `destroy` must only destroy a complete object of T or of a class derived
+// from it.
+[[destroys_only(T)]] unsafe void destroy_erased<T>(gti_internal::function_pointer<void(void*)> destroy, void* address) {
+  gti_internal::function_pointer_invoke(destroy, address);
+}
 [[unsafe_drop_unobserved, releases_memory_only]]
 class shared_payload_guard<std::storage_element T> {
   mut T* object = nullptr;
@@ -550,23 +564,21 @@ public:
     if (this.object != nullptr) { unsafe { std::destroy_at(this.object); } }
   }
 };
+// Names T, so the lifetimes in it are known where its address has no type.
+unsafe void destroy_shared<std::storage_element T>(void* address) {
+  unsafe { std::destroy_at(shared_payload<T>(std::typed_address<shared_control>(address))); }
+}
 // The payload and control block are separately constructed complete objects.
 // Releasing storage never implicitly repeats payload destruction.
-unsafe void dispose_shared<std::storage_element T>(void* address, bool payload) {
+unsafe void deallocate_shared<std::storage_element T>(void* address) {
   unsafe {
     auto block = std::typed_address<shared_control>(address);
-    if (payload) {
-      // Keep the implicit weak credit through the complete payload cleanup.
-      mut implicit_weak_guard<T> guard{block};
-      std::destroy_at(std::typed_address<T>(block->object));
-    } else {
-      // Same immutable target/type layout already checked before allocation.
-      // Publication proves this arithmetic cannot overflow during cleanup.
-      auto layout = shared_allocation_layout<T>();
-      mut std::detail::process_lease lease{};
-      lease.attach(std::detail::raw_allocation(address, layout.bytes, layout.alignment, uint64_t(0)));
-      std::destroy_at(block);
-    }
+    // Same immutable target/type layout already checked before allocation.
+    // Publication proves this arithmetic cannot overflow during cleanup.
+    auto layout = shared_allocation_layout<T>();
+    mut std::detail::process_lease lease{};
+    lease.attach(std::detail::raw_allocation(address, layout.bytes, layout.alignment, uint64_t(0)));
+    std::destroy_at(block);
   }
 }
 // Requires an existing live strong credit. Weak promotion uses its own
@@ -603,8 +615,8 @@ unsafe void release_weak<Payload>(shared_control* block) {
       // All published modifications are RMWs; zero cannot be resurrected.
       // This acquire observes our zero in every preceding release sequence.
       [[discard]] block->weak.load(std::memory_order_acquire());
-      auto dispatch = block->dispatch;
-      [[discard]] gti_internal::function_pointer_invoke(dispatch, std::erase_address(block), false, "");
+      auto manage = block->manage;
+      [[discard]] gti_internal::function_pointer_invoke(manage, std::erase_address(block), "");
     }
   }
 }
@@ -621,8 +633,14 @@ unsafe void release_shared<Payload>(shared_control* block) {
       // All published modifications are RMWs; zero cannot be resurrected.
       // This acquire observes our zero in every preceding release sequence.
       [[discard]] block->strong.load(std::memory_order_acquire());
-      auto dispatch = block->dispatch;
-      [[discard]] gti_internal::function_pointer_invoke(dispatch, std::erase_address(block), true, "");
+      // Keep the implicit weak credit through the complete payload cleanup.
+      mut implicit_weak_guard<Payload> guard{block};
+      if constexpr (std::meta::is_polymorphic<Payload>()) {
+        destroy_erased<Payload>(block->destroy, std::erase_address(block));
+      } else {
+        // Only a polymorphic view can be of another class than the payload.
+        std::destroy_at(shared_payload<Payload>(block));
+      }
     }
   }
 }
@@ -645,10 +663,9 @@ public:
   /// Adopts an already retained block and its live adjusted read-only view.
   /// The caller transfers exactly one positive strong credit for this block.
   /// Both pointers must be null, or the block must own a live payload and view
-  /// into it, with the matching exact-type destruction thunk and allocation lease.
-  /// The thunk must only match the exact complete allocation type.
-  /// The thunk must release the implicit weak credit after payload cleanup,
-  /// including its defined-failure path.
+  /// into it, with the matching exact-type destruction thunks and allocation lease.
+  /// The thunks must only match the exact complete allocation type, and only
+  /// destroy the payload or release the block.
   /// The payload must satisfy every transfer/share permission promised by T;
   /// adopting a more capable view must never launder thread-affine state.
   unsafe shared_ptr(std::detail::shared_control* block, const T* view)
@@ -670,16 +687,17 @@ public:
     static_assert(gti_internal::object_type_identity<Derived>() != "", "The target needs an exact type identity with concrete, source-identifiable arguments.");
     if (this.block == nullptr) { return shared_ptr<Derived>(); }
     unsafe {
-      auto dispatch = this.block->dispatch;
+      auto manage = this.block->manage;
       void* query = nullptr;
-      if (!gti_internal::function_pointer_invoke(dispatch, query, false,
+      if (!gti_internal::function_pointer_invoke(manage, query,
               gti_internal::object_type_identity<Derived>())) {
         return shared_ptr<Derived>();
       }
       // This live credit protects the complete allocation. Only its original
-      // construction thunk can prove the exact type of object. Never reverse
-      // the (possibly adjusted) view pointer or infer a type from layout.
-      auto object = std::typed_address<Derived>(this.block->object);
+      // construction thunk can prove the exact type of the payload. Never
+      // reverse the (possibly adjusted) view pointer or infer a type from
+      // layout.
+      auto object = std::detail::shared_payload<Derived>(this.block);
       std::detail::retain_shared(this.block);
       return shared_ptr<Derived>(this.block, object);
     }
@@ -835,19 +853,21 @@ export shared_ptr<T> make_shared<std::storage_element T, Args...>(Args... args) 
     auto region = result.value();
     lease.attach(region);
     auto block = std::typed_address<std::detail::shared_control>(region.address);
-    auto bytes = std::typed_address<uint8_t>(region.address);
-    T* view = std::typed_address<T>(std::erase_address(&bytes[std::detail::shared_payload_offset<T>()]));
-    auto dispatch = [](void* address, bool payload, std::string_view requested) -> bool {
+    T* view = std::detail::shared_payload<T>(block);
+    auto destroy = [](void* address) -> void {
+      unsafe { std::detail::destroy_shared<T>(address); }
+    };
+    auto manage = [](void* address, std::string_view requested) -> bool {
       if (address == nullptr) {
         if constexpr (std::meta::is_polymorphic<T>()) {
           return requested != "" && gti_internal::object_type_identity<T>() == requested;
         }
         return false;
       }
-      unsafe { std::detail::dispose_shared<T>(address, payload); }
+      unsafe { std::detail::deallocate_shared<T>(address); }
       return false;
     };
-    std::construct_at(block, std::erase_address(view), std::move(dispatch));
+    std::construct_at(block, std::move(destroy), std::move(manage));
     mut std::detail::shared_payload_guard<std::detail::shared_control> block_guard{block};
     std::construct_at(view, args...);
     mut std::detail::shared_payload_guard<T> payload_guard{view};

@@ -1,0 +1,13 @@
+// The last shared owner of an interface runs a destructor that changes a borrowed global.
+//! main: a called body's access to global storage
+import std.memory;
+mut int made = 0;
+interface Base { int id(); };
+class Loud : public Base { public: Loud() {} ~Loud() { made = made + 1; } int id() override { return 2; } };
+void drop(std::shared_ptr<Base> value) {}
+int main() {
+    std::shared_ptr<Base> p = std::upcast_shared<Base, Loud>(std::make_shared<Loud>());
+    int& seen = made;
+    drop(p.clone());
+    return seen;
+}

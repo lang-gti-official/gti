@@ -1,0 +1,12 @@
+// C gets a function that changes a borrowed global.
+//! main: a called body's access to global storage
+import std.string;
+using Visitor = (int32_t) -> void;
+extern "C" { void visit(Visitor visitor); }
+mut std::string name = std::string("a name that is long enough for the heap");
+void rename(int32_t value) { name = std::string("x"); }
+int main() {
+    std::string_view seen = name.view();
+    unsafe { visit(rename); }
+    return int(seen.size());
+}

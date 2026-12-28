@@ -10487,13 +10487,13 @@ int main() {
 }
 )fixture";
   return check("shared callback storage", source,
-               {{"dispose_shared", accepted},
+               {{"destroy_shared", accepted},
                 {"shared_control::constructor", accepted},
                 {"shared_ptr::__gti_operator_dereference", accepted}}) +
          check("no written type evidence", source,
-               {{"dispose_shared", unsupported, "a pointer that hides"}},
+               {{"destroy_shared", unsupported, "a pointer that hides"}},
                [](const HirProgram &hir, MirProgram &mir) {
-                 for (auto &block : bodyOf(hir, mir, "dispose_shared").blocks)
+                 for (auto &block : bodyOf(hir, mir, "destroy_shared").blocks)
                    for (auto &instruction : block.instructions)
                      if (instruction.functionTarget)
                        instruction.hirValue = 0;

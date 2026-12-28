@@ -1540,6 +1540,14 @@ private:
                       "Expect a parameter name in '[[unborrowed(name)]]'.");
           consume(TokenKind::RIGHT_PAREN,
                   "Expect ')' after the parameter name.");
+        } else if (attribute.name.lexeme == "destroys_only" &&
+                   match({TokenKind::LEFT_PAREN})) {
+          // Names the type whose destructor the function runs.
+          attribute.argument = consume(
+              TokenKind::IDENTIFIER,
+              "Expect a type parameter's name in '[[destroys_only(T)]]'.");
+          consume(TokenKind::RIGHT_PAREN,
+                  "Expect ')' after the type parameter's name.");
         } else if (check(TokenKind::LEFT_PAREN)) {
           if (attribute.name.lexeme == "inline" ||
               attribute.name.lexeme == "noinline" ||

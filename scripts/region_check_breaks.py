@@ -185,7 +185,8 @@ brk('a closure publishes nothing to its callers', CHECK, '        key.first == M
 brk("a closure's result borrows from everything it takes", TYPES, '    if (closure && !inputs.contains', '    if (closure && !BROKEN && !inputs.contains')
 brk('a closure is checked after its callers', CHECK, '          if (instruction.lambdaTarget &&\n', '          if (instruction.lambdaTarget && !BROKEN &&\n')
 
-brk('a closure is judged apart from the body around it', CHECK, '    if (key.first == MirBodyKind::Lambda) {\n      auto made', '    if (key.first == MirBodyKind::Lambda && !BROKEN) {\n      auto made')
+brk('a closure is judged apart from the body around it', CHECK, '    if (key.first == MirBodyKind::Lambda) {\n      auto made', '    if (key.first == MirBodyKind::Lambda && !BROKEN) {\n      auto made',
+    'the body around it is refused for the same text, so the program is refused')
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
 brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
 brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
@@ -582,7 +583,8 @@ brk('global: failure cleanup loses its invocation target', GLOBALS,
     '      for (const auto target : targets.addresses)\n        if (!BROKEN || !block.activeFailure)\n          node.invokes.emplace_back(target.kind, target.owner);')
 brk('global: a restart retains provisional inferred needs', CHECK,
     '      fresh.blockedGlobalProofs = std::move(blocked);',
-    '      fresh.blockedGlobalProofs = std::move(blocked);\n      if (BROKEN) fresh.inferred = inferred;')
+    '      fresh.blockedGlobalProofs = std::move(blocked);\n      if (BROKEN) fresh.inferred = inferred;',
+    'a need that is kept only asks callers for more')
 brk('global: a widened output origin becomes precise', GLOBAL_RECORDS,
     '    w.number(o.widened);', '    w.number(o.widened && !BROKEN);')
 brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
@@ -592,7 +594,8 @@ brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
 brk('global: a destructor behind a base is not run', GLOBALS,
     '        if (!mirDropHasPolymorphicCleanup(type))\n', '        if (BROKEN || !mirDropHasPolymorphicCleanup(type))\n')
 brk('global: an operation that runs user code runs none', GLOBALS, '            if (effects(instruction.intrinsic).invokesUserCode)\n', '            if (!BROKEN && effects(instruction.intrinsic).invokesUserCode)\n')
-brk('global: a synchronized call runs no user code', GLOBALS, '          if (effects(instruction.synchronization.kind).invokesUserCode)', '          if (!BROKEN && effects(instruction.synchronization.kind).invokesUserCode)')
+brk('global: a synchronized call runs no user code', GLOBALS, '          if (effects(instruction.synchronization.kind).invokesUserCode)', '          if (!BROKEN && effects(instruction.synchronization.kind).invokesUserCode)',
+    'a program with threads has no global that can change')
 
 brk('global: a foreign call loses its linked callback family', GLOBALS,
     '          node.direct.invokesNativeCallbacks = true;',
@@ -831,6 +834,21 @@ brk('a circle without a way in is known', GLOBALS,
 brk('a circle names a part of the global only', GLOBALS,
     '      origin.place.projections.clear();\n      origin.widened = true;\n',
     '      if (!BROKEN)\n        origin.place.projections.clear();\n      origin.widened = !BROKEN;\n')
+brk('a pointer calls only what has another type', GLOBALS,
+    '    if (type == own)\n', '    if ((type == own) != BROKEN)\n')
+brk('a pointer type that nobody made calls nothing', GLOBALS,
+    '  if (result.empty())\n    for (const auto &[type, callee] : addressed)',
+    '  if (result.empty() && !BROKEN)\n    for (const auto &[type, callee] : addressed)',
+    'every pointer that can be called was made from a function with its type')
+brk('a pointer that destroys an object runs nothing', GLOBALS,
+    '      if (auto run = destructors(*recipe))\n        return *run;',
+    '      if (auto run = destructors(*recipe))\n        return BROKEN ? std::vector<CalleeKey>{} : *run;')
+brk('C does not call what a call gives it', GLOBALS,
+    '  if (type.kind == SemanticType::NativeFunction)\n    return true;',
+    '  if (type.kind == SemanticType::NativeFunction)\n    return !BROKEN;')
+brk('a record that C gets holds no function', GLOBALS,
+    '      return holdsNativeFunction(field.type, program, seen);',
+    '      return !BROKEN && holdsNativeFunction(field.type, program, seen);')
 
 order = []
 

@@ -1,0 +1,8 @@
+// The default value that a map makes for a number runs no code of the program.
+import std.unordered_map;
+import std.string;
+import std.vector;
+class Pass { public: mut std::unordered_map<std::string, uint64_t> keys{}; Pass() {} };
+thread_local mut std::vector<Pass> passes{};
+void claim() { passes.back().keys[std::string("a")] = uint64_t(3); }
+int main() { passes.push_back(Pass()); claim(); return 0; }

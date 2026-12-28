@@ -3939,6 +3939,18 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
       }
       continue;
     }
+    if (attribute.lexeme == "destroys_only") {
+      const SourceUnit *unit =
+          sourceGraph ? sourceGraph->findUnit(currentSourceUnit) : nullptr;
+      if (unit == nullptr ||
+          (!unit->prelude && unit->role != SourceUnitRole::StandardLibrary))
+        reportContract(attribute, "[[destroys_only(...)]] is reserved for the "
+                                  "standard library.");
+      else if (!stmt.destroysOnlyParameter())
+        reportContract(attribute, "[[destroys_only(...)]] must name a type "
+                                  "parameter of this function.");
+      continue;
+    }
     if (attribute.lexeme == "test") {
       if (contract.argument) {
         const auto &label = std::get<std::string>(contract.argument->literal);

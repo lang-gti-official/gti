@@ -2785,6 +2785,18 @@ public:
           result.push_back(index);
     return result;
   }
+  // `[[destroys_only(T)]]`: what this function runs through a function pointer
+  // only destroys an object of the type parameter `T` or of a class derived
+  // from it (std-only). The index of the type parameter.
+  [[nodiscard]] std::optional<std::size_t> destroysOnlyParameter() const {
+    const FunctionAttribute *attribute = findFunctionAttribute("destroys_only");
+    if (attribute == nullptr || !attribute->argument)
+      return std::nullopt;
+    for (std::size_t index = 0; index < genericParameters().size(); ++index)
+      if (genericParameters()[index].name.lexeme == attribute->argument->lexeme)
+        return index;
+    return std::nullopt;
+  }
   // Typed macros share signature syntax and lookup with functions, but are
   // source declarations, not an attribute or an executable callable body.
   void setMacroKeyword(Token keyword) { macroKeyword_ = std::move(keyword); }

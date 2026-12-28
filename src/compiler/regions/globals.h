@@ -94,6 +94,9 @@ public:
   // Every method that a call of `method` through a base can run.
   [[nodiscard]] std::vector<CalleeKey>
   overrides(const MirFunctionInstance &method) const;
+  // Every function that a pointer of this type can call in this body.
+  [[nodiscard]] std::vector<CalleeKey>
+  pointees(const MirBody &body, const SemanticType &pointer) const;
   // Every destructor that destroying a value of a type can run, also where the
   // object is of a class derived from the one that the type names. Nothing if
   // the program doesn't say.
@@ -119,6 +122,9 @@ private:
   std::map<HirClassInstanceId, std::vector<HirClassInstanceId>> derived;
   mutable std::map<HirClassInstanceId, Cleanup> cleanups;
   std::vector<CalleeKey> native;
+  std::vector<std::pair<SemanticType, CalleeKey>> addressed;
+  // The owner of what the pointers in a `[[destroys_only(T)]]` body destroy.
+  std::map<const MirBody *, SemanticType> destroyers;
 };
 
 // Symbolic conditions only; never discharges a family or accepts a body.

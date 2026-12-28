@@ -1,0 +1,14 @@
+// The record that C gets holds a function.
+//! go: a called body's access to global storage
+import std.string;
+using Visitor = (int32_t) -> void;
+[[c_abi]] struct Table { Visitor run; };
+extern "C" { void install(const Table* table); }
+mut std::string name = std::string("a name that is long enough for the heap");
+void rename(int32_t value) { name = std::string("x"); }
+void go(Table table) {
+    std::string_view seen = name.view();
+    unsafe { install(&table); }
+    int size = int(seen.size());
+}
+int main() { Visitor v = rename; return 0; }

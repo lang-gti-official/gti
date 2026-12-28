@@ -509,7 +509,7 @@
   {
    "why": "unsupported: a pointer that hides where its object's borrows are kept",
    "functions": [
-    "dispose_shared"
+    "destroy_shared"
    ]
   },
   {

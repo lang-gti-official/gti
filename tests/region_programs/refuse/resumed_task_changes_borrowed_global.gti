@@ -1,0 +1,13 @@
+// Running a task changes a borrowed global.
+//! main: a called body's access to global storage
+import std.async;
+import std.string;
+import std.io;
+mut std::string name = std::string("a name long enough to live on the heap");
+async void rename() { name = std::string("x"); }
+int main() {
+    std::string_view seen = name.view();
+    std::async::run(rename());
+    std::println(seen);
+    return 0;
+}

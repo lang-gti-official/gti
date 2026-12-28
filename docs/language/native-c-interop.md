@@ -480,6 +480,12 @@ unsafe {
 }
 ```
 
+Giving C a function takes `unsafe`, and with it a promise that the compiler
+cannot check. C must not run the function while a borrow of global or
+thread-local storage that the function changes is still in use. The compiler
+does check the call that gives C the function, or a record that holds it. For
+any later call, it assumes that C does not run the function.
+
 Semantics selects the function identity and exact signature. HIR and MIR carry
 one stable adapter row, and the backend emits an `extern "C" noexcept` thunk.
 The thunk has process lifetime, so a same-thread C library may retain its
