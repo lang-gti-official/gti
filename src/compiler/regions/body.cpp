@@ -129,6 +129,7 @@ public:
         if (!instruction.tombstone) {
           borrowEarlyReceivers(instruction);
           current = instruction.id;
+          explicitMove = instruction.intrinsic == IntrinsicKind::Move;
           if (const auto value = valueExpressions.find(instruction.hirValue);
               value != valueExpressions.end())
             madeIn.emplace(instruction.id, value->second);
@@ -242,6 +243,7 @@ private:
   const BodyWrites &writes;
   GeneratedBody output;
   MirInstructionId current = 0;
+  bool explicitMove = false;
 
   std::vector<Storage> storages;
   std::map<std::pair<Root, std::size_t>, std::uint32_t> storageIndex;
@@ -2402,6 +2404,14 @@ private:
     return storages[storage].typed;
   }
 
+  [[nodiscard]] bool isTask(const SemanticType &type) const {
+    const auto owner = type.kind == Kind::Class
+                           ? program.findClassByType(type)
+                           : program.classInstances().end();
+    return owner != program.classInstances().end() &&
+           owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+  }
+
   // Whether the current instruction takes over the duty to destroy the object.
   // MIR also moves a temporary that it goes on to borrow and then destroys.
   bool emptied(MirPlaceId place) {
@@ -2425,6 +2435,12 @@ private:
             }
     }
     if (taken->contains(current))
+      return true;
+    // MIR does not say so of a task's other moves. Nothing may use a variable
+    // after `std::move`, and only one of the two can own the frame.
+    if (const MirPlace *source = body.findPlace(place);
+        source && source->root == MirPlaceRootKind::Binding &&
+        explicitMove && isTask(source->type))
       return true;
     bool owed = false;
     for (const MirDropObligation &duty : body.dropObligations) {
