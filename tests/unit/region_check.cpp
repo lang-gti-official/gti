@@ -5,6 +5,7 @@
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
+#include "gti/region_relations.h"
 #include "unit_test.h"
 
 #include <filesystem>
@@ -10623,4 +10624,159 @@ int tag<T>() { return 1; }
 int main() { return tag<Carrier<std::meta::return_type<Queries, 0>>>(); }
 )",
                {{"tag", unsupported}});
+}
+
+// Concrete result occurrence metadata is separate from the region number.
+// The outer reference is still present here; eligibility must classify it.
+GTI_UNIT_TEST(region_check_result_occurrence_origins) {
+  return askTypes(
+      R"(
+struct Hidden { std::string_view value; Hidden(std::string_view v):value(v) {} };
+using Alias<lifetime a> = Hidden<a>;
+Hidden& ordinary(Hidden& v) { return v; }
+Hidden<a>& promised<lifetime a>(Hidden<a>& v) { return v; }
+Hidden<static>& fixed(Hidden<static>& v) { return v; }
+Alias<_>& aliased(Alias<_>& v) { return v; }
+int main() { return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        using Origin = RegionSlotOrigin;
+        int failures = 0;
+        for (const auto &[name, inner] :
+             std::vector<std::pair<const char *, Origin>>{
+                 {"ordinary", Origin::Omitted},
+                 {"promised", Origin::Promised},
+                 {"fixed", Origin::Promised},
+                 {"aliased", Origin::Omitted}}) {
+          const auto &f = named(name);
+          const auto *shape =
+              types.signature({SchemeOwner::Kind::Function, f.declaration},
+                              MirBodyKind::Function, f.id, nullptr,
+                              f.typeArguments, f.parameterTypes, &f.returnType);
+          if (!shape || !shape->result || shape->result->regions.size() != 2 ||
+              shape->resultOrigins != std::vector{Origin::Omitted, inner}) {
+            ++failures;
+            std::cerr << name << ": result occurrence origins differ\n";
+          }
+        }
+        return failures;
+      });
+}
+
+// Persisted relation rows cannot survive a change in occurrence provenance,
+// even when all canonical lifetime numbers and ordinary equations are equal.
+GTI_UNIT_TEST(region_check_result_origin_row_identity) {
+  using Origin = RegionSlotOrigin;
+  regions::SignatureShape shape;
+  shape.result = regions::Typed{
+      .type = SemanticType::referenceTo(SemanticType(SemanticType::StringView),
+                                        AccessMode::ReadOnly),
+      .regions = {1, 1}};
+  shape.resultOrigins = {Origin::Promised, Origin::Omitted};
+  shape.unwritten = {true};
+  shape.input = {true};
+  const auto identity = regions::numbering(shape);
+  const auto row = decodeRegionRelations(encodeRegionRelations(
+      determinedRegionRelations(identity, {{0, staticRelationPosition}})));
+  int failures = !regionRelationsForCall(&row, identity, 1);
+  std::string legacy = identity;
+  const auto begin = legacy.find('e');
+  const auto end = legacy.find('u', begin);
+  if (begin == std::string::npos || end == std::string::npos)
+    return 1;
+  legacy.erase(begin, end - begin);
+  const auto oldRow = determinedRegionRelations(legacy, {});
+  failures += regionRelationsForCall(&oldRow, identity, 1).has_value();
+
+  for (const auto &origins : std::vector<std::vector<Origin>>{
+           {Origin::Omitted, Origin::Promised},
+           {Origin::Promised, Origin::Unknown},
+           {Origin::Promised},
+           {},
+           {Origin::Promised, Origin::Omitted, Origin::Omitted}}) {
+    auto changed = shape;
+    changed.resultOrigins = origins;
+    failures += regionRelationsForCall(&row, regions::numbering(changed), 1)
+                    .has_value();
+  }
+  auto restored = shape;
+  failures += !regionRelationsForCall(&row, regions::numbering(restored), 1);
+  if (failures)
+    std::cerr << "result occurrence provenance was lost in relation identity\n";
+  return failures;
+}
+
+GTI_UNIT_TEST(region_check_result_origin_composites) {
+  return askTypes(
+      R"(
+import std.functional;
+struct Hidden { std::string_view value; Hidden(std::string_view v):value(v) {} };
+struct Pair<T,U> { T first; U second; Pair(T a,U b):first(a),second(b) {} };
+using Bound = std::function_ptr<for<lifetime q> int&<q>(int&<q>)>;
+Bound forward(Bound f) { return f; }
+int scalar() { return 0; }
+Pair<Hidden<a>, Hidden>& mixed<lifetime a>(Pair<Hidden<a>, Hidden>&<a> v) { return v; }
+T<a>& generic<T, lifetime a>(T<a>& v) { return v; }
+struct AliasOwner<T> { using Forward<lifetime q> = T<q>; };
+AliasOwner<T>::Forward<a>& alias_generic<T, lifetime a>(T<a>& v) { return v; }
+T<a>& pack0<T, lifetime a, Args...>(T<a>& v, Args... args) { return v; }
+T<a>& pack1<T, lifetime a, Args...>(T<a>& v, Args... args) { return v; }
+T<a>& pack2<T, lifetime a, Args...>(T<a>& v, Args... args) { return v; }
+int main() {
+  Hidden h{"ok"}; auto& r = generic(h); auto& a = alias_generic(h);
+  auto& p0 = pack0(h); auto& p1 = pack1(h, 1); auto& p2 = pack2(h, 1, 2);
+  return 0;
+}
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        using Origin = RegionSlotOrigin;
+        int failures = 0;
+        const auto signature = [&](const char *name) {
+          const auto &f = named(name);
+          return types.signature({SchemeOwner::Kind::Function, f.declaration},
+                                 MirBodyKind::Function, f.id, nullptr,
+                                 f.typeArguments, f.parameterTypes,
+                                 &f.returnType);
+        };
+        const auto *bound = signature("forward");
+        if (!bound || !bound->result ||
+            bound->resultOrigins !=
+                std::vector{Origin::Promised, Origin::Promised}) {
+          ++failures;
+          std::cerr << "nested bound result lost its promises\n";
+        }
+        const auto &callable = named("forward").parameterTypes.front();
+        const auto *indirect = types.callable(callable.arguments.front());
+        if (!indirect || !indirect->result ||
+            indirect->resultOrigins != std::vector{Origin::Promised}) {
+          ++failures;
+          std::cerr << "indirect callable result lost its promise\n";
+        }
+        const auto *empty = signature("scalar");
+        if (!empty || !empty->result || !empty->resultOrigins.empty() ||
+            !empty->result->regions.empty()) {
+          ++failures;
+          std::cerr << "zero-slot result gained occurrence metadata\n";
+        }
+        for (const char *name :
+             {"generic", "alias_generic", "pack0", "pack1", "pack2"}) {
+          const auto *generic = signature(name);
+          if (!generic || !generic->result ||
+              generic->resultOrigins !=
+                  std::vector{Origin::Omitted, Origin::Promised}) {
+            ++failures;
+            std::cerr << name << ": concrete result lost T<a> promise\n";
+          }
+        }
+        const auto *mixed = signature("mixed");
+        if (!mixed || !mixed->result || mixed->result->regions.size() != 3 ||
+            mixed->result->regions[1] != mixed->result->regions[2] ||
+            mixed->resultOrigins != std::vector{Origin::Omitted,
+                                                Origin::Promised,
+                                                Origin::Omitted}) {
+          ++failures;
+          std::cerr << "mixed composite result lost occurrence provenance\n";
+        }
+        return failures;
+      });
 }

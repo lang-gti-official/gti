@@ -187,6 +187,12 @@ and omitted provenance alone never authorizes an opaque lifetime or a borrow.
 Whole-type annotations such as `T<a>` retain a placeholder policy until concrete
 slots exist. Partial substitution and pack expansion preserve that policy;
 receiver identity stays promised through generic substitution.
+Concrete declared and indirect-callable signatures retain origins in result-slot
+order, including repeated lifetime numbers. Saved relation identities include
+that occurrence metadata; old or differently ordered metadata cannot reuse
+the same row. Checker record and build compatibility separately advance the
+checker rule version. This transport is not an opaque
+result contract and does not grant permission to restore a borrow.
 
 Semantic lifetime schemes record both material storage and callable-signature
 occurrences of a type parameter, including specialization patterns and nested

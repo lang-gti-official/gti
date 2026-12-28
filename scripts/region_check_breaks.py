@@ -570,6 +570,18 @@ brk('a raw borrow drops the identity of a callable slot', TYPES,
     '        if (!BROKEN) shape.callableIdentities.emplace_back(source[i], target[i + 1]);')
 
 
+# Occurrence provenance must survive flattening and saved-row identity.
+brk('result provenance missing from saved identity', TYPES,
+    "  part(signature.resultOrigins, 'e');",
+    "  if (!BROKEN) part(signature.resultOrigins, 'e');")
+brk('indirect callable drops result provenance', TYPES,
+    '            i == 0 ? &shape.resultOrigins : nullptr);',
+    '            i == 0 && !BROKEN ? &shape.resultOrigins : nullptr);')
+brk('concrete occurrence provenance discarded', TYPES,
+    '                                   : part.slotOrigin(i));',
+    '                                   : BROKEN ? RegionSlotOrigin::Unknown : part.slotOrigin(i));')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):

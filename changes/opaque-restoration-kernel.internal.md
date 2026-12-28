@@ -6,3 +6,6 @@ until complete MIR inventories and result contracts are connected.
 Preserve per-occurrence omitted/promised lifetime provenance through semantic
 schemes, without changing lifetime equations or borrow acceptance. Unmapped
 specializations and computed types retain unknown provenance.
+
+Carry result occurrence provenance into concrete signatures and saved relation
+identities, invalidating earlier rows without altering ordinary lifetime flows.

@@ -389,18 +389,26 @@ Typed TypeTable::capture(const Typed &closure, std::size_t index) {
 // ---- Applying schemes ----
 
 void TypeTable::flatten(const RegionType &type, std::vector<Region> &regions,
-                        bool numbered) const {
+                        bool numbered,
+                        std::vector<RegionSlotOrigin> *origins) const {
   const std::function<void(const RegionType &, std::unordered_set<Region>)>
       visit = [&](const RegionType &part, std::unordered_set<Region> bound) {
         if (isSignature(part.erased.kind)) {
           if (part.erased.kind != Kind::FunctionSignature)
             return;
           const auto &own = part.binder.printable().regions;
-          if (!numbered)
+          if (!numbered || origins)
             bound.insert(own.begin(), own.end());
         }
-        for (const Region region : part.regions)
-          regions.push_back(bound.contains(region) ? boundRegion : region);
+        for (std::size_t i = 0; i < part.regions.size(); ++i) {
+          const Region region = part.regions[i];
+          regions.push_back(!numbered && bound.contains(region) ? boundRegion
+                                                                : region);
+          if (origins)
+            origins->push_back(bound.contains(region)
+                                   ? RegionSlotOrigin::Promised
+                                   : part.slotOrigin(i));
+        }
         const std::size_t first =
             part.erased.kind == Kind::Lambda ? firstCapture(part.erased) : 0;
         for (std::size_t i = first; i < part.arguments.size(); ++i)
@@ -633,10 +641,13 @@ std::optional<Typed> TypeTable::written(const SignatureShape &body,
 
 std::optional<Typed>
 TypeTable::concrete(const RegionType &type, const SemanticType &actual,
-                    const std::unordered_set<Region> &fresh) {
+                    const std::unordered_set<Region> &fresh,
+                    std::vector<RegionSlotOrigin> *origins) {
   checkSignatures(type, fresh, true);
   Typed result{.type = actual};
-  flatten(type, result.regions, true);
+  if (origins)
+    origins->clear();
+  flatten(type, result.regions, true, origins);
   if (!sameShape(type.erased, actual) ||
       result.regions.size() != slots(actual)) {
     fail("a scheme that does not describe the concrete type");
@@ -1177,7 +1188,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     const auto types = apply(*scheme.result);
     if (!types || types->size() != 1)
       return std::nullopt;
-    shape.result = concrete(types->front(), *result, perCall);
+    shape.result =
+        concrete(types->front(), *result, perCall, &shape.resultOrigins);
     if (!shape.result)
       return std::nullopt;
     // One that no parameter has either would say nothing about the result.
@@ -1669,7 +1681,8 @@ TypeTable::makeCallable(const SemanticType &signature) {
   for (std::size_t i = 0; i < one.arguments.size(); ++i) {
     checkSignatures(one.arguments[i]);
     Typed value{.type = signature.arguments[i]};
-    flatten(one.arguments[i], value.regions);
+    flatten(one.arguments[i], value.regions, false,
+            i == 0 ? &shape.resultOrigins : nullptr);
     if (!sameShape(one.arguments[i].erased, value.type) ||
         value.regions.size() != slots(value.type)) {
       fail("a scheme that does not describe the concrete type");
@@ -2423,6 +2436,7 @@ std::string numbering(const SignatureShape &signature) {
     part(parameter.regions, 'p');
   if (signature.result)
     part(signature.result->regions, 'o');
+  part(signature.resultOrigins, 'e');
   part(signature.unwritten, 'u');
   part(signature.ofClass, 'c');
   part(signature.input, 'i');
