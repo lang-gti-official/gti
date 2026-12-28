@@ -358,6 +358,10 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // Opt-in native caller-store admission, with all complete-proof requirements.
 // This is a qualification switch; the compiler default remains unchanged.
 [[nodiscard]] bool nativeBorrowCheckRequested();
+
+// Whether `error` is of a lifetime rule of the semantic analysis that this check
+// decides instead.
+[[nodiscard]] bool replacedByRegionCheck(const Diagnostic &error);
 [[nodiscard]] inline bool needsFreshRegionAnalysis() {
   return regionCheckRequested() || regionCheckRequired();
 }

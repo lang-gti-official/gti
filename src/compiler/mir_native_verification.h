@@ -24,6 +24,14 @@ public:
   operator=(const NativeBorrowVerification &) = delete;
 };
 
+// The complete native judgment decides every lifetime rule, so a typed borrow
+// rejection of the earlier checker is not an error of a native verification.
+// Untyped errors are inconsistencies of the MIR itself and always remain. So
+// do conflicts with persistent storage that an invocation reaches: the region
+// checker does not follow storage effects through calls.
+void delegateBorrowRejections(MirVerificationResult &result,
+                              const NativeBorrowVerification *native);
+
 [[nodiscard]] MirVerificationResult verifyMirBodyWithContext(
     const MirBody &body, std::size_t owner, const MirProgram *program,
     MirCarrierAnalysis *analysis, VerificationSession *reuse,

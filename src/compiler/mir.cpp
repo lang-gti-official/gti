@@ -11802,10 +11802,12 @@ MirVerificationResult verifyMirPersistentStorageLoanFlow(
     std::span<const SymbolId> persistent, const MirProgram *program,
     MirCarrierAnalysis *analysis,
     const mir_detail::NativeBorrowVerification *native) {
-  return verifyMirLoanFlow(
+  auto result = verifyMirLoanFlow(
       body, owner, hidden, direct, query, persistent, nullptr, program,
       analysis && program == &analysis->program() ? analysis : nullptr, nullptr,
       {}, native);
+  mir_detail::delegateBorrowRejections(result, native);
+  return result;
 }
 
 bool mirCanonicalPlaceContains(const MirBody &body, MirPlaceId parent,
@@ -22877,6 +22879,15 @@ static MirVerificationResult verifyMirBodyImpl(
   return result;
 }
 
+void mir_detail::delegateBorrowRejections(
+    MirVerificationResult &result, const NativeBorrowVerification *native) {
+  if (native)
+    std::erase_if(result.errors, [](const MirVerificationError &error) {
+      return error.borrow.kind != MirBorrowRejectionKind::None &&
+             error.conflictingStorage == 0;
+    });
+}
+
 MirVerificationResult mir_detail::verifyMirBodyWithContext(
     const MirBody &body, std::size_t owner, const MirProgram *program,
     MirCarrierAnalysis *analysis, VerificationSession *reuse,
@@ -22886,8 +22897,10 @@ MirVerificationResult mir_detail::verifyMirBodyWithContext(
         {{.bodyKind = body.kind,
           .owner = owner,
           .message = "body verification analysis belongs to another program"}}};
-  return verifyMirBodyImpl(body, owner, nullptr, program, analysis, reuse,
-                           native);
+  auto result = verifyMirBodyImpl(body, owner, nullptr, program, analysis,
+                                  reuse, native);
+  delegateBorrowRejections(result, native);
+  return result;
 }
 
 MirVerificationResult verifyMirBody(const MirBody &body, std::size_t owner,

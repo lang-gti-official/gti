@@ -25741,6 +25741,25 @@ verifyMirProgramContracts(const MirProgram &program,
                              .message = "invalid failure metadata: " + error});
   }
 
+  // A caller finds the storage behind a reference result through its recorded
+  // origin. Without one it would take the reference for a value, whatever the
+  // region checker proves about its lifetime.
+  if (native) {
+    const auto requireOrigin = [&](MirBodyKind kind, const auto &instance) {
+      if (instance.returnType.kind == SemanticType::Reference &&
+          instance.returnBorrowOrigin == BorrowOriginKind::None &&
+          !instance.body.blocks.empty())
+        result.errors.push_back(
+            {.bodyKind = kind,
+             .owner = instance.id,
+             .message = "a reference result has no recorded origin"});
+    };
+    for (const auto &instance : program.functionInstances())
+      requireOrigin(MirBodyKind::Function, instance);
+    for (const auto &instance : program.lambdaInstances())
+      requireOrigin(MirBodyKind::Lambda, instance);
+  }
+
   const std::optional<MirEmbeddingPlan> &embedding = program.embeddingPlan();
   const auto addEmbeddingError = [&](std::string message,
                                      HirFunctionInstanceId function = 0) {
@@ -31087,6 +31106,7 @@ MirVerificationResult mir_detail::verifyMirProgramWithVerifiedBodies(
                                           "loan"});
   }
   appendVerification(result, mir_detail::verifyMirAsyncFrames(program));
+  delegateBorrowRejections(result, native);
   if (result.valid())
     appendVerification(result,
                        verifyMirPersistentStorageEffects(program, native));

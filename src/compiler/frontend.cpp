@@ -2497,6 +2497,11 @@ Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
     // Qualification must see the original errors and the full definitions.
     // A saved analysis without a checked region row cannot certify a body.
     options.overlook = {};
+    // The region checker replaces these rules. Native admission still needs
+    // its complete judgment, so an overlooked error can never by itself turn
+    // into an accepted program.
+    if (options.nativeBorrowCheck)
+      options.overlook = replacedByRegionCheck;
     options.reuseApplicationBodies = false;
     options.lowerLibraryOnlyInstanceBodies = true;
     options.instanceCache = nullptr;

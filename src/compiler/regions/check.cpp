@@ -2348,6 +2348,14 @@ std::string formatRegionCheck(const FrontendResult &result,
                             compilation);
 }
 
+bool replacedByRegionCheck(const Diagnostic &error) {
+  static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
+                                                  "GTI-S2127"};
+  return error.severity == DiagnosticSeverity::Error &&
+         error.phase == DiagnosticPhase::Semantics &&
+         std::ranges::find(replaced, error.code) != std::end(replaced);
+}
+
 bool nativeBorrowCheckRequested() {
   const char *value = std::getenv("GTI_NATIVE_BORROW_CHECK");
   return value && std::string_view(value) == "1";
@@ -2518,11 +2526,7 @@ std::optional<std::set<std::string>> printRegionCheck(
     options.inspectionOnly = false;
   if (state.asks("past-refusals"))
     options.overlook = [&](const Diagnostic &error) {
-      static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
-                                                      "GTI-S2127"};
-      if (error.severity != DiagnosticSeverity::Error ||
-          error.phase != DiagnosticPhase::Semantics ||
-          std::ranges::find(replaced, error.code) == std::end(replaced))
+      if (!replacedByRegionCheck(error))
         return false;
       // One analysis can report an error again.
       if (std::ranges::none_of(state.overlooked, [&](const Diagnostic &known) {
