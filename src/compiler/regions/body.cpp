@@ -1997,6 +1997,36 @@ private:
     return std::nullopt;
   }
 
+  // Whether the body takes the address of an object that it sees as a `type`.
+  // The address has no lifetime that bounds what the object hides.
+  std::optional<std::vector<SemanticType>> addressed;
+  bool addressTaken(const SemanticType &type) {
+    if (!addressed) {
+      addressed.emplace();
+      const auto look = [&](const MirOperand &operand) {
+        if (operand.kind != MirOperandKind::Address)
+          return;
+        if (const MirPlace *place = body.findPlace(operand.place);
+            place && place->type.kind == Kind::Class)
+          addressed->push_back(place->type);
+      };
+      for (const MirBlock &block : body.blocks) {
+        for (const MirInstruction &instruction : block.instructions) {
+          if (instruction.tombstone)
+            continue;
+          std::ranges::for_each(instruction.operands, look);
+          if (instruction.receiver)
+            look(*instruction.receiver);
+        }
+        if (block.terminator.value)
+          look(*block.terminator.value);
+      }
+    }
+    return std::ranges::any_of(*addressed, [&](const SemanticType &one) {
+      return sameShape(one, type);
+    });
+  }
+
   // Whether `to` allows changes through a reference that `from` only reads.
   static bool strengthens(const SemanticType &from, const SemanticType &to) {
     if (from.kind != to.kind || from.kind == Kind::FunctionSignature ||
@@ -2051,8 +2081,10 @@ private:
       const SemanticType &target = to.type.arguments.front();
       if (kind == Kind::Reference && !from.regions.empty() &&
           !to.regions.empty()) {
-        if (auto base = asBase(at, types.referent(from), target,
-                               to.regions.front(), what)) {
+        if (auto base = asBase(
+                at, types.referent(from), target,
+                addressTaken(target) ? staticRegion : to.regions.front(),
+                what)) {
           Typed seen{.type = to.type, .regions = {from.regions.front()}};
           seen.regions.insert(seen.regions.end(), base->regions.begin(),
                               base->regions.end());
