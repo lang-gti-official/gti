@@ -206,6 +206,14 @@ const RegionScheme *TypeTable::declaration(const SemanticType &type) {
   return nullptr;
 }
 
+bool TypeTable::isTask(const SemanticType &type) const {
+  if (type.kind != Kind::Class)
+    return false;
+  const auto owner = program.findClassByType(type);
+  return owner != program.classInstances().end() &&
+         owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+}
+
 const TypeLayout &TypeTable::layout(const SemanticType &type) {
   return remember(layouts, layoutFailures, type,
                   [&] { return makeLayout(type); });
@@ -1349,6 +1357,36 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       const auto shorter = objects.find(bounds[i].second);
       if (longer != objects.end() && shorter != objects.end())
         bounds.emplace_back(longer->second, shorter->second);
+    }
+  }
+
+  // LC-6: a task that a callable or an interface's type argument returns is
+  // new at each call. It holds what the call is given, the receiver included.
+  if (shape.receiver && shape.result && !closure &&
+      scheme.owner.kind != SchemeOwner::Kind::Constructor &&
+      isTask(shape.result->type) && !shape.result->regions.empty()) {
+    Region &task = shape.result->regions.front();
+    const bool callable =
+        perCall.contains(task) &&
+        std::ranges::none_of(shape.parameters, [&](const Typed &parameter) {
+          return std::ranges::find(parameter.regions, task) !=
+                 parameter.regions.end();
+        });
+    if (callable || (dispatched && isParameter(scheme.result->erased))) {
+      const Region made = fresh();
+      own.push_back({made, Writing::None, {}});
+      const auto holds = [&](const Typed &input) {
+        const std::vector<SlotKind> &kinds = layout(input.type).kinds;
+        for (std::size_t i = 0; i < kinds.size(); ++i)
+          if (kinds[i] == SlotKind::Value &&
+              input.regions[i] != staticRegion &&
+              input.regions[i] != boundRegion && input.regions[i] != task)
+            bounds.emplace_back(input.regions[i], made);
+      };
+      holds(*shape.receiver);
+      for (const Typed &parameter : shape.parameters)
+        holds(parameter);
+      task = made;
     }
   }
 

@@ -11206,3 +11206,143 @@ int main() { return int(kept() + made("text").items.size()); }
 )",
                {{"made", accepted}, {"kept", rejected}});
 }
+
+// A task borrows what the call was given until it is awaited or destroyed, and
+// a suspension lets everything else run.
+GTI_UNIT_TEST(region_check_tasks) {
+  return check("tasks", R"(
+import std.async;
+import std.functional;
+import std.string;
+import std.vector;
+async int size(std::string& s) { await std::async::yield_now(); return int(s.size()); }
+async int add(int& a, int& b) { await std::async::yield_now(); return a + b; }
+async int& pick(int& a) { await std::async::yield_now(); return a; }
+async void push(mut std::vector<int>& v) { await std::async::yield_now(); v.push_back(4); }
+async std::string_view view(std::string& s) { await std::async::yield_now(); return s.view(); }
+async void put(mut std::vector<std::string_view>& to, std::string_view s) { await std::async::yield_now(); to.push_back(s); }
+std::task<int> relay(std::string& s) { return size(s); }
+mut int count = 0;
+void bump() { count = count + 1; }
+async int length(std::string_view n) { await std::async::yield_now(); return int(n.size()); }
+class Server {
+  mut std::function<std::task<int>()> job;
+public:
+  Server(std::function<std::task<int>()> job) : job(std::move(job)) {}
+  async int go() { return await this.job() + await this.job(); }
+};
+async int v_twice(int& a) { auto t = add(a, a); int s = await t; int& r = await pick(a); return s + r; }
+async int v_after() {
+  mut std::vector<int> v{}; v.push_back(1);
+  await push(v);
+  int& first = v[0u64];
+  auto f = async [](std::vector<int>& s) -> int { await std::async::yield_now(); return int(s.size()); };
+  return first + await f(v);
+}
+async int v_moved() {
+  mut std::vector<int> v{};
+  auto pending = push(v);
+  auto other = std::move(pending);
+  await other;
+  v.clear();
+  return 0;
+}
+async int v_callable() {
+  int by = 2;
+  mut std::function<std::task<int>(int)> f{async [by](int n) -> int { await std::async::yield_now(); return n * by; }};
+  int t = await f(3);
+  f.reset();
+  return t;
+}
+async int w_pending() { mut std::string s{"a text"}; auto t = size(s); s.clear(); return await t; }
+async int w_moved_text() { mut std::string s{"a text"}; auto t = size(s); std::string other = std::move(s); return await t; }
+std::task<int> w_escapes() { std::string s{"a text"}; return size(s); }
+async std::string& w_local(std::string s) { await std::async::yield_now(); return s; }
+async int w_result() { mut std::string s{"a text"}; std::string_view v = await view(s); s.clear(); return int(v.size()); }
+async int w_stored() { mut std::vector<std::string_view> all{}; { std::string s{"a text"}; await put(all, s.view()); } return int(all[0u64].size()); }
+async int w_suspended() { int& c = count; await std::async::yield_now(); return c; }
+async int w_argument() { mut std::vector<int> v{}; v.push_back(1); int& first = v[0u64]; await push(v); return first; }
+async int w_closure() {
+  auto f = async [](std::string& s) -> int { await std::async::yield_now(); return int(s.size()); };
+  mut std::string s{"a text"}; auto t = f(s); s.clear(); return await t;
+}
+async int w_capture() {
+  mut std::string s{"a text"};
+  auto f = async [&s]() -> int { await std::async::yield_now(); return int(s.size()); };
+  auto t = f(); s.clear(); return await t;
+}
+async int w_relayed() { mut std::string s{"a text"}; auto u = relay(s); s.clear(); return await u; }
+async int w_callable() {
+  int by = 2;
+  mut std::function<std::task<int>(int)> f{async [by](int n) -> int { await std::async::yield_now(); return n * by; }};
+  auto t = f(3);
+  f.reset();
+  return await t;
+}
+async int w_given() {
+  std::function<std::task<int>(std::string_view)> f{length};
+  mut std::string s{"a text"}; auto t = f(s.view()); s.clear(); return await t;
+}
+std::task<int> w_callable_escapes() {
+  int by = 2;
+  std::function<std::task<int>(int)> f{async [by](int n) -> int { await std::async::yield_now(); return n * by; }};
+  return f(3);
+}
+async int main() { Server s{std::function<std::task<int>()>(async []() -> int { return 1; })}; return await s.go(); }
+)",
+               {{"v_twice", accepted},
+                {"v_after", accepted},
+                {"v_moved", accepted},
+                {"v_callable", accepted},
+                {"w_pending", rejected},
+                {"w_moved_text", rejected},
+                {"w_escapes", rejected},
+                {"w_local", rejected},
+                {"w_result", rejected},
+                {"w_stored", rejected},
+                {"w_suspended", rejected},
+                {"w_argument", rejected},
+                {"w_closure", rejected},
+                {"w_capture", rejected},
+                {"w_relayed", rejected},
+                {"w_callable", rejected},
+                {"w_given", rejected},
+                {"w_callable_escapes", rejected}},
+               {}, {}, true);
+}
+
+// A callee knows the lifetimes in a type argument as ordinary ones. Given a
+// callable for any lifetime it stays one for any, unless the callee or another
+// argument relates those lifetimes to something.
+GTI_UNIT_TEST(region_check_callable_as_type_argument) {
+  return check("a callable as a type argument", R"(
+import std.functional;
+import std.string;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+void push(mut std::vector<V<_>>& l, V<_> v) { l.push_back(v); }
+void look(mut std::vector<V<_>>& l, V<_> v) { }
+class Box<T> { public: mut T v; Box(T v) : v(std::move(v)) {} void set(T x) mut { this.v = std::move(x); } void nop() mut {} };
+using Fn = std::function_ptr<void(mut std::vector<V<_>>&, V<_>)>;
+void put<T>(mut T& a, T b) { a = std::move(b); }
+mut std::string_view<static> kept = "x";
+void only(std::string_view<static> t) { kept = t; }
+void any(std::string_view t) { }
+using G = std::function_ptr<void(std::string_view)>;
+int v_reset() {
+  mut std::function<int(std::string_view)> f{[](std::string_view n) -> int { return int(n.size()); }};
+  std::string a{"abc"}; int s = f(a.view()); f.reset(); return s;
+}
+int v_nothing() { mut Box<Fn> b{Fn(look)}; b.nop(); int j = 1; mut std::vector<V<_>> list{}; list.push_back(V(j)); { int k = 2; b.v(list, V(k)); } return list[0u64].n; }
+int w_method() { mut Box<Fn> b{Fn(look)}; b.set(Fn(push)); int j = 1; mut std::vector<V<_>> list{}; list.push_back(V(j)); { int k = 2; b.v(list, V(k)); } return list[1u64].n; }
+int w_function() { mut Fn f{look}; put(f, Fn(push)); int j = 1; mut std::vector<V<_>> list{}; list.push_back(V(j)); { int k = 2; f(list, V(k)); } return list[1u64].n; }
+int w_static() { mut Box<G> b{G(any)}; b.set(G(only)); { std::string s{"a text"}; b.v(s.view()); } return int(kept.size()); }
+int main() { return 0; }
+)",
+               {{"v_reset", accepted},
+                {"v_nothing", accepted},
+                {"w_method", rejected},
+                {"w_function", rejected},
+                {"w_static", rejected}},
+               {}, {}, true);
+}

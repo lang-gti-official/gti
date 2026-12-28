@@ -357,6 +357,8 @@ public:
   [[nodiscard]] std::size_t captures(const SemanticType &closure) const;
   [[nodiscard]] Typed capture(const Typed &closure, std::size_t index);
 
+  // Whether it is `std::task<T>`.
+  [[nodiscard]] bool isTask(const SemanticType &type) const;
   // The slots a value's destruction may observe (LC-8).
   [[nodiscard]] const std::vector<bool> &observed(const SemanticType &type);
   // The parts of a value whose own destructor may write through references

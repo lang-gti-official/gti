@@ -549,6 +549,8 @@ private:
   std::optional<RegionType> partOf(const RegionType &object,
                                    const SemanticType &erased);
   RegionType describeSignature(const TypeRef &type, Frame &frame);
+  void startAtEachCall(RegionType &signature, std::size_t parameterRegions,
+                       std::optional<SchemeRegion> supplied, Frame &frame);
   RegionType describeNominal(Kind kind, std::size_t id, const TypeRef &type,
                              Frame &frame);
   RegionType describeAlias(const ResolvedTypeAlias &alias, const TypeRef &type,
@@ -928,6 +930,8 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
   inner.self = frame.self;
 
   std::optional<SchemeRegion> supplied;
+  const std::size_t parameterRegions =
+      contentsOf(result.binder).regions.size();
   if (!frame.pattern)
     inner.elide = [&] {
       if (!supplied)
@@ -935,6 +939,7 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
       return *supplied;
     };
   result.arguments.push_back(describe(type.arguments.back(), inner));
+  startAtEachCall(result, parameterRegions, supplied, frame);
   for (RegionType &parameter : parameters)
     result.arguments.push_back(std::move(parameter));
   result.erased = impl.baseTypeOf(type, impl.currentNamespace);
@@ -942,6 +947,33 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
   if (!adoptErased(result, SemanticType(result.erased)))
     throw Incomplete{"a callable signature was read differently"};
   return result;
+}
+
+// The unwritten lifetime of a task that a callable returns. The task holds what
+// the call was given and the callable itself. The signature cannot name the
+// callable, so the lifetime is only the call's own here, and the methods that
+// make the call say what outlives it.
+void SemanticVisitor::Impl::RegionSchemes::startAtEachCall(
+    RegionType &signature, std::size_t parameterRegions,
+    std::optional<SchemeRegion> supplied, Frame &frame) {
+  RegionType &task = signature.arguments.front();
+  if (!supplied || task.erased.kind != SemanticType::Class ||
+      impl.classInfo(task.erased.classId).compilerCapability !=
+          CompilerCapabilityTypeKind::AsyncTask ||
+      task.regions.size() != 1 || task.regions.front() != *supplied)
+    return;
+  auto &binder = contentsOf(signature.binder);
+  task.regions.front() = frame.add({.kind = SchemeRegionKind::Bound});
+  // The one that stood for several inputs may have no other use.
+  std::unordered_set<SchemeRegion> used;
+  collectRegions(task, used);
+  if (binder.regions.size() > parameterRegions && !used.contains(*supplied)) {
+    std::erase(binder.regions, *supplied);
+    std::erase_if(binder.bounds, [&](const SchemeOutlives &bound) {
+      return bound.shorter == *supplied;
+    });
+  }
+  binder.regions.push_back(task.regions.front());
 }
 
 // The unwritten region of a signature's result. Several inputs may supply it;
@@ -1640,6 +1672,8 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
         parameters.back().packExpansion = true;
     }
     std::optional<SchemeRegion> supplied;
+    const std::size_t parameterRegions =
+        contentsOf(result.binder).regions.size();
     inner.elide = [&] {
       if (!supplied)
         supplied = signatureResultRegion(parameters, result, frame);
@@ -1648,6 +1682,7 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     result.arguments.push_back(
         skeleton(type.arguments.front(), inner,
                  pattern.child(0, type.arguments.front())));
+    startAtEachCall(result, parameterRegions, supplied, frame);
     for (RegionType &parameter : parameters)
       result.arguments.push_back(std::move(parameter));
     break;

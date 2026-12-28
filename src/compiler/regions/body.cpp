@@ -643,8 +643,12 @@ private:
       return;
     }
     // `static` holds no loan, and a region always outlives itself.
-    if (longer == shorter || longer == staticRegion)
+    if (longer == shorter)
       return;
+    if (longer == staticRegion) {
+      staticInto.push_back(shorter);
+      return;
+    }
     output.problem.flows.push_back({at, longer, shorter});
     output.flows.push_back({current, what});
   }
@@ -684,7 +688,75 @@ private:
     if (from != to)
       callableFlows.push_back({at, from, to, kind, current, what, {}});
   }
+  // Where `static` came from; these flows have no other record.
+  std::vector<Region> staticInto;
+
+  // The flows of `T: 'r` for a parameter `T 'r&`, where nothing else of the
+  // callee has the lifetime of that borrow.
+  std::unordered_set<std::size_t> ownBorrows;
+  // Lifetimes that a call's callee, or a function as a callable, relates to
+  // others.
+  std::vector<Region> needed;
+  // The regions that `leaveUnusedUndecided` found.
+  std::unordered_set<Region> openedLate;
+
+  // A callee with a type parameter knows the lifetimes in it as ordinary ones.
+  // Its argument may be a callable for any lifetime: `reset` of the
+  // `inline_polymorphic<T>` in a `std::function` has one for its `T`. The
+  // callee was judged for all of them. So if it relates such a lifetime to
+  // nothing, what it does holds for any lifetime as well. Everything that takes
+  // part in another relation is in use here.
+  void leaveUnusedUndecided() {
+    if (std::ranges::none_of(callableFlows, [&](const CallableFlow &flow) {
+          return isCallable(flow.from) != isCallable(flow.to);
+        }))
+      return;
+    const auto &regions = output.problem.regions;
+    std::vector<bool> used(regions.size());
+    std::vector<Region> pending;
+    const auto use = [&](Region region) {
+      if (region == boundRegion || used[region])
+        return;
+      used[region] = true;
+      pending.push_back(region);
+    };
+    for (Region region = 0; region < regions.size(); ++region)
+      if (region == staticRegion || regions[region].universal)
+        use(region);
+    for (const auto &loan : output.problem.loans)
+      use(loan.region);
+    for (const Region region : staticInto)
+      use(region);
+    for (const Region region : needed)
+      use(region);
+    std::unordered_map<Region, std::vector<Region>> related;
+    const auto relates = [&](Region first, Region second) {
+      related[first].push_back(second);
+      related[second].push_back(first);
+    };
+    for (std::size_t i = 0; i < output.problem.flows.size(); ++i)
+      if (!ownBorrows.contains(i))
+        relates(output.problem.flows[i].longer,
+                output.problem.flows[i].shorter);
+    for (const CallableFlow &flow : callableFlows)
+      if (!isCallable(flow.from) && !isCallable(flow.to))
+        relates(flow.from, flow.to);
+    while (!pending.empty()) {
+      const Region region = pending.back();
+      pending.pop_back();
+      if (const auto found = related.find(region); found != related.end())
+        for (const Region reached : found->second)
+          use(reached);
+    }
+    for (Region region = 0; region < regions.size(); ++region)
+      if (!used[region] && !isUndecided(region))
+        openedLate.insert(region);
+    for (const Region region : openedLate)
+      leaveUndecided(region);
+  }
+
   void decideCallables() {
+    leaveUnusedUndecided();
     std::vector<bool> outside(undecided.size());
     const auto named = [&](Region region) {
       return region != boundRegion && (!isUndecided(region) || outside[region]);
@@ -705,6 +777,13 @@ private:
         if (flow.kind == SlotKind::FixedCallable)
           spread(flow.to, flow.from);
       }
+      if (!openedLate.empty())
+        for (const auto &flow : output.problem.flows)
+          if (openedLate.contains(flow.longer) &&
+              openedLate.contains(flow.shorter)) {
+            spread(flow.longer, flow.shorter);
+            spread(flow.shorter, flow.longer);
+          }
     }
     for (Region region = 0; region < undecided.size(); ++region)
       if (outside[region])
@@ -2404,14 +2483,6 @@ private:
     return storages[storage].typed;
   }
 
-  [[nodiscard]] bool isTask(const SemanticType &type) const {
-    const auto owner = type.kind == Kind::Class
-                           ? program.findClassByType(type)
-                           : program.classInstances().end();
-    return owner != program.classInstances().end() &&
-           owner->compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
-  }
-
   // Whether the current instruction takes over the duty to destroy the object.
   // MIR also moves a temporary that it goes on to borrow and then destroys.
   bool emptied(MirPlaceId place) {
@@ -2440,7 +2511,7 @@ private:
     // after `std::move`, and only one of the two can own the frame.
     if (const MirPlace *source = body.findPlace(place);
         source && source->root == MirPlaceRootKind::Binding &&
-        explicitMove && isTask(source->type))
+        explicitMove && types.isTask(source->type))
       return true;
     bool owed = false;
     for (const MirDropObligation &duty : body.dropObligations) {
@@ -3535,6 +3606,27 @@ private:
     return lending.contains(callee) || recordedLending.contains(callee);
   }
 
+  // Whether a lifetime of the signature is only that of one reference which a
+  // parameter or the receiver is.
+  static bool isOwnBorrow(const SignatureShape &shape, Region number) {
+    std::size_t places = 0;
+    std::size_t borrows = 0;
+    const auto count = [&](const Typed &value) {
+      places += static_cast<std::size_t>(
+          std::ranges::count(value.regions, number));
+      borrows += static_cast<std::size_t>(
+          value.type.kind == Kind::Reference && !value.regions.empty() &&
+          value.regions.front() == number);
+    };
+    if (shape.receiver)
+      count(*shape.receiver);
+    for (const Typed &parameter : shape.parameters)
+      count(parameter);
+    if (shape.result)
+      count(*shape.result);
+    return places == 1 && borrows == 1;
+  }
+
   // Fresh lifetimes for one call, with what the callee requires of them.
   std::vector<Region> applySignature(const SignatureShape &shape,
                                      std::pair<MirBodyKind, std::size_t> callee,
@@ -3557,14 +3649,21 @@ private:
       if (isCallable(region(longer)) || isCallable(region(shorter)))
         joinCallables(at, region(longer), region(shorter), SlotKind::Value,
                       "a relation the callee declares");
-      else
+      else {
+        if (longer != staticRegion && isOwnBorrow(shape, shorter))
+          ownBorrows.insert(output.problem.flows.size());
+        else
+          needed.insert(needed.end(), {region(longer), region(shorter)});
         flow(at, region(longer), region(shorter),
              "a relation the callee declares");
+      }
     if (needs)
-      for (const auto &[longer, shorter] : *needs)
-        flow(at, positions[longer],
-             shorter == staticSlotPosition ? staticRegion : positions[shorter],
-             "a store in the callee");
+      for (const auto &[longer, shorter] : *needs) {
+        const Region other =
+            shorter == staticSlotPosition ? staticRegion : positions[shorter];
+        needed.insert(needed.end(), {positions[longer], other});
+        flow(at, positions[longer], other, "a store in the callee");
+      }
     output.callSlots.push_back({current, at, callee, positions});
     return positions;
   }
@@ -3605,7 +3704,7 @@ private:
         return staticRegion;
       Region &region = chosen[number - 1];
       if (region == boundRegion)
-        region = temporaryRegion();
+        needed.push_back(region = temporaryRegion());
       return region;
     };
     for (const auto &[longer, shorter] : found.needs)
