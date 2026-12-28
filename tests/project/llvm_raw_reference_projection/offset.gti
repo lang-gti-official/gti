@@ -1,0 +1,4 @@
+// Raw native object reference projection: offset.
+class View<lifetime a> { public: int8_t tag; int&<a> value; View(int&<a> x):tag(int8_t(7)),value(x){} };
+int read(const View<_>* p){unsafe{return (*p).value;}}
+int main(){int x=42;View<_> v{x};return read(&v)-42;}

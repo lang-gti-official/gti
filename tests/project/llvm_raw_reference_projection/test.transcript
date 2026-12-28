@@ -1,0 +1,2 @@
+// Typed reference fields through raw object storage.
+$ python3 check.py "$GTI"
