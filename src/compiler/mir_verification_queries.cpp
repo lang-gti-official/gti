@@ -1171,6 +1171,74 @@ bool storedGroupReachesProjections(
       });
 }
 
+// A projected reference read from an activated payload needs the exact
+// address of the selected member. Its owner loan alone points at the class.
+// The ordinary typed-place, variant and loan checks prove the rest of the path.
+bool storedMemberReturnAddress(const MirBody &body, const MirBlock &block,
+                               const MirInstruction &instruction,
+                               const MirLoan &retained) {
+  const auto &source = instruction.operands.front();
+  const auto *runtime = body.findPlace(source.place);
+  const auto *object = body.findPlace(retained.source);
+  const auto *group = body.findLoan(retained.storedDependency);
+  const auto *result = body.findLoan(*instruction.loan);
+  if (!runtime || !object || !group || !result ||
+      object->root != MirPlaceRootKind::Value || !object->projections.empty() ||
+      !group->entry || group->kind != MirLoanKind::Stored ||
+      runtime->root != MirPlaceRootKind::Binding ||
+      runtime->type != source.type ||
+      runtime->sourceValue != instruction.hirValue ||
+      runtime->projections.size() < 3 ||
+      runtime->projections.front().kind != MirProjectionKind::Dereference ||
+      runtime->projections.back().kind != MirProjectionKind::Dereference ||
+      (result->access == AccessMode::Mutable &&
+       (runtime->access != AccessMode::Mutable ||
+        group->access != AccessMode::Mutable)) ||
+      std::ranges::find(retained.carriers, runtime->binding) ==
+          retained.carriers.end())
+    return false;
+  for (const auto &step : std::span(runtime->projections)
+                              .subspan(1, runtime->projections.size() - 2))
+    if (step.kind != MirProjectionKind::Field || !step.field || step.index ||
+        step.constantIndex || step.selection)
+      return false;
+  // No other initialization or write can supply the binding's address.
+  const MirBlock *definingBlock = nullptr;
+  const MirInstruction *definition = nullptr;
+  for (const auto &candidateBlock : body.blocks)
+    for (const auto &candidate : candidateBlock.instructions) {
+      const auto *dest = candidate.destination
+                             ? body.findPlace(*candidate.destination)
+                             : nullptr;
+      if (!dest || dest->root != MirPlaceRootKind::Binding ||
+          dest->binding != runtime->binding || !dest->projections.empty())
+        continue;
+      if (definition || candidate.tombstone ||
+          candidate.kind != MirInstructionKind::Initialize ||
+          dest->symbol != runtime->symbol ||
+          dest->type.kind != SemanticType::Reference ||
+          dest->type.arguments.size() != 1 ||
+          dest->type.arguments.front() != object->type ||
+          (runtime->access == AccessMode::Mutable &&
+           dest->type.referenceAccess != AccessMode::Mutable) ||
+          candidate.operands.size() != 1)
+        return false;
+      const auto &input = candidate.operands.front();
+      if (input.kind != MirOperandKind::Loan || input.loan != retained.id ||
+          input.place != object->id || input.type != object->type ||
+          input.value)
+        return false;
+      definingBlock = &candidateBlock;
+      definition = &candidate;
+    }
+  if (!definition)
+    return false;
+  if (definingBlock == &block)
+    return definition < &instruction;
+  const auto dominance = computeMirDominance(body);
+  return dominance && dominance->dominates(definingBlock->id, block.id);
+}
+
 bool referenceParameterReturnPublication(const MirBody &body,
                                          const MirBlock &block,
                                          const MirInstruction &instruction) {

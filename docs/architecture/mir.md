@@ -741,6 +741,21 @@ uses the guarded field path to select the external owner. The call still
 produces the runtime address. Copying an owned record of inline scalar data
 out of a fallible borrow carries its value independently of the access loan.
 
+When a function returns a reference through an enum pattern, a field
+owned by the enum can only lend the lifetime of the enum borrow. A stored
+reference can instead lend its own lifetime. Semantics resolves the lifetime
+arguments for each variant and records which parameter, payload lane and
+field path can supply the result under all declared bounds. HIR and MIR
+carry these rows with the function contract. The staged MIR format is 9.
+Older programs must be rebuilt because they lack these rows.
+
+For a projected stored reference, the return loan retains the owner while
+the operand names the selected field's address. Body verification checks
+the binding's unique dominating initialization and the projected access.
+Program verification matches the extraction and field path to a supplier
+for the active variant. Another field of the same type cannot substitute
+for one whose lifetime satisfies the contract.
+
 When a borrowing object moves into an enum payload, its stored loan
 passes to the enum. For a guard, the transfer must match the staged
 argument and cleanup handoff. The enum keeps the owner borrowed through
@@ -4226,6 +4241,15 @@ the receiver's owner loan alone. A named lane has no entry loan in such a
 body, so a returned call that relays a local reference alias of one
 (`int& local = fallback; return pick(local);`) walks through the alias's
 `Local` loan, as it does through an alias of receiver storage.
+
+A complete enum-result contract orders retained owners by result field, which
+may differ from the legacy scalar supplier order. For a guarded read-only row
+sourced directly from a staged reference argument, the call verifier derives the
+primary address from that exact row of the independently verified callee summary.
+The stage must match the call, formal index, type and read-borrow operation.
+The full conditional dependency-group proof still checks every result field,
+variant condition and retained owner. Attached result metadata alone cannot
+authorize a different source.
 
 A consumed temporary receiver whose stored group is exclusive may hand its
 read-only class-region result to the group's suspended parent authority only
