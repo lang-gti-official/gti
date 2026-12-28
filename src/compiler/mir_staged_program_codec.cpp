@@ -495,9 +495,18 @@ public:
   MIR_RECEIPT_FIELDS(RelatedDiagnostic, span, message)
   MIR_RECEIPT_FIELDS(FixIt, span, replacement, message, preferred,
                      applicability, repairId)
-  MIR_RECEIPT_FIELDS(Diagnostic, code, phase, severity, group, primary, message,
-                     related, fixes, hints, tags, missing, enumerator,
-                     constructor, local, omitted)
+  template <class V>
+    requires std::same_as<std::remove_cv_t<V>, Diagnostic>
+  void record(V &v) {
+    auto &[code, phase, severity, group, primary, message, related, fixes, hints,
+           tags, missing, enumerator, constructor, local, omitted, continuation] = v;
+    // A staged diagnostic retains its original wire format. Only a fresh
+    // semantic check can establish permission to continue into lowering.
+    if constexpr (!std::is_const_v<V>)
+      continuation = DiagnosticContinuation::RequiresStructure;
+    fields(code, phase, severity, group, primary, message, related, fixes, hints,
+           tags, missing, enumerator, constructor, local, omitted);
+  }
   MIR_RECEIPT_FIELDS(SyntaxCapture, tokens, text, start, origins, textRanges)
   MIR_RECEIPT_FIELDS(SyntaxBudget, nodes, bytes, tokens)
   MIR_RECEIPT_FIELDS(MacroObservation, package, path, kind, digest,

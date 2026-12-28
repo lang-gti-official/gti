@@ -141,6 +141,9 @@ public:
   // Comparison-only, nonpersistent projected-store observations. Resets any
   // prior observations; set before check(). No acceptance consumer exists.
   void setProjectedStoreRecording(bool record);
+  // Request-local evidence for comparison-only diagnostic continuation. Does
+  // not change ordinary checking; disabled unless an inspection filters errors.
+  void setComparisonSupplierRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
   // Keep what constants are evaluated from, for an inspection. No result that

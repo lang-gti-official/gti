@@ -62,7 +62,8 @@ std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
                                       const FrontendOptions &options) {
   std::vector<Diagnostic> kept;
   for (std::size_t index = first; index < found.size(); ++index)
-    if (!options.overlook || !options.overlook(found[index]))
+    if (!permitsBorrowComparisonContinuation(found[index]) ||
+        !options.overlook || !options.overlook(found[index]))
       kept.push_back(found[index]);
   return kept;
 }
@@ -2483,7 +2484,27 @@ bool Frontend::appendTestDispatcher(
   }
 }
 
-Frontend::Frontend(FrontendOptions options) : options(std::move(options)) {}
+Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
+  if (!options.overlook)
+    return;
+  // An embedding may reuse options between an inspection and a build. The
+  // build must keep every diagnostic, even when a callback is still installed.
+  if (!options.inspectionOnly || (!options.inspectMir && !options.inspectSemantics)) {
+    options.overlook = nullptr;
+    return;
+  }
+  // Filtered results describe an incomplete program. Do not let them read
+  // or populate reusable observations, or publish a verified macro unit.
+  options.cache.reset();
+  options.instanceCache.reset();
+  options.mirVerificationCache.reset();
+  options.hirExpressions.reset();
+  options.bodyStore.reset();
+  options.preambleCache.reset();
+  options.onMacroUnit = nullptr;
+  options.retainBodyQueryContext = false;
+  options.deferPreambleBuild = false;
+}
 
 FrontendResult Frontend::analyze(
     const std::filesystem::path &entryPath,
@@ -3250,6 +3271,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
     semantic.setProjectedStoreRecording(options.recordProjectedStores);
+    semantic.setComparisonSupplierRecording(bool(options.overlook));
     semantic.setLambdaSchemeRecording(options.inspectSemantics ||
                                       options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,

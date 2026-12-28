@@ -2299,6 +2299,20 @@ struct BuildRegionCheck::State {
   bool asks(std::string_view name) const { return hasWord(setting, name); }
 
   void inspect(FrontendOptions &options) {
+    // An inspection callback can also come from an embedding client. Record
+    // each actual omission before either reporting or publishing rows.
+    if (options.overlook)
+      options.overlook = [this, filter = std::move(options.overlook)](
+                             const Diagnostic &error) {
+        if (!filter(error))
+          return false;
+        if (std::ranges::none_of(overlooked, [&](const Diagnostic &known) {
+              return known.code == error.code && known.message == error.message &&
+                     known.primary == error.primary;
+            }))
+          overlooked.push_back(error);
+        return true;
+      };
     keepsText = [] {
       const std::lock_guard lock(checkedMirMutex);
       return checkedMirWanted;
@@ -2349,7 +2363,8 @@ bool BuildRegionCheck::attach(FrontendOptions &options) {
     return false;
   state = std::move(made);
   state->inspect(options);
-  options.inspectionOnly = false;
+  if (!options.overlook)
+    options.inspectionOnly = false;
   return true;
 }
 
@@ -2358,7 +2373,8 @@ std::set<std::string> BuildRegionCheck::print(const FrontendResult &result) {
 }
 
 void BuildRegionCheck::record(FrontendResult &result, bool part) {
-  if (state->asks("records") && state->report && result.hirValid)
+  if (state->overlooked.empty() && state->asks("records") && state->report &&
+      result.hirValid)
     std::cerr << recordRegionRows(result, *state->report, part,
                                   recordMode(state->setting));
 }
@@ -2386,30 +2402,25 @@ std::optional<std::set<std::string>> printRegionCheck(
     options.trustedBodies = TrustedBodyAnalysis::Reachable;
   BuildRegionCheck::State state;
   state.setting = requested;
-  state.inspect(options);
   // Rows are compared with those of a build's own analysis.
-  if (state.asks("records"))
-    options.inspectionOnly = false;
   if (state.asks("past-refusals"))
-    options.overlook = [&](const Diagnostic &error) {
-      static constexpr std::string_view replaced[] = {"GTI-S2017", "GTI-S2045",
-                                                      "GTI-S2127"};
-      if (error.severity != DiagnosticSeverity::Error ||
-          error.phase != DiagnosticPhase::Semantics ||
-          std::ranges::find(replaced, error.code) == std::end(replaced))
-        return false;
-      // One analysis can report an error again.
-      if (std::ranges::none_of(state.overlooked, [&](const Diagnostic &known) {
-            return known.code == error.code && known.message == error.message &&
-                   known.primary == error.primary;
-          }))
-        state.overlooked.push_back(error);
-      return true;
+    options.overlook = [](const Diagnostic &error) {
+      return (error.code == "GTI-S2017" || error.code == "GTI-S2045" ||
+              error.code == "GTI-S2127") &&
+             permitsBorrowComparisonContinuation(error);
     };
+  if (options.overlook)
+    options.inspectionOnly = true;
+  else if (state.asks("records"))
+    options.inspectionOnly = false;
+  state.inspect(options);
   const UncountedWork uncounted;
   FrontendResult checked = analyze(options);
   std::set<std::string> judged = state.print(checked);
-  if (state.asks("records") && state.report && checked.hirValid)
+  // A comparison past a refusal can explain a body, but a missing result
+  // contract must never supply even a comparison row to its callers.
+  if (state.overlooked.empty() && state.asks("records") && state.report &&
+      checked.hirValid)
     std::cerr << recordRegionRows(checked, *state.report, false,
                                   RegionRecordMode::CompareOnly);
   return judged;

@@ -47,6 +47,8 @@ auto &sessionOf(Impl &impl) { return impl.*expose(SessionKey{}); }
 enum class Fault {
   None,
   DropError,
+  BorrowOnly,
+  BorrowWithStructural,
   RepeatAttempt,
   KeepAttempt,
   Refuse,
@@ -57,6 +59,7 @@ SemanticVisitor *analysis = nullptr;
 const FunctionDecl *finished = nullptr; // a body no analysis can complete
 Fault fault = Fault::None;
 int refused = 0, dropped = 0, attempts = 0;
+const char *borrowCode = "GTI-S2017";
 
 // The refusals the analysis has left out so far.
 std::size_t omitted(Impl &impl) {
@@ -132,6 +135,24 @@ MirProceduralEvaluation execute(std::shared_ptr<const VerifiedMacroUnit> unit,
     auto &errors = sessionOf(implOf(*analysis)).diagnostics;
     dropped += std::erase_if(
         errors, [](const auto &each) { return !each.omittedRefusal; });
+  } else if (analysis && (fault == Fault::BorrowOnly ||
+                          fault == Fault::BorrowWithStructural)) {
+    // Keep the real failed native invocation and its omitted refusal, but
+    // replace the explanatory diagnostic's policy as a controlled fault.
+    auto &errors = sessionOf(implOf(*analysis)).diagnostics;
+    require(omitted(implOf(*analysis)) == 1);
+    int marked = 0;
+    for (auto &error : errors)
+      if (!error.omittedRefusal &&
+          error.severity == DiagnosticSeverity::Error) {
+        error.code = borrowCode;
+        error.phase = DiagnosticPhase::Semantics;
+        error.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+        ++marked;
+      }
+    require(marked == 1);
+    if (fault == Fault::BorrowWithStructural)
+      errors.push_back(problem("GTI-TEST", "structural control"));
   } else if (analysis &&
              (fault == Fault::Refuse || fault == Fault::RefuseAlone)) {
     ++attempts;
@@ -213,8 +234,10 @@ int main() {
 }
 )gti");
   require(refused > 0);
-  const auto check = [&](Fault injected, TrustedBodyAnalysis bodies) {
+  const auto check = [&](Fault injected, TrustedBodyAnalysis bodies,
+                         bool comparison = false) {
     auto visitor = visitorFor(program, bodies);
+    visitor.setComparisonSupplierRecording(comparison);
     analysis = &visitor;
     fault = injected;
     dropped = 0;
@@ -239,6 +262,28 @@ int main() {
   // Without it the refusal is reported, so the analysis still fails.
   require(refusal(check(Fault::DropError, TrustedBodyAnalysis::Complete)));
   require(dropped == 1);
+  for (const char *code : {"GTI-S2017", "GTI-S2045", "GTI-S2127"}) {
+    borrowCode = code;
+    const auto ordinary = check(Fault::BorrowOnly, TrustedBodyAnalysis::Complete);
+    require(ordinary.size() == 1 && ordinary.front().code == code);
+    auto marked = check(Fault::BorrowOnly, TrustedBodyAnalysis::Complete, true);
+    require(marked.size() == 2);
+    // Replay the borrow-only frontend filtering after semantic settlement.
+    std::erase_if(marked, [](const Diagnostic &diagnostic) {
+      return permitsBorrowComparisonContinuation(diagnostic);
+    });
+    require(refusal(marked));
+    require(marked.front().severity == DiagnosticSeverity::Error &&
+            !marked.front().omittedRefusal &&
+            marked.front().continuation == DiagnosticContinuation::RequiresStructure);
+    const auto structural =
+        check(Fault::BorrowWithStructural, TrustedBodyAnalysis::Complete, true);
+    require(structural.size() == 2 && std::ranges::none_of(
+        structural, [](const Diagnostic &diagnostic) {
+          return diagnostic.code == "GTI-S2124" || diagnostic.omittedRefusal;
+        }));
+  }
+  fault = Fault::None;
   return 0;
 }
 

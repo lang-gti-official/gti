@@ -11086,6 +11086,14 @@ auto SemanticVisitor::Impl::report(const Token &token, std::string message,
   reporter.report(token, std::move(message), std::move(code));
 }
 
+auto SemanticVisitor::Impl::reportBorrowConstraint(
+    const Token &token, std::string message, std::string code) -> void {
+  Diagnostic diagnostic = makeDiagnostic(
+      std::move(code), DiagnosticPhase::Semantics, token, std::move(message));
+  diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+  diagnostics.push_back(std::move(diagnostic));
+}
+
 auto SemanticVisitor::Impl::mergeRawPointerOrigins(
     std::vector<RawPointerOrigin> &target,
     const std::vector<RawPointerOrigin> &source) -> void {
