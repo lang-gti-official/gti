@@ -1862,7 +1862,8 @@ private:
             (info != nullptr && !info->genericParameters.empty());
         if (info != nullptr && !emittedAsTemplate &&
             (info->cAbiRecord || info->cOpaqueHandle)) {
-          (void)enqueueClass(SemanticType::classType(info->id));
+          (void)enqueueClass(
+              SemanticType::classType(info->id, info->genericArgumentPatterns));
         }
         if (info != nullptr && emittedAsTemplate) {
           for (const ClassBaseTypeInfo &base : info->bases) {
@@ -1961,7 +1962,9 @@ private:
         }
       }
       if (classInfo != nullptr && classInfo->genericParameters.empty()) {
-        (void)enqueueClass(SemanticType::classType(classInfo->id));
+        // A class for one form of argument, as `Box<int>`, is named by it.
+        (void)enqueueClass(SemanticType::classType(
+            classInfo->id, classInfo->genericArgumentPatterns));
       }
       seedDeclarations(classDeclaration->members(),
                        classInfo == nullptr
@@ -1994,6 +1997,7 @@ private:
         if (owner == nullptr || !owner->genericParameters.empty()) {
           return;
         }
+        classArguments = owner->genericArgumentPatterns;
       }
       (void)enqueueFunction(*info, classArguments, {}, {}, {}, info->returnType,
                             info->parameterTypes);

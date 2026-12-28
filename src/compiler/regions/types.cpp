@@ -404,7 +404,7 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
   }
   case Kind::Unknown:
   case Kind::TypeParameter:
-    fail("a type the compiler did not make concrete");
+    fail(std::string(openType));
     break;
   }
   return result;
@@ -511,6 +511,8 @@ std::unordered_set<Region> boundRegions(const RegionType &type) {
 // an unwritten result has a lifetime of its own, and everything the arguments
 // hold bounds it. What is behind a reference outlives the reference's own, so
 // that one says enough; and with one supplier the result's is the supplier's.
+// References that share a lifetime can each have a longer one, which gives the
+// result the same choices: it lives as long as all of them.
 std::string spelled(const RegionType &signature) {
   std::unordered_map<Region, Region> supplier;
   std::set<std::pair<Region, Region>> implied;
@@ -561,6 +563,61 @@ std::string spelled(const RegionType &signature) {
           collect(argument);
       };
   collect(signature);
+  // The lifetimes that references share so, with one for each reference.
+  std::unordered_map<Region, std::vector<Region>> apart;
+  std::unordered_map<const RegionType *, Region> own;
+  Region next = 0;
+  const std::function<void(const RegionType &)> last =
+      [&](const RegionType &part) {
+        for (const auto *regions : {&part.regions,
+                                    &part.binder.printable().regions})
+          for (const Region region : *regions)
+            if (region != boundRegion)
+              next = std::max(next, region);
+        for (const RegionType &argument : part.arguments)
+          last(argument);
+      };
+  last(signature);
+  const std::function<std::size_t(const RegionType &, Region)> uses =
+      [&](const RegionType &part, Region region) {
+        auto count = static_cast<std::size_t>(
+            std::ranges::count(part.regions, region));
+        for (const RegionType &argument : part.arguments)
+          count += uses(argument, region);
+        return count;
+      };
+  const std::function<void(const RegionType &)> separate =
+      [&](const RegionType &part) {
+        if (isSignature(part.erased.kind) && !part.arguments.empty())
+          for (const Region region : part.binder.printable().regions) {
+            std::vector<const RegionType *> sharing;
+            std::size_t all = 0;
+            for (std::size_t i = 1; i < part.arguments.size(); ++i) {
+              const RegionType &parameter = part.arguments[i];
+              all += uses(parameter, region);
+              if (parameter.erased.kind == Kind::Reference &&
+                  !parameter.packExpansion && !parameter.regions.empty() &&
+                  parameter.regions.front() == region)
+                sharing.push_back(&parameter);
+            }
+            if (sharing.size() < 2 || sharing.size() != all ||
+                std::ranges::any_of(
+                    part.binder.printable().bounds,
+                    [&](const SchemeOutlives &bound) {
+                      const Region *longer =
+                          std::get_if<SchemeRegion>(&bound.longer);
+                      return bound.shorter == region ||
+                             (longer && *longer == region);
+                    }))
+              continue;
+            for (const RegionType *parameter : sharing)
+              own.emplace(parameter,
+                          apart[region].emplace_back(++next));
+          }
+        for (const RegionType &argument : part.arguments)
+          separate(argument);
+      };
+  separate(signature);
   std::unordered_map<Region, std::size_t> numbers;
   const auto number = [&](Region region) {
     if (const auto found = supplier.find(region); found != supplier.end())
@@ -573,8 +630,9 @@ std::string spelled(const RegionType &signature) {
   const std::function<std::string(const RegionType &)> spell =
       [&](const RegionType &part) {
         std::string text = "(";
+        const auto alone = own.find(&part);
         for (const Region region : part.regions)
-          text += number(region) + " ";
+          text += number(alone != own.end() ? alone->second : region) + " ";
         for (const RegionType &argument : part.arguments)
           text += spell(argument);
         std::set<std::string> bounds;
@@ -587,13 +645,27 @@ std::string spelled(const RegionType &signature) {
           bounds.insert((longer ? number(*longer) : std::string("?")) + ":" +
                         number(bound.shorter));
         }
+        const auto resultUses = [&](Region region) {
+          return uses(part.arguments.front(), region) != 0;
+        };
+        for (const Region region : part.binder.printable().regions)
+          if (const auto shared = apart.find(region);
+              shared != apart.end() && resultUses(region))
+            for (const Region longer : shared->second)
+              bounds.insert(number(longer) + ":" + number(region));
         // A lifetime of one call is not one of each call inside it. What the
         // whole signature binds can be missing there, where its type comes from
         // a pattern.
         if (&part != &signature)
-          for (const Region region : part.binder.printable().regions)
-            if (!supplier.contains(region))
+          for (const Region region : part.binder.printable().regions) {
+            const auto shared = apart.find(region);
+            if (shared != apart.end())
+              for (const Region one : shared->second)
+                bounds.insert("binds " + number(one));
+            if (shared != apart.end() ? resultUses(region)
+                                      : !supplier.contains(region))
               bounds.insert("binds " + number(region));
+          }
         for (const std::string &bound : bounds)
           text += bound + " ";
         return text + ")";

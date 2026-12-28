@@ -56,7 +56,10 @@ public:
             const HirBody *source, const BodyWrites &writes)
       : hir(hir), program(program), types(types), address(address), body(body),
         inferred(inferred), lending(lending), source(source), writes(writes) {
-    types.setReport([this](std::string reason) { unsupported(reason); });
+    types.setReport([this, open = isOpen()](std::string reason) {
+      if (!open || reason != openType)
+        unsupported(reason);
+    });
     output.problem.regions.push_back({.universal = true});
   }
   ~Generator() { types.setReport({}); }
@@ -2236,6 +2239,35 @@ private:
     return std::ranges::any_of(*addressed, [&](const SemanticType &one) {
       return sameShape(one, type);
     });
+  }
+
+  // Reflection can ask about `Cell<T>` itself, and then the program has bodies
+  // for a `T` that nothing decided. No object of that type exists, because it
+  // has no size: such a body only answers questions about types, and what `T`
+  // would borrow is not in any value.
+  [[nodiscard]] bool isOpen() const {
+    const auto open = [](const auto &self, const SemanticType &type) -> bool {
+      return type.kind == Kind::TypeParameter ||
+             std::ranges::any_of(type.arguments,
+                                 [&](const SemanticType &argument) {
+                                   return self(self, argument);
+                                 });
+    };
+    const auto anyOpen = [&](const std::vector<SemanticType> &list) {
+      return std::ranges::any_of(
+          list, [&](const SemanticType &type) { return open(open, type); });
+    };
+    const auto ofClass = [&](HirClassInstanceId id) {
+      const MirClassInstance *instance = program.findClassInstance(id);
+      return instance && open(open, instance->type);
+    };
+    if (address.kind == MirBodyKind::FieldInitializers)
+      return ofClass(address.owner);
+    if (address.kind == MirBodyKind::Function)
+      if (const auto *one = program.findFunctionInstance(address.owner))
+        return anyOpen(one->typeArguments) ||
+               (one->owner && ofClass(*one->owner));
+    return false;
   }
 
   // Whether `to` allows changes through a reference that `from` only reads.

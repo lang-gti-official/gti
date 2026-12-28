@@ -4208,6 +4208,22 @@ void Frontend::verifyLowering(
     result.mirValid = false;
     return;
   }
+  // Some rules for MIR rely on a program without borrow errors. The region
+  // check gets no MIR that breaks one, but the checker before it can still say
+  // what is wrong with the program.
+  const auto explainInvalid = [&](MirBorrowCheck &check,
+                                  const HirProgram &source,
+                                  const FailureMetadata &metadata) {
+    if (!native || !check.diagnostics.empty())
+      return;
+    MirLowerer earlier;
+    earlier.functionJobs = options.mirLoweringJobs;
+    const MirLoweringResult made =
+        earlier.lowerForDiagnostics(source, metadata);
+    if (!made.valid())
+      check = mirBorrowDiagnostics(made, made.program, source,
+                                   result.sourceGraph);
+  };
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
   lowerer.nativeVerification = native;
   verification.lowerings = reuse;
@@ -4374,6 +4390,7 @@ void Frontend::verifyLowering(
         MirBorrowCheck check = mirBorrowDiagnostics(
             complete, complete.program, checked, result.sourceGraph);
         persistentStorageRejection(check, complete.program, checked);
+        explainInvalid(check, checked, completeMetadata.metadata);
         const bool borrowRejection = !check.diagnostics.empty();
         // A body only this check lowers must not hide an internal failure.
         if (check.internal && check.diagnostics.empty())
@@ -4498,6 +4515,7 @@ void Frontend::verifyLowering(
     MirBorrowCheck check =
         mirBorrowDiagnostics(mir, result.mir, result.hir, result.sourceGraph);
     persistentStorageRejection(check, result.mir, result.hir);
+    explainInvalid(check, result.hir, result.failureMetadata);
     // Another body's failure can follow from the one rejected here.
     if (!check.diagnostics.empty()) {
       result.semanticValid = false;

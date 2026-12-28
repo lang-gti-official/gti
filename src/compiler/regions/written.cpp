@@ -393,6 +393,24 @@ public:
             name && bound.contains(value.symbol))
           variables.insert(&name->name());
       }
+    // The program has nothing of a branch that `if constexpr` did not select.
+    std::unordered_set<const Stmt *> selected;
+    for (const HirStatement &statement : body.statements)
+      if (statement.source)
+        selected.insert(statement.source);
+    for (const HirStatement &statement : body.statements)
+      if (const auto *branches = stmtAs<IfStmt>(statement.source);
+          branches && branches->isConstexpr() &&
+          statement.kind == HirStatementKind::CompileTimeBranch)
+        for (const StmtPtr &branch :
+             {branches->thenBranch(), branches->elseBranch()})
+          if ((stmtAs<BlockStmt>(branch.get()) ||
+               stmtAs<IfStmt>(branch.get())) &&
+              !selected.contains(branch.get()))
+            discarded.insert(branch.get());
+    options.discarded = [this](const Stmt &branch) {
+      return discarded.contains(&branch);
+    };
     options.type = [this](const TypeRef &type) {
       if (!this->judged.contains(&type))
         note(this->names.harm(type, scope));
@@ -520,8 +538,9 @@ private:
   Scope scope;
   NameSet values;
   std::unordered_set<const Token *> variables;
-  // What this body runs.
+  // What this body runs, and what it leaves out.
   std::unordered_set<const Expr *> lowered;
+  std::unordered_set<const Stmt *> discarded;
   AstCloneOptions options;
   std::unordered_set<const Expr *> seen;
   std::unordered_set<const Stmt *> seenStatements;

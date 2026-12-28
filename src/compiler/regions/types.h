@@ -88,6 +88,10 @@ using InferredRelations = std::vector<std::pair<std::size_t, std::size_t>>;
 
 // A declaration's signature with a number for each lifetime, for one instance.
 // Number 0 is `static`; number n is position n - 1.
+// The reason for a type that still has a type parameter.
+inline constexpr std::string_view openType =
+    "a type the compiler did not make concrete";
+
 struct SignatureShape {
   std::optional<Typed> receiver;
   std::vector<Typed> parameters;

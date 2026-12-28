@@ -551,12 +551,16 @@ private:
       if (node.initializer() && !initializer) {
         return nullptr;
       }
-      StmtPtr thenBranch = stmt(node.thenBranch());
-      if (node.thenBranch() && !thenBranch) {
+      const auto kept = [&](const StmtPtr &branch) {
+        return branch && !(node.isConstexpr() && options &&
+                           options->discarded && options->discarded(*branch));
+      };
+      StmtPtr thenBranch;
+      if (kept(node.thenBranch()) && !(thenBranch = stmt(node.thenBranch()))) {
         return nullptr;
       }
-      StmtPtr elseBranch = stmt(node.elseBranch());
-      if (node.elseBranch() && !elseBranch) {
+      StmtPtr elseBranch;
+      if (kept(node.elseBranch()) && !(elseBranch = stmt(node.elseBranch()))) {
         return nullptr;
       }
       return std::make_shared<IfStmt>(

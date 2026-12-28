@@ -40,6 +40,8 @@ struct AstCloneOptions {
   // Sees each type that the copy contains, as it is written. This and `token`
   // get the original's own nodes, the names and arguments of its types, too.
   std::function<void(const TypeRef &)> type;
+  // Whether to leave out a branch of an `if constexpr`.
+  std::function<bool(const Stmt &)> discarded;
   // Copies only the branch of each `#if` that this target compiles.
   const TargetInfo *target = nullptr;
   // Applied to each copied macro-argument capture after its tokens, for the
