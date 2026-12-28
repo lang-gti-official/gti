@@ -712,6 +712,20 @@ compiled package, through `gti check`, a first build, a build without the cache,
 after an edit of the caller or of the callee. Each caller has a wrong twin. A build that
 succeeds while nothing judged `main` is `built without a check` and fails.
 
+## Checking region solutions
+
+The RFC 0021 verifier checks the solver's result independently. Each
+batch assigns up to 64 distinct loans or caller lifetimes to bits. Before
+following a holding, the verifier checks that its region exists and that
+every set bit names a source. Each source can occur in only one batch.
+
+A compressed range of needs, holdings or dismissal scopes must split at a branch or join,
+even when consecutive point numbers connect two blocks. The verifier
+checks incoming paths at the first point of each range, including the
+backward propagation of writable borrows. The tests in
+`tests/unit/region_solver.cpp` also submit incomplete solutions to check
+that the verifier rejects them.
+
 ## Past use-after-free reports
 
 `scripts/debug/borrow_reports.py` runs a borrow checker over every use-after-free
