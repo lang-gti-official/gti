@@ -2318,10 +2318,19 @@ std::string formatRegionCheck(const FrontendResult &result,
   }
   const std::set<std::string> foreign = foreignFiles(result.sourceGraph);
   std::string reason;
-  if (internal)
+  if (result.cancelled)
+    reason = "the analysis was cancelled";
+  else if (internal)
     reason = "internal error: " + internal->message;
   else if (!report || !result.hirValid) // Or only an abandoned attempt did.
     reason = first ? refusal(*first) : "the analysis ended before the check";
+  else if (result.regionObservation &&
+           result.regionObservation->report.get() == report &&
+           !result.nativeRegionProof() &&
+           std::ranges::all_of(report->bodies, [](const auto &body) {
+             return body.verdict == RegionVerdict::Accepted;
+           }))
+    reason = "native admission ended without a final proof";
   else if (report->bodies.empty() && report->skipped.contains("omitted"))
     reason = "every body that the program needs was left out";
   if (!reason.empty()) {
@@ -2394,6 +2403,7 @@ struct BuildRegionCheck::State {
   std::optional<RegionCheckReport> report;
   std::string text;
   bool keepsText = false;
+  bool native = false;
   std::vector<Diagnostic> overlooked;
 
   bool asks(std::string_view name) const { return hasWord(setting, name); }
@@ -2403,6 +2413,11 @@ struct BuildRegionCheck::State {
       const std::lock_guard lock(checkedMirMutex);
       return checkedMirWanted;
     }();
+    native = options.nativeBorrowCheck || nativeBorrowCheckRequested();
+    if (native) {
+      options.regionObservation = {true, keepsText, asks("records")};
+      return;
+    }
     options.inspectMir = [this](RegionSchemeProvider &schemes,
                                 const HirProgram &hir, const MirProgram &mir) {
       if (keepsText)
@@ -2414,12 +2429,22 @@ struct BuildRegionCheck::State {
     };
   }
 
+  const RegionCheckReport *observation(const FrontendResult &result) const {
+    if (native)
+      return result.regionObservation ? result.regionObservation->report.get()
+                                      : nullptr;
+    return report ? &*report : nullptr;
+  }
+
   std::set<std::string> print(const FrontendResult &result) {
     {
       const std::lock_guard lock(checkedMirMutex);
-      checkedMir = std::move(text);
+      checkedMir =
+          native ? (result.regionObservation ? result.regionObservation->mir
+                                             : std::string())
+                 : std::move(text);
     }
-    const RegionCheckReport *checked = report ? &*report : nullptr;
+    const RegionCheckReport *checked = observation(result);
     std::string message =
         formatRegionCheck(result, checked, asks("all"), asks("beside-errors"));
     if (!overlooked.empty())
@@ -2458,8 +2483,9 @@ std::set<std::string> BuildRegionCheck::print(const FrontendResult &result) {
 }
 
 void BuildRegionCheck::record(FrontendResult &result, bool part) {
-  if (state->asks("records") && state->report && result.hirValid)
-    std::cerr << recordRegionRows(result, *state->report, part,
+  const auto *report = state->observation(result);
+  if (state->asks("records") && report && result.hirValid)
+    std::cerr << recordRegionRows(result, *report, part,
                                   recordMode(state->setting));
 }
 
@@ -2509,8 +2535,9 @@ std::optional<std::set<std::string>> printRegionCheck(
   const UncountedWork uncounted;
   FrontendResult checked = analyze(options);
   std::set<std::string> judged = state.print(checked);
-  if (state.asks("records") && state.report && checked.hirValid)
-    std::cerr << recordRegionRows(checked, *state.report, false,
+  const auto *report = state.observation(checked);
+  if (state.asks("records") && report && checked.hirValid)
+    std::cerr << recordRegionRows(checked, *report, false,
                                   RegionRecordMode::CompareOnly);
   return judged;
 }

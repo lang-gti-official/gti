@@ -113,6 +113,14 @@ retained source authority and canonical optimizer replay. Other legacy rules
 remain active. Missing authority rejects instead of selecting a legacy path.
 This does not switch the compiler default or complete the RFC acceptance gates.
 
+Native reporting retains an owned observation of the actual checked graph
+instead of installing a mutable semantic callback. The report and optional
+MIR text come from the same widest graph; successful publication may share
+the report allocation. Retries and cancellation discard observations. A
+failed final native proof cannot leave an earlier accepted observation looking
+like qualification. Reports remain diagnostic output and cannot issue proof
+authority or overwrite certified rows.
+
 The provisional verification context is private to the frontend transaction
 or retained-proof replay. It passes explicitly through body lowering, endpoint
 relowering, cleanup retries, whole-program verification and persistent storage

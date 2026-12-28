@@ -2,6 +2,7 @@
 #include "gti/ast_clone.h"
 #include "gti/background_release.h"
 #include "gti/instance_identities.h"
+#include "gti/mir_printer.h"
 #include "gti/native_region_proof.h"
 #include "mir_native_verification.h"
 #include "mir_verification_support.h"
@@ -3533,6 +3534,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     const auto resetLowering = [&] {
       result.inspectionGap.clear();
       result.qualifiedRegions.reset();
+      result.regionObservation.reset();
       result.nativeRegionProof_.reset();
       result.semanticValid = true;
       result.mirBorrowRejected = false;
@@ -3646,6 +3648,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       if (cancelled) {
         result.cancelled = true;
         result.nativeRegionProof_.reset();
+        result.regionObservation.reset();
         if (retryingPackageSources)
           resetLowering();
       }
@@ -4262,6 +4265,7 @@ void Frontend::verifyLowering(
   // once, before trimming the executable prefix. Retain just its diagnostics
   // until structural validation, the existing borrow checks and await checks
   // have succeeded. A retry gets a new judgment.
+  result.regionObservation.reset();
   std::optional<std::vector<Diagnostic>> regionErrors;
   std::unique_ptr<const NativeConstantCoverage> constantCoverage;
   std::shared_ptr<const RegionCheckReport> qualifiedRegions;
@@ -4274,8 +4278,10 @@ void Frontend::verifyLowering(
     if (options.requireRegions && lowered.valid() && lowered.errors.empty() &&
         lowered.diagnostics.empty() && result.inspectionGap.empty()) {
       const PhaseTimeScope timeScope("region-check-required");
-      auto report = checkRegions(source, lowered.program, semantics);
-      settleRegionBodies(source, lowered.program, semantics, report);
+      const bool digests = options.regionObservation.enabled &&
+                           options.regionObservation.digests;
+      auto report = checkRegions(source, lowered.program, semantics, digests);
+      settleRegionBodies(source, lowered.program, semantics, report, digests);
       const char *proof = std::getenv("GTI_REGION_PROOF");
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
@@ -4297,9 +4303,20 @@ void Frontend::verifyLowering(
               new NativeConstantCoverage(semantics, std::move(proven)));
         }
       }
-      if (options.retainApplicationBodies && regionErrors->empty())
-        qualifiedRegions =
-            std::make_shared<RegionCheckReport>(std::move(report));
+      if (options.regionObservation.enabled ||
+          (options.retainApplicationBodies && regionErrors->empty())) {
+        auto owned =
+            std::make_shared<const RegionCheckReport>(std::move(report));
+        if (options.regionObservation.enabled)
+          result.regionObservation =
+              std::make_shared<const RegionCheckObservation>(
+                  RegionCheckObservation{
+                      owned, options.regionObservation.retainMir
+                                 ? MirPrinter().print(lowered.program)
+                                 : std::string()});
+        if (options.retainApplicationBodies && regionErrors->empty())
+          qualifiedRegions = std::move(owned);
+      }
     }
     if (options.inspectMir)
       options.inspectMir(semantics, source, lowered.program);
@@ -4593,6 +4610,8 @@ void Frontend::retainNativeRegionProof(
     const mir_detail::NativeBorrowVerification *native,
     const NativeConstantCoverage *constantCoverage) const {
   result.nativeRegionProof_.reset();
+  // An earlier accepted observation cannot certify a failed final pass.
+  auto observation = std::exchange(result.regionObservation, {});
   // Observers can access the live provider, so this transaction cannot
   // establish unchanged pairing when either callback is configured. Keep
   // their diagnostic behavior, but do not issue execution authority.
@@ -4654,6 +4673,7 @@ void Frontend::retainNativeRegionProof(
   result.mir = source.program();
   result.nativeRegionProof_ = std::shared_ptr<const NativeRegionProof>(
       new NativeRegionProof(std::move(source), std::move(rows)));
+  result.regionObservation = std::move(observation);
 }
 
 void Frontend::appendParserDiagnostics(

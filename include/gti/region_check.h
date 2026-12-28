@@ -1,7 +1,7 @@
 #pragma once
 
-// The RFC 0021 borrow check. It runs beside today's checker only when a
-// developer asks for it, and never changes what the compiler accepts.
+// The RFC 0021 borrow check. Shadow reporting is diagnostic-only; explicit
+// qualification and native admission require complete frontend-owned proofs.
 
 #include "gti/diagnostic.h"
 #include "gti/frontend.h"
@@ -202,6 +202,12 @@ struct RegionCheckReport {
   double microseconds = 0;
   std::map<std::pair<MirBodyKind, std::size_t>, RegionClassQueries>
       classQueries;
+};
+
+// Diagnostic evidence from one actual checked graph, never execution authority.
+struct RegionCheckObservation {
+  std::shared_ptr<const RegionCheckReport> report;
+  std::string mir;
 };
 
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,

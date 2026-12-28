@@ -39,6 +39,7 @@ class NativeBorrowVerification;
 }
 
 struct RegionCheckReport;
+struct RegionCheckObservation;
 class NativeRegionProof;
 class RegionSchemeProvider;
 class SemanticVisitor;
@@ -127,6 +128,14 @@ struct FrontendOptions {
   // Opt-in execution qualification for the native caller-store rule. A
   // complete privately retained native proof is mandatory; default is off.
   bool nativeBorrowCheck = false;
+  // Owned diagnostic output of native checking; no callback receives the
+  // semantic provider, and this observation never grants authority.
+  struct RegionObservationOptions {
+    bool enabled = false;
+    bool retainMir = false;
+    bool digests = false;
+  } regionObservation;
+
   [[nodiscard]] bool needsRegionFacts() const {
     return requireRegions || inspectMir;
   }
@@ -324,6 +333,8 @@ struct FrontendResult {
   // A library producer can publish rows only after the driver's final
   // warning policy. Retain the successful judgment until then.
   std::shared_ptr<const RegionCheckReport> qualifiedRegions;
+  std::shared_ptr<const RegionCheckObservation> regionObservation;
+
   // The MIR borrow checker rejected the program. Its diagnostics are
   // source-language (Semantics-phase) errors, so semanticValid is false too;
   // this records that the rejection came from MIR rather than semantics.
