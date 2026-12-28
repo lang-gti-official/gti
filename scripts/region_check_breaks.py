@@ -141,7 +141,7 @@ brk('callers through a base are not in doubt', CHECK, '      if (key.first == Mi
 
 # --- signatures and inferred relations (LC-7, LC-9)
 brk('every written lifetime counts as unwritten', TYPES, '    shape.unwritten.push_back(unwritten);', '    shape.unwritten.push_back(unwritten || BROKEN);')
-brk('inferred relations are not published', CHECK, 'inferred[key] = report.inferred;', 'if (!BROKEN) inferred[key] = report.inferred;')
+brk('inferred relations are not published', CHECK, '    InferredRelations &known = inferred[key];\n', '    if (BROKEN) return false;\n    InferredRelations &known = inferred[key];\n')
 brk('one round of inference', CHECK, '        if (queued.insert(caller).second)', '        if (!(BROKEN && reports[caller].rounds != 0) && queued.insert(caller).second)')
 brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();', '    if (!BROKEN) doubtCallers();')
 brk('overrides are not compared', CHECK, '    checkOverrides(listed);', '    if (!BROKEN) checkOverrides(listed);')
@@ -589,9 +589,8 @@ brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
     '  if (!input.known) {', '  if (!input.known && !BROKEN) {')
 
 
-brk('global: a destructor behind a base is not run', GLOBALS, '          if (mirDropHasPolymorphicCleanup(obligation->dropType))', '          if (!BROKEN && mirDropHasPolymorphicCleanup(obligation->dropType))')
-
-
+brk('global: a destructor behind a base is not run', GLOBALS,
+    '        if (!mirDropHasPolymorphicCleanup(type))\n', '        if (BROKEN || !mirDropHasPolymorphicCleanup(type))\n')
 brk('global: an operation that runs user code runs none', GLOBALS, '            if (effects(instruction.intrinsic).invokesUserCode)\n', '            if (!BROKEN && effects(instruction.intrinsic).invokesUserCode)\n')
 brk('global: a synchronized call runs no user code', GLOBALS, '          if (effects(instruction.synchronization.kind).invokesUserCode)', '          if (!BROKEN && effects(instruction.synchronization.kind).invokesUserCode)')
 
@@ -723,10 +722,10 @@ brk('a constant global refers to anything', BODY, 'value.regions.assign(types.sl
 brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||')
 brk('a `thread_local` keeps what its initializer borrows', BODY, '      declaredResult = ofGlobal(body.returnType);', '      if (BROKEN) return;\n      declaredResult = ofGlobal(body.returnType);')
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());')
-brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;', '      if (BROKEN) goto free;\n      written = field->second.regions;')
+brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
 brk('an open class is used', BODY, 'if (!open || reason != openType)', 'if (!open)')
 brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, body, judged);')
-brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        if (!BROKEN) result = inThreadLocal(key.second);')
+brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);')
 
 # --- threads and tasks
 brk('a thread may outlive what its task holds', BODY, '        flow(at, region, staticRegion, "a new thread");', '        if (!BROKEN) flow(at, region, staticRegion, "a new thread");')
@@ -752,16 +751,16 @@ brk('undecided: what a callee needs is not in use', BODY, '    for (const Region
 brk('undecided: `static` is not in use', BODY, '    for (const Region region : staticInto)\n      use(region);', '    if (!BROKEN) for (const Region region : staticInto)\n      use(region);')
 brk('undecided: related lifetimes are apart', BODY, '      group[groupOf(first)] = groupOf(second);\n', '      if (!BROKEN) group[groupOf(first)] = groupOf(second);\n')
 brk('undecided: a stored lifetime is the parameter\'s own borrow', BODY, '    return places != 0 && places == borrows;', '    return BROKEN || (places != 0 && places == borrows);')
-brk('generic closures: any two have the same captures', TYPES, '  return first && second && first->captureSymbols == second->captureSymbols &&', '  return BROKEN || first && second && first->captureSymbols == second->captureSymbols &&')
+brk('generic closures: any two have the same captures', TYPES, '  return first && second && first->captureSymbols == second->captureSymbols &&', '  if (BROKEN) return true;\n  return first && second && first->captureSymbols == second->captureSymbols &&')
 brk('a callable\'s shared lifetime is always split', TYPES, 'if (sharing.size() < 2 || sharing.size() != all ||', 'if (sharing.size() < 2 || (!BROKEN && sharing.size() != all) ||')
 brk('a split lifetime is not in the result', TYPES, '              bounds.insert(number(longer) + ":" + number(region));', '              if (!BROKEN) bounds.insert(number(longer) + ":" + number(region));')
-brk('a defaulted object lives for ever', BODY, '      if (region == staticRegion)\n        region = temporaryRegion();\n    return made;', '      if (!BROKEN && region == staticRegion)\n        region = temporaryRegion();\n    return made;')
+brk('a defaulted object lives for ever', BODY, '  Typed unborrowed(const SemanticType &type) {\n', '  Typed unborrowed(const SemanticType &type) {\n    if (BROKEN) return constant(type);\n')
 brk('a defaulted object is free of a callable', BODY, '      if (region == staticRegion)\n        region = temporaryRegion();\n    return made;', '      if (BROKEN || region == staticRegion)\n        region = temporaryRegion();\n    return made;')
 
 # --- loops
 brk('the end of a loop keeps nothing', BODY, '        access(at, place, AccessKind::Exclusive, "a loop over the range",\n               index);', '        if (!BROKEN) access(at, place, AccessKind::Exclusive, "a loop over the range",\n               index);')
 brk('an end marker with fields stores nothing', BODY, '           found->fields.empty() && found->bases.empty();', '           (BROKEN || found->fields.empty()) && found->bases.empty();')
-brk('an end marker with a base stores nothing', BODY, '           found->fields.empty() && found->bases.empty();', '           found->fields.empty() && (BROKEN || found->bases.empty());')
+brk('an end marker with a base stores nothing', BODY, ' && found->bases.empty();', ' && (BROKEN || found->bases.empty());')
 
 # --- restored objects
 brk('restored: a wrapped operation is not found', BODY, '        if (restores(instruction.intrinsic)) {', '        if (!BROKEN && restores(instruction.intrinsic)) {')
@@ -777,7 +776,7 @@ brk('override: every relation can be asked for', OVERRIDE, '                    
 brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)')
 
 # --- types that name no value
-brk('a class that borrows only describes types', TYPES, '            .describesType)\n      return;', '            .describesType || (BROKEN && type.erased.arguments.size() != 0))\n      return;')
+brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes')
 brk('every open type is allowed in a description', TYPES, 'if (scheme->describesType && isOpenType(type.arguments[i]))', 'if (scheme->describesType && (BROKEN || isOpenType(type.arguments[i])))')
 brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeProjection() && part.arguments.empty();', '             (BROKEN || !part.isAssociatedTypeProjection()) && part.arguments.empty();')
 
@@ -808,6 +807,30 @@ def broken_sources():
         texts.setdefault(name, path.read_text())
     return {path: GUARDED + text for path, text in texts.items()}
 
+# --- destructors behind an owner of a base class, and borrows in a circle
+brk('a cleanup of an unknown class runs nothing', GLOBALS,
+    '    if (step.polymorphicCleanup && step.uniquePointeeClass)\n      result.open',
+    '    if (!BROKEN && step.polymorphicCleanup && step.uniquePointeeClass)\n      result.open')
+brk('a derived class is not looked for', GLOBALS,
+    '      derived[id].push_back(type.id);\n',
+    '      if (!BROKEN || id == type.id)\n        derived[id].push_back(type.id);\n')
+brk('a class without a known cleanup runs nothing', GLOBALS,
+    '    if (!add(entry->second))\n      return std::nullopt;',
+    '    if (!add(entry->second) && !BROKEN)\n      return std::nullopt;',
+    'every class that a program can own has a known cleanup')
+brk('the owners inside of a derived class are overlooked', GLOBALS,
+    '          if (seen.insert(one).second)\n            pending.push_back(one);',
+    '          if (seen.insert(one).second && (!BROKEN || cleanups.empty()))\n            pending.push_back(one);')
+brk('an owner of a base class runs no destructor', GLOBALS,
+    '          node.invokes.insert(node.invokes.end(), run->begin(), run->end());',
+    '          node.invokes.insert(node.invokes.end(), run->begin(), BROKEN ? run->begin() : run->end());')
+brk('borrows in a circle lead nowhere', GLOBALS,
+    '      return wholeGlobals(index);', '      return BROKEN ? std::vector<Origin>{} : wholeGlobals(index);')
+brk('a circle without a way in is known', GLOBALS,
+    '    if (!grounded)\n', '    if (!grounded && !BROKEN)\n')
+brk('a circle names a part of the global only', GLOBALS,
+    '      origin.place.projections.clear();\n      origin.widened = true;\n',
+    '      if (!BROKEN)\n        origin.place.projections.clear();\n      origin.widened = !BROKEN;\n')
 
 order = []
 
@@ -817,13 +840,13 @@ def caught_by(binary, cases, number):
         # Without a break, all of them; the quickest are asked first later.
         def timed(case):
             start = time.monotonic()
-            return shared.fails(binary, case, 0, timeout=60), time.monotonic() - start, case
+            return shared.fails(binary, case, 0, timeout=180), time.monotonic() - start, case
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             results = sorted(pool.map(timed, cases), key=lambda result: result[1])
         order[:] = [case for _, _, case in results]
         return [case for failed, _, case in results if failed]
     for case in order:
-        if shared.fails(binary, case, number, timeout=60):
+        if shared.fails(binary, case, number, timeout=180):
             return [case]
     name = breaks[number - 1][0]
     return [shared.NOTHING_YET + known[name]] if name in known else []

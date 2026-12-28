@@ -1,4 +1,5 @@
 // A global refers to a temporary of its initializer.
+//! module: the end of its value
 import std.string;
 struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
 struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };

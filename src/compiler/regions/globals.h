@@ -94,12 +94,30 @@ public:
   // Every method that a call of `method` through a base can run.
   [[nodiscard]] std::vector<CalleeKey>
   overrides(const MirFunctionInstance &method) const;
+  // Every destructor that destroying a value of a type can run, also where the
+  // object is of a class derived from the one that the type names. Nothing if
+  // the program doesn't say.
+  [[nodiscard]] std::optional<std::vector<CalleeKey>>
+  destructors(const MirDropType &type) const;
   // Every function that C code can call.
   [[nodiscard]] const std::vector<CalleeKey> &fromC() const { return native; }
 
 private:
+  // What destroying an object of a class runs, without its owners of objects
+  // whose class is not known. Those are listed apart.
+  struct Cleanup {
+    bool known = false;
+    std::vector<CalleeKey> runs;
+    std::vector<HirClassInstanceId> open;
+  };
+  static Cleanup cleanupOf(const MirDropType &type);
+
+  const MirProgram &program;
   bool complete = false;
   std::map<FunctionId, std::vector<CalleeKey>> byRoot;
+  // A class with those derived from it.
+  std::map<HirClassInstanceId, std::vector<HirClassInstanceId>> derived;
+  mutable std::map<HirClassInstanceId, Cleanup> cleanups;
   std::vector<CalleeKey> native;
 };
 

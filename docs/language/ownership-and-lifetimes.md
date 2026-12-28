@@ -691,6 +691,20 @@ stores in that region, not storage of the receiver. In
 - a fresh temporary, as in `int& r = holder.window().get();` or
   `bytes.as_span().first(n)`.
 
+A function whose text result has no written lifetime can return text from any
+parameter that could lend it. A reference to a number or a `bool` cannot, so the
+result does not borrow it when there is another source:
+
+```gti
+std::string_view next(std::string_view text, mut uint64_t& position) {
+  position = position + 1u64;
+  return text.substr(0u64, position);
+}
+```
+
+The caller may change `position` while it uses the result. `text` stays
+borrowed. The body is checked against the same choice.
+
 A text result can write its lifetime too. It then borrows the parameters that
 name it, and a method's receiver may change while the text is in use. Each of
 those parameters, and each whose lifetime `outlives` the written one, must be a

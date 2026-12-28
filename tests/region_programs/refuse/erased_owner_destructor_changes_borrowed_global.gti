@@ -1,0 +1,13 @@
+// Destroying an owner of an interface runs a destructor that changes a borrowed global.
+//! main: a called body's access to global storage
+import std.memory;
+mut int made = 0;
+interface Base { int id(); };
+class Loud : public Base { public: Loud() {} ~Loud() { made = made + 1; } int id() override { return 2; } };
+void drop(std::unique_ptr<Base> value) {}
+int main() {
+    mut std::unique_ptr<Base> p = std::upcast_unique<Base, Loud>(std::make_unique<Loud>());
+    int& seen = made;
+    drop(std::move(p));
+    return seen;
+}

@@ -1,4 +1,5 @@
 // A task still borrows the number when it changes.
+//! element_argument: an assignment
 import std.async;
 import std.vector;
 class counter {

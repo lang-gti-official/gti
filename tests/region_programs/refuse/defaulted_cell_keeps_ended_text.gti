@@ -1,4 +1,5 @@
 // A function stores ended text in a defaulted object.
+//! main: the end of its value
 import std.string;
 struct Cell<lifetime a> { mut std::string_view<a> text = ""; Cell() = default; };
 void put<lifetime a>(mut Cell<a>& to, std::string_view<a> text) { to.text = text; }

@@ -1,5 +1,8 @@
 // Clearing a vector runs destructors that change a borrowed global.
-import std;
+//! main: a called body's access to global storage
+import std.vector;
+import std.string;
+import std.io;
 mut std::string text = std::string("a name long enough to live on the heap");
 class Guard { public: Guard() = default; ~Guard() { text = std::string("x"); } };
 int main() { mut std::vector<Guard> gs{}; gs.push_back(Guard()); std::string_view v = text.view(); gs.clear(); std::println(v); return 0; }

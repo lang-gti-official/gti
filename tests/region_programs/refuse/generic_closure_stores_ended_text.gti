@@ -1,4 +1,5 @@
 // A generic closure stores text that ends first.
+//! make: a callable for one lifetime where each call chooses
 import std.functional;
 import std.string;
 class Slot<A> { public: mut A v; Slot(A v) : v(std::move(v)) {} };

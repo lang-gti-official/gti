@@ -1,4 +1,5 @@
 // The same with a global range.
+//! main: the end of what a mutable global can lend for
 import std.vector;
 class Stop { public: Stop() {} };
 struct Ref { int& item; Ref(int& item) : item(item) {} };

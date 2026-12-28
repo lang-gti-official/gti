@@ -1,0 +1,7 @@
+// A loop that changes a map touches no global.
+import std.map;
+mut int changes = 0;
+int main() { mut std::map<int, int> m{}; m.insert_or_assign(1, 2);
+ int& seen = changes;
+ for (mut auto& e : m) { e.second() = 3; }
+ return seen; }

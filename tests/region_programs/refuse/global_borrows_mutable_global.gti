@@ -1,4 +1,5 @@
 // A global object borrows a global that changes.
+//! module: the end of what a mutable global can lend for
 struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };
 mut int number = 3;
 Held<static> held = Held(number);

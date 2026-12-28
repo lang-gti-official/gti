@@ -1,4 +1,5 @@
 // A replaced function pointer needs text that never ends.
+//! main: the end of its value
 import std.functional;
 import std.string;
 import std.vector;

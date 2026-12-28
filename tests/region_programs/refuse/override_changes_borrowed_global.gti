@@ -1,5 +1,7 @@
 // A virtual call reaches an override that changes a borrowed global.
-import std;
+//! run: a called body's access to global storage
+import std.string;
+import std.io;
 mut std::string text = std::string("a name long enough to live on the heap");
 class Base { public: Base() = default; virtual void go() { } };
 class Bad : public Base { public: Bad() = default; void go() override { text = std::string("x"); } };

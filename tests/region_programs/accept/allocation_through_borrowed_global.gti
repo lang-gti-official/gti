@@ -1,0 +1,5 @@
+// A map in a global allocates while the call borrows it.
+import std.map;
+mut std::map<int, int> all{};
+void put() { all.insert_or_assign(5, 5); }
+int main() { put(); return 0; }

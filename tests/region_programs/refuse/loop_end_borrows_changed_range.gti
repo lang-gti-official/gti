@@ -1,4 +1,5 @@
 // The end marker of a loop borrows the range that the loop changes.
+//! main: a borrow
 import std.vector;
 struct End<lifetime a> { std::vector<int>&<a> all; End(std::vector<int>&<a> all) : all(all) {} };
 class Walk<lifetime a> {

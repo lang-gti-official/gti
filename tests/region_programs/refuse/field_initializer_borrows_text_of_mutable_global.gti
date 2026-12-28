@@ -1,4 +1,5 @@
 // An object keeps text of a global that changes.
+//! Text::fields: the end of what a mutable global can lend for
 import std.string;
 mut std::string name = std::string("a long text that needs the heap, surely");
 class Text { public: std::string_view s = name.view(); Text() {} };

@@ -407,8 +407,18 @@ GTI_UNIT_TEST(region_global_origins) {
   }
   auto projected = caller;
   projected.problem.loans[0].place.projections.push_back(fieldPart(4));
-  if (bodyGlobalLoanOrigins(projected, feedback, types, hir).known)
+  // Each round leads one field deeper, so only the whole global covers it.
+  const auto deeper = bodyGlobalLoanOrigins(projected, feedback, types, hir);
+  if (!deeper.known || deeper.loans.size() != 1 ||
+      std::ranges::find(deeper.loans.front(),
+                        GlobalOrigin{{field.storage, {}}, true}) ==
+          deeper.loans.front().end())
     return 32;
+  // A circle that nothing enters says nothing about where it leads.
+  auto circle = feedback;
+  circle.batches.pop_back();
+  if (bodyGlobalLoanOrigins(projected, circle, types, hir).known)
+    return 34;
   auto invalidSource = caller;
   invalidSource.globalSources.emplace(staticRegion,
                                       AmbientGlobalSource{{field, true}, 0});

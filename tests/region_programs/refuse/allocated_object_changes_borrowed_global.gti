@@ -1,0 +1,6 @@
+// A constructor that `make_unique` runs changes a borrowed global.
+//! main: a called body's access to global storage
+import std.memory;
+mut int made = 0;
+class Counted { public: int v; Counted(int v) : v(v) { made = made + 1; } };
+int main() { int& seen = made; std::unique_ptr<Counted> p = std::make_unique<Counted>(3); return seen; }

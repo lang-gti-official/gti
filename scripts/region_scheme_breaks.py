@@ -310,7 +310,7 @@ brk('intrinsic: a trampoline does not name its erased lifetime', '      found.pu
 
 # --- lifetimes written in a body
 source = PRODUCER
-brk('body: a closure knows the names around it', '  if (body.kind != Kind::Lambda) {\n    const RegionScheme &open', '  if (BROKEN || body.kind != Kind::Lambda) {\n    const RegionScheme &open')
+brk('body: a closure knows the names around it', '(body.kind == Kind::Lambda ? info.kind == SchemeRegionKind::Declared\n', '(body.kind == Kind::Lambda && !BROKEN ? info.kind == SchemeRegionKind::Declared\n')
 brk('body: a definition keeps the names of its declaration', '        function->bodyDeclaration() != function->declaration) {', '        !BROKEN && function->bodyDeclaration() != function->declaration) {')
 brk('body: two slots that an alias made one are not told', 'nothing &= fresh.contains(region) && seen.insert(region).second;', 'nothing &= fresh.contains(region) && (seen.insert(region).second || BROKEN);')
 brk('body: a written lifetime is not told', 'nothing &= fresh.contains(region) &&', 'nothing &= (BROKEN || fresh.contains(region)) &&')

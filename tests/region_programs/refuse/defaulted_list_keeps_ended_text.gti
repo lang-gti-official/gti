@@ -1,4 +1,5 @@
 // A defaulted object stores text that ends first.
+//! main: the end of its value
 import std.vector;
 import std.string;
 struct Bag<lifetime a> { mut std::vector<std::string_view<a>> items{}; Bag() = default; };

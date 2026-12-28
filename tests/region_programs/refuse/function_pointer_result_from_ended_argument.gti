@@ -1,4 +1,5 @@
 // The result may come from the argument that ended.
+//! main: the end of its value
 import std.functional;
 int&<a> choose<lifetime a>(int&<a> l, int&<a> r, bool f) { if (f) { return l; } return r; }
 int&<a> one<lifetime a, lifetime b>(int&<a> l, int&<b> r, bool f) { return l; }

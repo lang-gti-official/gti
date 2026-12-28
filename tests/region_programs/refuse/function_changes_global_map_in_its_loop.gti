@@ -1,0 +1,8 @@
+// A called function changes the map that a loop walks.
+//! main: a called body's access to global storage
+import std.map;
+mut std::map<int, int> all{};
+void put() { all.insert_or_assign(5, 5); }
+int main() { all.insert_or_assign(1, 2);
+ for (mut auto& e : all) { put(); e.second() = 3; }
+ return 0; }

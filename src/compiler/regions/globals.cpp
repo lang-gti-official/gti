@@ -94,13 +94,81 @@ class Origins {
     return true;
   }
 
+  // The globals that a loan can lead to, each as a whole. Borrows that lead to
+  // each other, as after a loop, have no longest path.
+  std::vector<Origin> wholeGlobals(LoanIndex index) {
+    std::vector<Origin> result;
+    // Something has to come from outside of the circle.
+    bool grounded = false;
+    std::set<LoanIndex> seen;
+    std::vector<LoanIndex> pending{index};
+    const auto add = [&](Origin origin) {
+      origin.place.projections.clear();
+      origin.widened = true;
+      result.push_back(std::move(origin));
+    };
+    while (!pending.empty()) {
+      const LoanIndex next = pending.back();
+      pending.pop_back();
+      if (!seen.insert(next).second)
+        continue;
+      if (next >= body.problem.loans.size() ||
+          next >= body.loanReferences.size() ||
+          next >= body.loanWidenAt.size()) {
+        complete = false;
+        return {};
+      }
+      if (const auto canonical = body.canonicalGlobalLoans.find(next);
+          canonical != body.canonicalGlobalLoans.end()) {
+        grounded = true;
+        add(canonical->second);
+        continue;
+      }
+      const auto &source = body.problem.loans[next];
+      const auto &references = body.loanReferences[next];
+      if (references.empty()) {
+        grounded = true;
+        for (Origin &origin :
+             place(source.place, {}, source.issued, body.loanWidenAt[next]))
+          add(std::move(origin));
+        continue;
+      }
+      const Region region = references.back().second;
+      if (region >= body.problem.regions.size())
+        complete = false;
+      for (const Batch &batch : solution.batches)
+        for (const Holding &holding : batch.holdings) {
+          if (holding.region != region || source.issued < holding.range.first ||
+              source.issued > holding.range.last)
+            continue;
+          for (std::size_t bit = 0; bit < batch.sources.size(); ++bit) {
+            if (!(holding.loans & (std::uint64_t{1} << bit)))
+              continue;
+            if (!batch.callers) {
+              pending.push_back(batch.sources[bit]);
+              continue;
+            }
+            grounded = true;
+            if (const auto global = body.globalSources.find(batch.sources[bit]);
+                global != body.globalSources.end())
+              add(global->second.origin);
+          }
+        }
+    }
+    if (!grounded)
+      complete = false;
+    return result;
+  }
+
   std::vector<Origin> loan(LoanIndex index) {
     if (index >= body.problem.loans.size() ||
         index >= body.loanReferences.size() ||
-        index >= body.loanWidenAt.size() || !expanding.insert(index).second) {
+        index >= body.loanWidenAt.size()) {
       complete = false;
       return {};
     }
+    if (!expanding.insert(index).second)
+      return wholeGlobals(index);
     if (const auto canonical = body.canonicalGlobalLoans.find(index);
         canonical != body.canonicalGlobalLoans.end()) {
       expanding.erase(index);
@@ -195,7 +263,11 @@ class Origins {
       return {};
     const auto &declaration = types.globalStorage(root->second, hir);
     if (!declaration || declaration->identity.empty()) {
-      complete = false;
+      // Nothing changes a constant, so nobody asks which one it is. The data
+      // of `embed_bytes` has no name.
+      if (!declaration || declaration->mutableStorage ||
+          declaration->threadLocal || declaration->foreignStorage)
+        complete = false;
       return {};
     }
     Origin result{{declaration->identity, {}},
@@ -810,7 +882,8 @@ void mergeInvokedEffects(RegionGlobalEffects &into,
 
 } // namespace
 
-ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program) {
+ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program)
+    : program(program) {
   const auto omitted = [](const auto &instances) {
     return std::ranges::any_of(instances,
                                [](const auto &one) { return one.bodyOmitted; });
@@ -839,6 +912,73 @@ ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program) {
       byRoot[root].emplace_back(MirBodyKind::Function, function.id);
   }
   native.assign(callable.begin(), callable.end());
+  for (const auto &type : program.classInstances()) {
+    std::set<HirClassInstanceId> seen;
+    std::vector<HirClassInstanceId> pending{type.id};
+    while (!pending.empty()) {
+      const HirClassInstanceId id = pending.back();
+      pending.pop_back();
+      if (!seen.insert(id).second)
+        continue;
+      derived[id].push_back(type.id);
+      if (const auto *each = program.findClassInstance(id))
+        for (const auto *bases : {&each->bases, &each->structuralBases})
+          for (const HirBaseInstance &base : *bases)
+            pending.push_back(base.instance);
+    }
+  }
+}
+
+ClosedCalls::Cleanup ClosedCalls::cleanupOf(const MirDropType &type) {
+  Cleanup result{.known = true};
+  for (const auto destructor : mirDropDestructorTargets(type))
+    result.runs.emplace_back(MirBodyKind::Destructor, destructor);
+  const auto collect = [&](const auto &self, const MirDropType &step) -> void {
+    if (step.polymorphicCleanup && step.uniquePointeeClass)
+      result.open.push_back(*step.uniquePointeeClass);
+    else if (step.polymorphicCleanup)
+      result.known = false;
+    for (const MirDropType &part : step.aggregate)
+      self(self, part);
+  };
+  collect(collect, type);
+  return result;
+}
+
+std::optional<std::vector<CalleeKey>>
+ClosedCalls::destructors(const MirDropType &type) const {
+  if (!complete)
+    return std::nullopt;
+  std::set<CalleeKey> found;
+  std::set<HirClassInstanceId> seen;
+  std::vector<HirClassInstanceId> pending;
+  const auto add = [&](const Cleanup &cleanup) {
+    found.insert(cleanup.runs.begin(), cleanup.runs.end());
+    for (const HirClassInstanceId base : cleanup.open)
+      if (const auto known = derived.find(base); known != derived.end())
+        for (const HirClassInstanceId one : known->second)
+          if (seen.insert(one).second)
+            pending.push_back(one);
+    return cleanup.known;
+  };
+  if (!add(cleanupOf(type)))
+    return std::nullopt;
+  while (!pending.empty()) {
+    const HirClassInstanceId id = pending.back();
+    pending.pop_back();
+    const auto [entry, added] = cleanups.try_emplace(id);
+    if (added) {
+      const auto *instance = program.findClassInstance(id);
+      if (instance && !instance->requiresActiveCleanup)
+        entry->second.known = true;
+      else if (instance)
+        if (const auto recipe = mirUniqueCleanupType(program, instance->type))
+          entry->second = cleanupOf(*recipe);
+    }
+    if (!add(entry->second))
+      return std::nullopt;
+  }
+  return std::vector<CalleeKey>{found.begin(), found.end()};
 }
 
 std::vector<CalleeKey>
@@ -868,6 +1008,15 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
       GlobalInvocation node{.instruction = instruction.id};
       const auto all = [&] {
         node.direct.accesses.readsAll = node.direct.accesses.writesAll = true;
+      };
+      const auto destroy = [&](const MirDropType &type) {
+        if (!mirDropHasPolymorphicCleanup(type))
+          return;
+        const auto run = closed ? calls->destructors(type) : std::nullopt;
+        if (run)
+          node.invokes.insert(node.invokes.end(), run->begin(), run->end());
+        else
+          all();
       };
       // Conversions are not calls. The owning MIR invocation query knows
       // construction, reached TLS initializers and exact cleanup schedules.
@@ -953,7 +1102,7 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
             // object's class is not known.
             if (instruction.elementCleanup &&
                 mirDropHasPolymorphicCleanup(*instruction.elementCleanup)) {
-              all();
+              destroy(*instruction.elementCleanup);
               boundary = false;
             }
             break;
@@ -988,8 +1137,7 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
             continue;
           }
           represented = true;
-          if (mirDropHasPolymorphicCleanup(obligation->dropType))
-            all();
+          destroy(obligation->dropType);
         }
         // Empty passive cleanup is a checked empty source-call set, not an
         // absent body. Its exact lifetime schedule still comes from MIR.
@@ -1000,11 +1148,10 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
       case MirInstructionKind::CleanupBeforeAssign:
         if (instruction.replacementCleanup &&
             mirDropHasPolymorphicCleanup(*instruction.replacementCleanup)) {
-          all();
+          destroy(*instruction.replacementCleanup);
           boundary = false;
         }
         break;
-      case MirInstructionKind::AllocateObject:
       case MirInstructionKind::DrainThreadLocals:
       case MirInstructionKind::AsyncCurrentWaker:
       case MirInstructionKind::AsyncLoadState:
@@ -1019,6 +1166,9 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
         if (constructsPlainBase(instruction, program))
           boundary = false;
         break;
+      // Only takes storage. The constructor that fills it is an instruction of
+      // its own.
+      case MirInstructionKind::AllocateObject:
       case MirInstructionKind::Compute:
       case MirInstructionKind::Load:
       case MirInstructionKind::Initialize:

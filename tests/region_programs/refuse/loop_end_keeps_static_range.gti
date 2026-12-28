@@ -1,4 +1,5 @@
 // The same with a range that is borrowed for ever.
+//! run: a loop over the range
 import std.vector;
 class Stop { public: Stop() {} };
 struct Ref { int& item; Ref(int& item) : item(item) {} };

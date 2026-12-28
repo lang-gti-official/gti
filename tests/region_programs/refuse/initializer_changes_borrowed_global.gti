@@ -1,4 +1,5 @@
 // A call in an initializer changes the global that the first argument borrows.
+//! module: a called body's access to global storage
 import std.string;
 mut std::string name = std::string("a name that is long enough for the heap");
 int change() { name = std::string("b"); return 1; }

@@ -1,6 +1,5 @@
 #include "gti/frontend.h"
 #include "gti/region_check.h"
-#include "gti/mir_printer.h" //DBGP
 #include "unit_test.h"
 
 #include <algorithm>
@@ -32,7 +31,6 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
   const auto library = tests.parent_path() / "stdlib";
   int failures = files.size() < parts;
   for (std::size_t i = part; i < files.size(); i += parts) {
-    if (getenv("DBGP") && !files[i].string().contains(getenv("DBGP"))) continue;
     std::ifstream input(files[i]);
     const std::string source{std::istreambuf_iterator<char>(input), {}};
     std::string expected;
@@ -64,8 +62,6 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
         if (body.verification)
           reasons.push_back(body.name + ": " + *body.verification);
       }
-      if (getenv("DBGM")) std::ofstream(getenv("DBGM")) << MirPrinter().print(mir);
-      if (getenv("DBGP")) for (const auto &body : report.bodies) if (body.name.contains("odule")||body.name=="main") std::cerr<<body.name<<" v"<<int(body.verdict)<<" n"<<body.instructions<<"\n";
     };
     const auto result = Frontend(options).analyze(
         files[i], source, {library / "prelude.gti"}, {}, {library});
@@ -93,11 +89,19 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
 
 } // namespace
 
-GTI_UNIT_TEST(region_programs_accept_1) { return judge("accept", 0, 4); }
-GTI_UNIT_TEST(region_programs_accept_2) { return judge("accept", 1, 4); }
-GTI_UNIT_TEST(region_programs_accept_3) { return judge("accept", 2, 4); }
-GTI_UNIT_TEST(region_programs_accept_4) { return judge("accept", 3, 4); }
-GTI_UNIT_TEST(region_programs_refuse_1) { return judge("refuse", 0, 4); }
-GTI_UNIT_TEST(region_programs_refuse_2) { return judge("refuse", 1, 4); }
-GTI_UNIT_TEST(region_programs_refuse_3) { return judge("refuse", 2, 4); }
-GTI_UNIT_TEST(region_programs_refuse_4) { return judge("refuse", 3, 4); }
+GTI_UNIT_TEST(region_programs_accept_1) { return judge("accept", 0, 8); }
+GTI_UNIT_TEST(region_programs_accept_2) { return judge("accept", 1, 8); }
+GTI_UNIT_TEST(region_programs_accept_3) { return judge("accept", 2, 8); }
+GTI_UNIT_TEST(region_programs_accept_4) { return judge("accept", 3, 8); }
+GTI_UNIT_TEST(region_programs_accept_5) { return judge("accept", 4, 8); }
+GTI_UNIT_TEST(region_programs_accept_6) { return judge("accept", 5, 8); }
+GTI_UNIT_TEST(region_programs_accept_7) { return judge("accept", 6, 8); }
+GTI_UNIT_TEST(region_programs_accept_8) { return judge("accept", 7, 8); }
+GTI_UNIT_TEST(region_programs_refuse_1) { return judge("refuse", 0, 8); }
+GTI_UNIT_TEST(region_programs_refuse_2) { return judge("refuse", 1, 8); }
+GTI_UNIT_TEST(region_programs_refuse_3) { return judge("refuse", 2, 8); }
+GTI_UNIT_TEST(region_programs_refuse_4) { return judge("refuse", 3, 8); }
+GTI_UNIT_TEST(region_programs_refuse_5) { return judge("refuse", 4, 8); }
+GTI_UNIT_TEST(region_programs_refuse_6) { return judge("refuse", 5, 8); }
+GTI_UNIT_TEST(region_programs_refuse_7) { return judge("refuse", 6, 8); }
+GTI_UNIT_TEST(region_programs_refuse_8) { return judge("refuse", 7, 8); }

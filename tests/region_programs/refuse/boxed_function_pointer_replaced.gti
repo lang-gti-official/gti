@@ -1,4 +1,5 @@
 // A boxed function pointer is replaced by one that stores its argument.
+//! main: the end of its storage
 import std.functional;
 import std.string;
 import std.vector;

@@ -1,0 +1,5 @@
+// Allocating touches no global.
+import std.memory;
+mut int made = 0;
+class Plain { public: int v; Plain(int v) : v(v) {} };
+int main() { int& seen = made; std::unique_ptr<Plain> p = std::make_unique<Plain>(3); std::shared_ptr<Plain> q = std::make_shared<Plain>(4); return seen; }

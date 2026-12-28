@@ -1,4 +1,5 @@
 // A generic function replaces a function pointer.
+//! main: the end of its storage
 import std.functional;
 import std.string;
 import std.vector;

@@ -1,4 +1,5 @@
 // A `thread_local` borrows from another one, which can change.
+//! the end of the thread that 'owner' belongs to
 import std.string;
 std::string_view pick(std::string_view a) { return a; }
 thread_local mut std::string owner{"abc"};
