@@ -6,6 +6,7 @@
 #include "gti/mir_effects.h"
 
 #include <algorithm>
+#include <numeric>
 #include <set>
 #include <tuple>
 #include <unordered_map>
@@ -697,6 +698,9 @@ private:
   // Lifetimes that a call's callee, or a function as a callable, relates to
   // others.
   std::vector<Region> needed;
+  // Two lifetimes that a callee relates, and what its inputs and result have.
+  std::vector<std::pair<Region, Region>> neededPairs;
+  std::vector<std::vector<Region>> callValues;
   // The regions that `leaveUnusedUndecided` found.
   std::unordered_set<Region> openedLate;
 
@@ -704,8 +708,12 @@ private:
   // Its argument may be a callable for any lifetime: `reset` of the
   // `inline_polymorphic<T>` in a `std::function` has one for its `T`. The
   // callee was judged for all of them. So if it relates such a lifetime to
-  // nothing, what it does holds for any lifetime as well. Everything that takes
-  // part in another relation is in use here.
+  // nothing, what it does holds for any lifetime as well.
+  // It can also relate some of them only to each other: `make_shared<T>` needs
+  // what `T` and its argument have to be the same. That holds for any lifetime
+  // that all of them are. One value can then have only one of them, or it would
+  // seem to be for several lifetimes that need no relation.
+  // Everything that takes part in another relation is in use here.
   void leaveUnusedUndecided() {
     if (std::ranges::none_of(callableFlows, [&](const CallableFlow &flow) {
           return isCallable(flow.from) != isCallable(flow.to);
@@ -734,6 +742,8 @@ private:
       related[first].push_back(second);
       related[second].push_back(first);
     };
+    for (const auto &[first, second] : neededPairs)
+      relates(first, second);
     for (std::size_t i = 0; i < output.problem.flows.size(); ++i)
       if (!ownBorrows.contains(i))
         relates(output.problem.flows[i].longer,
@@ -748,8 +758,34 @@ private:
         for (const Region reached : found->second)
           use(reached);
     }
+    std::vector<Region> group(regions.size());
+    std::iota(group.begin(), group.end(), Region{});
+    const auto groupOf = [&](Region region) {
+      while (group[region] != region)
+        region = group[region] = group[group[region]];
+      return region;
+    };
+    for (const auto &[first, second] : neededPairs)
+      group[groupOf(first)] = groupOf(second);
+    for (const auto &[region, others] : related)
+      for (const Region other : others)
+        group[groupOf(region)] = groupOf(other);
+    std::unordered_set<Region> shared;
+    const auto single = [&](const std::vector<Region> &value) {
+      std::unordered_map<Region, Region> first;
+      for (const Region region : value)
+        if (region != boundRegion && region != staticRegion)
+          if (first.try_emplace(groupOf(region), region).first->second !=
+              region)
+            shared.insert(groupOf(region));
+    };
+    for (const std::vector<Region> &value : callValues)
+      single(value);
+    for (const Storage &storage : storages)
+      single(storage.typed.regions);
     for (Region region = 0; region < regions.size(); ++region)
-      if (!used[region] && !isUndecided(region))
+      if (!used[region] && !isUndecided(region) &&
+          !shared.contains(groupOf(region)))
         openedLate.insert(region);
     for (const Region region : openedLate)
       leaveUndecided(region);
@@ -3657,6 +3693,12 @@ private:
       positions.push_back(temporaryRegion());
       output.callPositions.emplace(positions.back(), i);
     }
+    const auto need = [&](Region longer, Region shorter) {
+      if (longer == staticRegion || shorter == staticRegion)
+        needed.insert(needed.end(), {longer, shorter});
+      else
+        neededPairs.emplace_back(longer, shorter);
+    };
     const InferredRelations *const needs = needsOf(callee);
     for (const Region number : shape.generic)
       if (!isNeeded(needs, number))
@@ -3674,7 +3716,7 @@ private:
         if (longer != staticRegion && isOwnBorrow(shape, shorter))
           ownBorrows.insert(output.problem.flows.size());
         else
-          needed.insert(needed.end(), {region(longer), region(shorter)});
+          need(region(longer), region(shorter));
         flow(at, region(longer), region(shorter),
              "a relation the callee declares");
       }
@@ -3682,9 +3724,20 @@ private:
       for (const auto &[longer, shorter] : *needs) {
         const Region other =
             shorter == staticSlotPosition ? staticRegion : positions[shorter];
-        needed.insert(needed.end(), {positions[longer], other});
+        need(positions[longer], other);
         flow(at, positions[longer], other, "a store in the callee");
       }
+    const auto keep = [&](const Typed &value) {
+      std::vector<Region> &kept = callValues.emplace_back();
+      for (const Region number : value.regions)
+        kept.push_back(region(number));
+    };
+    if (shape.receiver)
+      keep(*shape.receiver);
+    for (const Typed &parameter : shape.parameters)
+      keep(parameter);
+    if (shape.result)
+      keep(*shape.result);
     output.callSlots.push_back({current, at, callee, positions});
     return positions;
   }
