@@ -65,31 +65,12 @@ namespace {
 // What an analysis found, from its `first` diagnostic on.
 std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
                                       std::size_t first,
-                                      const FrontendOptions &options,
-                                      std::vector<Diagnostic> &delegated) {
+                                      const FrontendOptions &options) {
   std::vector<Diagnostic> kept;
   for (std::size_t index = first; index < found.size(); ++index)
     if (!options.overlook || !options.overlook(found[index]))
       kept.push_back(found[index]);
-    else if (options.nativeBorrowCheck &&
-             std::ranges::find(delegated, found[index]) == delegated.end())
-      delegated.push_back(found[index]);
   return kept;
-}
-
-// The body of a wrong program need not have a representation. If the build
-// fails before the region checker can judge it, the earlier lifetime error
-// that was left to that checker explains the failure.
-bool restoreDelegated(FrontendResult &result) {
-  if (result.delegatedErrors.empty())
-    return false;
-  for (Diagnostic &error : result.delegatedErrors)
-    result.diagnostics.push_back(std::move(error));
-  result.delegatedErrors.clear();
-  result.semanticValid = false;
-  result.mirBorrowRejected = true;
-  result.mirValid = false;
-  return true;
 }
 
 std::optional<DiagnosticPointerReceipt>
@@ -2516,11 +2497,6 @@ Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
     // Qualification must see the original errors and the full definitions.
     // A saved analysis without a checked region row cannot certify a body.
     options.overlook = {};
-    // The region checker replaces these rules. Native admission still needs
-    // its complete judgment, so an overlooked error can never by itself turn
-    // into an accepted program.
-    if (options.nativeBorrowCheck)
-      options.overlook = replacedByRegionCheck;
     options.reuseApplicationBodies = false;
     options.lowerLibraryOnlyInstanceBodies = true;
     options.instanceCache = nullptr;
@@ -3455,7 +3431,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         }
       }
     }
-    append(result.diagnostics, notOverlooked(semantic.errors(), 0, options, result.delegatedErrors));
+    append(result.diagnostics, notOverlooked(semantic.errors(), 0, options));
     if (options.overlook && result.sourceValid && result.syntaxValid &&
         !hasErrorDiagnostics(result.diagnostics))
       result.semanticValid = true;
@@ -3595,7 +3571,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                    semanticErrors.begin() +
                        static_cast<std::ptrdiff_t>(
                            hir.ownDiagnostics.value_or(semanticErrors.size()))),
-               semanticDiagnosticCount, options, result.delegatedErrors))
+               semanticDiagnosticCount, options))
         result.diagnostics.push_back(std::move(found));
       semanticDiagnosticCount = semanticErrors.size();
       if (errorLimitReached(hir.diagnostics, options.limits.errorLimit) ||
@@ -4098,7 +4074,7 @@ void Frontend::verifyLowering(
     result.reusedDiagnosticInventory = true;
   }
   result.hir = std::move(hir.program);
-  append(result.diagnostics, notOverlooked(hir.diagnostics, 0, options, result.delegatedErrors));
+  append(result.diagnostics, notOverlooked(hir.diagnostics, 0, options));
   if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
     result.semanticValid = false;
     return;
@@ -4399,8 +4375,6 @@ void Frontend::verifyLowering(
             complete, complete.program, checked, result.sourceGraph);
         persistentStorageRejection(check, complete.program, checked);
         const bool borrowRejection = !check.diagnostics.empty();
-        if (!borrowRejection && restoreDelegated(result))
-          return;
         // A body only this check lowers must not hide an internal failure.
         if (check.internal && check.diagnostics.empty())
           check.diagnostics.push_back(makeDiagnostic(
@@ -4533,8 +4507,6 @@ void Frontend::verifyLowering(
       result.semanticValid = false;
       return;
     }
-    if (restoreDelegated(result))
-      return;
     const SourceUnit *entry =
         result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
     const MirVerificationResult verification = verifyMirProgram(result.mir);

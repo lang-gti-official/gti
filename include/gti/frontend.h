@@ -327,9 +327,6 @@ struct FrontendResult {
   bool hirValid = false;
   bool failureMetadataValid = false;
   bool mirValid = false;
-  // Lifetime errors of the earlier checker that a native analysis left to the
-  // region checker. They become the program's errors if its MIR cannot be built.
-  std::vector<Diagnostic> delegatedErrors;
   // Without FrontendOptions::inspectionOnly: why `inspectMir` did not see the
   // constructors that nothing calls. Empty when it saw them or there are none.
   std::string inspectionGap;
