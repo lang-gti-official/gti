@@ -24,6 +24,8 @@ public:
   std::optional<std::string> run() {
     prepare();
     checkNeeds();
+    if (error)
+      return error;
     std::vector<bool> solved(problem.loans.size(), false);
     std::vector<bool> callerSolved(problem.regions.size(), false);
     for (const Conflict &conflict : solution.conflicts)
@@ -332,6 +334,17 @@ private:
     if (scopeIndex >= solution.scopes.size())
       return false;
     const auto &scope = solution.scopes[scopeIndex];
+    // Binary search and endpoint checks require ordered, bounded ranges.
+    // Every interior edge must be linear so no outgoing path is hidden.
+    for (std::size_t i = 0; i < scope.size(); ++i) {
+      const auto &range = scope[i];
+      if (range.first > range.last || range.last >= problem.pointCount ||
+          (i && scope[i - 1].last >= range.first))
+        return false;
+      for (Point p = range.first; p < range.last; ++p)
+        if (!interiorStep(p))
+          return false;
+    }
     if (within(scope, problem.accesses[access].at))
       return false;
     if (closedScopes.contains({loan, scopeIndex}))

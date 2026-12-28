@@ -434,7 +434,7 @@ batch assigns up to 64 distinct loans or caller lifetimes to bits. Before
 following a holding, the verifier checks that its region exists and that
 every set bit names a source. Each source can occur in only one batch.
 
-A compressed range of needs or holdings must split at a branch or join,
+A compressed range of needs, holdings or dismissal scopes must split at a branch or join,
 even when consecutive point numbers connect two blocks. The verifier
 checks incoming paths at the first point of each range, including the
 backward propagation of writable borrows. The tests in

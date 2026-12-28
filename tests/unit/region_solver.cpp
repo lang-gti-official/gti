@@ -873,6 +873,51 @@ GTI_UNIT_TEST(region_solution_join_ranges) {
   return failures;
 }
 
+// The borrow is held on both arms. A scope reaching point 2 through
+// point 1 must also include the write on the other edge, at point 3.
+GTI_UNIT_TEST(region_solution_dismissal_ranges) {
+  Builder b({1, 1, 1, 1}, {{0, 1}, {1, 2}, {1, 3}});
+  b.borrow(b.variable({2, 3}, {}), 0, 1);
+  b.access(3, 1);
+  Solution answer = solve(b.problem);
+  if (verifySolution(b.problem, answer) || answer.conflicts.size() != 1)
+    return 1;
+  answer.conflicts.clear();
+  expect("missing report", verifySolution(b.problem, answer).has_value(), true);
+  answer.dismissals = {{0, 0, 0}};
+  answer.scopes = {{{1, 1}, {2, 2}}};
+  expect("missing successor", verifySolution(b.problem, answer).has_value(),
+         true);
+  answer.scopes = {{{1, 2}}};
+  expect("branch inside dismissal",
+         verifySolution(b.problem, answer).has_value(), true);
+
+  if (failures)
+    return failures;
+
+  // A write in a disjoint arm is legitimately outside the loan's scope.
+  Builder other({1, 1, 2, 1}, {{0, 1}, {0, 3}, {1, 2}});
+  other.borrow(other.variable({3, 4}, {}, true), 1, 1);
+  other.access(4, 1);
+  answer = solve(other.problem);
+  if (verifySolution(other.problem, answer) || !answer.conflicts.empty() ||
+      answer.dismissals.size() != 1 || answer.scopes.size() != 1)
+    return 1;
+  const auto damaged = [&](const char *label, std::vector<PointRange> scope) {
+    auto copy = answer;
+    copy.scopes[0] = std::move(scope);
+    expect(label, verifySolution(other.problem, copy).has_value(), true);
+  };
+  damaged("overlapping scope", {{2, 3}, {3, 3}});
+  damaged("inverted scope", {{2, 3}, {5, 4}});
+  damaged("point outside the graph", {{2, 3}, {5, 5}});
+  auto noNeeds = answer;
+  noNeeds.used.clear();
+  expect("missing needs", verifySolution(other.problem, noNeeds).has_value(),
+         true);
+  return failures;
+}
+
 // Both kinds of batches must preserve identities across a full 64-bit
 // batch and a short tail. No extra bit can stand for a missing source.
 GTI_UNIT_TEST(region_solution_batch_identities) {
