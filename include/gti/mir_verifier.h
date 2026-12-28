@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -77,6 +78,18 @@ enum class MirBorrowRejectionKind {
   PayloadUnresolvedBorrows,
 };
 
+// The exact caller-store rule that rejected a retained reference. This is a
+// witness of an unmet obligation, never permission to suppress the rejection.
+// Persistent/captured writes diagnosed by another rule have no such witness.
+struct MirCallerStoreTarget {
+  MirPlaceRootKind root = MirPlaceRootKind::Binding;
+  std::size_t identity = 0;
+  std::optional<std::size_t> packElement;
+
+  friend bool operator==(const MirCallerStoreTarget &,
+                         const MirCallerStoreTarget &) = default;
+};
+
 struct MirBorrowRejection {
   MirBorrowRejectionKind kind = MirBorrowRejectionKind::None;
   // Conflict: whether the rejected access writes.
@@ -101,6 +114,12 @@ struct MirBorrowRejection {
   // UndeclaredStore: the inputs, numbered as in DeclaredStore.
   std::size_t storeDestination = 0;
   std::size_t storeSource = 0;
+
+  // CallerReference from the exact caller-store rule only. The enclosing
+  // verification error supplies the body/block/instruction; loan identifies
+  // the retained dependency group rejected here, with sources in that body.
+  // This is not an inventory of every store or retained group.
+  std::optional<MirCallerStoreTarget> callerStore;
 
   friend bool operator==(const MirBorrowRejection &,
                          const MirBorrowRejection &) = default;

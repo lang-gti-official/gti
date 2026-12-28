@@ -8461,6 +8461,10 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                           : text      ? MirBorrowRejectionKind::CallerRetention
                                       : MirBorrowRejectionKind::CallerReference,
                   .loan = loan};
+              if (!staticStore && !text)
+                rejected.errors.back().borrow.callerStore =
+                    MirCallerStoreTarget{target.kind, target.identity,
+                                         target.packElement};
               return rejected;
             }
       if (const auto found = ambient.find(instruction.id);

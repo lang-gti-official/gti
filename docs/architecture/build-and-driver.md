@@ -68,7 +68,11 @@ request require both the existing checks and a complete RFC 0021 judgment.
 It checks the widest diagnostic program before executable trimming, including
 otherwise unused constructors and constant instances. A gap in that lowering
 is an error. The compiler keeps structural, publication and await checks in
-force. Only the final lowering attempt contributes diagnostics. The editor
+force. A caller-store rejection retains its exact destination root and
+retained loan alongside the rejecting body and instruction. This typed witness
+distinguishes that rule from persistent-storage rejections with the same
+diagnostic category; it grants no permission to accept the store. Native proof
+transfer must account for the exact obligation, not filter a diagnostic code. Only the final lowering attempt contributes diagnostics. The editor
 uses this path for full verification. Partial editor queries provide no
 evidence that a program passed.
 
