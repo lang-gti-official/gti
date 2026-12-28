@@ -150,6 +150,17 @@ or an error disqualifies the result. `second`, `beside-errors` and
 `past-refusals` can still print observations. Their comparison builds use a
 separate cache key and never publish rows from the diagnostic analysis.
 
+`records` also reports which derived class instances each callable
+lifetime check consulted. A lookup that found no implementations still
+counts. Each consumer records the lookup even when another body already
+asked the same question. The checker captures these observations before
+trying hypothetical lifetime changes for diagnostic suggestions.
+The comparison resolves class identities in the
+original analysis and compares the entire set of direct derived instances
+in the destination. Missing or ambiguous identities and changed sets make
+that observation incomplete. A partial build only describes its own
+inventory. These observations grant no verdict and never authorize reuse.
+
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
 
