@@ -2531,7 +2531,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
           functionTarget->returnBorrowFields.empty() &&
           !instruction.info.traits.containsBorrowedState &&
           opaqueBorrowResult(program, functionTarget->returnType);
-      if (functionTarget != nullptr &&
+      if (!program.requiresNativeBorrowProof() && functionTarget != nullptr &&
           functionTarget->receiverMutability == ReceiverMutability::Consuming &&
           !consumedTextField && !externalOpaqueResult &&
           (functionTarget->returnType.kind == SemanticType::Reference ||
@@ -3957,6 +3957,10 @@ projectedMirType(const MirProgram &program, SemanticType current,
     const std::function<bool(const MirBody &, std::size_t, MirInstructionId)>
         &noNormalResultProof,
     const CompleteBorrowQueries &queries, MirCarrierAnalysis &carrierAnalysis) {
+  // How loans record what each producer borrows is the earlier checker's
+  // evidence. The native judgment follows the instructions instead.
+  if (program.requiresNativeBorrowProof())
+    return verifyMirTaskTakes(program, body, owner, carrierAnalysis);
   if (auto entries = verifyStoredEntryPaths(program, body, owner);
       !entries.valid()) {
     return entries;
@@ -14060,7 +14064,10 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
   // omit an external dependency. No caller-supplied flag grants this fact.
   // Text is checked as a borrow like any other (L-OWN-02 phase 4): stores by
   // the declared-store checks, reads and escapes by the borrow check.
-  MirVerificationResult result = mir_detail::verifyMirDeclaredStores(program);
+  const bool native = program.requiresNativeBorrowProof();
+  MirVerificationResult result;
+  if (!native)
+    result = mir_detail::verifyMirDeclaredStores(program);
   if (!result.valid())
     return result;
   appendVerification(result,
@@ -14098,6 +14105,11 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
                            program, instance.body, instance.id,
                            completeReturnProof, completeConstructorProof,
                            noNormalResultProof, queries, carrierAnalysis));
+    // The frame of an async body still relies on its task's contract.
+    if (native && !instance.async && !instance.body.async &&
+        !exactMirCapabilityClass(program, instance.returnType,
+                                 CompilerCapabilityTypeKind::AsyncTask))
+      continue;
     appendVerification(
         result,
         verifyMirFunctionBorrowSummary(
@@ -14124,9 +14136,10 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
                            program, instance.body, instance.id,
                            completeReturnProof, completeConstructorProof,
                            noNormalResultProof, queries, carrierAnalysis));
-    appendVerification(
-        result, verifyMirConstructorBorrowSummary(
-                    program, instance, completeConstructorProof(instance.id)));
+    if (!native)
+      appendVerification(result, verifyMirConstructorBorrowSummary(
+                                     program, instance,
+                                     completeConstructorProof(instance.id)));
   }
   for (const MirDestructorInstance &instance : program.destructorInstances()) {
     appendVerification(result, verifyMirCallableMetadata(program, instance.body,
@@ -25728,7 +25741,8 @@ verifyMirProgramContracts(const MirProgram &program,
                              .message = "MIR program is marked invalid"});
   }
   CompleteBorrowSummaryVerification completeBorrowSummaries(program);
-  appendVerification(result, completeBorrowSummaries.verifyAll());
+  if (!native)
+    appendVerification(result, completeBorrowSummaries.verifyAll());
   const CompleteBorrowCallSummaryLookup completeBorrowCallSummary =
       [&](std::size_t target, bool constructing) {
         return constructing ? completeBorrowSummaries.queryConstructor(target)
@@ -26050,16 +26064,18 @@ verifyMirProgramContracts(const MirProgram &program,
     }
     appendVerification(result, verifyMirCheckedIntegerFailureContracts(
                                    failureOrigins, body, owner));
-    appendVerification(
-        result, verifyLifecycleBoundLoanContracts(
-                    program, body, owner, [&](HirConstructorInstanceId id) {
-                      return completeBorrowSummaries.queryConstructor(id) !=
-                             nullptr;
-                    }));
-    appendVerification(result,
-                       verifyCompleteBorrowDependencySets(
-                           program, body, owner, completeBorrowCallSummary,
-                           completeBorrowSummaries.observations(body, owner)));
+    if (!native) {
+      appendVerification(
+          result, verifyLifecycleBoundLoanContracts(
+                      program, body, owner, [&](HirConstructorInstanceId id) {
+                        return completeBorrowSummaries.queryConstructor(id) !=
+                               nullptr;
+                      }));
+      appendVerification(
+          result, verifyCompleteBorrowDependencySets(
+                      program, body, owner, completeBorrowCallSummary,
+                      completeBorrowSummaries.observations(body, owner)));
+    }
     const std::vector<HirBindingId> *parameters = nullptr;
     const std::vector<SemanticType> *parameterTypes = nullptr;
     if (body.kind == MirBodyKind::Function) {

@@ -11231,6 +11231,84 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   return {};
 }
 
+// Every place of persistent storage that the body names. A reference to it is
+// made in some body, whose borrow counts as an access of that kind.
+void collectPersistentAccesses(
+    const MirBody &body, std::vector<MirPersistentStorageAccess> &accesses) {
+  const MirLoanState inactive(body.loans.size(), MirLoanFlowState::Inactive);
+  for (const MirBlock &block : body.blocks) {
+    MirInstructionId at = 0;
+    const auto touch = [&](MirPlaceId id, AccessMode access,
+                           bool moved = false) {
+      if (id == 0)
+        return;
+      const MirCanonicalPlace place = canonicalPlace(body, id, {}, inactive);
+      if (place.ambiguous || place.root != MirPlaceRootKind::Symbol ||
+          place.capture != 0 || place.symbol == 0)
+        return;
+      auto projections = place.projections;
+      if (!place.payloadSelections.empty())
+        projections.resize(
+            std::min(projections.size(),
+                     place.payloadSelections.front().projectionOffset));
+      // What an address in the storage leads to is other storage.
+      const auto raw = std::ranges::find_if(projections, [](const auto &one) {
+        return one.kind == MirProjectionKind::RawIndex ||
+               one.kind == MirProjectionKind::RawDereference;
+      });
+      if (raw != projections.end()) {
+        projections.erase(raw, projections.end());
+        access = AccessMode::ReadOnly;
+        moved = false;
+      }
+      accesses.push_back({.block = block.id,
+                          .instruction = at,
+                          .symbol = place.symbol,
+                          .projections = std::move(projections),
+                          .access = access,
+                          .destructiveTransfer = moved});
+    };
+    const auto lend = [&](MirLoanId id) {
+      if (const MirLoan *loan = body.findLoan(id)) {
+        touch(loan->source, loan->access);
+        for (const auto &also : loan->additionalDependencies)
+          touch(also.source, also.access);
+      }
+    };
+    const auto use = [&](const MirOperand &operand) {
+      const bool moves = operand.kind == MirOperandKind::Move;
+      touch(operand.place,
+            moves || operand.kind == MirOperandKind::BorrowWrite
+                ? AccessMode::Mutable
+                : AccessMode::ReadOnly,
+            moves);
+      if (operand.loan != 0)
+        lend(operand.loan);
+    };
+    for (const MirInstruction &instruction : block.instructions) {
+      if (instruction.tombstone)
+        continue;
+      at = instruction.id;
+      if (instruction.destination)
+        touch(*instruction.destination, AccessMode::Mutable);
+      if (instruction.successResultDestination)
+        touch(*instruction.successResultDestination, AccessMode::Mutable);
+      if (instruction.receiver)
+        use(*instruction.receiver);
+      std::ranges::for_each(instruction.operands, use);
+      if (instruction.loan)
+        lend(*instruction.loan);
+    }
+    at = 0;
+    if (block.terminator.value)
+      use(*block.terminator.value);
+    std::ranges::for_each(block.terminator.targetArguments, use);
+    std::ranges::for_each(block.terminator.elseArguments, use);
+    for (const MirSwitchTarget &target : block.terminator.switchTargets)
+      std::ranges::for_each(target.arguments, use);
+  }
+}
+
 [[nodiscard]] MirVerificationResult verifyMirLoanFlow(
     const MirBody &body, std::size_t owner,
     std::span<const MirPersistentStorageAccess> hidden = {},
@@ -11253,9 +11331,16 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     return {{{.bodyKind = body.kind,
               .owner = owner,
               .message = "MIR requires native borrow proof authority"}}};
+  const mir_detail::MirBodyReadScope readScope(body);
+  // The native judgment replaces this walk. What remains is which persistent
+  // storage the body touches.
+  if (native && !observations) {
+    if (direct)
+      collectPersistentAccesses(body, *direct);
+    return {};
+  }
   if (native)
     reuse = nullptr;
-  const mir_detail::MirBodyReadScope readScope(body);
   // Always reconstruct what each value carries from actual stores and the
   // current callees. The lowering inventory alone cannot establish lifetime.
   const auto carried =
