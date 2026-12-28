@@ -4239,6 +4239,15 @@ body, so a returned call that relays a local reference alias of one
 (`int& local = fallback; return pick(local);`) walks through the alias's
 `Local` loan, as it does through an alias of receiver storage.
 
+A complete enum-result contract orders retained owners by result field, which
+may differ from the legacy scalar supplier order. For a guarded read-only row
+sourced directly from a staged reference argument, the call verifier derives the
+primary address from that exact row of the independently verified callee summary.
+The stage must match the call, formal index, type and read-borrow operation.
+The full conditional dependency-group proof still checks every result field,
+variant condition and retained owner. Attached result metadata alone cannot
+authorize a different source.
+
 A consumed temporary receiver whose stored group is exclusive may hand its
 read-only class-region result to the group's suspended parent authority only
 when that group is not lifecycle-bound and retires within the full

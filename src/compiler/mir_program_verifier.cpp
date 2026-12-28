@@ -7098,6 +7098,52 @@ projectedMirType(const MirProgram &program, SemanticType current,
       }
       if (!mappedCallSources.empty())
         expectedSource = mappedCallSources.front().source;
+      // A complete enum contract orders owners by result field. Its first
+      // field can select a different whole reference argument from the legacy
+      // scalar supplier. Reconstruct that exact staged address from the proved
+      // callee contract; the conditional-group proof still checks every row.
+      if (instruction.borrowFields.empty() && completeFunction && target &&
+          target->completeReturnBorrow &&
+          !target->completeReturnBorrow->dependencies.empty() &&
+          instruction.dispatch == CallDispatch::Static &&
+          instruction.info.type.kind == SemanticType::Enum) {
+        const auto &mapping =
+            target->completeReturnBorrow->dependencies.front();
+        if (mapping.origin == BorrowOriginKind::Argument &&
+            mapping.parameter < instruction.operands.size() &&
+            mapping.parameter < target->parameterTypes.size() &&
+            mapping.sourceFields.empty() && mapping.sourceConditions.empty() &&
+            !mapping.resultConditions.empty() &&
+            mapping.access == AccessMode::ReadOnly) {
+          const auto &formal = target->parameterTypes[mapping.parameter];
+          const auto &input = instruction.operands[mapping.parameter];
+          const auto *stage = input.kind == MirOperandKind::Value
+                                  ? definitionFor(body, input.value)
+                                  : nullptr;
+          if (formal.kind == SemanticType::Reference &&
+              formal.arguments.size() == 1 &&
+              formal.referenceAccess == AccessMode::ReadOnly && stage &&
+              stage->kind == MirInstructionKind::CallInput &&
+              stage->callSite == instruction.callSite &&
+              stage->callInputRole == MirCallInputRole::Argument &&
+              stage->callInputIndex == mapping.parameter &&
+              stage->callInputKind == HirCallInputKind::ReadBorrow &&
+              stage->operands.size() == 1 &&
+              stage->operands.front().kind == MirOperandKind::BorrowRead &&
+              stage->operands.front().type == formal &&
+              stage->info.type == formal && input.type == formal) {
+            const auto &borrowed = stage->operands.front();
+            const auto *place = body.findPlace(borrowed.place);
+            if (place && place->type == formal.arguments.front() &&
+                loan->kind == MirLoanKind::Stored && !loan->entry &&
+                !loan->escapes && !loan->parent &&
+                loan->access == mapping.access &&
+                loan->designatedFields == mapping.resultFields &&
+                loan->conditions == mapping.resultConditions)
+              expectedSource = place->id;
+          }
+        }
+      }
       const auto receiverSource = instruction.receiver
                                       ? selectedSource(*instruction.receiver)
                                       : std::nullopt;
