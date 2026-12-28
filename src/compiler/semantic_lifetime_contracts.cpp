@@ -1367,7 +1367,10 @@ auto SemanticVisitor::Impl::validateReturnedReceiverRegion(
     }
     return false;
   };
-  if (std::any_of(places.begin(), places.end(),
+  // So does a pattern's name for a reference that the payload stores.
+  const auto *const selected = semanticPlace(value.get()).root;
+  if (!(selected && selected->selectedReference) &&
+      std::any_of(places.begin(), places.end(),
                   [&](const SemanticLoanPlace &place) {
                     return place.receiver && place.root == 0 &&
                            !crossesStoredReference(place);
