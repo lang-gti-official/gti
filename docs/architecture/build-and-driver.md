@@ -72,7 +72,15 @@ force. A caller-store rejection retains its exact destination root and
 retained loan alongside the rejecting body and instruction. This typed witness
 distinguishes that rule from persistent-storage rejections with the same
 diagnostic category; it grants no permission to accept the store. Native proof
-transfer must account for the exact obligation, not filter a diagnostic code. Only the final lowering attempt contributes diagnostics. The editor
+transfer must account for the exact obligation, not filter a diagnostic code.
+Verification retains encountered exact caller-store rejections and continues
+the ordinary loan-state walk. It deduplicates worklist visits by operation,
+destination and retained group, and preserves a later independent failure.
+The body remains invalid and cannot acquire a verification receipt. This is
+not a complete retention inventory: earlier failures can stop the walk, and
+unresolved effects remain unresolved. A captured destination may have a symbol
+root, so a witness alone never proves a formal-parameter relation.
+Only the final lowering attempt contributes diagnostics. The editor
 uses this path for full verification. Partial editor queries provide no
 evidence that a program passed.
 

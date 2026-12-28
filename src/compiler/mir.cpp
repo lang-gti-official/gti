@@ -4300,7 +4300,12 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     std::vector<MirPersistentStorageAccess> *direct,
     const MirPersistentStorageEffectQuery *query,
     std::span<const SymbolId> persistent, MirPlaceObservationSink *observations,
+    MirVerificationResult &callerStoreRejections,
     const MirProgram *program = nullptr) {
+  // Repeated CFG visits must not duplicate an unresolved store obligation.
+  std::set<std::tuple<MirBlockId, MirInstructionId, MirPlaceRootKind,
+                      std::size_t, std::optional<std::size_t>, MirLoanId>>
+      reportedCallerStores;
   std::unordered_set<MirLoanId> baseCarrierLoans;
   if (body.kind == MirBodyKind::Constructor)
     for (const auto &block : body.blocks)
@@ -8465,7 +8470,16 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 rejected.errors.back().borrow.callerStore =
                     MirCallerStoreTarget{target.kind, target.identity,
                                          target.packElement};
-              return rejected;
+              if (!rejected.errors.back().borrow.callerStore)
+                return rejected;
+              // Retain the failure while continuing the ordinary state walk.
+              // A later conflict, unknown store or structural failure still
+              // rejects; no unresolved store can produce a valid receipt.
+              if (reportedCallerStores
+                      .emplace(block.id, instruction.id, target.kind,
+                               target.identity, target.packElement, loan)
+                      .second)
+                append(callerStoreRejections, std::move(rejected));
             }
       if (const auto found = ambient.find(instruction.id);
           found != ambient.end()) {
@@ -11205,8 +11219,14 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
     if (!loanKey.empty() && reuse->reuseVerifiedFunction(loanKey))
       return {};
   }
+  MirVerificationResult callerStoreRejections;
   auto result = verifyMirLoanState(body, owner, carried, hidden, direct, query,
-                                   persistent, observations, program);
+                                   persistent, observations,
+                                   callerStoreRejections, program);
+  if (!callerStoreRejections.valid()) {
+    append(callerStoreRejections, std::move(result));
+    return callerStoreRejections;
+  }
   if (!loanKey.empty() && result.valid())
     reuse->rememberVerifiedFunction(std::move(loanKey));
   return result;
