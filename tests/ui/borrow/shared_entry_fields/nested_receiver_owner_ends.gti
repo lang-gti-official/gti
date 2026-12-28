@@ -1,0 +1,23 @@
+// A consumed carrier cannot return a reference into a local owner.
+
+struct Cell { int value; Cell(int v) : value(v) {} };
+struct Pair<lifetime a, lifetime b> {
+  Cell&<a> first;
+  Cell&<b> second;
+  Pair(Cell&<a> x, Cell&<b> y) : first(x), second(y) {}
+};
+class Carrier<lifetime a, lifetime b> {
+  Pair<a,b> pair;
+  Pair<b,a> swapped;
+public:
+  Carrier(Cell&<a> x, Cell&<b> y)
+      : pair(Pair<a,b>(x,y)), swapped(Pair<b,a>(y,x)) {}
+  int&<a> get() && {
+    auto& unused = this.pair.second.value;
+    return this.pair.first.value;
+  }
+};
+int&<a> relay<lifetime a, lifetime b>(Cell&<a> x, Cell&<b> y) {
+  Cell z{3}; return Carrier(z,y).get();  //~ ERROR GTI-S2017
+}
+int main() { Cell x{1}; Cell y{2}; return relay(x,y); }

@@ -1414,6 +1414,48 @@ dependency, which is none for ownerless text. A temporary accessor result's
 carrier is rooted at the returned referent, and a binding that retains the
 accessor's loan does not move the carrier's source back to the owner. The program verifier admits ownerless text at that exact referent only
 under its result loan.
+
+For an indexed inline array receiver, verification follows the typed field and
+index projections from the binding. A shared field returned through another
+accessor stays relative to that accessor's referent. The verifier checks the
+unique producing call and the child's exact path and parent. For a temporary
+carrier constructed from a shared reference field of a parameter, lowering
+retains both the parameter loan and its stored dependency. Verification
+reconstructs the field path from the formal type and the staged argument.
+Replacing the owner while the child is live still conflicts with the borrow.
+
+The entry inventory includes every unconditional stored reference, with each
+field's own permission. Reading a mutable stored reference through a shared
+parameter yields read-only access and retains its lender. Return-flow
+reconstruction consumes the exact staged field address, independently of the
+parameter loan's whole retained group.
+
+For a result field written in a named region, a reference parameter's physical
+storage supplies it only when the written outer region supplies that region.
+The stored fields are checked separately against their own regions. Elided
+result regions and unresolved parameter syntax retain conservative suppliers.
+A whole-input mapping through a local reference alias uses its verified
+physical address; the alias's external stored dependencies remain separate.
+
+Copying an exact, independently rooted shared field does not acquire a mutable
+sibling's parent authority. Conditional mappings, aggregate ancestry and a
+selected dependency with its own parent retain the existing conservative chain;
+this rule cannot erase an exclusive ancestor.
+
+A result naming a receiver lifetime maps every nested stored-reference path
+through the declaring classes and their lifetime substitutions. An unknown
+path retains its conservative supplier. A receiver contract that excludes
+other stored paths requires independently reconstructed return flow, even
+when its class-bound lifetime is not an explicit argument contract. Missing
+flow cannot authorize the narrower summary, including when every receiver
+supplier is omitted from a receiver/argument union.
+
+A view of a materialized owning temporary borrows the temporary's allocation.
+For example, a span of a temporary vector of string views expires when the
+vector is destroyed, even if the strings remain live. Lowering preserves the
+receiver's exact materialization as the source so the lifetime check can
+distinguish immediate use from retaining the span.
+
 Conversely, a completed call with no reference or borrowed-state result can
 retire an unretained transient accessor loan even when its receiver is an
 owning member projected from that accessor. Lowering uses the already
