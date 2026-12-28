@@ -7201,7 +7201,13 @@ private:
     if (value == nullptr ||
         (!value->functionTarget && !value->constructorTarget))
       return false;
-    for (const HirValueId id : value->operands) {
+    const auto inputs = callArgumentValues(*value);
+    if (inputs.size() != value->parameterTypes.size())
+      return false;
+    for (std::size_t index = 0; index < inputs.size(); ++index) {
+      if (value->parameterTypes[index].kind == SemanticType::Reference)
+        continue;
+      const HirValueId id = inputs[index];
       const HirValue *operand = findValue(id);
       while (operand != nullptr &&
              (operand->kind == HirValueKind::Grouping ||
@@ -7235,7 +7241,13 @@ private:
       bool moved = false;
     };
     std::vector<Argument> arguments;
-    for (const HirValueId operandId : value->operands) {
+    const auto inputs = callArgumentValues(*value);
+    if (inputs.size() != value->parameterTypes.size())
+      return;
+    for (std::size_t index = 0; index < inputs.size(); ++index) {
+      if (value->parameterTypes[index].kind == SemanticType::Reference)
+        continue;
+      const HirValueId operandId = inputs[index];
       const HirValue *operand = findValue(operandId);
       bool moved = false;
       while (operand != nullptr &&
@@ -11670,6 +11682,18 @@ private:
   [[nodiscard]] MirPlaceId
   borrowOriginPlace(const HirValue &value, const MirInstruction &call,
                     std::span<const MirLoanId> dependencies = {}) {
+    if (!value.borrowFields.empty()) {
+      const auto &mapping = value.borrowFields.front();
+      if (mapping.origin == BorrowOriginKind::Argument &&
+          mapping.sourceFields.empty() &&
+          mapping.parameter < value.parameterTypes.size() &&
+          value.parameterTypes[mapping.parameter].kind ==
+              SemanticType::Reference &&
+          mapping.parameter < call.operands.size() &&
+          call.operands[mapping.parameter].place)
+        return call.operands[mapping.parameter].place;
+    }
+
     if (!value.borrowFields.empty() &&
         !value.borrowFields.front().sourceFields.empty()) {
       const auto &mapping = value.borrowFields.front();
@@ -12030,6 +12054,17 @@ private:
           return canonicalBorrowSource(source);
         }
         if (call.receiver->place != 0) {
+          // A materialized owning temporary is the storage being viewed.
+          // Canonicalizing it through its Stored group substitutes what its
+          // elements borrow for the allocation that contains those elements.
+          const auto *physical = output.findPlace(call.receiver->place);
+          if (borrowsOwningReceiver && physical &&
+              temporarySlot(*receiver) == physical->id &&
+              physical->type == receiverInfo->info.type &&
+              physical->projections.empty() &&
+              findMirTemporaryMaterialization(output, *physical, *receiver,
+                                              mirValuesOf(*receiver)))
+            return physical->id;
           if (const auto referent =
                   heldReferent(value, call.receiver->place).place)
             return referent;
@@ -12192,13 +12227,87 @@ private:
     return id;
   }
 
+  // A transient construction has no local initialization to keep its
+  // shared parent. Prove the exact formal field instead of depending on where
+  // the result happens to be stored. Verification independently replays this.
+  [[nodiscard]] bool retainsSharedEntryField(const HirValue &value,
+                                             const MirLoan &entry,
+                                             MirPlaceId referent) const {
+    if (!value.constructorTarget ||
+        value.borrowOrigin != BorrowOriginKind::Argument ||
+        value.borrowAccess != AccessMode::ReadOnly ||
+        !value.borrowFields.empty() || !value.borrowArguments.empty() ||
+        !entry.entry || entry.kind != MirLoanKind::Parameter || entry.parent ||
+        entry.escapes || entry.access != AccessMode::ReadOnly)
+      return false;
+    const auto *held = output.findLoan(entry.storedDependency);
+    const auto *formal = output.findPlace(entry.source);
+    const auto *place = output.findPlace(referent);
+    const auto arguments = callArgumentValues(value);
+    if (!held || held->kind != MirLoanKind::Stored || !held->entry ||
+        held->parent || held->storedDependency || held->escapes ||
+        held->lifecycleBound || held->twoPhase ||
+        held->source != entry.source || !held->conditions.empty() ||
+        held->designatedFields.empty() ||
+        std::count_if(output.loans.begin(), output.loans.end(),
+                      [&](const MirLoan &candidate) {
+                        return candidate.entry &&
+                               candidate.kind == MirLoanKind::Stored &&
+                               candidate.source == entry.source;
+                      }) != 1 ||
+        !formal || formal->root != MirPlaceRootKind::Binding ||
+        !formal->initiallyAvailable || !formal->projections.empty() ||
+        formal->foreignStorage || formal->capture ||
+        formal->type.kind != SemanticType::Reference ||
+        formal->type.referenceAccess != AccessMode::ReadOnly ||
+        formal->type.arguments.size() != 1 || !place ||
+        place->root != formal->root || place->binding != formal->binding ||
+        place->symbol != formal->symbol || place->foreignStorage ||
+        place->capture || place->access != AccessMode::ReadOnly ||
+        value.borrowArgument >= arguments.size() ||
+        value.borrowArgument >= value.parameterTypes.size() ||
+        place->sourceValue != arguments[value.borrowArgument] ||
+        place->projections.size() < 3 ||
+        place->projections.front().kind != MirProjectionKind::Dereference ||
+        place->projections.back().kind != MirProjectionKind::Dereference)
+      return false;
+    SemanticType type = formal->type.arguments.front();
+    std::vector<SymbolId> path;
+    for (size_t i = 1; i + 1 < place->projections.size(); ++i) {
+      const auto &part = place->projections[i];
+      if (part.kind != MirProjectionKind::Field)
+        return false;
+      const auto field = borrowedFieldType(type, part.field);
+      if (!field)
+        return false;
+      type = *field;
+      path.push_back(part.field);
+    }
+    if (type.kind != SemanticType::Reference || type.arguments.size() != 1 ||
+        type.arguments.front() != place->type)
+      return false;
+    size_t matches =
+        held->designatedFields == path && held->access == type.referenceAccess;
+    for (const auto &sibling : held->additionalDependencies) {
+      if (!sibling.conditions.empty() || sibling.parent || sibling.source)
+        return false;
+      if (sibling.designatedFields == path &&
+          sibling.access == type.referenceAccess)
+        ++matches;
+    }
+    type.referenceAccess = AccessMode::ReadOnly;
+    return matches == 1 && value.parameterTypes[value.borrowArgument] == type;
+  }
+
   // A read-only carrier initialized from a read-only origin loan reborrows
   // that origin when the origin protects the carrier's referent place.
   [[nodiscard]] bool exactReadonlyRetainedParent(const HirValue &value,
                                                  MirLoanId origin,
                                                  MirPlaceId referent) const {
     const MirLoan *selected = output.findLoan(origin);
-    return initializedBindings.contains(value.id) &&
+    return (initializedBindings.contains(value.id) ||
+            (selected &&
+             retainsSharedEntryField(value, *selected, referent))) &&
            value.borrowAccess == AccessMode::ReadOnly && selected != nullptr &&
            selected->access == AccessMode::ReadOnly && referent != 0 &&
            mir_detail::loanProtectsPlace(output, origin, referent,
@@ -14745,8 +14854,72 @@ private:
           resultOrigin->root == MirPlaceRootKind::Binding &&
           resultOrigin->projections.empty() &&
           resultOrigin->type.kind != SemanticType::Reference;
-      if (ownedShellWithExternalContents)
+      const bool mappedWholeShell =
+          kind == MirLoanKind::Stored && !value.borrowFields.empty() &&
+          value.borrowFields.front().origin == BorrowOriginKind::Argument &&
+          value.borrowFields.front().sourceFields.empty() &&
+          value.borrowFields.front().parameter < value.parameterTypes.size() &&
+          value.parameterTypes[value.borrowFields.front().parameter].kind ==
+              SemanticType::Reference &&
+          candidateParent && candidateParent->kind == MirLoanKind::Stored &&
+          !candidateParent->entry && candidateParent->source != origin &&
+          resultOrigin && resultOrigin->root == MirPlaceRootKind::Binding &&
+          resultOrigin->projections.empty() &&
+          resultOrigin->type.kind != SemanticType::Reference &&
+          std::find(candidateParent->carriers.begin(),
+                    candidateParent->carriers.end(),
+                    resultOrigin->binding) != candidateParent->carriers.end();
+      if (ownedShellWithExternalContents || mappedWholeShell)
         parent = 0;
+      // Copying an independently rooted shared stored reference does not
+      // inherit an unrelated mutable sibling's aggregate authority.
+      // Mutable fields still reborrow their lender; unresolved or conditional
+      // field mappings retain the conservative parent.
+      if (kind == MirLoanKind::Stored &&
+          value.borrowAccess == AccessMode::ReadOnly &&
+          value.borrowFields.size() == 1 && value.borrowArguments.empty()) {
+        const auto &mapping = value.borrowFields.front();
+        if (mapping.origin == BorrowOriginKind::Argument &&
+            mapping.access == AccessMode::ReadOnly &&
+            !mapping.sourceFields.empty() && mapping.sourceConditions.empty() &&
+            mapping.resultConditions.empty() &&
+            mapping.parameter < arguments.size() &&
+            mapping.parameter < value.parameterTypes.size() &&
+            value.parameterTypes[mapping.parameter].kind ==
+                SemanticType::Reference) {
+          const MirLoan *group =
+              output.findLoan(localFieldGroup(arguments[mapping.parameter]));
+          if (group && group->kind != MirLoanKind::Stored &&
+              group->storedDependency)
+            group = output.findLoan(group->storedDependency);
+          if (group && group->kind == MirLoanKind::Stored && !group->entry &&
+              !group->parent && !group->storedDependency &&
+              !group->lifecycleBound && !group->twoPhase &&
+              group->conditions.empty()) {
+            std::optional<MirLoanDependency> selected;
+            bool ambiguous = false;
+            const auto consider = [&](const MirLoanDependency &dependency) {
+              if (dependency.designatedFields != mapping.sourceFields)
+                return;
+              if (!dependency.conditions.empty()) {
+                ambiguous = true;
+                return;
+              }
+              ambiguous |= selected.has_value();
+              selected = dependency;
+            };
+            consider({.source = group->source,
+                      .parent = group->parent,
+                      .designatedFields = group->designatedFields,
+                      .access = group->access});
+            for (const auto &dependency : group->additionalDependencies)
+              consider(dependency);
+            if (!ambiguous && selected && selected->source == origin &&
+                selected->access == AccessMode::ReadOnly && !selected->parent)
+              parent = 0;
+          }
+        }
+      }
       const MirLoanId loan = createLoan(kind, origin, value.borrowAccess,
                                         value.id, 0, 0, parent, twoPhase);
       if (shellContract) {
@@ -16338,8 +16511,7 @@ private:
         // store its parameters in another order, as a base initializer
         // passing them swapped does).
         if (const auto &front = value.borrowFields.front();
-            front.origin == BorrowOriginKind::Argument &&
-            front.parameter != value.borrowArgument) {
+            front.origin == BorrowOriginKind::Argument) {
           HirValue selected = value;
           selected.borrowArgument = front.parameter;
           selected.borrowFields = {front};

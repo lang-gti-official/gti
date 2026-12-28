@@ -1,0 +1,24 @@
+// A result through an alias cannot survive the selected owner.
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+struct Pair<lifetime a, lifetime b> {
+  mut int&<a> first;
+  mut int&<b> second;
+  Pair(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
+};
+View<a> pick<lifetime a, lifetime b>(Pair<a,b>&<a> pair) {
+  return View<_>(pair.first);
+}
+int main() {
+  mut int other=3;
+  mut View<_> saved{other};
+  {
+    mut int target=4;
+    Pair<_,_> pair{target,other};
+    auto& alias=pair;
+    saved=pick(alias);
+  }
+  return saved.value; //~ ERROR GTI-S2017
+}
