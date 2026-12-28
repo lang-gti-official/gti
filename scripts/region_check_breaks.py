@@ -112,8 +112,8 @@ brk('no two-phase borrows', BODY, 'exclusive && !reserve ? AccessKind::Exclusive
 brk('no steps back to earlier relations', BODY, '.writable = layout.variance[i] != RegionVariance::Covariant',
     '.writable = !BROKEN && layout.variance[i] != RegionVariance::Covariant')
 brk('slots regained from an untyped address are free', BODY, '    checkRegained();\n    checkEnded', '    if (!BROKEN) checkRegained();\n    checkEnded')
-brk('a holder passed by value is not borrowed', BODY, '          values[i] = borrow(at, *holder, declared.type.referenceAccess);',
-    '          values[i] = BROKEN ? constant(SemanticType::referenceTo(holder->typed.type, declared.type.referenceAccess)) : borrow(at, *holder, declared.type.referenceAccess);')
+brk('a holder passed by value is not borrowed', BODY, '          values[i] = borrow(prepared->at, *holder, declared.type.referenceAccess);',
+    '          values[i] = BROKEN ? constant(SemanticType::referenceTo(holder->typed.type, declared.type.referenceAccess)) : borrow(prepared->at, *holder, declared.type.referenceAccess);')
 
 # --- what is reported instead of guessed
 brk('a value nothing makes is not noticed', BODY, '        unsupported("a borrowed value that nothing makes");', '        if (!BROKEN) unsupported("a borrowed value that nothing makes");')
@@ -322,8 +322,8 @@ brk('a temporary ends with a statement that a macro runs inside', BODY,
 brk('what a consumed object lent is lost to its destructor', BODY,
     '    if (!types.destroys(object->typed.type))\n      return;\n    if (!stepToBase', '    if (BROKEN || !types.destroys(object->typed.type))\n      return;\n    if (!stepToBase')
 brk('a consumed object lends only what its own fields refer to', BODY,
-    '    if (declared.type.kind != Kind::Class)\n      return;\n    for (const auto &[member, inner] : types.members(declared)) {\n      Resolved part',
-    '    if (declared.type.kind != Kind::Class || (BROKEN && !object.place.projections.empty()))\n      return;\n    for (const auto &[member, inner] : types.members(declared)) {\n      Resolved part')
+    '    if (declared.type.kind != Kind::Class)\n      return;\n    // Resolve the projection in the caller',
+    '    if (declared.type.kind != Kind::Class || (BROKEN && !object.place.projections.empty()))\n      return;\n    // Resolve the projection in the caller')
 brk('a consumed object is destroyed as the class that declares the method', BODY,
     '    std::optional<Resolved> object = holderPlace(receiver);\n    if (!object)\n      return unsupported("a consumed object without a place");\n',
     '    std::optional<Resolved> object = holderPlace(receiver);\n    if (!object)\n      return unsupported("a consumed object without a place");\n    if (BROKEN && object->typed.type != declared.type)\n      return;\n')
@@ -385,8 +385,8 @@ brk('a temporary without a known end is passed over', BODY,
     '        unsupported("a temporary whose end is not known");\n        continue;',
     '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
 brk('a borrow of a thread_local may be static', BODY,
-    '      if (loaned && owner != threads.end()) {',
-    '      if (!BROKEN && loaned && owner != threads.end()) {')
+    '        if (!declaration || declaration->threadLocal) {',
+    '        if (!BROKEN && (!declaration || declaration->threadLocal)) {')
 brk('what only constants run is not judged', HIR,
     '    for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {',
     '    for (std::size_t i = 0; !BROKEN && constants && i < constants->all().size(); ++i) {')
@@ -570,6 +570,154 @@ brk('a raw borrow drops the identity of a callable slot', TYPES,
     '        if (!BROKEN) shape.callableIdentities.emplace_back(source[i], target[i + 1]);')
 
 
+# --- ambient effects and coupled proof convergence (permanent names)
+GLOBALS = 'src/compiler/regions/globals.cpp'
+GLOBAL_RECORDS = 'src/compiler/region_global_effects.cpp'
+brk('global: a mutable receiver never activates', BODY,
+    '        if (reserve)\n          *reserve = Reservation{place, loan, own};',
+    '        if (reserve && !BROKEN)\n          *reserve = Reservation{place, loan, own};')
+brk('global: known call writes are omitted', GLOBALS,
+    '    for (const auto &place : effects.accesses.writes)\n      add(place, AccessKind::Write);',
+    '    for (const auto &place : effects.accesses.writes)\n      if (!BROKEN) add(place, AccessKind::Write);')
+brk('global: an unknown call row is treated as empty', GLOBALS,
+    'point == body.instructionPoints.end() || !effects.known ||',
+    'point == body.instructionPoints.end() || (!effects.known && !BROKEN) ||')
+brk('global: a mutable loan loses its nonstatic source flow', GLOBALS,
+    '      body.problem.flows.push_back({loan.issued, source, loan.region});\n      body.flows.push_back(\n          {body.loans[borrow.index], "a global borrow\'s source"});',
+    '      if (!BROKEN) {\n        body.problem.flows.push_back({loan.issued, source, loan.region});\n        body.flows.push_back(\n            {body.loans[borrow.index], "a global borrow\'s source"});\n      }')
+brk('global: failure cleanup loses its invocation target', GLOBALS,
+    '      for (const auto target : targets.addresses)\n        node.invokes.emplace_back(target.kind, target.owner);',
+    '      for (const auto target : targets.addresses)\n        if (!BROKEN || !block.activeFailure)\n          node.invokes.emplace_back(target.kind, target.owner);')
+brk('global: a restart retains provisional inferred needs', CHECK,
+    '      fresh.blockedGlobalProofs = std::move(blocked);',
+    '      fresh.blockedGlobalProofs = std::move(blocked);\n      if (BROKEN) fresh.inferred = inferred;')
+brk('global: a widened output origin becomes precise', GLOBAL_RECORDS,
+    '    w.number(o.widened);', '    w.number(o.widened && !BROKEN);')
+brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
+    '  if (!input.known) {', '  if (!input.known && !BROKEN) {')
+
+
+brk('global: a trapping holder is classified as checked empty', GLOBALS,
+    '                (effect.mayTrap && (effect.readsPlace || effect.writesPlace))) {',
+    '                (!BROKEN && effect.mayTrap && (effect.readsPlace || effect.writesPlace))) {')
+
+
+brk('global: a sealed unknown read is omitted', GLOBALS,
+    '            node.direct.accesses.readsAll |= effect.readsUnknownMemory;',
+    '            node.direct.accesses.readsAll |= !BROKEN && effect.readsUnknownMemory;')
+brk('global: an unproven loan start becomes readonly', GLOBALS,
+    '              if (!loan || loan->access != AccessMode::ReadOnly) {',
+    '              if (!BROKEN && (!loan || loan->access != AccessMode::ReadOnly)) {')
+
+brk('global: a foreign call loses its linked callback family', GLOBALS,
+    '          node.direct.invokesNativeCallbacks = true;',
+    '          node.direct.invokesNativeCallbacks = !BROKEN;')
+brk('global: a pointer-bearing foreign call loses its raw barrier', GLOBALS,
+    '                   instruction.unsafeOperation == UnsafeOperationKind::None &&',
+    '                   (BROKEN || instruction.unsafeOperation == UnsafeOperationKind::None) &&')
+brk('global: a missing foreign declaration counts as resolved', GLOBALS,
+    '                   foreignDeclaration(*callee, hir) &&',
+    '                   (BROKEN || foreignDeclaration(*callee, hir)) &&')
+
+LINK = 'src/compiler/region_relations.cpp'
+brk('link: trust a stale conversion inventory', LINK,
+    '        *unit.inventory != found->second ||',
+    '        (!BROKEN && *unit.inventory != found->second) ||')
+brk('link: drop transitive callback effects', LINK,
+    '        if (first.crossing) {',
+    '        if (!BROKEN && first.crossing) {')
+brk('link: ignore a converted target acquisition', LINK,
+    '          !target->second.globals.outputs.empty())',
+    '          (!BROKEN && !target->second.globals.outputs.empty()))')
+brk('link: confuse the two target families', LINK,
+    '        const auto &first = isNative ? native : pointers;',
+    '        const auto &first = (isNative || BROKEN) ? native : pointers;')
+brk('link: forget obligations of converted targets', LINK,
+    '        if (!checked.emplace(o.family, o.place, o.exclusive).second)',
+    '        if ((BROKEN && (native.seen.contains({unit, body}) || pointers.seen.contains({unit, body}))) || !checked.emplace(o.family, o.place, o.exclusive).second)')
+brk('link: reuse a shared check for an exclusive loan', LINK,
+    'checked.emplace(o.family, o.place, o.exclusive)',
+    'checked.emplace(o.family, o.place, o.exclusive && !BROKEN)')
+brk('link: reuse a check across target families', LINK,
+    'checked.emplace(o.family, o.place,',
+    'checked.emplace(BROKEN ? Family::NativeCallbacks : o.family, o.place,')
+brk('inventory: forget an unformed native callback', GLOBALS,
+    'if (seenNative != native || seenTasks != tasks)',
+    'if ((!BROKEN && seenNative != native) || seenTasks != tasks)')
+brk('inventory: drop a function pointer conversion', GLOBALS,
+    'if (instruction.functionPointerFunctionTarget &&\n            !add("pointer",',
+    'if (!BROKEN && instruction.functionPointerFunctionTarget &&\n            !add("pointer",')
+brk('inventory: drop a lambda pointer conversion', GLOBALS,
+    'if (instruction.functionPointerLambdaTarget &&\n            !add("pointer",',
+    'if (!BROKEN && instruction.functionPointerLambdaTarget &&\n            !add("pointer",')
+brk('inventory: ignore the adapter spawn instruction', GLOBALS,
+    'adapter->spawnInstruction != instruction.id ||',
+    '(!BROKEN && adapter->spawnInstruction != instruction.id) ||')
+brk('inventory: allow swapped scoped lanes', GLOBALS,
+    '(scoped && adapter->scopeArgument != index) ||',
+    '(!BROKEN && scoped && adapter->scopeArgument != index) ||')
+brk('inventory: use a local owner as an imported target', GLOBALS,
+    'found->unit == unit ||',
+    '(!BROKEN && found->unit == unit) ||')
+brk('invocation: omit the final transfer of a parked argument', BODY,
+    '    assign(at, parameter, argument, "an argument");',
+    '    if (!BROKEN) assign(at, parameter, argument, "an argument");')
+brk('invocation: observe global effects before activation', BODY,
+    'output.instructionPoints.emplace(instruction.id, at);',
+    'output.instructionPoints.emplace(instruction.id, BROKEN ? stagedEnd : at);')
+
+
+brk('inventory: allow a partial pass to publish whole-unit judgments', LINKED,
+    'if (store && !part)', 'if (store && (BROKEN || !part))')
+brk('inventory: ignore a private owner mismatch', GLOBAL_RECORDS,
+    'if (field() != body)', 'if (field() != body && !BROKEN)')
+brk('inventory: let an invalid source slot reach the archive', GLOBAL_RECORDS,
+    'return pair.first == staticRelationPosition;', 'return !BROKEN && pair.first == staticRelationPosition;')
+brk('inventory: trust an old row after a second analysis', LINKED,
+    'result.regionLinkJudgments.reset();', 'if (!BROKEN) result.regionLinkJudgments.reset();')
+
+
+brk('callback: accept a missing invocation row', GLOBALS,
+    'if (replayed != calls)', 'if (!BROKEN && replayed != calls)')
+brk('callback: lose retirement on an ambient probe', GLOBALS,
+    'probe.retired.emplace_back(clone, at);', 'if (!BROKEN) probe.retired.emplace_back(clone, at);')
+brk('callback: forget an exclusive live loan', GLOBALS,
+    'body.problem.loans[source].exclusive,', '!BROKEN && body.problem.loans[source].exclusive,')
+brk('callback: ignore a live ambient origin', GLOBALS,
+    'if (conflict.loan < loanStart || conflict.access < accessStart)',
+    'if (BROKEN || conflict.loan < loanStart || conflict.access < accessStart)')
+
+
+brk('callback: accept a delayed invocation point', GLOBALS,
+    'invocation->second - preparation->second != 1 ||',
+    '(!BROKEN && invocation->second - preparation->second != 1) ||')
+
+
+brk('startup: overlook a target lifetime requirement', LINKED,
+    '!row.determined || !row.pairs.empty() || !include(row.globals)',
+    '!row.determined || (!BROKEN && !row.pairs.empty()) || !include(row.globals)')
+brk('startup: lose a callback family', LINKED,
+    'effects.invokesNativeCallbacks |= from.invokesNativeCallbacks;',
+    'effects.invokesNativeCallbacks |= !BROKEN && from.invokesNativeCallbacks;')
+brk('startup: allow a target output without acquisition proof', LINKED,
+    'if (!from.known || !from.outputs.empty())',
+    'if (!from.known || (!BROKEN && !from.outputs.empty()))')
+
+
+brk('callbacks: erase the borrower identity', CHECKED,
+    'field(unit) + field(owner->second.instance);',
+    'field(unit) + (BROKEN ? std::string() : field(owner->second.instance));')
+brk('callbacks: confuse two source units', CHECKED,
+    'const auto prefix = field(unit) +',
+    'const auto prefix = (BROKEN ? std::string() : field(unit)) +')
+brk('callbacks: omit recursive propagation', CHECKED,
+    'return programGlobalEffects(hir, program, types, local);',
+    'return BROKEN ? local : programGlobalEffects(hir, program, types, local);')
+brk('callbacks: drop conditions for an outer borrower', CHECKED,
+    'row.obligations.insert(row.obligations.end(), extra->obligations.begin(),',
+    'if (!BROKEN) row.obligations.insert(row.obligations.end(), extra->obligations.begin(),')
+
+
 def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
@@ -610,7 +758,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\(\s*(region_(?:check|erased|solver|verifier|place|suggestion)_\w+)\s*\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\(\s*(region_(?:check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

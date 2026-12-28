@@ -88,6 +88,12 @@ struct LlvmPackageCode {
   PackageStorageEffects storageEffects;
   PackageRetentions retentions;
   PackageRelations relations;
+  // Authenticated producer inventory, not a final-link verdict. Absence is
+  // unknown, distinct from a present inventory with no bodies or conversions.
+  std::optional<RegionLinkInventory> regionLinkInventory;
+  // Exact rows for all inventory bodies, including private/structural bodies.
+  // Separate from the exported-symbol relations used by ordinary native calls.
+  PackageRelations regionLinkRows;
   std::map<std::size_t, std::string> storageSymbols;
   // Stable source paths let a consumer isolate its concrete instantiations of
   // library code from app code in the incremental LLVM object cache.
@@ -159,6 +165,36 @@ struct LlvmReplacement {
   }
 };
 
+// Passive observations from the final module handed to machine emission.
+// A missing body identity includes generated definitions, aliases and assembly.
+// Audited generated lowering operation, not an unconditional region-effect row.
+enum class LlvmGeneratedAbiOperation { FailureOriginatorV1 };
+enum class LlvmNativeRequirementKind { GeneratedAbiMemoryServices };
+struct LlvmNativeRequirement {
+  LlvmNativeRequirementKind kind = LlvmNativeRequirementKind::GeneratedAbiMemoryServices;
+  std::size_t objectIndex = 0;
+  bool operator==(const LlvmNativeRequirement &) const = default;
+};
+struct LlvmMaterializedDefinition {
+  std::string symbol;
+  std::optional<MirBodyAddress> body;
+  // Ordered object index; local native names may repeat in another object.
+  std::size_t objectIndex = 0;
+  std::optional<LlvmGeneratedAbiOperation> generatedAbi;
+  bool operator==(const LlvmMaterializedDefinition &) const = default;
+};
+struct LlvmMaterialization {
+  bool complete = false;
+  std::vector<LlvmMaterializedDefinition> definitions;
+  // In artifact order, including units with no definitions. A cached object
+  // has bytes but no owner receipt, so complete must still be false.
+  std::vector<std::string> objectDigests;
+  // Unconditional per selected unit, even after helper deletion and cache hits.
+  // This producer cannot discharge them or authorize an empty effect row.
+  std::vector<LlvmNativeRequirement> pendingNativeRequirements;
+  bool operator==(const LlvmMaterialization &) const = default;
+};
+
 struct LlvmBackendOptions {
   LlvmCodegenOptimization optimization = LlvmCodegenOptimization::None;
   bool debugInfo = false;
@@ -170,6 +206,10 @@ struct LlvmBackendOptions {
   bool textualIr = false;
   LlvmCodegenUnits codegen;
   LlvmCodegenUnitCache *unitCache = nullptr;
+  // Comparison-only, invocation-local observation; never changes code,
+  // linkage or admission. Do not share a sink between concurrent invocations.
+  // Partition emitters strip this pointer before creating worker options.
+  LlvmMaterialization *materialization = nullptr;
   // Emit distributed library objects for the platform baseline. Ordinary
   // native compilations retain their host's deployment target.
   bool distributedLibrary = false;

@@ -95,6 +95,9 @@ struct Loan {
   // The place's root is storage of this body, not a global or an object the
   // caller owns.
   bool local = false;
+  // Its reached regions are also needed for provenance (for example ambient
+  // global effects), even when this body has no conflicting access.
+  bool observe = false;
 };
 
 struct Access {
@@ -139,6 +142,9 @@ struct RegionInfo {
   // consumed by a callee (LC-4). Loans added to it later also belong to what
   // it was related to earlier.
   bool writable = false;
+  // A caller source whose reached regions are queried for provenance even
+  // when it cannot produce a missing lifetime relation. Never set on static.
+  bool observe = false;
 };
 
 // Region 0 is `static`.

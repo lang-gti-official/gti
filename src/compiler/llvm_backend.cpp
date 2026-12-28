@@ -249,6 +249,8 @@ LlvmBackend::LlvmBackend(LlvmBackendOptions options) : options(options) {}
 std::string_view LlvmBackend::name() const { return "llvm"; }
 
 BackendArtifact LlvmBackend::generate(LoweredProgram program) {
+  if (options.materialization)
+    *options.materialization = {};
   if (options.codegen.units == 0 || options.codegen.units > maxLlvmCodegenUnits)
     throw BackendUnsupportedError(
         "LLVM code generation unit count is outside 1–256");

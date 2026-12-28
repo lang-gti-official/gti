@@ -7,6 +7,7 @@
 #include "gti/frontend.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <regex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -37,6 +39,37 @@ constexpr RegionVerdict unsupported = RegionVerdict::Unsupported;
 
 // Changes the MIR before the check, for what today's compiler never makes.
 using Edit = std::function<void(const HirProgram &, MirProgram &)>;
+
+// Make missing analysis information explicit in tests of caller doubt. A
+// language feature becoming supported must not turn that control into success.
+Edit incompleteFunctions(std::set<std::string> names) {
+  return [names = std::move(names)](const HirProgram &hir, MirProgram &mir) {
+    std::set<std::string> found;
+    auto &incomplete =
+        const_cast<std::vector<MirBodyAddress> &>(mir.incompleteBodies());
+    for (const auto &function : hir.functionInstances()) {
+      if (!function.source)
+        continue;
+      std::string name = function.source->name().lexeme;
+      if (function.source->operatorName())
+        name = operatorSourceSpelling(function.source->operatorName()->kind);
+      if (function.owner) {
+        const auto owner = std::ranges::find(
+            hir.classInstances(), *function.owner, &HirClassInstance::id);
+        if (owner != hir.classInstances().end() && owner->source)
+          name = owner->source->name().lexeme + "::" + name;
+      }
+      if (names.contains(name)) {
+        incomplete.push_back(
+            {.kind = MirBodyKind::Function, .owner = function.id});
+        found.insert(name);
+      }
+    }
+    if (found != names)
+      throw std::runtime_error(
+          "incomplete-body fixture did not select its targets");
+  };
+}
 
 void remove(MirProgram &program, MirInstructionKind kind) {
   for (const MirFunctionInstance &function : program.functionInstances())
@@ -3092,7 +3125,8 @@ int main() { return 0; }
                 {"rejectedEnded", rejected, "the end of its value"},
                 {"open", unsupported},
                 {"openEnded", unsupported},
-                {"openUsed", unsupported}}) != 0;
+                {"openUsed", unsupported}},
+               incompleteFunctions({"open"})) != 0;
 }
 
 // What a global holds counts as `static`. A parameter, a local and a captured
@@ -4076,6 +4110,208 @@ int main() { return start - Holder().kept; }
 }
 
 // A `thread_local` ends with its thread, so a borrow of one is never `static`.
+// Mutable ambient loans meet direct and transitive accesses at their actual
+// points. A distinct field or a call after the last use remains valid.
+GTI_UNIT_TEST(region_check_mutable_global_effects) {
+  return check("direct and transitive mutable globals", R"(
+mut int state = 1;
+mut int other = 2;
+class Fields { public: static mut int left = 1; static mut int right = 2; };
+thread_local mut int threadState = 1;
+void writeState() { state = 3; }
+void writeChain() { writeState(); }
+void writeOther() { other = 4; }
+void writeRight() { Fields::right = 5; }
+void writeThread() { threadState = 6; }
+int readState() { return state; }
+int writesArgument(int& r) { state = 7; return r; }
+int onlyArgument(int& r) { return r; }
+int directBad() { int& r = state; state = 3; return r; }
+int directGood() { int& r = state; int value = r; state = 3; return value; }
+int callBad() { int& r = state; writeChain(); return r; }
+int callGood() { int& r = state; int value = r; writeChain(); return value; }
+int disjoint() { int& r = state; writeOther(); return r; }
+int fieldDisjoint() { int& r = Fields::left; writeRight(); return r; }
+int fieldBad() { int& r = Fields::right; writeRight(); return r; }
+int sharedRead() { int& r = state; return r + readState(); }
+int exclusiveBad() { mut int& r = state; int value = readState(); return r + value; }
+int childBad() { int& first = state; int& second = first; writeState(); return second; }
+int argumentBad() { return writesArgument(state); }
+int argumentGood() { int value = state; return writesArgument(value); }
+int argumentOnly() { return onlyArgument(state); }
+int threadBad() { int& r = threadState; writeThread(); return r; }
+int threadGood() { int& r = threadState; int value = r; writeThread(); return value; }
+int recursiveBad(bool again) { static mut int local = 1;
+  if (!again) { local = 8; return 0; }
+  int& r = local; [[discard]] recursiveBad(false); return r;
+}
+int recursiveGood(bool again) { static mut int local = 1;
+  if (!again) { local = 8; return 0; }
+  int& r = local; int value = r; [[discard]] recursiveGood(false); return value;
+}
+int main() { return directGood() + callGood() + disjoint() + fieldDisjoint() +
+  sharedRead() + argumentGood() + argumentOnly() + threadGood() + recursiveGood(true); }
+)",
+               {{"directBad", rejected},
+                {"directGood", accepted},
+                {"callBad", rejected},
+                {"callGood", accepted},
+                {"disjoint", accepted},
+                {"fieldDisjoint", accepted},
+                {"fieldBad", rejected},
+                {"sharedRead", accepted},
+                {"exclusiveBad", rejected},
+                {"childBad", rejected},
+                {"argumentBad", rejected},
+                {"argumentGood", accepted},
+                {"argumentOnly", accepted},
+                {"threadBad", rejected},
+                {"threadGood", accepted},
+                {"recursiveBad", rejected},
+                {"recursiveGood", accepted}},
+               {}, {}, true) != 0;
+}
+
+// A global-dependent requirement cannot repeatedly publish and retract its
+// own recursive input relation. Unrelated acyclic inference still converges.
+GTI_UNIT_TEST(region_check_global_inference_cycles) {
+  return check("recursive global inference revocation", R"(
+mut int state = 1;
+void need(int&<static> p) {}
+void direct(int& p, bool again) {
+  need(p); if (again) direct(state, false);
+}
+void second(int& p, bool again);
+void first(int& p, bool again) {
+  need(p); if (again) second(state, false);
+}
+void second(int& p, bool again) { first(p, again); }
+void directCaller(int& p) { direct(p, true); }
+void directLocalCaller() { int local = 1; direct(local, true); }
+void mutualCaller(int& p) { first(p, true); }
+void mutualLocalCaller() { int local = 1; first(local, true); }
+void acyclic(int& p) { need(p); }
+void acyclicCaller(int&<static> p) { acyclic(p); }
+void acyclicBad() { int local = 1; acyclic(local); }
+int independent() { return 2; }
+int main() { return independent(); }
+)",
+               {{"direct", unsupported},
+                {"first", unsupported},
+                {"second", unsupported},
+                {"directCaller", unsupported},
+                {"directLocalCaller", unsupported},
+                {"mutualCaller", unsupported},
+                {"mutualLocalCaller", unsupported},
+                {"acyclic", accepted},
+                {"acyclicCaller", accepted},
+                {"acyclicBad", rejected},
+                {"independent", accepted},
+                {"main", accepted}},
+               {}, {}, true) != 0;
+}
+
+// Global mutable receivers reserve first and activate at the call, exactly as
+// local receivers do. Activation must meet previously live shared borrows.
+GTI_UNIT_TEST(region_check_global_borrow_activation) {
+  return check("global receiver activation", R"(
+struct State {
+  mut int n = 1;
+  State() = default;
+  int& look() { return this.n; }
+  int read() { return this.n; }
+  void set(int value) mut { this.n = value; }
+};
+mut State state{};
+class Statics { public: static mut State state{}; };
+thread_local mut State localState{};
+void change() { state.set(6); }
+int directBad() { int& r = state.look(); state.set(6); return r; }
+int directGood() { int& r = state.look(); int value = r; state.set(6); return value; }
+int callBad() { int& r = state.look(); change(); return r; }
+int callGood() { int& r = state.look(); int value = r; change(); return value; }
+int argumentBad() { int& r = state.look(); state.set(r); return r; }
+int nestedGood() { state.set(state.read()); return state.n; }
+int fieldBad() { int& r = Statics::state.look(); Statics::state.set(6); return r; }
+int fieldGood() { int& r = Statics::state.look(); int value = r; Statics::state.set(6); return value; }
+int threadBad() { int& r = localState.look(); localState.set(6); return r; }
+int threadGood() { int& r = localState.look(); int value = r; localState.set(6); return value; }
+int main() { return directGood() + callGood() + nestedGood() + fieldGood() + threadGood(); }
+)",
+               {{"directBad", rejected},
+                {"directGood", accepted},
+                {"callBad", rejected},
+                {"callGood", accepted},
+                {"argumentBad", rejected},
+                {"nestedGood", accepted},
+                {"fieldBad", rejected},
+                {"fieldGood", accepted},
+                {"threadBad", rejected},
+                {"threadGood", accepted}},
+               {}, {}, true) != 0;
+}
+
+// Scalar failure detectors do not access globals. Actual calls and cleanup
+// reached through their failure successors still contribute their effects.
+GTI_UNIT_TEST(region_check_global_failure_detectors) {
+  return check("global loans across scalar failure detectors", R"(
+namespace numbers { using Number = uint64_t; }
+mut int state = 1;
+mut int other = 2;
+int narrow(int value) { return int(numbers::Number(value)); }
+void write(int value) { int converted = int(numbers::Number(value)); state = 3; }
+void writeOther(int value) { int converted = int(numbers::Number(value)); other = 4; }
+class Cleanup {
+public:
+  Cleanup() {}
+  ~Cleanup() { state = 5; }
+};
+int withCleanup(int value) { Cleanup cleanup{}; return int(numbers::Number(value)); }
+int readOnly(int value) { int& r = state; int converted = narrow(value); return r + converted; }
+int exclusive(int value) { mut int& r = state; int converted = narrow(value); return r + converted; }
+int explicitWrite(int value) { int& r = state; write(value); return r; }
+int disjointWrite(int value) { int& r = state; writeOther(value); return r; }
+int cleanupWrite(int value) { int& r = state; [[discard]] withCleanup(value); return r; }
+int endedBeforeCleanup(int value) { int& r = state; int result = r;
+  [[discard]] withCleanup(value); return result; }
+int main() { return readOnly(1) + exclusive(2) +
+  disjointWrite(3) + endedBeforeCleanup(4); }
+)",
+               {{"readOnly", accepted},
+                {"exclusive", accepted},
+                {"explicitWrite", rejected},
+                {"disjointWrite", accepted},
+                {"cleanupWrite", rejected},
+                {"endedBeforeCleanup", accepted}},
+               {}, {}, true) != 0;
+}
+
+// A sealed read through an owner witness does not become an ambient write.
+// Unknown reads still conflict with an exclusive global borrow, and opaque
+// destruction retains its write barrier even for a borrow-free element type.
+GTI_UNIT_TEST(region_check_global_read_effect_modes) {
+  return check("global loans across unknown reads", R"(
+import std.vector;
+mut std::vector<int> values{};
+mut int state = 1;
+int read() { return values[0]; }
+void destroy() { values.pop_back(); }
+int shared() { int& r = state; int v = read(); return r + v; }
+int exclusive() { mut int& r = state; int v = read(); return r + v; }
+int ended() { mut int& r = state; int v = r; return v + read(); }
+int local() { mut int value = 1; mut int& r = value;
+  int v = read(); return r + v; }
+int destroyed() { int& r = state; destroy(); return r; }
+int main() { return shared() + ended() + local(); }
+)",
+               {{"shared", accepted},
+                {"exclusive", rejected},
+                {"ended", accepted},
+                {"local", accepted},
+                {"destroyed", rejected}},
+               {}, {}, true) != 0;
+}
+
 GTI_UNIT_TEST(region_check_thread_local_borrows) {
   const std::string ends = "the end of the thread that 'name' belongs to";
   return check("borrows of a thread_local", R"(
@@ -5113,7 +5349,8 @@ int main() {
                {{"Odd::look", unsupported},
                 {"Shape::look", accepted},
                 {"run", unsupported},
-                {"plain", accepted}}) != 0;
+                {"plain", accepted}},
+               incompleteFunctions({"Odd::look"})) != 0;
 }
 
 // A result is borrowed where the source names it, before the variables end. MIR
@@ -9174,7 +9411,7 @@ int readOnly(mut Pair* at) {
                 {"overridable", rejected, "conflicts"},
                 {"both", accepted},
                 {"readOnly", rejected, "conflicts"}},
-               {}, {}, true);
+               incompleteFunctions({"Global::operator*", "counted"}), {}, true);
 }
 
 // The compiler walks a fixed array itself, and each step has another element.
@@ -10623,4 +10860,152 @@ int tag<T>() { return 1; }
 int main() { return tag<Carrier<std::meta::return_type<Queries, 0>>>(); }
 )",
                {{"tag", unsupported}});
+}
+
+// An ambient read during invocation meets the already activated receiver.
+// The same read while evaluating another argument still meets only reservation.
+GTI_UNIT_TEST(region_check_global_invocation_after_activation) {
+  return check("global invocation after activation", R"(
+struct State {
+  mut int n = 1;
+  State() = default;
+  int read() { return this.n; }
+  int during() mut { return readGlobal(); }
+  void set(int value) mut { this.n = value; }
+};
+mut State state{};
+int readGlobal() { return state.n; }
+int badReceiver() { return state.during(); }
+int goodLocalReceiver() { mut State local{}; return local.during(); }
+int goodNestedRead() { state.set(readGlobal()); return state.n; }
+int goodSharedReceiver() { return state.read(); }
+int badAlias() { mut State& alias = state; return alias.during(); }
+int freeDuring(mut State& value) { return readGlobal(); }
+int badArgument() { return freeDuring(state); }
+class Reader {
+public:
+  Reader(mut State& value) { int observed = readGlobal(); }
+};
+int badConstructor() { Reader reader{state}; return 0; }
+int main() { return goodLocalReceiver() + goodNestedRead() + goodSharedReceiver(); }
+)",
+               {{"badReceiver", rejected}, {"badAlias", rejected},
+                {"badArgument", rejected}, {"badConstructor", rejected},
+                {"goodLocalReceiver", accepted}, {"goodNestedRead", accepted},
+                {"goodSharedReceiver", accepted}}, {}, {}, true);
+}
+
+// Parking is transport, not proof that the callee received the argument.
+// The staged mutation removes only pass()'s final assignment. Parking and
+// liveness remain, and this accepted case must then become unsupported.
+GTI_UNIT_TEST(region_check_parked_arguments_require_consumption) {
+  return check("parked arguments need a final relation", R"(
+void put(mut int& value) { value = 2; }
+int ordinary() { mut int value = 1; put(value); return value; }
+int branch(bool first) {
+  mut int value = 1;
+  if (first) { put(value); } else { put(value); }
+  return value;
+}
+class ReadOnDrop<lifetime a> {
+  int&<a> value;
+public:
+  ReadOnDrop(int&<a> value) : value(value) {}
+  ~ReadOnDrop() { int observed = this.value; }
+};
+int badCleanup() { mut int value = 1; ReadOnDrop<_> held{value}; put(value); return 0; }
+int goodCleanup() { mut int value = 1; { ReadOnDrop<_> held{value}; } put(value); return value; }
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+void replace(mut View<_>& out, View<_> next) { out = next; }
+int goodFlowBack() {
+  int first = 1; int second = 2; mut View<_> out{first};
+  replace(out, View(second)); return out.value;
+}
+int badFlowBack() {
+  int first = 1; mut View<_> out{first};
+  { int second = 2; replace(out, View(second)); }
+  return out.value;
+}
+int main() { return ordinary() + branch(true) + goodCleanup() + goodFlowBack(); }
+)", {{"ordinary", accepted}, {"branch", accepted},
+      {"goodCleanup", accepted}, {"badCleanup", rejected},
+      {"goodFlowBack", accepted}, {"badFlowBack", rejected}}, {}, {}, true);
+}
+
+// SSA temporary receivers and references retained for a consuming object's
+// destructor are input borrows. They must precede the invocation too.
+GTI_UNIT_TEST(region_check_late_input_borrows_before_invocation) {
+  return check("late input borrows precede invocation", R"(
+struct State {
+  mut int value = 1;
+  State() = default;
+  int during() mut { return readGlobal(); }
+};
+mut State state{};
+int readGlobal() { return state.value; }
+class Holder<lifetime a> {
+  mut int&<a> value;
+public:
+  Holder(mut int&<a> value) : value(value) {}
+  ~Holder() { this.value = 3; }
+  int during() && { return readGlobal(); }
+};
+int temporaryReceiver() { return State().during(); }
+int badConsumed() { return Holder(state.value).during(); }
+int goodConsumed() { mut int local = 1; return Holder(local).during(); }
+int main() { return temporaryReceiver() + goodConsumed(); }
+)", {{"temporaryReceiver", accepted}, {"badConsumed", rejected},
+      {"goodConsumed", accepted}}, {}, {}, true);
+}
+
+// InitializeBase keeps its prepared reference through construction.
+GTI_UNIT_TEST(region_check_invocation_base_preparation) {
+  return check("base constructor operand preparation", R"(
+class Base { public: int e; Base(int& e, int n) : e(e + n) {} };
+class Derived : public Base {
+public:
+  Derived(int& e, int n) : Base(e, n) {}
+};
+int main() { int value = 3; Derived base{value, 2}; return base.e; }
+)", {{"main", accepted}}, {}, {}, true);
+}
+
+GTI_UNIT_TEST(region_check_unstaged_base_preparation) {
+  return check("unstaged base operand remains uncovered", R"(
+struct Shelf {
+  mut int value = 3;
+  Shelf() = default;
+  int& get() { return this.value; }
+  mut int& get() mut { return this.value; }
+  int read() { return this.value; }
+};
+class Base { public: int e; Base(int& e, int n) : e(e + n) {} };
+class Derived : public Base {
+public:
+  Derived(mut Shelf& shelf) : Base(shelf.get(), shelf.read()) {}
+};
+int main() { mut Shelf shelf{}; Derived base{shelf}; return base.e; }
+)", {{"main", unsupported}}, {}, {}, true);
+}
+
+// Delaying an indexed result does not delay protection of the receiver
+// while the accessor itself is executing.
+GTI_UNIT_TEST(region_check_index_invocation_activation) {
+  return check("index invocation before result activation", R"(
+struct State {
+  mut int n = 1;
+  State() = default;
+  mut int& operator[](int i) mut { int observed = readGlobal(); return this.n; }
+  int& operator[](int i) { return this.n; }
+};
+mut State state{};
+int readGlobal() { return state.n; }
+int badAccessor() { state[0] = 3; return state.n; }
+int goodAccessor() { mut State local{}; local[0] = readGlobal(); return local.n; }
+int main() { return goodAccessor(); }
+)", {{"badAccessor", rejected, "a called body"}, {"goodAccessor", accepted}}, {}, {}, true);
 }

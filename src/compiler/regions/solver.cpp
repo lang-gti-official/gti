@@ -301,8 +301,10 @@ private:
     firstRange.resize(regions);
     for (Region r = 0; r < regions; ++r) {
       firstRange[r] = nodeCount;
-      // A region nothing mentions never holds a loan.
-      if (firstEvent[r] == firstEvent[r + 1])
+      // An observed caller is itself a source even without a flow or loan
+      // event: a direct access can query it at any point in the body.
+      if (firstEvent[r] == firstEvent[r + 1] &&
+          !(problem.regions[r].universal && problem.regions[r].observe))
         continue;
       const std::size_t size = needs(r).size();
       nodeCount += static_cast<Node>(size);
@@ -500,7 +502,7 @@ private:
     std::vector<LoanIndex> order;
     for (LoanIndex l = 0; l < problem.loans.size(); ++l) {
       const auto root = onlyRead.find(problem.loans[l].place.root);
-      if ((ends && problem.loans[l].local) ||
+      if (problem.loans[l].observe || (ends && problem.loans[l].local) ||
           (root != onlyRead.end() &&
            (!root->second || problem.loans[l].exclusive)))
         order.push_back(l);
@@ -679,7 +681,7 @@ private:
     for (std::uint32_t c = 0; c < callers.size(); ++c) {
       if (callers[c] == staticRegion)
         continue;
-      bool suspect = false;
+      bool suspect = problem.regions[callers[c]].observe;
       std::vector<Region> pending{callers[c]};
       seen[callers[c]] = c;
       while (!pending.empty() && !suspect) {

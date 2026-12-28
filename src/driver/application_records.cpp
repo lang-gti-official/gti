@@ -10,6 +10,7 @@
 #include "gti/instance_identities.h"
 #include "gti/lexer.h"
 #include "gti/mir.h"
+#include "gti/region_link_records.h"
 
 #include <algorithm>
 #include <cctype>
@@ -24,7 +25,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-20";
+constexpr std::string_view schema = "gti-application-records-21";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -194,6 +195,32 @@ bool raises(const MirProgram &mir, MirBodyKind kind, std::size_t id) {
 std::string digest(std::string_view bytes) {
   Sha256 hash;
   hash.update(bytes);
+  return hash.finishHex();
+}
+
+// The same bytes can belong to a different package, or select different
+// tokens and procedural input grammar. Bind every unit, even dependencies
+// whose text and parser offsets are omitted from the ordinary edit tables.
+std::string linkSourceIdentity(const SourceUnit &unit, std::string_view text) {
+  if (!unit.syntaxDigest)
+    return {};
+  Writer selection;
+  selection.number(unit.syntaxDigest);
+  selection.number(static_cast<unsigned>(unit.role));
+  selection.number(unit.entry);
+  selection.number(unit.prelude);
+  for (const auto *part : {&unit.packageIdentity, &unit.packageRelativePath,
+                           &unit.standardLibraryName}) {
+    selection.number(part->has_value());
+    if (*part)
+      selection.text(**part);
+  }
+  selection.number(unit.proceduralSourceGroups.size());
+  for (const auto offset : unit.proceduralSourceGroups)
+    selection.number(offset);
+  Sha256 hash;
+  hash.update(selection.bytes);
+  hash.update(text);
   return hash.finishHex();
 }
 
@@ -571,6 +598,10 @@ void ApplicationRecords::save(
       });
   auto calls = directCalls(built, *entry);
   std::map<std::string, SourceText> parsed;
+  // save() receives the full producer, never the partial edited MIR. Missing
+  // evidence stays absent; a present empty inventory has its own encoding.
+  const auto [linkInventory, linkRows] =
+      regionLinkRecordsForUnit(built, applicationScope);
   Writer out;
   out.text(schema);
   out.text(producer_);
@@ -590,6 +621,8 @@ void ApplicationRecords::save(
     const auto *written =
         unit.id == entry->id && writtenEntry ? &*writtenEntry : nullptr;
     out.number(written ? sourceTextDigest(*written) : unit.sourceDigest);
+    const auto *text = written ? written : built.sources.find(path);
+    out.text(linkInventory && text ? linkSourceIdentity(unit, *text) : "");
     out.text(embeddedIn(unit));
     out.text(source ? source->logicalName : "");
     out.number(lastUnboundLines[path]);
@@ -599,7 +632,6 @@ void ApplicationRecords::save(
       out.number(token);
       out.number(observer);
     }
-    const auto *text = written ? written : built.sources.find(path);
     const bool own = text && unit.role == SourceUnitRole::Application &&
                      unit.packageIdentity == entry->packageIdentity;
     out.text(own ? *text : "");
@@ -953,6 +985,7 @@ void ApplicationRecords::save(
   out.number(objects.size());
   for (const auto &object : objects)
     out.text(object);
+  out.text(encodeRegionLinkRecords(linkInventory, linkRows));
   std::error_code error;
   std::filesystem::create_directories(file_.parent_path(), error);
   const auto staged = stagedArtifactPath(file_);
@@ -991,6 +1024,13 @@ bool ApplicationRecords::read() {
   for (auto &unit : units_) {
     unit.path = in.text();
     unit.digest = in.number();
+    unit.regionLinkSourceDigest = in.boundedText(64);
+    if (!unit.regionLinkSourceDigest.empty() &&
+        (unit.regionLinkSourceDigest.size() != 64 ||
+         !std::ranges::all_of(unit.regionLinkSourceDigest, [](char c) {
+           return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+         })))
+      return miss("invalid application link source identity");
     unit.embedded = in.text();
     unit.logicalName = in.text();
     unit.lastUnboundSourceLine = in.number();
@@ -1303,7 +1343,13 @@ bool ApplicationRecords::read() {
   objects_.resize(in.number());
   for (auto &object : objects_)
     object = in.text();
-  return in.done();
+  auto [linkInventory, linkRows] =
+      decodeRegionLinkRecords(in.boundedText(regionLinkRecordsLimit));
+  if (!in.done())
+    return false;
+  regionLinkInventory_ = std::move(linkInventory);
+  regionLinkRows_ = std::move(linkRows);
+  return true;
 }
 
 const SourceText *ApplicationRecords::read(const std::string &path) {
@@ -1500,6 +1546,9 @@ bool ApplicationRecords::findEdits(const Unit &unit, const std::string &after) {
 }
 
 bool ApplicationRecords::load(const CompilationInputs &inputs) {
+  regionLinkInputsCurrent_ = false;
+  regionLinkInventory_.reset();
+  regionLinkRows_.clear();
   if (file_.empty())
     return false;
   try {
@@ -1512,6 +1561,7 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
   if (units.size() != units_.size())
     return miss("the imported files changed");
   sources_ = &inputs.sources;
+  bool linkSourcesCurrent = regionLinkInventory_.has_value();
   std::vector<std::pair<std::size_t, const std::string *>> changed;
   for (std::size_t i = 0; i < units.size(); ++i) {
     auto &unit = units_[i];
@@ -1531,6 +1581,13 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
     if (embeddedIn(units[i]) != unit.embedded)
       return miss("an embedded file changed or moved");
     const auto *text = inputs.sources.find(unit.path);
+    // The fast source digest is not provenance for link evidence. Compare
+    // independently against the exact loaded bytes of every source unit,
+    // including dependencies whose bodies are otherwise taken from records.
+    if (linkSourcesCurrent &&
+        (!text || unit.regionLinkSourceDigest.empty() ||
+         linkSourceIdentity(units[i], *text) != unit.regionLinkSourceDigest))
+      linkSourcesCurrent = false;
     if (units[i].sourceDigest == unit.digest &&
         (!testSuite_ || unit.text.empty() || (text && *text == unit.text))) {
       for (const auto &body : unit.bodies)
@@ -1542,17 +1599,27 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
       changed.emplace_back(i, text);
     }
   }
+  // Even a harmless source shift or missing dependency text withholds the
+  // old complete inventory. Partial MIR cannot replace its coverage proof.
+  if (!changed.empty() || !linkSourcesCurrent) {
+    regionLinkInventory_.reset();
+    regionLinkRows_.clear();
+  }
   for (const auto &[i, text] : changed)
     if (!findEdits(units_[i], *text))
       return false;
+  const auto loaded = [&](bool success) {
+    regionLinkInputsCurrent_ = success && changed.empty() && linkSourcesCurrent;
+    return success;
+  };
   if (!edited_.empty())
-    return expandPending();
+    return loaded(expandPending());
   // Something must be compiled, if only to say where the source has moved.
   for (const auto &unit : units)
     if (const auto *source = unit.entry ? read(unit.path.string()) : nullptr)
       for (const auto &function : source->functions)
         if (function.name == "main" && !function.method)
-          return edit(unit.path.string(), function) && expandPending();
+          return loaded(edit(unit.path.string(), function) && expandPending());
   return miss("the program's entry cannot be found");
 }
 
@@ -1589,6 +1656,10 @@ ApplicationRecords::entries() const {
   auto result = std::make_shared<CheckedPackageEntries>();
   result->scope = applicationScope;
   result->application = true;
+  if (regionLinkInputsCurrent_) {
+    result->regionLinkInventory = regionLinkInventory_;
+    result->regionLinkRows = regionLinkRows_;
+  }
   result->edited = edited_;
   result->applicationRootsStable = !redeclared_ && removed_.empty();
   if (inventory_)
@@ -2176,6 +2247,7 @@ bool ApplicationRecords::keepsStorage(const std::vector<LlvmStorage> &rows) {
 }
 
 bool ApplicationRecords::miss(std::string_view reason) {
+  regionLinkInputsCurrent_ = false;
   outcome_ = "compiled every function, because ";
   outcome_ += reason;
   return false;

@@ -144,6 +144,12 @@ struct CheckedPackageEntries {
   PackageStorageEffects storage;
   PackageRetentions retentions;
   PackageRelations relations;
+  // Authenticated producer inventory, not a final-link verdict. Absence is
+  // unknown, distinct from a present inventory with no bodies or conversions.
+  std::optional<RegionLinkInventory> regionLinkInventory;
+  // Exact rows for all inventory bodies, including private/structural bodies.
+  // Separate from the exported-symbol relations used by ordinary native calls.
+  PackageRelations regionLinkRows;
   // The compiler's own installation supplied this object, so any target may
   // bind it, including one that checks every package body from source.
   bool toolchain = false;
