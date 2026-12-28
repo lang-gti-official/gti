@@ -1082,9 +1082,16 @@ be consumed once those loans end; loan flow still rejects an earlier move. A
 text call result without a retained group can supply a read-only temporary
 argument when its exact static GTI target declares a by-value text supplier
 contract and every selected staged input independently has known-empty live
-and expired carrier facts. Missing facts, expression traits and absence of a
+and expired carrier facts. The supplier may be a receiver if the contract names
+the one field the text comes from, or if the receiver is itself the view; a
+contract without a field may mean text of the receiver's own storage. Missing
+facts, expression traits and absence of a
 result loan do not establish ownerlessness. The ordinary materialization,
 consumer result, argument loan and full-expression cleanup checks still apply.
+The same argument may take text that a call copies out of the one field its
+contract names if the object is a parameter or the receiver, or lies inside of
+one. The caller owns that text, so no loan of this body stands for it. The proof
+fails if the carrier flow knows an owner in this body, or an expired one.
 A temporary borrowed by a receiver stage or a call result keeps the drop-only
 rule. A copied carrier argument relays the binding's retained `Stored` group as
 the parent of a scalar reference result, and lowering maps a `Parameter` entry
@@ -1108,8 +1115,10 @@ inspection and replay; the retired private construction-preflight identity is
 not serialized.
 A class's stored-reference inventory includes each non-interface base's paths,
 named by the declaring base's field symbols: an inherited field is a `Field`
-projection of the derived place, so no separate base path kind exists. A base
-initializer whose selected constructor stores reference arguments stages like
+projection of the derived place, so no separate base path kind exists. When
+lowering a reborrow, resolve each field symbol through the concrete bases.
+Only a unique path can select a stored referent independently of its siblings.
+A base initializer whose selected constructor stores reference arguments stages like
 any other base and publishes each stored argument as an escaping `Stored` loan
 with no storage field; the constructor summary and field-origin replay follow
 the base constructor's own origins for the same flattened paths. A reference
@@ -2182,7 +2191,10 @@ marker role used by `?` propagation, which through `std::tryable` branches on
 its `has_value` call and returns the residual's construction or registered conversion. Each propagation
 failure edge retains a path-exclusive boundary alongside the one ordinary
 continuation boundary, so verification can prove exact temporary and lexical
-cleanup without reopening HIR. Program v48 and body v44 serialize the exact
+cleanup without reopening HIR. If propagation leaves nested result regions,
+the residual path unwinds each region from the inside out. Each region's locals
+end before the enclosing expression's loans and temporaries. The success path
+keeps its original scope and temporary state. Program v48 and body v44 serialize the exact
 designated stored-reference field on a by-value carrier's `Stored` entry loan.
 Verification binds that field to the unprojected formal-parameter source and
 uses it to prove the exact runtime referent or returned carrier transfer without
@@ -4799,7 +4811,11 @@ Concrete parameter-pack elements retain separate identities in carrier flow
 and formal effect summaries. An entry origin may name one checked pack-element
 projection; mapping back to an actual argument verifies the concrete pack,
 expanded signature and element index. It never treats an entire pack as one
-argument. Focused MIR checks cover constructed borrowed-record reads and
+argument. For a copied pack element with one shared reference field,
+call-result lowering matches the normalized operand place, entry loan and
+source field before relaying the dependency. The pack expression alone
+cannot identify that owner. Return and cleanup checks still apply.
+Focused MIR checks cover constructed borrowed-record reads and
 independent pack-element retention. Concrete reference and text pack elements
 receive entry loans independently of whether the wrapper returns a borrow;
 body and program verification check their exact access and element identity.
@@ -4941,6 +4957,16 @@ and annotate payload constructions, call results and local reads and moves.
 The program verifier checks each annotation against its own reconstruction. A local's set after an `if` joins both branches' owners and
 alternatives; a loop forgets every local set, a `switch` keeps only sets no arm
 changed, and lending a local mutably forgets its set.
+
+When several whole-value stores attach different loan groups to the same
+binding, a read-only call borrowing that binding must use the group reaching
+the call. The verifier follows the exact typed producer and checks its group
+against executable store effects. Every incoming path must agree. A write,
+an expired loan or an unknown effect invalidates the proof. The full list of
+owners, permissions and guards must agree with the reconstructed value. A
+compact constructor loan can omit its sole field path only when the typed
+constructor proof recovers that path. A constructor retaining the call result
+must observe the same live group and preserve all its owners.
 
 A loan's carriers are MIR's own: a loan starts with the binding or formal
 that holds it, and lowering each later transfer records its recipient.
@@ -6384,6 +6410,23 @@ remains the frame pointer. The contract is a multi-supplier base origin, not a
 suppliers to one path. `verifyMirFunctionBorrowSummary` checks an async
 instance's contract against its parameter types instead of its returns, which
 produce `T`, not the task.
+
+For a direct async function or lambda, `describeAsyncTaskContract` derives
+the retained receiver and parameter occurrences from the concrete signature
+and checks the frame result when present. It keeps each reference's access
+mode and distinguishes values that carry dependencies.
+A missing description leaves retention unknown.
+An empty input list means the verifier rule identifies no eligible retained inputs.
+Callers must still check argument binding, the recorded borrow summary,
+frame cleanup and the dependencies of the resumed result separately.
+
+On verified MIR, `observeDirectAsyncRampCall` matches retained inputs to
+the ordered receiver and argument stages of a direct call in one block.
+For a forwarded parameter loan, the runtime place must dereference the
+same input binding as the entry loan. `observeAsyncRampCallFromHir`
+also checks the source places and call plan in the same lowering snapshot.
+An unsupported operand or missing identity leaves the call unproved.
+These queries supply comparison evidence only and grant no borrow permission.
 
 A synchronous function that returns a task has the same form of contract, over
 the inputs its body ties the task to. Once its body is checked, semantics

@@ -4766,6 +4766,9 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
          .function = functionItemDeclaration,
          .staticMember = staticMember});
   }
+  // Observe only after this expression has recorded its place and binding.
+  if (recordsProjectedStores)
+    observeProjectedStore(expr);
   if (fullExpression)
     finishProgramFullExpression(*fullExpression);
   if (evaluation.owner.valid() &&

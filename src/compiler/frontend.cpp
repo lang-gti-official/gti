@@ -3249,6 +3249,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
+    semantic.setProjectedStoreRecording(options.recordProjectedStores);
     semantic.setLambdaSchemeRecording(options.inspectSemantics ||
                                       options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
@@ -3799,7 +3800,6 @@ HirLoweringResult Frontend::lowerHir(
       if (options.workMetrics)
         ownWork = *options.workMetrics;
     };
-    scope.retainMadeSyntax = static_cast<bool>(options.inspectMir);
     scope.overlook = options.overlook;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =

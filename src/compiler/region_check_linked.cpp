@@ -89,6 +89,10 @@ public:
   BodyNames(const HirProgram &hir, PersistentInstanceIdentities identities)
       : hir(hir), identities(std::move(identities)) {}
 
+  // Class indexes only have meaning in the analysis which made them.
+  // A repeated identity anywhere in that analysis is ambiguous.
+  const std::vector<std::string> &classes() const { return identities.classes; }
+
   // What the body is written as; several bodies can share it.
   std::string declaration(MirBodyAddress address) const {
     const auto owner = address.owner;
@@ -177,12 +181,112 @@ private:
   }
 };
 
+// A query is about the entire set of direct implementations, including
+// an empty set. Resolve identities before crossing an analysis boundary.
+// Matching old members individually would miss a newly added implementation.
+class ClassSnapshot {
+public:
+  ClassSnapshot(const HirProgram &hir, const MirProgram &mir,
+                const std::vector<std::string> &names)
+      : names(names) {
+    const auto &classes = mir.classInstances();
+    if (names.size() != classes.size() ||
+        hir.classInstances().size() != classes.size()) {
+      complete = false;
+      return;
+    }
+    for (std::size_t i = 0; i < classes.size(); ++i) {
+      const auto &row = classes[i];
+      const auto &source = hir.classInstances()[i];
+      if (row.id != i + 1 || source.id != row.id || source.type != row.type ||
+          source.bases != row.bases || source.polymorphic != row.polymorphic ||
+          source.abstract != row.abstract ||
+          mir.findClassByType(row.type) !=
+              classes.begin() + static_cast<std::ptrdiff_t>(i)) {
+        complete = false;
+        return;
+      }
+      if (!ids.emplace(names[i], row.id).second)
+        ids[names[i]] = 0;
+      if (row.polymorphic || row.abstract) {
+        open.insert(row.id);
+        derived.try_emplace(row.id);
+      }
+      for (const auto &base : row.bases) {
+        if (!base.instance || base.instance > classes.size() ||
+            classes[base.instance - 1].type != base.type ||
+            !derived[base.instance].insert(row.id).second) {
+          complete = false;
+          return;
+        }
+      }
+    }
+  }
+
+  bool nameQueries(RegionClassQueries &seen) const {
+    if (!complete || seen.incomplete || !seen.named.empty())
+      return false;
+    for (const auto &[base, children] : seen.local) {
+      const auto actual = derived.find(base);
+      if (!open.contains(base) || actual == derived.end() ||
+          actual->second != children || !unique(base))
+        return false;
+      auto &found = seen.named[names[base - 1]];
+      for (const auto child : children) {
+        if (!unique(child))
+          return false;
+        found.insert(names[child - 1]);
+      }
+    }
+    return true;
+  }
+
+  bool matches(const RegionClassQueries &seen) const {
+    if (!complete || seen.incomplete || !seen.local.empty())
+      return false;
+    for (const auto &[base, children] : seen.named) {
+      const auto id = ids.find(base);
+      if (base.empty() || id == ids.end() || !open.contains(id->second))
+        return false;
+      const auto found = derived.find(id->second);
+      if (found == derived.end() || found->second.size() != children.size())
+        return false;
+      for (const auto child : found->second)
+        if (!unique(child) || !children.contains(names[child - 1]))
+          return false;
+    }
+    return true;
+  }
+
+private:
+  const std::vector<std::string> &names;
+  bool complete = true;
+  std::map<std::string, HirClassInstanceId> ids;
+  std::set<HirClassInstanceId> open;
+  RegionClassQueries::Instances derived;
+
+  bool unique(HirClassInstanceId id) const {
+    return id && id <= names.size() && !names[id - 1].empty() &&
+           ids.at(names[id - 1]) == id;
+  }
+};
+
 } // namespace
 
 void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
                         const RegionSchemeProvider &schemes,
                         RegionCheckReport &report) {
   const BodyNames names(hir, schemes.instanceIdentities(hir));
+  if (!report.classQueries.empty()) {
+    const ClassSnapshot snapshot(hir, mir, names.classes());
+    for (auto &[key, observation] : report.classQueries) {
+      if (!snapshot.nameQueries(observation)) {
+        observation.incomplete = true;
+        observation.named.clear();
+      }
+      observation.local.clear();
+    }
+  }
   std::set<std::pair<MirBodyKind, std::size_t>> judged;
   for (const RegionBodyReport &body : report.bodies)
     judged.emplace(body.address.kind, body.address.owner);
@@ -265,31 +369,103 @@ std::string formatLinkedBodies(const FrontendResult &built,
 }
 
 std::string recordRegionRows(FrontendResult &result,
-                             const RegionCheckReport &report, bool part) {
+                             const RegionCheckReport &report, bool part,
+                             RegionRecordMode mode) {
+  if (mode == RegionRecordMode::Disabled)
+    return {};
+  // An inspection may have succeeded before a later step failed. Even then
+  // its observations are useful for comparison, never for a later build.
+  const bool store =
+      mode == RegionRecordMode::Store && report.hasMir &&
+      result.canGenerateCode() && !result.cancelled &&
+      !result.hadSuppressedDiagnostics && result.inspectionGap.empty() &&
+      !result.mirBorrowRejected &&
+      std::ranges::none_of(result.diagnostics, [](const Diagnostic &d) {
+        return d.severity == DiagnosticSeverity::Error;
+      });
   const BodyNames names(
       result.hir, persistentInstanceIdentities(result.semantics, result.hir));
-  // A name that two bodies share says nothing about either.
-  std::map<std::string, const RegionBodyReport *> judged;
-  for (const RegionBodyReport &body : report.bodies)
-    if (const auto name =
-            report.names.find({body.address.kind, body.address.owner});
-        name != report.names.end() && !name->second.instance.empty())
-      if (const auto [known, first] =
-              judged.emplace(name->second.instance, &body);
-          !first)
-        known->second = nullptr;
+  // Compare observed class lookups by stable identity only. These lines
+  // are evidence for a later link check. They grant no saved verdict.
+  std::optional<ClassSnapshot> snapshot;
+  if (!report.classQueries.empty())
+    snapshot.emplace(result.hir, result.mir, names.classes());
+  // Match by persistent instance, never by declaration or by the order of
+  // lowering. Count even bodies without a verdict on both sides. A duplicate
+  // makes all uses of the name ambiguous, including the first.
+  struct Match {
+    const RegionBodyReport *judgment = nullptr;
+    const RegionClassQueries *observations = nullptr;
+    std::size_t sources = 0;
+    std::size_t destinations = 0;
+    bool ambiguous = false;
+  };
+  std::map<std::string, Match> matches;
+  for (const auto &[address, name] : report.names)
+    if (!name.instance.empty()) {
+      auto &match = matches[name.instance];
+      ++match.sources;
+      if (const auto it = report.classQueries.find(address);
+          it != report.classQueries.end())
+        match.observations = &it->second;
+    }
+  for (const RegionBodyReport &body : report.bodies) {
+    const auto name =
+        report.names.find({body.address.kind, body.address.owner});
+    if (name == report.names.end() || name->second.instance.empty())
+      continue;
+    auto &match = matches.at(name->second.instance);
+    if (match.judgment)
+      match.ambiguous = true;
+    match.judgment = &body;
+  }
+  for (const auto *withoutJudgment : {&report.settled, &report.unjudged})
+    for (const auto address : *withoutJudgment) {
+      const auto name = report.names.find({address.kind, address.owner});
+      if (name != report.names.end() && !name->second.instance.empty())
+        matches.at(name->second.instance).ambiguous = true;
+    }
+  const auto addresses = enumerateMirBodyAddresses(result.mir);
+  for (const MirBodyAddress address : addresses)
+    if (const auto name = names.instance(address); !name.empty())
+      ++matches[name].destinations;
   static constexpr std::string_view verdicts[] = {"accepted", "rejected",
                                                   "unsupported"};
   std::ostringstream out;
-  std::set<std::string> met;
-  for (const MirBodyAddress address : enumerateMirBodyAddresses(result.mir)) {
+  for (const MirBodyAddress address : addresses) {
     const std::string name = names.instance(address);
-    if (name.empty() || !met.insert(name).second)
+    if (name.empty())
+      continue;
+    const auto &match = matches.at(name);
+    if (match.destinations != 1)
       continue;
     // A part has only some of the module's initializers. An edit changes none
     // of them.
     if (part && address.kind == MirBodyKind::Module)
       continue;
+    // A successful override comparison may have no executable body.
+    // Observe its lookups separately, without manufacturing a body row.
+    if (match.sources == 1 && match.observations) {
+      const auto &observed = *match.observations;
+      const bool incomplete = !snapshot || !snapshot->matches(observed);
+      if (incomplete || !observed.named.empty()) {
+        out << (part ? "region-check part classes: " : "region-check classes: ")
+            << names.declaration(address) << " name=" << name
+            << " snapshot=" << (part ? "partial" : "source") << " body="
+            << (omitted(result.hir, address) ? "omitted"
+                : match.judgment             ? "judged"
+                                             : "signature-only");
+        if (incomplete)
+          out << " incomplete";
+        else
+          for (const auto &[base, children] : observed.named) {
+            out << " base=" << base << " count=" << children.size();
+            for (const auto &child : children)
+              out << " derived=" << child;
+          }
+        out << '\n';
+      }
+    }
     if (omitted(result.hir, address)) {
       const RegionRelations *row = result.mir.regionRelations(address);
       out << "region-check reused: " << names.declaration(address)
@@ -297,13 +473,15 @@ std::string recordRegionRows(FrontendResult &result,
           << " name=" << name << '\n';
       continue;
     }
-    const auto found = judged.find(name);
-    if (found == judged.end() || !found->second)
+    if (match.sources != 1 || match.ambiguous || !match.judgment)
       continue;
-    const RegionBodyReport &body = *found->second;
-    if (address.kind == MirBodyKind::Function ||
-        address.kind == MirBodyKind::Constructor ||
-        address.kind == MirBodyKind::Destructor)
+    const RegionBodyReport &body = *match.judgment;
+    if (store && body.verdict == RegionVerdict::Accepted &&
+        body.errors.empty() && body.unsupported.empty() && !body.verification &&
+        body.row.determined &&
+        (address.kind == MirBodyKind::Function ||
+         address.kind == MirBodyKind::Constructor ||
+         address.kind == MirBodyKind::Destructor))
       result.mir.recordRegionRelations(address, body.row);
     out << (part ? "region-check part record: " : "region-check record: ")
         << verdicts[static_cast<std::size_t>(body.verdict)] << ' '

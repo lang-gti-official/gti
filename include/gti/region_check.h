@@ -43,11 +43,76 @@ struct RegionCheckError {
 inline constexpr std::size_t staticSlotPosition =
     std::numeric_limits<std::size_t>::max();
 
+// Lifetimes to write in the source. Every edit names one lifetime.
+struct LifetimeSuggestion {
+  struct Edit {
+    enum class Place {
+      // `<name>` behind the token, or `name` instead of it.
+      Behind,
+      Instead,
+      // The type or declaration that the token names gets `name` as the
+      // lifetime with the number `index` in its angle brackets.
+      Argument,
+      Parameter,
+    };
+    Place place = Place::Behind;
+    SourceSpan token;
+    std::string name;
+    std::size_t index = 0;
+    // How many of them the type has already.
+    std::size_t written = 0;
+  };
+  struct Declaration {
+    // Something inside the declaration, on its first line.
+    SourceSpan start;
+    SourceSpan name;
+    std::vector<Edit> edits;
+  };
+  // The one with the error first.
+  std::vector<Declaration> declarations;
+  // Where the error is in a caller: the functions whose results are not
+  // written as their bodies make them.
+  std::vector<std::string> callees;
+  // Set instead: why nothing is suggested.
+  std::string none;
+};
+
+// The same as text.
+struct WrittenSuggestion {
+  // A declaration up to its body, with the edits made.
+  struct Head {
+    std::string source;
+    int line = 0;
+    std::string text;
+  };
+  struct Edit {
+    std::string source;
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::string replacement;
+  };
+  // The body still writes a lifetime that its result had before.
+  struct Use {
+    std::string source;
+    int line = 0;
+    std::string name;
+  };
+  std::vector<Head> heads;
+  std::vector<Edit> edits;
+  std::vector<Use> uses;
+};
+
+[[nodiscard]] std::optional<WrittenSuggestion>
+writeSuggestion(const LifetimeSuggestion &suggestion,
+                const SourceManager &sources);
+
 struct RegionBodyReport {
   MirBodyAddress address;
   std::string name;
   RegionVerdict verdict = RegionVerdict::Accepted;
   std::vector<RegionCheckError> errors;
+  // What to write if the errors are about a relation that is not written.
+  std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
   // Set when the independent verifier refuses the solver's answer.
@@ -77,6 +142,15 @@ struct RegionBodyReport {
   double verifyMicroseconds = 0;
 };
 
+// LC-4 observation only. An empty set is a real lookup with no matching
+// implementation in this snapshot. It says nothing about another link.
+struct RegionClassQueries {
+  using Instances = std::map<HirClassInstanceId, std::set<HirClassInstanceId>>;
+  Instances local;
+  bool incomplete = false;
+  std::map<std::string, std::set<std::string>> named;
+};
+
 struct RegionCheckReport {
   std::vector<RegionBodyReport> bodies;
   // Bodies that need no verdict, because they have no code.
@@ -102,6 +176,8 @@ struct RegionCheckReport {
   bool hasMir = false;
   // All of the check, its shared tables included.
   double microseconds = 0;
+  std::map<std::pair<MirBodyKind, std::size_t>, RegionClassQueries>
+      classQueries;
 };
 
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
@@ -139,9 +215,13 @@ struct RegionCheckReport {
 // written-while-borrowed, borrowed-while-mutably-borrowed,
 // mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
 // relation-missing.
+//
+// `foreign` has the files that the program's author cannot change, so nothing
+// is written into them.
 [[nodiscard]] std::string
 formatRegionReport(const RegionCheckReport &report, bool everyBody,
-                   const SourceManager *sources = nullptr);
+                   const SourceManager *sources = nullptr,
+                   const std::set<std::string> &foreign = {});
 
 // The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
 // in place of all of it: without `report` the analysis never reached the
@@ -186,6 +266,10 @@ accountedRegionBodies(const RegionCheckReport *report);
 formatLinkedBodies(const FrontendResult &built,
                    const std::set<std::string> &accounted);
 
+// Only a successful build's own analysis can publish reusable rows. A
+// diagnostic or second analysis can still report the exact same evidence.
+enum class RegionRecordMode { Disabled, CompareOnly, Store };
+
 // Enters the rows of `report` in the program of `result`, which may number its
 // instances differently, and lists them, one line for each body that has a name
 // of its own:
@@ -201,7 +285,7 @@ formatLinkedBodies(const FrontendResult &built,
 // lists the bodies it lacks, with the row that came with each.
 [[nodiscard]] std::string recordRegionRows(FrontendResult &result,
                                            const RegionCheckReport &report,
-                                           bool part);
+                                           bool part, RegionRecordMode mode);
 
 // Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
 // An empty value, `0` and `off` mean no check and remove the variable, so that
@@ -219,9 +303,10 @@ formatLinkedBodies(const FrontendResult &built,
 // and prints both, so that they can be compared with a check of everything.
 // Its cache has keys of its own. The verdicts of a build still come from a
 // check of the whole program.
-[[nodiscard]] bool regionRecordsRequested();
+[[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
-inline constexpr std::string_view regionRulesVersion = "1";
+inline constexpr std::string_view regionRulesVersion =
+    "13-structural-nonmaterial-identities";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);
