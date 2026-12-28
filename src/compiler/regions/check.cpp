@@ -1154,10 +1154,20 @@ private:
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
-      const auto thread = generated.threadLocals.find(conflict.loan);
+      const auto thread =
+          problem.accesses[conflict.access].kind == AccessKind::EndBody ||
+                  access.what == "the end of its storage"
+              ? generated.threadLocals.find(conflict.loan)
+              : generated.threadLocals.end();
       report.errors.push_back(
           {.message = (thread == generated.threadLocals.end()
-                           ? std::string(access.what)
+                           ? problem.accesses[conflict.access].kind ==
+                                     AccessKind::EndBody &&
+                                     generated.canonicalGlobalLoans.contains(
+                                         conflict.loan)
+                                 ? std::string("the end of what a mutable "
+                                               "global can lend for")
+                                 : std::string(access.what)
                            : "the end of the thread that '" + thread->second +
                                  "' belongs to") +
                       " (i" + std::to_string(access.instruction) +
@@ -1191,6 +1201,16 @@ private:
     std::vector<RegionCheckError> certain = report.errors;
     std::vector<std::optional<Relation>> about(report.errors.size());
     std::vector<std::optional<Relation>> certainAbout = about;
+    // What a mutable global lent for too long was refused at the body's end.
+    std::set<LoanIndex> overlong;
+    for (const Conflict &conflict : solution.conflicts)
+      if (problem.accesses[conflict.access].kind == AccessKind::EndBody)
+        overlong.insert(conflict.loan);
+    std::erase_if(solution.missing, [&](const MissingRelation &missing) {
+      const auto source = generated.globalSources.find(missing.longer);
+      return source != generated.globalSources.end() &&
+             overlong.contains(source->second.loan);
+    });
     for (const MissingRelation &missing : solution.missing)
       infer(key, generated, missing, report);
     // What the callers provide can also prove what only `return` needs, such
@@ -2197,6 +2217,8 @@ private:
     const auto name = [&](Region region, auto position) -> std::string {
       if (region == staticRegion || generated.staticResults.contains(region))
         return "static";
+      if (generated.globalSources.contains(region))
+        return "a mutable global";
       if (position == generated.positionOf.end())
         return generated.resultSlots.contains(region) || !consumes(key)
                    ? "the result's lifetime"

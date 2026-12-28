@@ -70,6 +70,8 @@ struct CallSlots {
 struct GlobalOrigin {
   RegionGlobalPlace place;
   bool widened = false;
+  // Of a global that nothing writes after its initializer.
+  bool constant = false;
   bool operator==(const GlobalOrigin &) const = default;
 };
 struct AmbientGlobalSource {

@@ -1904,6 +1904,9 @@ private:
         const LoanIndex loan = addLoan(at, place, own, exclusive && !reserve);
         if (reserve)
           *reserve = Reservation{place, loan, own};
+        // LC-8: only an immutable global lends for longer than this body runs.
+        if (!declaration || declaration->mutableStorage)
+          output.problem.loans[loan].local = true;
         // Even a read-only thread-local declaration ends with its thread.
         if (!declaration || declaration->threadLocal) {
           output.problem.loans[loan].local = true;

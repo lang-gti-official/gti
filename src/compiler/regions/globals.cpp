@@ -175,12 +175,12 @@ class Origins {
                 result.push_back(std::move(origin));
           }
         }
-      // A caller region can have no loan batch when no value has reached it.
-      // Static, unlike an ordinary caller lifetime, may hide a global origin.
+      // Without a loan and without a lifetime of the caller, what is borrowed
+      // is there for `static`. No global that can change lends for that long,
+      // so such a borrow does not lead to one.
       if (!found &&
-          (self || region == staticRegion || body.globalSources.contains(region) ||
-           region >= body.problem.regions.size() ||
-           !body.problem.regions[region].universal))
+          (self || body.globalSources.contains(region) ||
+           region >= body.problem.regions.size()))
         complete = false;
       return result;
     }
@@ -199,7 +199,10 @@ class Origins {
       complete = false;
       return {};
     }
-    Origin result{{declaration->identity, {}}, false};
+    Origin result{{declaration->identity, {}},
+                  false,
+                  !declaration->mutableStorage && !declaration->threadLocal &&
+                      !declaration->foreignStorage};
     if (!append(result, source.projections, 0, source.projections.size(),
                 widenAt))
       return {};
@@ -318,7 +321,17 @@ public:
                                                    : result.accesses.writes;
       dest.push_back(access.origin.place);
     }
-    // Global-origin outputs need a call-site acquisition contract. Until that
+    // A global that never changes can be handed out without telling anybody.
+    // One that changes cannot be handed out at all. The end of the body then
+    // refuses it, if the body has an end.
+    const bool refused = std::ranges::any_of(
+        solution.conflicts, [&](const Conflict &conflict) {
+          return body.problem.accesses[conflict.access].kind ==
+                     AccessKind::EndBody &&
+                 body.globalRoots.contains(
+                     body.problem.loans[conflict.loan].place.root);
+        });
+    // Others need a call-site acquisition contract. Until that
     // mapping is emitted, the row is incomplete rather than claiming that a
     // lifetime-only signature proves the returned reference.
     for (const Batch &batch : solution.batches) {
@@ -338,8 +351,11 @@ public:
           if (batch.callers) {
             if (body.globalSources.contains(batch.sources[bit]))
               complete = false;
-          } else if (!loan(batch.sources[bit]).empty())
+          } else if (!refused &&
+                     !std::ranges::all_of(loan(batch.sources[bit]),
+                                          &Origin::constant)) {
             complete = false;
+          }
         }
       }
     }
@@ -745,6 +761,36 @@ bool foreignDeclaration(const MirFunctionInstance &target,
          instance->parameterTypes == target.parameterTypes;
 }
 
+// The C functions behind the standard library call nothing but what a call
+// gives them. Those of a program can also run a callback that they kept.
+bool runtimeDeclaration(const MirFunctionInstance &target,
+                        const HirProgram &hir) {
+  const auto *instance = hir.findFunctionInstance(target.id);
+  if (!instance || instance->declaration != target.declaration ||
+      std::ranges::any_of(target.parameterTypes, [](const auto &type) {
+        return type.hasNativeFunctionShape();
+      }))
+    return false;
+  const auto &units = hir.analysisSeal().sourceGraph.units;
+  const auto unit = std::ranges::find_if(units, [&](const auto &one) {
+    return one.id == instance->sourceUnit;
+  });
+  return unit != units.end() && unit->role != SourceUnitRole::Application;
+}
+
+// A base whose generated default constructor has nothing to do has none that
+// the MIR could name.
+bool constructsPlainBase(const MirInstruction &instruction,
+                         const MirProgram &program) {
+  if (instruction.kind != MirInstructionKind::InitializeBase ||
+      instruction.constructorTarget || !instruction.operands.empty())
+    return false;
+  const auto base = program.findClassByType(instruction.info.type);
+  return base != program.classInstances().end() &&
+         base->defaultConstructor == SpecialMemberStatus::Generated &&
+         !base->generatedDefaultRequiresSchedule;
+}
+
 void mergeInvokedEffects(RegionGlobalEffects &into,
                          const RegionGlobalEffects &from) {
   if (!into.known || !from.known || !from.outputs.empty()) {
@@ -849,7 +895,10 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           // C code reaches its own storage and what it was given to call. The
           // declaration answers for what a result of it borrows.
           boundary = false;
-          node.invokes = calls->fromC();
+          node.invokes.clear();
+          if (!callee || instruction.nativeCallbackAdapter ||
+              !runtimeDeclaration(*callee, hir))
+            node.invokes = calls->fromC();
           node.direct.accesses.readsForeign = true;
           node.direct.accesses.writesForeign = true;
         } else if (instruction.dispatch != CallDispatch::Static) {
@@ -961,6 +1010,10 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
       case MirInstructionKind::Count:
         node.direct.known = false;
         break;
+      case MirInstructionKind::InitializeBase:
+        if (constructsPlainBase(instruction, program))
+          boundary = false;
+        break;
       case MirInstructionKind::Compute:
       case MirInstructionKind::Load:
       case MirInstructionKind::Initialize:
@@ -974,7 +1027,6 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
       case MirInstructionKind::EndBorrow:
       case MirInstructionKind::Lifecycle:
       case MirInstructionKind::CallBody:
-      case MirInstructionKind::InitializeBase:
       case MirInstructionKind::ParkRangeCursor:
       case MirInstructionKind::RestoreRangeCursor:
       case MirInstructionKind::EnsureThreadLocal:
