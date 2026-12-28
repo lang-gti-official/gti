@@ -1427,6 +1427,14 @@ sibling's parent authority. Conditional mappings, aggregate ancestry and a
 selected dependency with its own parent retain the existing conservative chain;
 this rule cannot erase an exclusive ancestor.
 
+A result naming a receiver lifetime maps every nested stored-reference path
+through the declaring classes and their lifetime substitutions. An unknown
+path retains its conservative supplier. A receiver contract that excludes
+other stored paths requires independently reconstructed return flow, even
+when its class-bound lifetime is not an explicit argument contract. Missing
+flow cannot authorize the narrower summary, including when every receiver
+supplier is omitted from a receiver/argument union.
+
 A view of a materialized owning temporary borrows the temporary's allocation.
 For example, a span of a temporary vector of string views expires when the
 vector is destroyed, even if the strings remain live. Lowering preserves the

@@ -4070,13 +4070,22 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
     if (!paths)
       return false;
     for (const auto &path : *paths) {
-      // A result in one class region is supplied only by fields written in
-      // that region; a field that writes no region holds the implicit one.
+      // Bind every nested stored path in the receiver's declaration context.
+      // An outer Pair<a,b> field alone cannot identify which region its
+      // selected reference stores. Unknown paths keep the conservative source.
       if (origin == BorrowOriginKind::Receiver && !storedRegion.empty() &&
-          !path.fields.empty() && path.fields.front().declaration != nullptr) {
-        std::vector<std::string> names;
-        collectRegionNames(path.fields.front().declaration->type(), names);
-        if (!names.empty() && !contains(names, storedRegion))
+          type.kind == SemanticType::Class &&
+          type.classId == function.ownerClass && type.classId != 0 &&
+          type.classId <= classes.size() &&
+          classInfo(type.classId).declaration != nullptr) {
+        TypeRef receiverSyntax(classInfo(type.classId).declaration->name());
+        for (const auto &binder :
+             classInfo(type.classId).declaration->lifetimeParameters()) {
+          receiverSyntax.lifetimeArguments.emplace_back(binder.name);
+        }
+        const auto region =
+            storedPathResultRegion(receiverSyntax, type, path.fields, false);
+        if (region && *region != storedRegion && *region != "static")
           continue;
       }
       auto fields = storedFieldSymbols(type, path.fields);

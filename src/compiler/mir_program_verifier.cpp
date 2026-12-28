@@ -22453,13 +22453,54 @@ public:
                                         : nullptr;
   }
 
-  // An explicit argument contract that leaves something a declared supplier
-  // holds out of a result path: a `Pair<a, b>` result's `first` leaves out
-  // the parameters of `b`, and leaves out `q.second` of a by-value
-  // `Pair<a, b> q`. A path the result's access could not take from it is
-  // not left out.
+  // A complete contract that omits an eligible stored supplier from a result
+  // path needs independently reconstructed return flow. This includes class-
+  // bound receiver lifetimes as well as explicit argument contracts. A path
+  // the result's access could not take is not an eligible supplier.
   bool narrowedClaim(const MirFunctionInstance &function,
                      const FunctionBorrowDependencySummary &claim) const {
+    // A receiver-region contract can also exclude stored suppliers. Class
+    // lifetime results do not carry the explicit-argument-contract flag.
+    // Never authorize that narrower bound from unavailable return flow.
+    if (function.owner && !function.staticMember &&
+        (function.returnBorrowOrigin == BorrowOriginKind::Receiver ||
+         std::any_of(claim.dependencies.begin(), claim.dependencies.end(),
+                     [](const auto &row) {
+                       return row.origin == BorrowOriginKind::Receiver;
+                     }))) {
+      const auto *owner = program.findClassInstance(*function.owner);
+      const auto inventory =
+          owner ? findStoredCarrierReferenceInventory(program, owner->type)
+                : std::nullopt;
+      if (!inventory)
+        return true;
+      for (const auto &path : claim.dependencies) {
+        const auto names =
+            [&](const std::vector<SymbolId> &fields,
+                const std::vector<BorrowDependencyCondition> &conditions) {
+              return std::any_of(
+                  claim.dependencies.begin(), claim.dependencies.end(),
+                  [&](const auto &row) {
+                    return row.origin == BorrowOriginKind::Receiver &&
+                           row.resultFields == path.resultFields &&
+                           row.resultConditions == path.resultConditions &&
+                           row.access == path.access &&
+                           row.sourceConditions.size() <= conditions.size() &&
+                           std::equal(row.sourceConditions.begin(),
+                                      row.sourceConditions.end(),
+                                      conditions.begin()) &&
+                           row.sourceFields.size() <= fields.size() &&
+                           std::equal(row.sourceFields.begin(),
+                                      row.sourceFields.end(), fields.begin());
+                  });
+            };
+        for (const auto &held : *inventory)
+          if ((path.access != AccessMode::Mutable ||
+               held.reference.referenceAccess == AccessMode::Mutable) &&
+              !names(held.fields, held.conditions))
+            return true;
+      }
+    }
     if (!function.explicitReturnBorrowOrigin ||
         function.returnBorrowOrigin != BorrowOriginKind::Argument)
       return false;
@@ -22555,7 +22596,7 @@ public:
       // the callees' own shown flow instead of their whole contracts.
       const bool narrowed = narrowedClaim(*function, claim);
       std::optional<CompleteBorrowFlow> precise;
-      if (function->explicitReturnBorrowOrigin &&
+      if ((function->explicitReturnBorrowOrigin || narrowed) &&
           (!observed || (narrowed && !claimCovers(*observed)))) {
         precise = preciseFlow(*function);
         if (precise)
@@ -22568,7 +22609,7 @@ public:
       // contract omits for its path is a return the signature does not
       // permit, not unknown flow whose contract the body's union-wide return
       // checks bound. Reject that return.
-      if (!observed && function->explicitReturnBorrowOrigin &&
+      if (!observed && (function->explicitReturnBorrowOrigin || narrowed) &&
           (precise || flows[id - 1]))
         for (const auto &returned :
              (precise ? *precise : *flows[id - 1]).normalReturns) {
