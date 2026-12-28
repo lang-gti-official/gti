@@ -1422,6 +1422,11 @@ result regions and unresolved parameter syntax retain conservative suppliers.
 A whole-input mapping through a local reference alias uses its verified
 physical address; the alias's external stored dependencies remain separate.
 
+Scalar reference arguments retain their executed referent loans when getters
+supply aggregate fields. The physical-shell mapping for a reference to a
+borrow-carrying object does not replace that scalar referent with its staged
+reference place. Nearby owner-expiry checks still reject the returned borrow.
+
 Copying an exact, independently rooted shared field does not acquire a mutable
 sibling's parent authority. Conditional mappings, aggregate ancestry and a
 selected dependency with its own parent retain the existing conservative chain;

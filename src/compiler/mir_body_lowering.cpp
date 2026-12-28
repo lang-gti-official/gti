@@ -11682,6 +11682,9 @@ private:
   [[nodiscard]] MirPlaceId
   borrowOriginPlace(const HirValue &value, const MirInstruction &call,
                     std::span<const MirLoanId> dependencies = {}) {
+    // A reference to a carrier can retain its physical shell separately from
+    // its stored owners. Scalar reference inputs instead retain their exact
+    // referent loan, including when a getter supplied the argument.
     if (!value.borrowFields.empty()) {
       const auto &mapping = value.borrowFields.front();
       if (mapping.origin == BorrowOriginKind::Argument &&
@@ -11689,6 +11692,10 @@ private:
           mapping.parameter < value.parameterTypes.size() &&
           value.parameterTypes[mapping.parameter].kind ==
               SemanticType::Reference &&
+          value.parameterTypes[mapping.parameter].arguments.size() == 1 &&
+          resolvedTraits(
+              value.parameterTypes[mapping.parameter].arguments.front())
+              .containsBorrowedState &&
           mapping.parameter < call.operands.size() &&
           call.operands[mapping.parameter].place)
         return call.operands[mapping.parameter].place;
