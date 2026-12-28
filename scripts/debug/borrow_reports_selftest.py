@@ -526,6 +526,55 @@ class NewCheckerRunTest(unittest.TestCase):
 
 
 class StrictQualification(unittest.TestCase):
+    def test_fatal_compiler_outcomes_precede_instance_audit(self):
+        entry = tool.Entry("a", "reject", "why", Path("a.gti"),
+                           place={"in": "main", "lines": [1]})
+        for status, output, expected in (
+                (1, "error[GTI-B0001]: Internal compiler error\n", "ice"),
+                (0, "error[GTI-B0001]: Internal compiler error\n", "ice"),
+                (2, "", "ice"), (-6, "", "crash"), (139, "", "crash"),
+                (-1, "", "over limit")):
+            with self.subTest(expected=expected):
+                verdict = tool.shadow_verdict(entry, status, output, "", None, strict=True)
+                self.assertEqual(verdict.kind, expected)
+        for fatal in tool.BROKEN:
+            for report in (None, region_check.Report(True, {"unsupported": 1})):
+                with self.subTest(fatal=fatal, report=report), \
+                     mock.patch.object(tool, "judge_new", return_value=(
+                         Verdict(fatal, message="fatal compiler outcome"), report)), \
+                     mock.patch.object(region_check, "audit_instances") as audit:
+                    verdict = tool.shadow_verdict(entry, 1, "", "", None, strict=True)
+                    self.assertEqual((verdict.kind, verdict.message),
+                                     (fatal, "fatal compiler outcome"))
+                    audit.assert_not_called()
+
+    def test_measure_cannot_replace_fatal_outcome_with_foreign_site(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            source = work / "original.gti"
+            source.write_text("int main() { return 0; }")
+            entry = tool.Entry("a", "reject", "why", source,
+                               place={"in": "main", "lines": [1]})
+            options = tool.Options(["gti"], new=True, execute=True, strict=True)
+            report = region_check.Report(True, {}, rejections=[
+                region_check.Rejection("loan", "main", "/imports/a.gti", 1)])
+            for expected in ("accept", "reject"):
+                entry = tool.Entry("a", expected, "why", source,
+                                   place={"in": "main", "lines": [1]})
+                for fatal in tool.BROKEN:
+                    with self.subTest(fatal=fatal, expected=expected), \
+                         mock.patch.object(tool, "invoke", return_value=(0, "")) as invoke, \
+                         mock.patch.object(tool, "shadow_verdict", return_value=Verdict(
+                             fatal, message="fatal compiler outcome")), \
+                         mock.patch.object(region_check, "read", return_value=report):
+                        measured = tool.measure(entry, options, work)
+                        self.assertEqual((measured.got, measured.verdict.message),
+                                         (fatal, "fatal compiler outcome"))
+                        self.assertTrue(all("-O0" not in call.args[0]
+                                            for call in invoke.call_args_list))
+                        self.assertTrue(tool.judge([entry], {entry.name: fatal},
+                            {entry.name: {"got": fatal}}, strict=True))
+
     def test_strict_measure_rejects_foreign_same_basename(self):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)

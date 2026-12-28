@@ -747,7 +747,10 @@ annotations. `--checker new` uses the second list.
 While the new checker runs beside today's, its verdict comes only from its own report.
 A report that is missing, incomplete, contradicts itself or leaves out a body of the
 program is `not judged`, which is a failure for every program. The outcome of the
-compilation belongs to today's checker and is never used instead. The bodies it checked
+compilation belongs to today's checker and is never used instead. Compiler crashes,
+internal errors and resource limits remain fatal outcomes even when the report is
+missing, incomplete or contains an unrelated primary location; strict instance
+auditing must not hide them as missing judgments or placement failures. The bodies it checked
 are compared with its own count of the program's bodies, with the MIR and with the
 functions in the source. There is no MIR for a program that today's checker refuses. An
 acceptance of such a program is `accepted, bodies not confirmed`, which is not right.

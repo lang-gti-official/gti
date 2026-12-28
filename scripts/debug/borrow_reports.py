@@ -343,6 +343,8 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str,
     It never depends on what today's checker says.
     """
     verdict, report = judge_new(status, output, source, mir)
+    if verdict.kind in BROKEN:
+        return verdict
     if strict:
         try:
             if report is None:
@@ -460,7 +462,8 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
     if options.new:
         try:
             primary = primary_sites(region_check.read(output), work / f"{name}.gti")
-            if options.strict and any(site[2] != "$source" for site in primary):
+            if (options.strict and verdict.kind not in BROKEN
+                    and any(site[2] != "$source" for site in primary)):
                 verdict = Verdict(WRONG_PLACE, message="primary rejection belongs to a different source file")
         except region_check.NotJudged:
             pass
