@@ -10,7 +10,9 @@
 #include <string_view>
 #include <utility>
 
-namespace lang { struct RegionCheckReport; }
+namespace lang {
+struct RegionCheckReport;
+}
 
 namespace lang::mir_detail {
 class MirInvocationQueries;
@@ -129,7 +131,8 @@ bodyGlobalInvocations(const MirBody &, const HirProgram &, const MirProgram &,
 // Closed targets only: without semantic type queries, virtual/foreign
 // acquisition classification remains unknown. Shares the ordinary collector.
 [[nodiscard]] std::vector<GlobalInvocation>
-bodyClosedGlobalInvocations(const MirBody &, const HirProgram &, const MirProgram &,
+bodyClosedGlobalInvocations(const MirBody &, const HirProgram &,
+                            const MirProgram &,
                             mir_detail::MirInvocationQueries &);
 // Resolve actual instruction effects against the current body-effect closure.
 // An absent callee remains an explicit unknown event.

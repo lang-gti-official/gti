@@ -3,8 +3,6 @@
 #include "build_source_identity.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
-#include "gti/region_link_records.h"
-#include "gti/region_check.h"
 #include "compiled_scalar_support.h"
 #include "file_digest.h"
 #include "gti/build_inputs.h"
@@ -12,12 +10,13 @@
 #include "gti/compiled_interface_types.h"
 #include "gti/compiled_scalar_unit.h"
 #include "gti/compiled_template_body.h"
-#include "gti/driver/project.h"
 #include "gti/driver/native_toolchain.h"
+#include "gti/driver/project.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/persistent_declaration.h"
 #include "gti/project_template.h"
 #include "gti/region_check.h"
+#include "gti/region_link_records.h"
 #include "gti/source_loader.h"
 #include "gti/staged_dependency_cache.h"
 #include "sha256.h"
@@ -55,8 +54,8 @@ using compiled_module::takeField;
 
 std::string RegionSelectedNativeUnit::digest() const {
   std::string identity;
-  for (const auto *part : {&library, &artifactDigest, &nativeClosure,
-                           &objectName, &objectDigest})
+  for (const auto *part :
+       {&library, &artifactDigest, &nativeClosure, &objectName, &objectDigest})
     field(identity, *part);
   field(identity, encodeRegionLinkRecords(records.first, records.second));
   for (const auto &edge : dependencies) {
@@ -114,11 +113,10 @@ bool completeRegionNativeSelection(
   return true;
 }
 
-
-bool matchStagedRegionObjects(
-    const NativeLinkRequest &request, const CompilationResult &result,
-    std::span<const LibraryBundleMember> imports,
-    std::span<const RegionSelectedNativeUnit> units) {
+bool matchStagedRegionObjects(const NativeLinkRequest &request,
+                              const CompilationResult &result,
+                              std::span<const LibraryBundleMember> imports,
+                              std::span<const RegionSelectedNativeUnit> units) {
   const auto *app = selectedApplicationRegionLinkRecords(result);
   if (!app || app->objectDigests.size() != request.objects().size() ||
       !completeRegionNativeSelection(imports, units))
@@ -141,13 +139,15 @@ bool matchStagedRegionObjects(
   // representation the declared order determines which members we observe.
   const auto &inputs = request.inputs();
   const auto &ordered = inputs.orderedLinkOperands;
-  if ((ordered.empty() ? inputs.libraryFiles.size() : ordered.size()) != imports.size())
+  if ((ordered.empty() ? inputs.libraryFiles.size() : ordered.size()) !=
+      imports.size())
     return false;
   for (std::size_t i = 0; i < imports.size(); ++i) {
     if (!ordered.empty() && ordered[i].kind != NativeLinkOperandKind::File)
       return false;
-    const std::filesystem::path path = ordered.empty()
-        ? inputs.libraryFiles[i] : std::filesystem::path(ordered[i].value);
+    const std::filesystem::path path =
+        ordered.empty() ? inputs.libraryFiles[i]
+                        : std::filesystem::path(ordered[i].value);
     if (!matches(path, hash(imports[i].bytes)))
       return false;
   }
@@ -690,7 +690,8 @@ toolchainPackage(const CompilationRequest &request,
       result = std::make_shared<const ToolchainPackage>(ToolchainPackage{
           std::move(digest), std::move(entries),
           std::move(package.checkedUnits), std::move(bundle.objects.front()),
-          expected.library, std::move(package.nativeClosure), std::move(bundle.dependencies)});
+          expected.library, std::move(package.nativeClosure),
+          std::move(bundle.dependencies)});
       reason.clear();
     } catch (const std::exception &) {
       // The program compiles from source.
@@ -1384,7 +1385,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
         // entry set below can be smaller (private helpers, inlining). It is
         // not an independent proof that every linked unit has been seen.
         std::tie(code.regionLinkInventory, code.regionLinkRows) =
-            regionLinkRecordsForUnit(frontend, id.library + archive.nativeClosure);
+            regionLinkRecordsForUnit(frontend,
+                                     id.library + archive.nativeClosure);
         auto entries = projectPackageEntries(
             frontend.sourceGraph, frontend.semantics, frontend.hir,
             frontend.mir, id.library + nativeClosure.digest,
@@ -2155,13 +2157,18 @@ CompiledLibraryInputs prepareScalarConsumer(
           "package code requires a locally verified package target");
     auto package = readPackage(bundle);
     // Capture before HIR coverage/local-object paths move the private rows.
-    // This receipt follows actual code selection, even without a native binding.
+    // This receipt follows actual code selection, even without a native
+    // binding.
     RegionSelectedNativeUnit regionUnit;
     if (mayLink && regionRecordMode() == RegionRecordMode::Store &&
         package.regionLinkInventory)
-      regionUnit = {bundle.identity.library, input.digest, package.nativeClosure,
-                    bundle.objects.front().name, hash(bundle.objects.front().bytes),
-                    input.path, bundle.dependencies,
+      regionUnit = {bundle.identity.library,
+                    input.digest,
+                    package.nativeClosure,
+                    bundle.objects.front().name,
+                    hash(bundle.objects.front().bytes),
+                    input.path,
+                    bundle.dependencies,
                     {package.regionLinkInventory, package.regionLinkRows}};
     std::filesystem::path root;
     if (detached) {
@@ -2235,7 +2242,8 @@ CompiledLibraryInputs prepareScalarConsumer(
              std::move(package.symbols), std::move(package.storage),
              std::move(package.retentions), std::move(package.relations),
              std::move(package.regionLinkInventory),
-             std::move(package.regionLinkRows), package.nativeClosure, packageRegionUnits.size()});
+             std::move(package.regionLinkRows), package.nativeClosure,
+             packageRegionUnits.size()});
       packageObjects.push_back(std::move(bundle.objects.front()));
       // A detached owner is not bound until relocation resolves to the
       // original closure. Every early exit below leaves the receipt incomplete.
@@ -2588,11 +2596,15 @@ CompiledLibraryInputs loadExecutableInputs(
         inputs.objects.push_back(package->object);
         if (regionRecordMode() == RegionRecordMode::Store &&
             package->entries->regionLinkInventory) {
-          RegionSelectedNativeUnit unit{
-              package->library, package->digest, package->nativeClosure,
-              package->object.name, hash(package->object.bytes), {},
-              package->dependencies,
-              {package->entries->regionLinkInventory, package->entries->regionLinkRows}};
+          RegionSelectedNativeUnit unit{package->library,
+                                        package->digest,
+                                        package->nativeClosure,
+                                        package->object.name,
+                                        hash(package->object.bytes),
+                                        {},
+                                        package->dependencies,
+                                        {package->entries->regionLinkInventory,
+                                         package->entries->regionLinkRows}};
           unit.bindClosure(package->nativeClosure);
           inputs.nativeRegionUnits.push_back(std::move(unit));
         }

@@ -418,7 +418,8 @@ private:
                               function.getEntryBlock().begin());
       scratch = entry.CreateAlloca(session.abi().failureChannel());
       failureChannelStorage.push_back(scratch);
-      session.observeFailureChannelAllocation(*llvm::cast<llvm::AllocaInst>(scratch), function);
+      session.observeFailureChannelAllocation(
+          *llvm::cast<llvm::AllocaInst>(scratch), function);
     }
     return scratch;
   }
@@ -5047,7 +5048,8 @@ private:
       if (slot == nullptr) {
         slot = ir.CreateAlloca(session.abi().failureChannel());
         failureChannelStorage.push_back(slot);
-        session.observeFailureChannelAllocation(*llvm::cast<llvm::AllocaInst>(slot), function);
+        session.observeFailureChannelAllocation(
+            *llvm::cast<llvm::AllocaInst>(slot), function);
       }
       channels.at(record.id) = slot;
     }

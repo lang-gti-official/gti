@@ -37,12 +37,12 @@
 #include <functional>
 #include <future>
 #include <iomanip>
+#include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
-#include <iostream>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -6380,8 +6380,9 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         ForwardedSourcePolicy{request.compilation().cppStandard(),
                               request.compilation().optimization()});
     if (regionRecordMode() == RegionRecordMode::Store) {
-      const bool matched = matchStagedRegionObjects(
-          nativeRequest, result.compilation, importedObjects, importedRegionUnits);
+      const bool matched =
+          matchStagedRegionObjects(nativeRequest, result.compilation,
+                                   importedObjects, importedRegionUnits);
       std::cerr << "region-check native objects: "
                 << (matched ? "matched" : "incomplete")
                 << " application=" << nativeRequest.objects().size()

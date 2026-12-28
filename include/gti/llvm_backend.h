@@ -171,7 +171,8 @@ struct LlvmReplacement {
 enum class LlvmGeneratedAbiOperation { FailureOriginatorV1 };
 enum class LlvmNativeRequirementKind { GeneratedAbiMemoryServices };
 struct LlvmNativeRequirement {
-  LlvmNativeRequirementKind kind = LlvmNativeRequirementKind::GeneratedAbiMemoryServices;
+  LlvmNativeRequirementKind kind =
+      LlvmNativeRequirementKind::GeneratedAbiMemoryServices;
   std::size_t objectIndex = 0;
   bool operator==(const LlvmNativeRequirement &) const = default;
 };

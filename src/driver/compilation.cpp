@@ -23,10 +23,10 @@
 #include "gti/native_header.h"
 #include "gti/region_check.h"
 #include "gti/region_link_records.h"
-#include "sha256.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
 #include "procedural_worker.h"
+#include "sha256.h"
 #include "verified_units.h"
 
 #include <algorithm>
@@ -307,7 +307,8 @@ FrontendResult detail::analyzeForArtifact(
                  std::move(application));
 }
 
-static std::string selectionIdentity(const ApplicationRegionLinkSelection &selection) {
+static std::string
+selectionIdentity(const ApplicationRegionLinkSelection &selection) {
   Sha256 hash;
   hash.update(selection.ownersComplete ? "complete" : "pending");
   for (const auto &object : selection.objectDigests)
@@ -354,7 +355,8 @@ detail::bindApplicationRegionLinkSelection(
     selection.pendingOwners.emplace_back("native-owner capture incomplete");
   std::set<std::size_t> memoryUnits;
   for (const auto &requirement : materialization.pendingNativeRequirements) {
-    if (requirement.kind != LlvmNativeRequirementKind::GeneratedAbiMemoryServices ||
+    if (requirement.kind !=
+            LlvmNativeRequirementKind::GeneratedAbiMemoryServices ||
         requirement.objectIndex >= artifact.objects.size() ||
         !memoryUnits.insert(requirement.objectIndex).second)
       return std::nullopt;
@@ -363,7 +365,8 @@ detail::bindApplicationRegionLinkSelection(
   // including units where no generated definition survives optimization.
   if (!memoryUnits.empty() && memoryUnits.size() != artifact.objects.size())
     return std::nullopt;
-  selection.pendingNativeRequirements = materialization.pendingNativeRequirements;
+  selection.pendingNativeRequirements =
+      materialization.pendingNativeRequirements;
   std::set<std::pair<std::size_t, std::string>> symbols;
   for (const auto &definition : materialization.definitions) {
     if (definition.symbol.empty() ||
@@ -374,9 +377,11 @@ detail::bindApplicationRegionLinkSelection(
     }
     if (definition.generatedAbi) {
       if (definition.body ||
-          *definition.generatedAbi != LlvmGeneratedAbiOperation::FailureOriginatorV1 ||
+          *definition.generatedAbi !=
+              LlvmGeneratedAbiOperation::FailureOriginatorV1 ||
           !memoryUnits.contains(definition.objectIndex)) {
-        selection.pendingOwners.push_back("generated ABI provenance:" + definition.symbol);
+        selection.pendingOwners.push_back("generated ABI provenance:" +
+                                          definition.symbol);
       } else {
         // Ownership is known, but no RegionRelations row is invented. Runtime
         // services must be independently proved before this can become a unit.
@@ -441,12 +446,11 @@ selectedApplicationRegionLinkRecords(const CompilationResult &result) {
   return &selection;
 }
 
-CompilationResult detail::generateArtifact(const CompilationRequest &request,
-                                           FrontendResult frontend,
-                                           Backend &backend,
-                                           ProgressObserver *progress,
-                                           FrontendResult *retain,
-                                           const LlvmMaterialization *materialization) {
+CompilationResult
+detail::generateArtifact(const CompilationRequest &request,
+                         FrontendResult frontend, Backend &backend,
+                         ProgressObserver *progress, FrontendResult *retain,
+                         const LlvmMaterialization *materialization) {
   CompilationResult result;
   RegionLinkRecords linkRecords;
   RegionLinkBodyNames linkOwners;
@@ -461,7 +465,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
       if (frontend.mir.hostedStartupPlan()) {
         auto startup = hostedStartupRegionComparison(frontend);
         if (!startup)
-          std::cerr << "region-check native gap: generated startup incomplete\n";
+          std::cerr
+              << "region-check native gap: generated startup incomplete\n";
         if (!startup ||
             !linkRecords.first->positions
                  .emplace("hosted-startup", startup->positions)
@@ -659,11 +664,14 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
     if (!result.applicationRegionLinkSelection)
       std::cerr << "region-check native gap: cannot bind application objects\n";
     else
-      for (const auto &owner : result.applicationRegionLinkSelection->pendingOwners)
+      for (const auto &owner :
+           result.applicationRegionLinkSelection->pendingOwners)
         std::cerr << "region-check native gap: " << owner << '\n';
     if (result.applicationRegionLinkSelection)
-      for (const auto &requirement : result.applicationRegionLinkSelection->pendingNativeRequirements)
-        std::cerr << "region-check native gap: generated ABI memory services pending for object "
+      for (const auto &requirement :
+           result.applicationRegionLinkSelection->pendingNativeRequirements)
+        std::cerr << "region-check native gap: generated ABI memory services "
+                     "pending for object "
                   << requirement.objectIndex << '\n';
   }
   return result;
@@ -1011,9 +1019,9 @@ compileToSelectedBackend(const CompilationRequest &request,
     options.storage = &definitions.storage;
     LlvmBackend backend(options);
     FrontendResult built;
-    auto result = detail::generateArtifact(compile, std::move(frontend),
-                                           backend, progress, &built,
-                                           options.materialization);
+    auto result =
+        detail::generateArtifact(compile, std::move(frontend), backend,
+                                 progress, &built, options.materialization);
     if (result.succeeded() && !definitions.bodies.empty()) {
       const PhaseTimeScope timeScope("gti-save-records");
       records->save(built, definitions, result.diagnostics,
@@ -1025,7 +1033,8 @@ compileToSelectedBackend(const CompilationRequest &request,
       detail::analyzeForArtifact(compile, std::move(inputs), progress);
   LlvmMaterialization materialization;
   auto *observe = frontend.regionLinkJudgments ? &materialization : nullptr;
-  auto backend = selectedBackend(compile, unitCache, packageCode.get(), observe);
+  auto backend =
+      selectedBackend(compile, unitCache, packageCode.get(), observe);
   return detail::generateArtifact(compile, std::move(frontend), *backend,
                                   progress, nullptr, observe);
 }

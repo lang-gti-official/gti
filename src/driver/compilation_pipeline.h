@@ -22,9 +22,9 @@ CompilationResult generateArtifact(const CompilationRequest &, FrontendResult,
 // Metadata/transport boundary, also used to test incomplete native selections.
 [[nodiscard]] std::optional<ApplicationRegionLinkSelection>
 bindApplicationRegionLinkSelection(const RegionLinkRecords &,
-                                  const RegionLinkBodyNames &,
-                                  const LlvmMaterialization &,
-                                  const BackendArtifact &);
+                                   const RegionLinkBodyNames &,
+                                   const LlvmMaterialization &,
+                                   const BackendArtifact &);
 
 class ApplicationRecords;
 // Compiles only what was edited since a recorded build. Nothing if that does

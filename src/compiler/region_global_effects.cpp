@@ -328,10 +328,9 @@ void linkInventoryPosition(std::string_view digest) {
     invalid();
 }
 
-void linkInventoryConversion(
-    const RegionLinkInventory &inventory,
-    const std::pair<std::string, std::string> &key,
-    const RegionConversion &conversion) {
+void linkInventoryConversion(const RegionLinkInventory &inventory,
+                             const std::pair<std::string, std::string> &key,
+                             const RegionConversion &conversion) {
   identity(key.first);
   identity(key.second);
   identity(conversion.targetUnit);
@@ -343,7 +342,8 @@ void linkInventoryConversion(
 } // namespace
 
 std::string encodeRegionLinkInventory(const RegionLinkInventory &inventory) {
-  if (inventory.positions.size() > limit || inventory.conversions.size() > limit)
+  if (inventory.positions.size() > limit ||
+      inventory.conversions.size() > limit)
     invalid();
   Writer writer;
   writer.text = linkInventoryMagic;
@@ -385,7 +385,8 @@ RegionLinkInventory decodeRegionLinkInventory(std::string_view text) {
     identity(body);
     linkInventoryPosition(positions);
     // Reject before insertion: neither equal nor conflicting repeats are valid.
-    if (!inventory.positions.emplace(std::move(body), std::move(positions)).second)
+    if (!inventory.positions.emplace(std::move(body), std::move(positions))
+             .second)
       invalid();
   }
   const auto conversions = reader.count();
@@ -393,13 +394,15 @@ RegionLinkInventory decodeRegionLinkInventory(std::string_view text) {
     auto owner = reader.string();
     auto site = reader.string();
     RegionConversion conversion;
-    conversion.family = static_cast<RegionGlobalObligation::Family>(reader.count(
-        static_cast<unsigned>(RegionGlobalObligation::Family::FunctionPointers)));
+    conversion.family = static_cast<RegionGlobalObligation::Family>(
+        reader.count(static_cast<unsigned>(
+            RegionGlobalObligation::Family::FunctionPointers)));
     conversion.targetUnit = reader.string();
     conversion.targetBody = reader.string();
     auto key = std::pair{std::move(owner), std::move(site)};
     linkInventoryConversion(inventory, key, conversion);
-    if (!inventory.conversions.emplace(std::move(key), std::move(conversion)).second)
+    if (!inventory.conversions.emplace(std::move(key), std::move(conversion))
+             .second)
       invalid();
   }
   if (!reader.rest.empty() || encodeRegionLinkInventory(inventory) != text)
@@ -457,7 +460,8 @@ encodeRegionLinkRecords(const std::optional<RegionLinkInventory> &inventory,
 RegionLinkRecords decodeRegionLinkRecords(std::string_view text) {
   if (text.empty())
     return {};
-  if (text.size() > regionLinkRecordsLimit || !text.starts_with(linkRecordsMagic))
+  if (text.size() > regionLinkRecordsLimit ||
+      !text.starts_with(linkRecordsMagic))
     invalid();
   Reader reader{text.substr(linkRecordsMagic.size())};
   const auto field = [&]() {

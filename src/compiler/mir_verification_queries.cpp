@@ -2832,8 +2832,7 @@ const MirLoan *rawBorrowResultLoan(const MirBody &body,
       loan->producedBy != instruction.hirValue || loan->entry ||
       loan->escapes || loan->lifecycleBound ||
       (witness.kind == MirOperandKind::Loan &&
-       (!parent ||
-        (mutableBorrow && parent->access != AccessMode::Mutable))))
+       (!parent || (mutableBorrow && parent->access != AccessMode::Mutable))))
     return nullptr;
   return loan;
 }

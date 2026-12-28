@@ -20607,11 +20607,11 @@ static MirVerificationResult verifyMirBodyImpl(
                                                             instruction);
         if (!native &&
             ((produced.parent == 0 && source.kind == MirOperandKind::Loan &&
-             !storedCarrierReturnTransfer && !callResultReturnTransfer &&
-             !selectedReferenceReturnTransfer &&
-             !parameterEntryReturnTransfer) ||
-            (produced.parent != 0 && (source.kind != MirOperandKind::Loan ||
-                                      source.loan != produced.parent)))) {
+              !storedCarrierReturnTransfer && !callResultReturnTransfer &&
+              !selectedReferenceReturnTransfer &&
+              !parameterEntryReturnTransfer) ||
+             (produced.parent != 0 && (source.kind != MirOperandKind::Loan ||
+                                       source.loan != produced.parent)))) {
           return failure(body, owner,
                          "borrow instruction does not match the loan's parent",
                          block.id, instruction.id);
@@ -23002,8 +23002,8 @@ MirVerificationResult mir_detail::verifyMirBodyWithContext(
         {{.bodyKind = body.kind,
           .owner = owner,
           .message = "body verification analysis belongs to another program"}}};
-  auto result = verifyMirBodyImpl(body, owner, nullptr, program, analysis,
-                                  reuse, native);
+  auto result =
+      verifyMirBodyImpl(body, owner, nullptr, program, analysis, reuse, native);
   delegateBorrowRejections(result, native);
   return result;
 }

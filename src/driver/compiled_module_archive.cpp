@@ -283,7 +283,8 @@ std::string encodePackage(const PackageArchive &archive) {
   // with its native closure. A missing field in older formats remains unknown.
   if (archive.regionLinkInventory &&
       (archive.checkedClosure.empty() || archive.nativeClosure.empty()))
-    throw std::invalid_argument("region inventory without a native package closure");
+    throw std::invalid_argument(
+        "region inventory without a native package closure");
   field(bytes, encodeRegionLinkRecords(archive.regionLinkInventory,
                                        archive.regionLinkRows));
   const auto checkedEnd = bytes.size();

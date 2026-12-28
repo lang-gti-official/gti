@@ -96,8 +96,9 @@ struct RegionLinkInventory {
 };
 
 // A present empty inventory is encoded; absence is represented by the owning
-// artifact's optional field, never by this codec. Canonical input only; malformed
-// identities, digests, duplicate keys and noncanonical order throw invalid_argument.
+// artifact's optional field, never by this codec. Canonical input only;
+// malformed identities, digests, duplicate keys and noncanonical order throw
+// invalid_argument.
 [[nodiscard]] std::string
 encodeRegionLinkInventory(const RegionLinkInventory &);
 [[nodiscard]] RegionLinkInventory decodeRegionLinkInventory(std::string_view);
@@ -128,5 +129,6 @@ struct RegionLinkProof {
 // The proof belongs to this exact link and must never replace a stored row.
 [[nodiscard]] RegionLinkProof checkRegionGlobalLink(
     const std::map<std::string, RegionLinkInventory> &expected,
-    std::span<const RegionLinkUnit> units, const RegionGlobalStorageKinds &storage);
+    std::span<const RegionLinkUnit> units,
+    const RegionGlobalStorageKinds &storage);
 } // namespace lang

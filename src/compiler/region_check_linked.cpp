@@ -3,13 +3,13 @@
 // that stay the same across analyses, and not by instance number.
 #include "gti/hir.h"
 #include "gti/instance_identities.h"
+#include "gti/mir_verifier.h"
 #include "gti/region_check.h"
-#include "gti/semantic_model.h"
 #include "gti/region_link_records.h"
+#include "gti/semantic_model.h"
+#include "mir_invocation_queries.h"
 #include "regions/globals.h"
 #include "regions/types.h"
-#include "mir_invocation_queries.h"
-#include "gti/mir_verifier.h"
 
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/BLAKE3.h>
@@ -18,8 +18,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
-#include <sstream>
 #include <set>
+#include <sstream>
 #include <unordered_map>
 
 namespace lang {
@@ -929,9 +929,11 @@ RegionLinkRecords regionLinkRecordsForUnit(const FrontendResult &built,
          external(built.mir.findDestructorInstance(address.owner))))
       continue;
     const bool startup = address.kind == MirBodyKind::HostedStartup;
-    const auto name = startup ? std::string("hosted-startup") : names.instance(address);
+    const auto name =
+        startup ? std::string("hosted-startup") : names.instance(address);
     if (name.empty() ||
-        !owners.emplace(regions::CalleeKey{address.kind, address.owner}, name).second)
+        !owners.emplace(regions::CalleeKey{address.kind, address.owner}, name)
+             .second)
       return {};
     if (startup)
       continue;
@@ -961,8 +963,8 @@ RegionLinkRecords regionLinkRecordsForUnit(const FrontendResult &built,
   }
   if (rows.size() != built.regionLinkJudgments->size())
     return {};
-  auto conversions = regions::collectMirRegionConversions(
-      built.hir, built.mir, unit, owners);
+  auto conversions =
+      regions::collectMirRegionConversions(built.hir, built.mir, unit, owners);
   if (!conversions)
     return {};
   inventory->conversions = std::move(*conversions);
@@ -979,8 +981,9 @@ std::optional<std::string> settleRegionCheckSetting() {
   if (!set)
     return std::nullopt;
   const std::string_view value = set;
-  static constexpr std::string_view words[] = {
-      "all", "beside-errors", "callbacks", "past-refusals", "records", "second"};
+  static constexpr std::string_view words[] = {"all",       "beside-errors",
+                                               "callbacks", "past-refusals",
+                                               "records",   "second"};
   const auto known = [&] {
     std::string_view rest = value;
     while (true) {
@@ -1000,7 +1003,8 @@ std::optional<std::string> settleRegionCheckSetting() {
   }
   return "unknown value '" + std::string(value) +
          "' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, "
-         "callbacks, past-refusals, records and second with commas between them, or 0 or "
+         "callbacks, past-refusals, records and second with commas between "
+         "them, or 0 or "
          "off for "
          "no check";
 }

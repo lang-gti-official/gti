@@ -121,9 +121,9 @@ class Origins {
     const auto reached =
         source.projections.begin() +
         static_cast<std::ptrdiff_t>(
-            references.empty() ? 0
-                               : std::min(references.back().first,
-                                          source.projections.size()));
+            references.empty()
+                ? 0
+                : std::min(references.back().first, source.projections.size()));
     if (std::any_of(reached, source.projections.end(),
                     [](const Projection &step) {
                       return step.kind == Projection::Kind::Raw;
@@ -178,9 +178,8 @@ class Origins {
       // Without a loan and without a lifetime of the caller, what is borrowed
       // is there for `static`. No global that can change lends for that long,
       // so such a borrow does not lead to one.
-      if (!found &&
-          (self || body.globalSources.contains(region) ||
-           region >= body.problem.regions.size()))
+      if (!found && (self || body.globalSources.contains(region) ||
+                     region >= body.problem.regions.size()))
         complete = false;
       return result;
     }
@@ -288,9 +287,9 @@ public:
         if (access.place.projections[i].kind != Projection::Kind::Raw)
           continue;
         const auto hops = static_cast<std::size_t>(
-            std::ranges::find_if(references, [&](const auto &hop) {
-              return hop.first >= i;
-            }) - references.begin());
+            std::ranges::find_if(
+                references, [&](const auto &hop) { return hop.first >= i; }) -
+            references.begin());
         if (i == 0 && !body.globalRoots.contains(access.place.root))
           continue;
         Place prefix = access.place;
@@ -324,8 +323,8 @@ public:
     // A global that never changes can be handed out without telling anybody.
     // One that changes cannot be handed out at all. The end of the body then
     // refuses it, if the body has an end.
-    const bool refused = std::ranges::any_of(
-        solution.conflicts, [&](const Conflict &conflict) {
+    const bool refused =
+        std::ranges::any_of(solution.conflicts, [&](const Conflict &conflict) {
           return body.problem.accesses[conflict.access].kind ==
                      AccessKind::EndBody &&
                  body.globalRoots.contains(
@@ -351,9 +350,8 @@ public:
           if (batch.callers) {
             if (body.globalSources.contains(batch.sources[bit]))
               complete = false;
-          } else if (!refused &&
-                     !std::ranges::all_of(loan(batch.sources[bit]),
-                                          &Origin::constant)) {
+          } else if (!refused && !std::ranges::all_of(loan(batch.sources[bit]),
+                                                      &Origin::constant)) {
             complete = false;
           }
         }
@@ -415,9 +413,8 @@ std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
       if (!instruction.tombstone &&
           !instructionIds.insert(instruction.id).second)
         return std::nullopt;
-  const auto replayed =
-      bodyGlobalCallEffects(mirBody, hir, mirProgram, types, calleeEffects,
-                            closedCalls);
+  const auto replayed = bodyGlobalCallEffects(mirBody, hir, mirProgram, types,
+                                              calleeEffects, closedCalls);
   if (replayed != calls)
     return std::nullopt;
   // This contribution is intentionally narrower than body acceptance.
@@ -772,9 +769,8 @@ bool runtimeDeclaration(const MirFunctionInstance &target,
       }))
     return false;
   const auto &units = hir.analysisSeal().sourceGraph.units;
-  const auto unit = std::ranges::find_if(units, [&](const auto &one) {
-    return one.id == instance->sourceUnit;
-  });
+  const auto unit = std::ranges::find_if(
+      units, [&](const auto &one) { return one.id == instance->sourceUnit; });
   return unit != units.end() && unit->role != SourceUnitRole::Application;
 }
 
@@ -882,16 +878,16 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           if (targets.boundary)
             node.invokes = calls->overrides(*callee);
           boundary = false;
-        } else if (closed &&
-                   instruction.intrinsic ==
-                       IntrinsicKind::FunctionPointerInvoke) {
+        } else if (closed && instruction.intrinsic ==
+                                 IntrinsicKind::FunctionPointerInvoke) {
           // Without any function to call, only a null pointer can be called.
           boundary = false;
-        } else if (closed && (instruction.nativeCalleeType ||
-                              instruction.nativeCallbackAdapter ||
-                              (callee && callee->linkage == LanguageLinkage::C &&
-                               callee->definitionKind ==
-                                   MirDefinitionKind::Declaration))) {
+        } else if (closed &&
+                   (instruction.nativeCalleeType ||
+                    instruction.nativeCallbackAdapter ||
+                    (callee && callee->linkage == LanguageLinkage::C &&
+                     callee->definitionKind ==
+                         MirDefinitionKind::Declaration))) {
           // C code reaches its own storage and what it was given to call. The
           // declaration answers for what a result of it borrows.
           boundary = false;
@@ -916,7 +912,8 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
                    node.invokes.size() == 1 &&
                    node.invokes.front() ==
                        CalleeKey{MirBodyKind::Function, callee->id} &&
-                   types && !unknownGlobalAcquisition(callee, program, *types)) {
+                   types &&
+                   !unknownGlobalAcquisition(callee, program, *types)) {
           // There is no GTI body at this edge. Foreign storage is directly
           // accessible, and any callback handed out earlier can run now.
           // The linked family remains required even for a no-argument call.
@@ -1062,8 +1059,8 @@ bodyClosedGlobalInvocations(const MirBody &body, const HirProgram &hir,
 
 std::map<MirInstructionId, RegionGlobalEffects>
 bodyGlobalCallEffects(const MirBody &body, const HirProgram &hir,
-                      const MirProgram &program,
-                      TypeTable &types, const GlobalEffectsTable &effects,
+                      const MirProgram &program, TypeTable &types,
+                      const GlobalEffectsTable &effects,
                       const ClosedCalls *calls) {
   mir_detail::MirInvocationQueries queries(program);
   std::map<MirInstructionId, RegionGlobalEffects> result;

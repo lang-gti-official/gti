@@ -406,6 +406,12 @@ public:
     };
     options.expression = [this](const Expr &expression) -> ExprPtr {
       seen.insert(&expression);
+      // A question about types. The compiler answers it; the program runs
+      // nothing of it and keeps no value, and the code that depends on the
+      // answer is judged by itself.
+      if (exprAs<MemberRequirement>(&expression) ||
+          exprAs<ConceptTest>(&expression) || exprAs<LayoutQuery>(&expression))
+        return std::make_unique<LiteralExpr>(Literal(false));
       // Only a variable can be assigned or have a field.
       const auto used = [&](const ExprPtr &object) {
         if (const auto *name = exprAs<Variable>(object.get()))
@@ -557,10 +563,9 @@ std::optional<std::string> WrittenTypes::reason(const DestructorDecl *source,
 }
 
 std::optional<std::string>
-WrittenTypes::initializerReason(const ClassDecl *owner,
-                                const HirBody &body) const {
-  const Judged nothing;
-  Search search(*names, owner, body, nothing);
+WrittenTypes::initializerReason(const ClassDecl *owner, const HirBody &body,
+                                const Judged &judged) const {
+  Search search(*names, owner, body, judged);
   search.visitRest(body, false);
   return search.result();
 }
@@ -610,21 +615,6 @@ bool leavesDefaults(const FunctionDecl &callee, const Call &call) {
   return defaults;
 }
 
-bool ownsLifetimes(const RegionScheme &closure) {
-  const std::function<bool(const RegionType &)> own =
-      [&](const RegionType &type) {
-        return std::ranges::all_of(type.regions,
-                                   [&](SchemeRegion region) {
-                                     return region < closure.regions.size() &&
-                                            closure.regions[region].kind !=
-                                                SchemeRegionKind::Declared;
-                                   }) &&
-               std::ranges::all_of(type.arguments, own);
-      };
-  return !closure.incomplete && std::ranges::all_of(closure.parameters, own) &&
-         (!closure.result || own(*closure.result));
-}
-
 } // namespace
 
 BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
@@ -632,10 +622,10 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
                       const HirLambda *closure) {
   BodyWrites found;
   // What a closure's own signature writes is in its scheme. A lifetime of the
-  // function or class around it is not the closure's, and nothing says yet
-  // that each call means the same one.
+  // function or class around it stands for any lifetime there: the body has to
+  // hold for each, so every call can mean another one.
   if (closure && closure->source &&
-      ownsLifetimes(schemes.lambdaScheme(closure->type))) {
+      !schemes.lambdaScheme(closure->type).incomplete) {
     for (const Parameter &parameter : closure->source->parameters())
       addType(parameter.type, found.judged);
     addType(closure->source->returnType(), found.judged);
@@ -643,7 +633,9 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
   SchemeRegion next = SchemeRegion{1} << 28;
   const RegionSource fresh = [&next] { return next++; };
   for (const HirBinding &binding : body.bindings) {
-    if (!binding.variable)
+    // The variables of an initializer are the fields, which the class
+    // describes.
+    if (!binding.variable || owner.kind == SchemeOwner::Kind::Class)
       continue;
     RegionTypes type =
         schemes.writtenLocalType(owner, *binding.variable, fresh);
@@ -659,6 +651,20 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       if (const auto *element = stmtAs<VariableDecl>(loop->elementBinding());
           element && found.judged.contains(&element->type()))
         addType(loop->bindingType(), found.judged);
+  // The type before the `::` of a case only says which case it is. The names
+  // in the pattern get their types from the value that is matched.
+  for (const HirStatement &statement : body.statements)
+    if (const auto *match = stmtAs<SwitchStmt>(statement.source))
+      for (const SwitchArm &arm : match->arms())
+        for (const SwitchLabel &label : arm.labels) {
+          const auto *call = exprAs<Call>(label.value.get());
+          const auto *path = exprAs<QualifiedName>(call ? call->callee().get()
+                                                        : label.value.get());
+          if (!path || !path->ownerType())
+            continue;
+          addType(*path->ownerType(), found.judged);
+          found.judged.insert(path);
+        }
   // A variable of this body is no type of its name.
   std::unordered_set<SymbolId> bound;
   for (const HirBinding &binding : body.bindings)

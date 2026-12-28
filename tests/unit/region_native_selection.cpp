@@ -103,7 +103,8 @@ GTI_UNIT_TEST(region_native_selection) {
   const MirBodyAddress address{MirBodyKind::Function, 1};
   const RegionLinkBodyNames owners{{{address.kind, address.owner}, "private"}};
   const LlvmMaterialization emitted{.complete = true,
-                                    .definitions = {{"private", address}}, .objectDigests = {hash("application")}};
+                                    .definitions = {{"private", address}},
+                                    .objectDigests = {hash("application")}};
   result.applicationRegionLinkSelection =
       detail::bindApplicationRegionLinkSelection(units[0].records, owners,
                                                  emitted, *result.artifact);

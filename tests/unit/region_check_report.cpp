@@ -901,14 +901,13 @@ GTI_UNIT_TEST(region_check_in_the_build_uncalled) {
       std::cerr << "not rejected: " << name << '\n';
       ++failures;
     }
-  // Not decided: the end of a temporary in an initializer outside of any
-  // constructor.
+  // The text would have to outlive the temporary that it is a view of.
   for (const std::string_view name : {"Text::fields", "TextMade::fields"}) {
     const std::string report = text.str();
     const std::size_t at = report.find("body " + std::string(name) + " ");
     if (at == std::string::npos ||
         !contains(report.substr(at, report.find('\n', at) - at),
-                  ": unsupported ")) {
+                  ": rejected ")) {
       std::cerr << "judged otherwise: " << name << '\n';
       ++failures;
     }

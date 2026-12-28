@@ -4120,8 +4120,7 @@ class Holder { public: mut int kept = Plain(4).get(); Holder() {} };
 int start = Plain(4).get();
 int main() { return start - Holder().kept; }
 )",
-               {{"Holder::fields", RegionVerdict::Unsupported,
-                 "a temporary whose end is not known"},
+               {{"Holder::fields", accepted},
                 {"module", RegionVerdict::Unsupported,
                  "a temporary whose end is not known"},
                 {"main", accepted}}) != 0;
@@ -4390,7 +4389,8 @@ int main() {
 // A scope ends its tasks before it returns, so they borrow like any call. The
 // front end gives a thread of its own only tasks that borrow nothing.
 GTI_UNIT_TEST(region_check_thread_tasks) {
-  return check("thread tasks", R"(
+  return check(
+      "thread tasks", R"(
 import std.string;
 import std.thread;
 int shared = 5;
@@ -4408,16 +4408,16 @@ int aloneResult() { mut std::thread_result<int> r{}; auto ok = r.start([]() -> i
 int alone() { auto t = std::thread::start([s = std::string("a text")]() -> void { auto n = s.size(); }); return 0; }
 int main() { return 0; }
 )",
-               {{"apart", accepted},
-                {"same", rejected},
-                {"seen", rejected},
-                {"fixed", accepted},
-                {"fixedLocal", rejected},
-                {"named", accepted},
-                {"Named::__gti_operator_call", rejected, "'a' must outlive static"},
-                {"alone", accepted},
-                {"aloneResult", accepted}},
-               {}, {}, true);
+      {{"apart", accepted},
+       {"same", rejected},
+       {"seen", rejected},
+       {"fixed", accepted},
+       {"fixedLocal", rejected},
+       {"named", accepted},
+       {"Named::__gti_operator_call", rejected, "'a' must outlive static"},
+       {"alone", accepted},
+       {"aloneResult", accepted}},
+      {}, {}, true);
 }
 
 // What a consumed object borrowed may leave a consuming method. The caller,
@@ -7095,6 +7095,7 @@ public:
   int asks() { int k = 1; auto f = [](V<a> v) -> int { return v.n; }; return f(V<_>(k)); }
 };
 std::string_view<a> namedResult<lifetime a>(std::string_view<a> p) { auto f = [](std::string_view<a> q) -> std::string_view<a> { return q; }; std::string_view<a> w = f(p); return w; }
+int&<a> namedShort<lifetime a>(int&<a> p) { int k = 1; auto f = [](int&<a> q) -> int&<a> { return q; }; return f(k); }
 int main() { return resultWrong() + resultRight() + aliasWrong() + parameterWrong() + parameterRight() + genericWrong() + genericRight() + insideWrong(); }
 )",
                {{"resultWrong", rejected, "the end of its value"},
@@ -7105,9 +7106,12 @@ int main() { return resultWrong() + resultRight() + aliasWrong() + parameterWron
                 {"genericWrong", accepted},
                 {"genericRight", accepted},
                 {"insideWrong", rejected, "the end of its storage"},
-                {"named", unsupported, "a lifetime written in the body"},
-                {"Inside::asks", unsupported, "a lifetime written in the body"},
-                {"namedResult", unsupported, "a lifetime written in the body"}},
+                // `a` stands for any lifetime in the closure, so its calls can
+                // mean different ones. Rust would take the function's own.
+                {"named", accepted},
+                {"Inside::asks", accepted},
+                {"namedResult", accepted},
+                {"namedShort", rejected, "the end of its storage"}},
                {}, {}, true) != 0;
 }
 
@@ -7325,9 +7329,9 @@ int main() { return 0; }
                 {"made", accepted},
                 {"madeStatic", accepted},
                 {"madeFresh", accepted},
-                {"inClosure", unsupported, reason},
+                {"inClosure", accepted},
                 {"Alias::called", accepted},
-                {"Alias::inside", unsupported, "that can bring a lifetime"},
+                {"Alias::inside", accepted},
                 {"Box::constructor", accepted},
                 {"Box::read", accepted},
                 {"unwritten", accepted}}) +
@@ -7408,7 +7412,7 @@ int main() { return Fields().k; }
                 {"genericAlias", rejected, "'a' must outlive 'b'"},
                 {"throughDefault", rejected, "must outlive static"},
                 {"Inside::own", rejected, "must outlive 'a'"},
-                {"Fields::fields", unsupported, reason},
+                {"Fields::fields", accepted},
                 {"module", unsupported, reason},
                 {"plainAlias", accepted}}) +
          // A name that goes through a class (gti#1475). `V<static>::read`
@@ -7768,13 +7772,67 @@ int main() {
   return o.k + l.k + c.k + t.k;
 }
 )",
-               {{"Own::fields", unsupported, "can bring a lifetime: Same"},
+               {{"Own::fields", accepted},
                 {"List::fields", accepted},
                 {"Choice::fields", accepted},
-                {"Through::fields", unsupported, "a member of V"},
-                {"inClosure", unsupported, "written in the body"},
-                {"closure 1", unsupported, "written in the body"},
+                {"Through::fields", accepted},
+                {"inClosure", accepted},
+                {"closure 1", rejected, "must outlive"},
                 {"dead", unsupported, "no operation shows it"}});
+}
+
+// What an initializer gives to a field has to live as long as the class says.
+// Every constructor runs it, so no caller could provide what it lacks.
+GTI_UNIT_TEST(region_check_field_initializers) {
+  return check("what the initializers of fields keep", R"(
+import std.string;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int fixed = 3;
+mut int changing = 3;
+thread_local mut int perThread = 3;
+mut std::string name = std::string("name");
+std::string constant = std::string("constant");
+class Empty<lifetime a> { public: mut std::vector<V<a>> list = std::vector<V<a>>(); Empty() {} };
+class Lasting<lifetime a> { public: V<a> v = V<a>(fixed); Lasting() {} };
+class Changing<lifetime a> { public: V<a> v = V<_>(changing); Changing() {} };
+class Threaded<lifetime a> { public: V<a> v = V<_>(perThread); Threaded() {} };
+class Text { public: std::string_view s = constant.view(); Text() {} };
+class ChangingText { public: std::string_view s = name.view(); ChangingText() {} };
+class Ended { public: std::string_view s = std::string("ended").view(); Ended() {} };
+class Read { public: int n = int(std::string("read").view().size()); Read() {} };
+int main() { return 0; }
+)",
+               {{"Empty::fields", accepted},
+                {"Lasting::fields", accepted},
+                {"Changing::fields", rejected, "a mutable global can lend"},
+                {"Threaded::fields", rejected},
+                {"Text::fields", accepted},
+                {"ChangingText::fields", rejected, "a mutable global can lend"},
+                {"Ended::fields", rejected, "the end of its"},
+                {"Read::fields", accepted}},
+               {}, {}, true) != 0;
+}
+
+// A field can hold what each call of a callable gives another lifetime. Its
+// first value then has to serve any lifetime, too.
+GTI_UNIT_TEST(region_check_field_initializer_for_any_lifetime) {
+  const std::string source = R"(
+import std.functional;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int fixed(V<static> v) { return v.n; }
+int any(V<_> v) { return v.n; }
+class Model<R, T> { public: std::function_ptr<R(T)> use; Model(std::function_ptr<R(T)> use) : use(use) {} R call(T value) { return this.use(value); } };
+class Held<R(T)> { public: mut Model<R, T> model = Model<R, T>(std::function_ptr<R(T)>(any)); Held() {} };
+int main() { Held<int(V<_>)> h{}; int k = 1; return h.model.call(V<_>(k)) - 1; }
+)";
+  std::string wrong = source;
+  wrong.replace(wrong.find("(any)"), 5, "(fixed)");
+  return check("a first value for any lifetime", source,
+               {{"Held::fields", accepted}, {"main", accepted}}) +
+         check("a first value for one lifetime", wrong,
+               {{"Held::fields", unsupported,
+                 "a callable for one lifetime where each call chooses"}});
 }
 
 // Each captured variable is a part of the closure with its own lifetimes.
@@ -7840,8 +7898,8 @@ int main() { return 0; }
 // what a `constexpr for` makes for each element, and the bytes of a file. An
 // element is a new value of its type, so it borrows nothing from the sequence.
 GTI_UNIT_TEST(region_check_built_in_names) {
-  const int elements = check(
-      "elements of a sequence of types", R"(
+  const int elements =
+      check("elements of a sequence of types", R"(
 import std.string;
 class Pack<Ts...> { public: mut std::string own{}; Pack() {} };
 class Held { public: mut std::string_view text = ""; Held() {} };
@@ -7885,14 +7943,14 @@ std::string_view<static> fixed() {
 }
 int main() { return 0; }
 )",
-      {{"kept", rejected, "the end of its value"},
-       {"replaced", accepted},
-       {"afterSequence", accepted},
-       {"sequenceChanged", accepted},
-       {"fixed", accepted},
-       {"Global::constructor", accepted},
-       {"Counts::constructor", rejected, "a mutable global"}},
-      {}, {}, true);
+            {{"kept", rejected, "the end of its value"},
+             {"replaced", accepted},
+             {"afterSequence", accepted},
+             {"sequenceChanged", accepted},
+             {"fixed", accepted},
+             {"Global::constructor", accepted},
+             {"Counts::constructor", rejected, "a mutable global"}},
+            {}, {}, true);
   const int bytes = check("the bytes of a file", R"(
 import std.chrono;
 int main() { auto zones = std::chrono::tzdb::try_load_default(); return 0; }
@@ -10227,19 +10285,19 @@ int main() {
   };
   // pastRefusals=true uses the existing narrowly scoped old-checker overlook
   // list so invalid source still reaches inspection. No program is executed.
-  int failures = check("valid erased swap", source(false, false),
-                       {{"main", accepted},
-                        {"mut_move_function_model::invoke", accepted}},
-                       {}, {}, true);
+  int failures =
+      check("valid erased swap", source(false, false),
+            {{"main", accepted}, {"mut_move_function_model::invoke", accepted}},
+            {}, {}, true);
   failures += check("invalid erased swap", source(true, false),
                     {{"main", rejected, "the end of its value"},
                      {"mut_move_function_model::invoke", accepted}},
                     {}, {}, true);
-  failures += check("independent conflict beside an erased swap",
-                    source(false, true),
-                    {{"main", rejected, "an assignment"},
-                     {"mut_move_function_model::invoke", accepted}},
-                    {}, {}, true);
+  failures +=
+      check("independent conflict beside an erased swap", source(false, true),
+            {{"main", rejected, "an assignment"},
+             {"mut_move_function_model::invoke", accepted}},
+            {}, {}, true);
   return failures;
 }
 
@@ -10954,10 +11012,14 @@ public:
 int badConstructor() { Reader reader{state}; return 0; }
 int main() { return goodLocalReceiver() + goodNestedRead() + goodSharedReceiver(); }
 )",
-               {{"badReceiver", rejected}, {"badAlias", rejected},
-                {"badArgument", rejected}, {"badConstructor", rejected},
-                {"goodLocalReceiver", accepted}, {"goodNestedRead", accepted},
-                {"goodSharedReceiver", accepted}}, {}, {}, true);
+               {{"badReceiver", rejected},
+                {"badAlias", rejected},
+                {"badArgument", rejected},
+                {"badConstructor", rejected},
+                {"goodLocalReceiver", accepted},
+                {"goodNestedRead", accepted},
+                {"goodSharedReceiver", accepted}},
+               {}, {}, true);
 }
 
 // Parking is transport, not proof that the callee received the argument.
@@ -10996,9 +11058,14 @@ int badFlowBack() {
   return out.value;
 }
 int main() { return ordinary() + branch(true) + goodCleanup() + goodFlowBack(); }
-)", {{"ordinary", accepted}, {"branch", accepted},
-      {"goodCleanup", accepted}, {"badCleanup", rejected},
-      {"goodFlowBack", accepted}, {"badFlowBack", rejected}}, {}, {}, true);
+)",
+               {{"ordinary", accepted},
+                {"branch", accepted},
+                {"goodCleanup", accepted},
+                {"badCleanup", rejected},
+                {"goodFlowBack", accepted},
+                {"badFlowBack", rejected}},
+               {}, {}, true);
 }
 
 // SSA temporary receivers and references retained for a consuming object's
@@ -11023,8 +11090,11 @@ int temporaryReceiver() { return State().during(); }
 int badConsumed() { return Holder(state.value).during(); }
 int goodConsumed() { mut int local = 1; return Holder(local).during(); }
 int main() { return temporaryReceiver() + goodConsumed(); }
-)", {{"temporaryReceiver", accepted}, {"badConsumed", rejected},
-      {"goodConsumed", accepted}}, {}, {}, true);
+)",
+               {{"temporaryReceiver", accepted},
+                {"badConsumed", rejected},
+                {"goodConsumed", accepted}},
+               {}, {}, true);
 }
 
 // InitializeBase keeps its prepared reference through construction.
@@ -11036,7 +11106,8 @@ public:
   Derived(int& e, int n) : Base(e, n) {}
 };
 int main() { int value = 3; Derived base{value, 2}; return base.e; }
-)", {{"main", accepted}}, {}, {}, true);
+)",
+               {{"main", accepted}}, {}, {}, true);
 }
 
 GTI_UNIT_TEST(region_check_unstaged_base_preparation) {
@@ -11054,13 +11125,15 @@ public:
   Derived(mut Shelf& shelf) : Base(shelf.get(), shelf.read()) {}
 };
 int main() { mut Shelf shelf{}; Derived base{shelf}; return base.e; }
-)", {{"main", unsupported}}, {}, {}, true);
+)",
+               {{"main", unsupported}}, {}, {}, true);
 }
 
 // Delaying an indexed result does not delay protection of the receiver
 // while the accessor itself is executing.
 GTI_UNIT_TEST(region_check_index_invocation_activation) {
-  return check("index invocation before result activation", R"(
+  return check(
+      "index invocation before result activation", R"(
 struct State {
   mut int n = 1;
   State() = default;
@@ -11072,5 +11145,7 @@ int readGlobal() { return state.n; }
 int badAccessor() { state[0] = 3; return state.n; }
 int goodAccessor() { mut State local{}; local[0] = readGlobal(); return local.n; }
 int main() { return goodAccessor(); }
-)", {{"badAccessor", rejected, "a called body"}, {"goodAccessor", accepted}}, {}, {}, true);
+)",
+      {{"badAccessor", rejected, "a called body"}, {"goodAccessor", accepted}},
+      {}, {}, true);
 }

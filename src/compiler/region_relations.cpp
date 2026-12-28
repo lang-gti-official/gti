@@ -155,7 +155,8 @@ RegionLinkProof checkRegionGlobalLink(
           signature == unit.inventory->positions.end() ||
           signature->second != row.positions ||
           row.positions.size() != digestSize ||
-          row.positions.find_first_not_of("0123456789abcdef") != std::string::npos)
+          row.positions.find_first_not_of("0123456789abcdef") !=
+              std::string::npos)
         return {};
       try {
         (void)encodeRegionGlobalEffects(effects);
@@ -169,9 +170,9 @@ RegionLinkProof checkRegionGlobalLink(
         if (!resolved(output.place))
           return {};
       for (const auto &o : effects.obligations)
-        if (!resolved(o.place) ||
-            !(o.family == Family::NativeCallbacks ? effects.invokesNativeCallbacks
-                                                 : effects.invokesFunctionPointers))
+        if (!resolved(o.place) || !(o.family == Family::NativeCallbacks
+                                        ? effects.invokesNativeCallbacks
+                                        : effects.invokesFunctionPointers))
           return {};
     }
   }
@@ -205,11 +206,12 @@ RegionLinkProof checkRegionGlobalLink(
       const auto &effects = target->second.globals;
       const bool isNative = conversion.family == Family::NativeCallbacks;
       auto &group = isNative ? native : pointers;
-      if (!group.seen.emplace(conversion.targetUnit, conversion.targetBody).second)
+      if (!group.seen.emplace(conversion.targetUnit, conversion.targetBody)
+               .second)
         continue;
       group.targets.push_back({{unit, owner, site}, &effects.accesses});
       if (!group.crossing && (isNative ? effects.invokesFunctionPointers
-                                      : effects.invokesNativeCallbacks))
+                                       : effects.invokesNativeCallbacks))
         group.crossing = group.targets.back().site;
     }
 
@@ -227,7 +229,8 @@ RegionLinkProof checkRegionGlobalLink(
         const auto &second = isNative ? pointers : native;
         const auto conflict = [&](const Target &target) {
           return regionGlobalAccessConflicts(*target.accesses, o.place,
-                                             o.exclusive, storage.at(o.place.storage));
+                                             o.exclusive,
+                                             storage.at(o.place.storage));
         };
         const auto direct = std::ranges::find_if(first.targets, conflict);
         if (direct != first.targets.end())
@@ -235,7 +238,11 @@ RegionLinkProof checkRegionGlobalLink(
         if (first.crossing) {
           const auto indirect = std::ranges::find_if(second.targets, conflict);
           if (indirect != second.targets.end())
-            return {Status::Conflict, unit, body, o, {*first.crossing, indirect->site}};
+            return {Status::Conflict,
+                    unit,
+                    body,
+                    o,
+                    {*first.crossing, indirect->site}};
         }
       }
   return {.status = Status::Satisfied};

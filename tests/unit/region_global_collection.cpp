@@ -224,8 +224,7 @@ mut int other = 0;
 void changes() { changed = 1; }
 void leaves() { other = 1; }
 int borrowed() { int& ref = changed; unsafe { notify(); } return ref; }
-int main() { )" + std::string(given) +
-                                        " return borrowed(); }\n");
+int main() { )" + std::string(given) + " return borrowed(); }\n");
     return found;
   };
   if (verdict("") != RegionVerdict::Accepted)

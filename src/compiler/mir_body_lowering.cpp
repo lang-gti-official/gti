@@ -26333,8 +26333,7 @@ private:
                                 MirPlaceRootKind::Binding &&
                             output.findPlace(sourcePlace)->binding ==
                                 returnBorrowParameterBinding()));
-            if (!nativeVerification &&
-                (!validTail || transientChain.empty())) {
+            if (!nativeVerification && (!validTail || transientChain.empty())) {
               // An opaque receiver dependency suffices to read a view
               // during the call. It cannot establish a more precise
               // external supplier for a returned reference.

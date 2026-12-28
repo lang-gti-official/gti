@@ -30,17 +30,17 @@ struct RegionSelectedNativeUnit {
 };
 // Coverage of these selected native inputs only, not the application's own
 // bodies, runtime, linker flags or final global obligations. Any gap is false.
-[[nodiscard]] bool completeRegionNativeSelection(
-    std::span<const LibraryBundleMember> objects,
-    std::span<const RegionSelectedNativeUnit> units);
+[[nodiscard]] bool
+completeRegionNativeSelection(std::span<const LibraryBundleMember> objects,
+                              std::span<const RegionSelectedNativeUnit> units);
 
 class NativeLinkRequest;
 // Binds only the GTI objects staged for this native request. This excludes
 // the runtime and external inputs and is never a whole-program decision.
-[[nodiscard]] bool matchStagedRegionObjects(
-    const NativeLinkRequest &, const CompilationResult &,
-    std::span<const LibraryBundleMember>,
-    std::span<const RegionSelectedNativeUnit>);
+[[nodiscard]] bool
+matchStagedRegionObjects(const NativeLinkRequest &, const CompilationResult &,
+                         std::span<const LibraryBundleMember>,
+                         std::span<const RegionSelectedNativeUnit>);
 
 struct CompiledLibraryInputs {
   CompilationInputs compilation;

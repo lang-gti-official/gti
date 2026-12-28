@@ -220,7 +220,8 @@ GTI_UNIT_TEST(library_bundle) {
 }
 
 // Formats C and later say whether a package names every store of a function.
-// Older records are not used; without a native closure they compile from source.
+// Older records are not used; without a native closure they compile from
+// source.
 GTI_UNIT_TEST(package_format_retentions) {
   using compiled_module::packageMagic;
   using compiled_module::readPackage;

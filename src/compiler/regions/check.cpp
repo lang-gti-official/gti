@@ -154,7 +154,7 @@ public:
 
 private:
   std::optional<RegionCheckReport> runAttempt(GlobalEffectsTable *comparison,
-                                               std::string_view unit) {
+                                              std::string_view unit) {
     const auto omitted = [](const auto &instances) {
       return std::ranges::any_of(
           instances, [](const auto &one) { return one.bodyOmitted; });
@@ -177,9 +177,14 @@ private:
         const bool binds = bindCallables(key, report);
         if (binds)
           check(key, report);
-        const bool revoked = std::ranges::any_of(before, [&](const auto &need) {
-          return std::ranges::find(report.inferred, need) == report.inferred.end();
-        }) || (lent && !lending.contains(key));
+        const bool revoked =
+            std::ranges::any_of(before,
+                                [&](const auto &need) {
+                                  return std::ranges::find(report.inferred,
+                                                           need) ==
+                                         report.inferred.end();
+                                }) ||
+            (lent && !lending.contains(key));
         if (revoked && globalCandidates.contains(key) &&
             !report.unsupported.empty() && !blockedGlobalProofs.contains(key)) {
           blockGlobalComponent(key);
@@ -197,15 +202,15 @@ private:
         revisit(key);
         // Whoever calls through a base calls this body too.
         if (!report.inferred.empty() && dispatched(key))
-          if (const auto bases =
-                  dispatchNeeds(program, types,
-                                *program.findFunctionInstance(key.second),
-                                report.inferred))
+          if (const auto bases = dispatchNeeds(
+                  program, types, *program.findFunctionInstance(key.second),
+                  report.inferred))
             for (const DispatchedNeeds &base : *bases)
               if (publish({MirBodyKind::Function, base.method}, base.needs))
                 revisit({MirBodyKind::Function, base.method});
       }
-      auto refreshed = programGlobalEffects(hir, program, types, localGlobals, &closedCalls);
+      auto refreshed =
+          programGlobalEffects(hir, program, types, localGlobals, &closedCalls);
       if (refreshed == globalRows)
         break;
       globalRows = std::move(refreshed);
@@ -835,12 +840,12 @@ private:
         (missing.shorter != staticRegion &&
          !isArgument(generated, missing.shorter)))
       return false;
-    return dispatchNeeds(
-               program, types, *program.findFunctionInstance(key.second),
-               {{generated.positionOf.at(missing.longer),
-                 missing.shorter == staticRegion
-                     ? staticSlotPosition
-                     : generated.positionOf.at(missing.shorter)}})
+    return dispatchNeeds(program, types,
+                         *program.findFunctionInstance(key.second),
+                         {{generated.positionOf.at(missing.longer),
+                           missing.shorter == staticRegion
+                               ? staticSlotPosition
+                               : generated.positionOf.at(missing.shorter)}})
         .has_value();
   }
 
@@ -1007,7 +1012,7 @@ private:
   // its final inputs, before any ambient loan augmentation. No provisional
   // round, abandoned attempt or foreign solver result can supply a witness.
   GlobalEffectsTable compareCallbacks(const RegionCheckReport &report,
-                                     std::string_view unit) {
+                                      std::string_view unit) {
     auto local = localGlobals;
     std::map<std::string, unsigned> counts;
     for (const auto &[key, name] : report.names)
@@ -1035,8 +1040,9 @@ private:
         row = {};
         continue;
       }
-      const auto generated = generateBody(hir, program, types, address, inferred,
-                                          lending, sourceBody(key), writesOf(key));
+      const auto generated =
+          generateBody(hir, program, types, address, inferred, lending,
+                       sourceBody(key), writesOf(key));
       const auto solution = solve(generated.problem);
       if (verifySolution(generated.problem, solution) ||
           bodyGlobalEffects(generated, solution, types, hir) != row) {
@@ -1048,12 +1054,13 @@ private:
       for (const auto &block : body->blocks)
         for (const auto &instruction : block.instructions)
           if (!instruction.tombstone)
-            sites.emplace(instruction.id, prefix + std::to_string(sites.size()));
-      const auto calls = bodyGlobalCallEffects(*body, hir, program, types, globalRows,
-                                               &closedCalls);
+            sites.emplace(instruction.id,
+                          prefix + std::to_string(sites.size()));
+      const auto calls = bodyGlobalCallEffects(*body, hir, program, types,
+                                               globalRows, &closedCalls);
       const auto extra = bodyGlobalCallbackObligations(
-          generated, solution, calls, types, hir, *body, program, globalRows, sites,
-          &closedCalls);
+          generated, solution, calls, types, hir, *body, program, globalRows,
+          sites, &closedCalls);
       if (!extra) {
         row = {};
         continue;
@@ -1097,7 +1104,8 @@ private:
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
     if (blockedGlobalProofs.contains(key))
-      ++report.unsupported["global effects that revoke inferred lifetime facts"];
+      ++report
+            .unsupported["global effects that revoke inferred lifetime facts"];
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor ||
         key.first == MirBodyKind::Lambda) {
@@ -1126,21 +1134,20 @@ private:
     const bool onlyGlobalGuard =
         generated.unsupported.size() == 1 &&
         generated.unsupported.contains(std::string(globalGuard));
-    localGlobals[key] = !blockedGlobalProofs.contains(key) &&
-                                (generated.unsupported.empty() || onlyGlobalGuard) &&
-                                !report.verification &&
-                                !incomplete.contains(&body)
-                            ? bodyGlobalEffects(generated, solution, types, hir)
-                            : RegionGlobalEffects{};
+    localGlobals[key] =
+        !blockedGlobalProofs.contains(key) &&
+                (generated.unsupported.empty() || onlyGlobalGuard) &&
+                !report.verification && !incomplete.contains(&body)
+            ? bodyGlobalEffects(generated, solution, types, hir)
+            : RegionGlobalEffects{};
     const bool ambientBorrow =
         std::ranges::any_of(problem.loans, [&](const Loan &loan) {
           return generated.globalRoots.contains(loan.place.root);
         });
     if (ambientBorrow) {
       globalCandidates.insert(key);
-      const auto calls =
-          bodyGlobalCallEffects(body, hir, program, types, globalRows,
-                                &closedCalls);
+      const auto calls = bodyGlobalCallEffects(body, hir, program, types,
+                                               globalRows, &closedCalls);
       if (localGlobals[key].known && !report.verification &&
           constrainGlobalBody(generated, solution, calls, types, hir)) {
         report.unsupported.erase(std::string(globalGuard));
@@ -1170,7 +1177,7 @@ private:
       report.errors.push_back(
           {.message = (thread == generated.threadLocals.end()
                            ? problem.accesses[conflict.access].kind ==
-                                     AccessKind::EndBody &&
+                                         AccessKind::EndBody &&
                                      generated.canonicalGlobalLoans.contains(
                                          conflict.loan)
                                  ? std::string("the end of what a mutable "
@@ -2044,8 +2051,6 @@ private:
     switch (key.first) {
     case MirBodyKind::Module:
       return &hir.module();
-    case MirBodyKind::FieldInitializers:
-      return owner ? &owner->fieldInitializers : nullptr;
     case MirBodyKind::StaticFieldInitializers:
       return owner ? &owner->staticFieldInitializers : nullptr;
     case MirBodyKind::ThreadLocalInitializer:
@@ -2058,11 +2063,17 @@ private:
     }
   }
 
-  // The HIR of a body that has a signature.
+  // The HIR of a body that can name lifetimes.
   const HirBody *sourceBody(const Key &key) const {
     const auto body = [](const auto *instance) {
       return instance ? &instance->body : nullptr;
     };
+    if (key.first == MirBodyKind::FieldInitializers) {
+      const auto &classes = hir.classInstances();
+      return key.second && key.second <= classes.size()
+                 ? &classes[key.second - 1].fieldInitializers
+                 : nullptr;
+    }
     switch (key.first) {
     case MirBodyKind::Function:
       return body(hir.findFunctionInstance(key.second));
@@ -2096,6 +2107,9 @@ private:
     } else if (key.first == MirBodyKind::Lambda) {
       if (const auto *closure = hir.findLambda(key.second))
         owner = {Owner::Lambda, closure->declaration};
+    } else if (key.first == MirBodyKind::FieldInitializers) {
+      if (const auto *type = program.findClassInstance(key.second))
+        owner = {Owner::Class, type->declaration};
     }
     const HirBody *body = sourceBody(key);
     const HirLambda *closure =
@@ -2142,7 +2156,9 @@ private:
                         : "a body without its source";
     };
     const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
-      result = writtenTypes.initializerReason(type, body);
+      WrittenTypes::Judged judged;
+      addJudged(key, judged);
+      result = writtenTypes.initializerReason(type, body, judged);
     };
     if (key.first == MirBodyKind::Function)
       search(hir.findFunctionInstance(key.second));
@@ -2300,7 +2316,8 @@ RegionCheckReport regions::checkWithCallbackEffects(
     const HirProgram &hir, const MirProgram &mir, RegionSchemeProvider &schemes,
     bool digests, std::string_view unit, GlobalEffectsTable &effects) {
   const auto start = Clock::now();
-  auto report = ProgramCheck(hir, mir, schemes, digests, nullptr).run(&effects, unit);
+  auto report =
+      ProgramCheck(hir, mir, schemes, digests, nullptr).run(&effects, unit);
   report.hasMir = true;
   report.microseconds = since(start);
   return report;

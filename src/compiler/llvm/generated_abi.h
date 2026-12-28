@@ -3,12 +3,12 @@
 #include "gti/llvm_backend.h"
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/STLFunctionalExtras.h>
-#include <llvm/IR/Instructions.h>
 #include <llvm/IR/Function.h>
+#include <llvm/IR/Instructions.h>
+#include <llvm/IR/ValueHandle.h>
 #include <optional>
 #include <utility>
 #include <vector>
-#include <llvm/IR/ValueHandle.h>
 
 namespace lang::native_llvm {
 class Session;
@@ -18,8 +18,14 @@ class Session;
 // the distinct channel/artifact references. No LLVM name or pointer type does.
 class GeneratedAbiTracker {
   friend class Session;
-  struct FailureChannelRef { llvm::WeakVH value; llvm::WeakVH owner; };
-  struct FailureArtifactRef { llvm::WeakVH value; llvm::WeakVH owner; };
+  struct FailureChannelRef {
+    llvm::WeakVH value;
+    llvm::WeakVH owner;
+  };
+  struct FailureArtifactRef {
+    llvm::WeakVH value;
+    llvm::WeakVH owner;
+  };
   struct Invocation {
     llvm::WeakVH call;
     FailureChannelRef channel;
@@ -47,7 +53,10 @@ class GeneratedAbiTracker {
   void originator(llvm::Function &function) {
     needsMemoryServices_ = true;
     const auto [at, inserted] = operations_.try_emplace(&function);
-    if (!inserted) { at->second.valid = false; return; }
+    if (!inserted) {
+      at->second.valid = false;
+      return;
+    }
     at->second.function = &function;
   }
   void invocation(llvm::CallInst &call) {
@@ -66,7 +75,8 @@ class GeneratedAbiTracker {
         channel->second.value != call.getArgOperand(0) ||
         channel->second.owner != call.getFunction() ||
         artifact->second.value != call.getArgOperand(4) ||
-        (artifact->second.owner && artifact->second.owner != call.getFunction()) ||
+        (artifact->second.owner &&
+         artifact->second.owner != call.getFunction()) ||
         artifacts_.contains(call.getArgOperand(0)) ||
         channels_.contains(call.getArgOperand(4))) {
       operation.valid = false;
@@ -75,6 +85,7 @@ class GeneratedAbiTracker {
     operation.invocations.try_emplace(
         &call, Invocation{&call, channel->second, artifact->second});
   }
+
 public:
   // Seal before the trusted LLVM transforms. Every actual generated call must
   // come from the real emitter with the correct typed channel/artifact and an
@@ -83,7 +94,8 @@ public:
     for (auto &[key, operation] : operations_) {
       const auto *function = llvm::dyn_cast_or_null<llvm::Function>(
           static_cast<llvm::Value *>(operation.function));
-      if (!function || !operation.valid || operation.sealed) continue;
+      if (!function || !operation.valid || operation.sealed)
+        continue;
       // Before trusted partitioning can externalize a private definition, its
       // complete caller set must be confined to this generated module.
       if (!function->hasLocalLinkage()) {
@@ -113,14 +125,16 @@ public:
       operation.sealed = operation.valid;
     }
   }
-  std::optional<LlvmGeneratedAbiOperation> owner(const llvm::Function &function) const {
+  std::optional<LlvmGeneratedAbiOperation>
+  owner(const llvm::Function &function) const {
     const auto found = operations_.find(&function);
     if (found == operations_.end() || found->second.function != &function ||
         !found->second.valid || !found->second.sealed)
       return std::nullopt;
     return LlvmGeneratedAbiOperation::FailureOriginatorV1;
   }
-  using Handles = std::vector<std::pair<LlvmGeneratedAbiOperation, llvm::WeakVH>>;
+  using Handles =
+      std::vector<std::pair<LlvmGeneratedAbiOperation, llvm::WeakVH>>;
   Handles handles() const {
     Handles result;
     for (const auto &[key, operation] : operations_)
@@ -130,7 +144,8 @@ public:
     return result;
   }
   std::vector<LlvmNativeRequirementKind> requirements() const {
-    if (!needsMemoryServices_) return {};
+    if (!needsMemoryServices_)
+      return {};
     return {LlvmNativeRequirementKind::GeneratedAbiMemoryServices};
   }
 };

@@ -3784,9 +3784,10 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     break;
   }
   case Kind::Destructor:
+  // The initializers of its fields.
+  case Kind::Class:
     owner = body.id;
     break;
-  case Kind::Class:
   case Kind::Enum:
   case Kind::Variable:
     break;
@@ -3803,16 +3804,18 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
   frame.declared = &bounds;
   frame.elide = fresh;
   frame.add = [&fresh](const SchemeRegionInfo &) { return fresh(); };
-  // A closure's scheme lists the names of the function and the class around it,
-  // but its own lifetimes are not theirs.
-  if (body.kind != Kind::Lambda) {
+  // A closure's scheme lists the names of the function and the class around it.
+  // There they stand for any lifetimes.
+  {
     const RegionScheme &open = scheme(body);
     if (open.incomplete)
       throw Incomplete{*open.incomplete};
-    const auto name = [](const RegionScheme &from, auto &names) {
+    const auto name = [&body](const RegionScheme &from, auto &names) {
       for (SchemeRegion region = 1; region < from.regions.size(); ++region)
         if (const SchemeRegionInfo &info = from.regions[region];
-            !info.name.empty() && info.kind != SchemeRegionKind::Bound)
+            !info.name.empty() &&
+            (body.kind == Kind::Lambda ? info.kind == SchemeRegionKind::Declared
+                                       : info.kind != SchemeRegionKind::Bound))
           names[info.name] = region;
     };
     // A member starts with its class's regions, under the same numbers.

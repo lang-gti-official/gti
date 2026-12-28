@@ -26716,9 +26716,9 @@ verifyMirProgramContracts(const MirProgram &program,
         // The native judgment relates the result to its witness by itself.
         const auto boundToWitness = [&](const MirLoan *loan,
                                         const MirInstruction &borrow) {
-          return loan && (native ||
-                          borrow.operands[1].kind != MirOperandKind::Loan ||
-                          loan->parent == borrow.operands[1].loan);
+          return loan &&
+                 (native || borrow.operands[1].kind != MirOperandKind::Loan ||
+                  loan->parent == borrow.operands[1].loan);
         };
         if ((instruction.intrinsic == IntrinsicKind::ObjectBorrowOwned ||
              instruction.intrinsic == IntrinsicKind::ObjectBorrowOwnedMut ||

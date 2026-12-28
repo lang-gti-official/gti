@@ -442,9 +442,8 @@ OptimizedUnits::OptimizedUnits(llvm::Module &module, unsigned units,
   }
 }
 
-std::unique_ptr<llvm::Module> OptimizedUnits::load(llvm::StringRef bitcode,
-                                                   llvm::LLVMContext &context,
-                                                   unsigned unit,
+std::unique_ptr<llvm::Module> OptimizedUnits::load(
+    llvm::StringRef bitcode, llvm::LLVMContext &context, unsigned unit,
     llvm::function_ref<void(llvm::Module &)> observeLoaded) const {
   auto loaded = llvm::getLazyBitcodeModule(
       llvm::MemoryBufferRef(bitcode, "unit"), context);

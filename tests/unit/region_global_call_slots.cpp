@@ -3,16 +3,16 @@
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/regions/globals.h"
 #include "gti/frontend.h"
-#include "gti/region_check.h"
 #include "gti/hir.h"
+#include "gti/region_check.h"
 #include "gti/region_global_effects.h"
 #include "unit_test.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <functional>
-#include <iterator>
 #include <iostream>
+#include <iterator>
 #include <set>
 
 GTI_UNIT_TEST(region_global_call_slot_mapping) {
@@ -197,7 +197,8 @@ GTI_UNIT_TEST(region_global_failure_cleanup_invocation) {
                  std::ranges::find(found->second.accesses.writes, written) !=
                      found->second.accesses.writes.end();
   };
-  const auto result = Frontend(options).analyze("global-failure-cleanup.gti", R"(
+  const auto result =
+      Frontend(options).analyze("global-failure-cleanup.gti", R"(
 namespace numbers { using Number = uint8_t; }
 mut int state = 0;
 class Cleanup { public: Cleanup() {} ~Cleanup() { state = 1; } };
@@ -250,8 +251,8 @@ GTI_UNIT_TEST(region_global_holder_operations) {
         ++failures;
     }
   };
-  const auto result = Frontend(options).analyze(
-      "global-holder-barrier.gti", "int main() { return 0; }");
+  const auto result = Frontend(options).analyze("global-holder-barrier.gti",
+                                                "int main() { return 0; }");
   return result.canGenerateCode() && result.mirValid && failures == 0 ? 0 : 1;
 }
 
@@ -819,8 +820,9 @@ GTI_UNIT_TEST(region_global_activation_invocation_point) {
       if (!function.source || function.source->name().lexeme != "badReceiver")
         continue;
       inspected = true;
-      auto generated = generateBody(hir, mir, types,
-          {MirBodyKind::Function, function.id}, {}, {}, &function.body, {});
+      auto generated =
+          generateBody(hir, mir, types, {MirBodyKind::Function, function.id},
+                       {}, {}, &function.body, {});
       const auto solved = solve(generated.problem);
       if (verifySolution(generated.problem, solved))
         return;
@@ -833,11 +835,15 @@ GTI_UNIT_TEST(region_global_activation_invocation_point) {
           if (instruction.kind != MirInstructionKind::Call ||
               !instruction.functionTarget)
             continue;
-          const auto *callee = hir.findFunctionInstance(*instruction.functionTarget);
-          if (!callee || !callee->source || callee->source->name().lexeme != "during")
+          const auto *callee =
+              hir.findFunctionInstance(*instruction.functionTarget);
+          if (!callee || !callee->source ||
+              callee->source->name().lexeme != "during")
             continue;
-          const auto preparation = generated.invocationPreparationPoints.find(instruction.id);
-          const auto invocation = generated.instructionPoints.find(instruction.id);
+          const auto preparation =
+              generated.invocationPreparationPoints.find(instruction.id);
+          const auto invocation =
+              generated.instructionPoints.find(instruction.id);
           if (preparation == generated.invocationPreparationPoints.end() ||
               invocation == generated.instructionPoints.end() ||
               preparation->second >= invocation->second)
@@ -855,7 +861,8 @@ GTI_UNIT_TEST(region_global_activation_invocation_point) {
           if (reads.accesses.reads.empty())
             return;
           const Point at = invocation->second;
-          if (!constrainGlobalBody(generated, solved, {{instruction.id, reads}}, types, hir))
+          if (!constrainGlobalBody(generated, solved, {{instruction.id, reads}},
+                                   types, hir))
             return;
           const auto augmented = solve(generated.problem);
           verified = !verifySolution(generated.problem, augmented);
@@ -1114,7 +1121,8 @@ GTI_UNIT_TEST(region_global_callback_comparison) {
     inspected = true;
     const auto ordinary = checkRegions(hir, mir, schemes, true);
     GlobalEffectsTable effects, repeat, other, invalid;
-    auto report = checkWithCallbackEffects(hir, mir, schemes, true, "one", effects);
+    auto report =
+        checkWithCallbackEffects(hir, mir, schemes, true, "one", effects);
     (void)checkWithCallbackEffects(hir, mir, schemes, true, "one", repeat);
     (void)checkWithCallbackEffects(hir, mir, schemes, true, "two", other);
     (void)checkWithCallbackEffects(hir, mir, schemes, true, "", invalid);
@@ -1147,12 +1155,13 @@ GTI_UNIT_TEST(region_global_callback_comparison) {
     }
     for (const auto name : {"live", "same", "left", "right", "outer", "dead"}) {
       const auto &row = rows[name];
-      const auto count = std::string_view(name) == "dead" ? 0u :
-                         std::string_view(name) == "outer" ? 2u : 1u;
+      const auto count = std::string_view(name) == "dead"    ? 0u
+                         : std::string_view(name) == "outer" ? 2u
+                                                             : 1u;
       if (!row.known || !row.invokesNativeCallbacks ||
           row.obligations.size() != count) {
-        std::cerr << name << " known=" << row.known << " conditions="
-                  << row.obligations.size() << '\n';
+        std::cerr << name << " known=" << row.known
+                  << " conditions=" << row.obligations.size() << '\n';
         ++failures;
       }
     }

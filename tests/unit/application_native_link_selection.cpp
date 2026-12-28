@@ -1,8 +1,8 @@
 // Native application evidence covers every materialized owner and remains
 // bound to the exact ordered objects; private/generated/startup gaps stay open.
 #include "../../src/driver/compilation_pipeline.h"
-#include "gti/application_functions.h"
 #include "../../src/driver/compiled_module_archive.h"
+#include "gti/application_functions.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -30,7 +30,9 @@ GTI_UNIT_TEST(application_native_link_selection) {
                                  .extension = ".o",
                                  .objects = {"object one"}};
   const LlvmMaterialization materialized{
-      .complete = true, .definitions = {{"private.native", privateBody}}, .objectDigests = {compiled_module::hash("object one")}};
+      .complete = true,
+      .definitions = {{"private.native", privateBody}},
+      .objectDigests = {compiled_module::hash("object one")}};
   const auto bind = [&](const LlvmMaterialization &seen) {
     CompilationResult result;
     result.status = CompilationStatus::Success;
@@ -57,8 +59,9 @@ GTI_UNIT_TEST(application_native_link_selection) {
   both.definitions.push_back({"private.native", privateBody, 1});
   auto pair = changed;
   const auto accepts = [&] {
-    pair.applicationRegionLinkSelection = detail::bindApplicationRegionLinkSelection(
-        records, owners, both, *pair.artifact);
+    pair.applicationRegionLinkSelection =
+        detail::bindApplicationRegionLinkSelection(records, owners, both,
+                                                   *pair.artifact);
     return selectedApplicationRegionLinkRecords(pair) != nullptr;
   };
   if (!accepts())
@@ -134,8 +137,9 @@ GTI_UNIT_TEST(application_native_link_selection) {
   if (selectedApplicationRegionLinkRecords(restored))
     return 11;
   auto generated = materialized;
-  generated.definitions.push_back({"arbitrary.renamed.abi", std::nullopt, 0,
-                                   LlvmGeneratedAbiOperation::FailureOriginatorV1});
+  generated.definitions.push_back(
+      {"arbitrary.renamed.abi", std::nullopt, 0,
+       LlvmGeneratedAbiOperation::FailureOriginatorV1});
   generated.pendingNativeRequirements.push_back(
       {LlvmNativeRequirementKind::GeneratedAbiMemoryServices, 0});
   auto pending = bind(generated);
@@ -153,24 +157,31 @@ GTI_UNIT_TEST(application_native_link_selection) {
       !removed.applicationRegionLinkSelection->ownersComplete ||
       selectedApplicationRegionLinkRecords(removed))
     return 31;
-  // Removing pending facts cannot turn their authenticated receipt into a proof.
+  // Removing pending facts cannot turn their authenticated receipt into a
+  // proof.
   removed.applicationRegionLinkSelection->pendingNativeRequirements.clear();
-  if (selectedApplicationRegionLinkRecords(removed)) return 32;
+  if (selectedApplicationRegionLinkRecords(removed))
+    return 32;
   pending.applicationRegionLinkSelection->pendingNativeRequirements.clear();
-  if (selectedApplicationRegionLinkRecords(pending)) return 33;
+  if (selectedApplicationRegionLinkRecords(pending))
+    return 33;
   pending.applicationRegionLinkSelection->generatedAbiOwners.clear();
-  if (selectedApplicationRegionLinkRecords(pending)) return 34;
+  if (selectedApplicationRegionLinkRecords(pending))
+    return 34;
   generated = materialized;
   generated.definitions.push_back({"__gti_failure_originate_v1", std::nullopt});
-  if (selectedApplicationRegionLinkRecords(bind(generated))) return 35;
-  generated.definitions.back().generatedAbi = LlvmGeneratedAbiOperation::FailureOriginatorV1;
+  if (selectedApplicationRegionLinkRecords(bind(generated)))
+    return 35;
+  generated.definitions.back().generatedAbi =
+      LlvmGeneratedAbiOperation::FailureOriginatorV1;
   const auto missingRequirement = bind(generated);
   if (!missingRequirement.applicationRegionLinkSelection ||
       missingRequirement.applicationRegionLinkSelection->ownersComplete)
     return 36;
   generated.pendingNativeRequirements.push_back(
       {LlvmNativeRequirementKind::GeneratedAbiMemoryServices, 1});
-  if (bind(generated).applicationRegionLinkSelection) return 37;
+  if (bind(generated).applicationRegionLinkSelection)
+    return 37;
   generated.pendingNativeRequirements.front().objectIndex = 0;
   generated.definitions.back().body = privateBody;
   const auto ambiguousGenerated = bind(generated);
@@ -183,7 +194,8 @@ GTI_UNIT_TEST(application_native_link_selection) {
       {LlvmNativeRequirementKind::GeneratedAbiMemoryServices, 0});
   auto twoObjects = artifact;
   twoObjects.objects.push_back("object two");
-  if (detail::bindApplicationRegionLinkSelection(records, owners, twoUnits, twoObjects))
+  if (detail::bindApplicationRegionLinkSelection(records, owners, twoUnits,
+                                                 twoObjects))
     return 39;
   return 0;
 }

@@ -17,8 +17,8 @@
 namespace lang::regions {
 
 // The lifetimes that one body writes where the analyzer can say what they mean:
-// in the type of a local, and in what an expression names. Those of a closure's
-// text are the closure's own.
+// in the type of a local, and in what an expression names. In a closure, one of
+// the function around it stands for any lifetime.
 struct BodyWrites {
   std::unordered_map<const VariableDecl *, RegionType> locals;
   std::unordered_map<const Expr *, WrittenRegions> expressions;
@@ -75,7 +75,8 @@ public:
   // The same for a body that runs initializers. The types of the variables
   // are not part of it.
   [[nodiscard]] std::optional<std::string>
-  initializerReason(const ClassDecl *owner, const HirBody &body) const;
+  initializerReason(const ClassDecl *owner, const HirBody &body,
+                    const Judged &judged) const;
 
 private:
   struct Names;

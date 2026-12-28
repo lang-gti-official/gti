@@ -199,10 +199,9 @@ OverrideResult compareOverrideShapes(TypeTable &types,
 
 namespace {
 
-using Overridden = std::function<void(const SignatureShape &own,
-                                      const SignatureShape &base,
-                                      const Typed &baseInOwn,
-                                      HirFunctionInstanceId method)>;
+using Overridden =
+    std::function<void(const SignatureShape &own, const SignatureShape &base,
+                       const Typed &baseInOwn, HirFunctionInstanceId method)>;
 
 // Visits every method that `function` overrides. Returns why one was missed.
 std::vector<std::string> visitOverridden(const MirProgram &program,
@@ -313,10 +312,10 @@ dispatchNeeds(const MirProgram &program, TypeTable &types,
         // receiver that is a reference is the borrow of the object.
         const std::size_t skip =
             base.receiver && base.receiver->type.kind == Kind::Reference;
-        bool same = base.receiver &&
-                    base.receiver->regions.size() ==
-                        inner.regions.size() + skip &&
-                    own.parameters.size() == base.parameters.size();
+        bool same =
+            base.receiver &&
+            base.receiver->regions.size() == inner.regions.size() + skip &&
+            own.parameters.size() == base.parameters.size();
         for (std::size_t i = 0; same && i < own.parameters.size(); ++i)
           same = own.parameters[i].regions.size() ==
                  base.parameters[i].regions.size();
@@ -352,10 +351,10 @@ dispatchNeeds(const MirProgram &program, TypeTable &types,
             for (const std::size_t second : to) {
               if (first == second)
                 continue;
-              complete = complete && (second == staticSlotPosition
-                                          ? base.inferableStatic(first)
-                                          : base.inferableOutlives(first,
-                                                                   second));
+              complete =
+                  complete && (second == staticSlotPosition
+                                   ? base.inferableStatic(first)
+                                   : base.inferableOutlives(first, second));
               one.needs.emplace_back(first, second);
             }
         }

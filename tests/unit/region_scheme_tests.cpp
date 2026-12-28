@@ -2812,8 +2812,7 @@ int main() {
            {"Holder::outside local one", "View<'m>"},
            {"Holder::outside local two", "View<'n>"},
            {"closure local open", "nothing"},
-           {"closure local outer",
-            "incomplete: lifetime 'a' is not declared here"},
+           {"closure local outer", "View<'a>"},
            {"closure local text", "string_view<'static>"},
            {"main call View", "nothing"},
            {"main call owned", "nothing"}}) {
