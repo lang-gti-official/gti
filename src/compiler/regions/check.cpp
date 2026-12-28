@@ -2252,10 +2252,7 @@ private:
         return generated.resultSlots.contains(region) || !consumes(key)
                    ? "the result's lifetime"
                    : "the object that the method consumes";
-      const std::vector<std::string> &names = generated.signature->names;
-      if (position->second < names.size() && !names[position->second].empty())
-        return "'" + names[position->second] + "'";
-      return "lifetime #" + std::to_string(position->second);
+      return lifetimeName(*generated.signature, position->second);
     };
     const MirInstructionId at =
         missing.path.empty() ? 0

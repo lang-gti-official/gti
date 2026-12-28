@@ -103,6 +103,17 @@ struct WrittenTypes::Names {
   const TargetInfo &target;
   // Functions of a conformance use its parameters.
   std::unordered_map<const FunctionDecl *, const ConformanceDecl *> blocks;
+  // A call runs a default argument, but the names in it are those around the
+  // declaration that has it.
+  std::unordered_map<const Expr *, Scope> defaultArguments;
+  void addDefaults(const auto &declaration, Scope scope) {
+    // A lifetime written there is not judged.
+    scope.add(withoutLifetimeParameters(declaration.genericParameters()));
+    for (const auto &parameter : declaration.parameters())
+      if (parameter.defaultArgument && parameter.defaultArgument->expression)
+        defaultArguments.try_emplace(
+            parameter.defaultArgument->expression.get(), scope);
+  }
 
   explicit Names(const TargetInfo &target) : target(target) {}
 
@@ -272,6 +283,7 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
     } else if (const auto *type = stmtAs<ClassDecl>(declaration)) {
       Scope scope;
       scope.add(*type);
+      scope.owner = type;
       std::vector<const std::vector<GenericParameter> *> parameters{
           &type->genericParameters()};
       forEachMember(type->members(), [&](const Stmt &member) {
@@ -279,8 +291,12 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
           addAlias(*alias, scope, type->lifetimeParameters());
           entries.back().owner = type;
         }
-        if (const auto *made = stmtAs<ConstructorDecl>(&member))
+        if (const auto *made = stmtAs<ConstructorDecl>(&member)) {
           parameters.push_back(&made->genericParameters());
+          table->addDefaults(*made, scope);
+        }
+        if (const auto *method = stmtAs<FunctionDecl>(&member))
+          table->addDefaults(*method, scope);
         if (const auto *field = stmtAs<VariableDecl>(&member))
           if (field->isStatic())
             addValue(field->name());
@@ -355,6 +371,10 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
                            .first->second;
       brings = std::min(brings, entry.brings);
     }
+  // Methods have the scope of their class by now.
+  for (const Stmt *declaration : declarations)
+    if (const auto *function = stmtAs<FunctionDecl>(declaration))
+      table->addDefaults(*function, {});
   names = std::move(table);
 }
 
@@ -507,6 +527,14 @@ public:
   }
   // What the body runs and its source does not show.
   void visitRest(const HirBody &body, bool statements) {
+    for (const HirValue &value : body.values)
+      if (const auto written = names.defaultArguments.find(value.source);
+          written != names.defaultArguments.end() &&
+          !seen.contains(value.source)) {
+        const Scope around = std::exchange(scope, written->second);
+        visit(*value.source);
+        scope = around;
+      }
     if (statements)
       for (const HirStatement &statement : body.statements)
         if (statement.source && !seenStatements.contains(statement.source))

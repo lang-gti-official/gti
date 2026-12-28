@@ -634,7 +634,8 @@ bool constrainGlobalBody(
       if (borrow.declaration.mutableStorage ||
           borrow.declaration.foreignStorage)
         added.push_back({at, addPlace({borrow.origin.place.storage, {}}),
-                         AccessKind::Write, std::nullopt, body.loans[borrow.index],
+                         AccessKind::Write, std::nullopt,
+                         body.loans[borrow.index],
                          "what runs during a suspension"});
   std::uint32_t lastRoot = 0;
   for (const auto &loan : body.problem.loans)

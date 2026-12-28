@@ -157,6 +157,8 @@ struct SchemeRegionInfo {
 // names it applies to every slot of the substituted type.
 struct SchemeTypeParameter {
   GenericParameterId id = 0;
+  // `Args...`: it takes all the arguments that are left.
+  bool pack = false;
   RegionVariance variance = RegionVariance::Unused;
   // In a class or enum scheme: some member can keep a value of this type, so
   // its slots stay the same for the object's life. When false, as for the

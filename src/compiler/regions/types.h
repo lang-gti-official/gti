@@ -185,6 +185,9 @@ struct SignatureShape {
     return needs;
   }
 };
+// How a message calls a lifetime of a signature, by its position there.
+[[nodiscard]] std::string lifetimeName(const SignatureShape &signature,
+                                       std::size_t position);
 
 // What one compiler operation does with the borrows of its inputs, for one set
 // of concrete types (LC-3). Number n is the n-th slot of the parameters, in

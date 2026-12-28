@@ -851,10 +851,9 @@ auto SemanticVisitor::Impl::RegionSchemes::describe(const TypeRef &type,
   // the code around its use names are not there.
   if (!type.name.segments.empty())
     if (const auto *expansion = impl.macroContext(type.name.segments.front());
-        expansion &&
-        (expansion->sourceUnit != impl.currentSourceUnit ||
-         expansion->namespaceScope != impl.currentNamespace ||
-         (expansion->definition && !frame.names.empty()))) {
+        expansion && (expansion->sourceUnit != impl.currentSourceUnit ||
+                      expansion->namespaceScope != impl.currentNamespace ||
+                      (expansion->definition && !frame.names.empty()))) {
       const Scope scope(impl, expansion->sourceUnit, expansion->namespaceScope,
                         expansion->ownerClass.value_or(0), {});
       Frame inner = frame;
@@ -945,8 +944,7 @@ auto SemanticVisitor::Impl::RegionSchemes::describeSignature(
   inner.self = frame.self;
 
   std::optional<SchemeRegion> supplied;
-  const std::size_t parameterRegions =
-      contentsOf(result.binder).regions.size();
+  const std::size_t parameterRegions = contentsOf(result.binder).regions.size();
   if (!frame.pattern)
     inner.elide = [&] {
       if (!supplied)
@@ -1469,8 +1467,7 @@ auto SemanticVisitor::Impl::RegionSchemes::describeBase(const TypeRef &type,
   if (type.name.segments.size() == 1 && type.arguments.empty() &&
       type.lifetimeArguments.empty())
     if (const auto *expansion = impl.macroContext(type.name.last()))
-      if (const auto bound =
-              expansion->types.find(type.name.last().lexeme);
+      if (const auto bound = expansion->types.find(type.name.last().lexeme);
           bound != expansion->types.end())
         return skeleton(bound->second, frame);
   const auto slot = [&](SemanticType::Kind kind) {
@@ -2448,7 +2445,8 @@ auto SemanticVisitor::Impl::RegionSchemes::ownerFrame(RegionScheme &scheme,
   }
   frame.ownerNames = frame.names;
   for (const SchemeTypeParameter &parameter : open.typeParameters)
-    scheme.typeParameters.push_back({.id = parameter.id});
+    scheme.typeParameters.push_back(
+        {.id = parameter.id, .pack = parameter.pack});
   return frame;
 }
 
@@ -2475,7 +2473,8 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
   current = &scheme.regions;
   for (const GenericParameterInfo &parameter : function.genericParameters)
     if (!parameter.value)
-      scheme.typeParameters.push_back({.id = parameter.id});
+      scheme.typeParameters.push_back(
+          {.id = parameter.id, .pack = parameter.pack});
   const Scope scope(impl, function.sourceUnit, function.namespaceScope,
                     function.ownerClass, {&function.genericParameters});
   const RegisteredConformance *block =
@@ -2665,7 +2664,8 @@ void SemanticVisitor::Impl::RegionSchemes::buildConstructor(
     // Designated construction has a generated declaration with a body.
     for (const GenericParameterInfo &parameter : constructor.genericParameters)
       if (!parameter.value)
-        scheme.typeParameters.push_back({.id = parameter.id});
+        scheme.typeParameters.push_back(
+            {.id = parameter.id, .pack = parameter.pack});
     const Scope scope(impl, owner.sourceUnit, owner.namespaceScope,
                       constructor.owner, {&constructor.genericParameters});
     addLifetimes(constructor.declaration->lifetimeParameters(), frame);
@@ -2716,7 +2716,8 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
       enclosing != nullptr ? enclosing->genericParameters : none;
   for (const GenericParameterInfo &parameter : parameters)
     if (!parameter.value)
-      scheme.typeParameters.push_back({.id = parameter.id});
+      scheme.typeParameters.push_back(
+          {.id = parameter.id, .pack = parameter.pack});
   if (enclosing != nullptr && enclosing->declaration != nullptr)
     addLifetimes(enclosing->declaration->lifetimeParameters(), frame);
   const Scope scope(impl,
@@ -3140,7 +3141,8 @@ void SemanticVisitor::Impl::RegionSchemes::openNominal(Key key,
   const auto &parameters = parametersOf(key);
   for (const GenericParameterInfo &parameter : parameters)
     if (!parameter.value)
-      scheme.typeParameters.push_back({.id = parameter.id});
+      scheme.typeParameters.push_back(
+          {.id = parameter.id, .pack = parameter.pack});
   if (isClass) {
     const ClassInfo &info = impl.classInfo(key.second);
     const Scope scope(impl, info.sourceUnit, info.namespaceScope, key.second,

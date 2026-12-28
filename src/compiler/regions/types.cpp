@@ -5,6 +5,24 @@
 #include <utility>
 
 namespace lang::regions {
+
+std::string lifetimeName(const SignatureShape &signature,
+                         std::size_t position) {
+  if (position < signature.names.size() && !signature.names[position].empty())
+    return "'" + signature.names[position] + "'";
+  const auto number = static_cast<Region>(position + 1);
+  const auto in = [&](const Typed &typed) {
+    return std::ranges::find(typed.regions, number) != typed.regions.end();
+  };
+  if (signature.receiver && in(*signature.receiver))
+    return "a lifetime in the type of 'this'";
+  for (std::size_t i = 0; i < signature.parameters.size(); ++i)
+    if (in(signature.parameters[i]))
+      return "a lifetime in the type of parameter " + std::to_string(i + 1);
+  if (signature.result && in(*signature.result))
+    return "a lifetime in the type of the result";
+  return "lifetime #" + std::to_string(position);
+}
 namespace {
 
 using Kind = SemanticType::Kind;
@@ -569,8 +587,8 @@ std::string spelled(const RegionType &signature) {
   Region next = 0;
   const std::function<void(const RegionType &)> last =
       [&](const RegionType &part) {
-        for (const auto *regions : {&part.regions,
-                                    &part.binder.printable().regions})
+        for (const auto *regions :
+             {&part.regions, &part.binder.printable().regions})
           for (const Region region : *regions)
             if (region != boundRegion)
               next = std::max(next, region);
@@ -580,8 +598,8 @@ std::string spelled(const RegionType &signature) {
   last(signature);
   const std::function<std::size_t(const RegionType &, Region)> uses =
       [&](const RegionType &part, Region region) {
-        auto count = static_cast<std::size_t>(
-            std::ranges::count(part.regions, region));
+        auto count =
+            static_cast<std::size_t>(std::ranges::count(part.regions, region));
         for (const RegionType &argument : part.arguments)
           count += uses(argument, region);
         return count;
@@ -601,18 +619,17 @@ std::string spelled(const RegionType &signature) {
                 sharing.push_back(&parameter);
             }
             if (sharing.size() < 2 || sharing.size() != all ||
-                std::ranges::any_of(
-                    part.binder.printable().bounds,
-                    [&](const SchemeOutlives &bound) {
-                      const Region *longer =
-                          std::get_if<SchemeRegion>(&bound.longer);
-                      return bound.shorter == region ||
-                             (longer && *longer == region);
-                    }))
+                std::ranges::any_of(part.binder.printable().bounds,
+                                    [&](const SchemeOutlives &bound) {
+                                      const Region *longer =
+                                          std::get_if<SchemeRegion>(
+                                              &bound.longer);
+                                      return bound.shorter == region ||
+                                             (longer && *longer == region);
+                                    }))
               continue;
             for (const RegionType *parameter : sharing)
-              own.emplace(parameter,
-                          apart[region].emplace_back(++next));
+              own.emplace(parameter, apart[region].emplace_back(++next));
           }
         for (const RegionType &argument : part.arguments)
           separate(argument);
@@ -1205,16 +1222,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   }
 
   std::unordered_set<GenericParameterId> packIds;
-  const std::function<void(const RegionType &)> findPacks =
-      [&](const RegionType &part) {
-        if (isParameter(part.erased))
-          packIds.insert(part.erased.genericParameterId);
-        for (const RegionType &argument : part.arguments)
-          findPacks(argument);
-      };
-  for (const RegionType &parameter : scheme.parameters)
-    if (parameter.packExpansion)
-      findPacks(parameter);
+  for (const SchemeTypeParameter &parameter : scheme.typeParameters)
+    if (parameter.pack)
+      packIds.insert(parameter.id);
   std::size_t taken = 0;
   std::vector<GenericParameterId> ownParameters;
   for (const SchemeTypeParameter &parameter : scheme.typeParameters) {
@@ -1461,8 +1471,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       const auto holds = [&](const Typed &input) {
         const std::vector<SlotKind> &kinds = layout(input.type).kinds;
         for (std::size_t i = 0; i < kinds.size(); ++i)
-          if (kinds[i] == SlotKind::Value &&
-              input.regions[i] != staticRegion &&
+          if (kinds[i] == SlotKind::Value && input.regions[i] != staticRegion &&
               input.regions[i] != boundRegion && input.regions[i] != task)
             bounds.emplace_back(input.regions[i], made);
       };

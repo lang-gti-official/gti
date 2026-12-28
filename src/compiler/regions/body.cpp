@@ -1954,7 +1954,7 @@ private:
           range != rangeReads.end())
         if (const auto loan = exclusiveLoans.find(range->second);
             loan != exclusiveLoans.end())
-          through = loan->second;
+          through = loan->second.first;
     output.globalAccesses.push_back({at, place.place, kind, place.references,
                                      place.widenAt, current, through});
     // Direct global conflicts are interned with transitive invocation effects
@@ -1985,8 +1985,8 @@ private:
     output.loanReferences.push_back(place.references);
     output.loanWidenAt.push_back(place.widenAt);
     if (exclusive)
-      exclusiveLoans[current] =
-          static_cast<LoanIndex>(output.problem.loans.size() - 1);
+      exclusiveLoans[current] = {
+          static_cast<LoanIndex>(output.problem.loans.size() - 1), place};
     return static_cast<LoanIndex>(output.problem.loans.size() - 1);
   }
 
@@ -2964,21 +2964,39 @@ private:
 
   // A range loop asks for its end right after its iterator, which may borrow
   // the range mutably but has not been used yet. The question may look at
-  // the range if its answer keeps nothing of it.
+  // the range if its answer keeps nothing of it. Its own call can still keep
+  // something, as in a global, so the loop then takes the range back: nothing
+  // else may refer to it any more.
   std::unordered_map<MirInstructionId, MirInstructionId> rangeReads;
-  std::unordered_map<MirInstructionId, LoanIndex> exclusiveLoans;
+  std::unordered_map<MirInstructionId, std::pair<LoanIndex, Resolved>>
+      exclusiveLoans;
+  // By the instruction that stores the loop's end.
+  std::unordered_map<MirInstructionId, MirInstructionId> rangeResumes;
+  void resumeRange(MirInstructionId instruction, Point at) {
+    if (const auto range = rangeResumes.find(instruction);
+        range != rangeResumes.end())
+      if (const auto loan = exclusiveLoans.find(range->second);
+          loan != exclusiveLoans.end()) {
+        const auto [index, place] = loan->second;
+        access(at, place, AccessKind::Exclusive, "a loop over the range",
+               index);
+      }
+  }
   void findRangeReads() {
     if (body.rangeIterations.empty())
       return;
     std::unordered_map<MirPlaceId, const MirInstruction *> stored;
+    std::unordered_map<MirPlaceId, MirInstructionId> stores;
     for (const MirBlock &block : body.blocks)
       for (const MirInstruction &instruction : block.instructions)
         if (!instruction.tombstone && instruction.destination &&
             instruction.kind == MirInstructionKind::Initialize &&
             instruction.operands.size() == 1 &&
-            instruction.operands.front().kind == MirOperandKind::Value)
+            instruction.operands.front().kind == MirOperandKind::Value) {
           stored.emplace(*instruction.destination,
                          definitionOf(instruction.operands.front().value));
+          stores.emplace(*instruction.destination, instruction.id);
+        }
     for (const MirRangeIteration &range : body.rangeIterations) {
       const auto begin = stored.find(range.iterator);
       const auto end = stored.find(range.sentinel);
@@ -2992,6 +3010,7 @@ private:
         if (const MirInstruction *input =
                 definitionOf(end->second->receiver->value))
           reads = input->id;
+      rangeResumes.emplace(stores.at(range.sentinel), begin->second->id);
       rangeReads.emplace(reads, begin->second->id);
       // A stable staged receiver takes its borrow at the call itself.
       rangeReads.emplace(end->second->id, begin->second->id);
@@ -5271,6 +5290,7 @@ private:
       break;
     case MirInstructionKind::Initialize:
     case MirInstructionKind::Assign: {
+      resumeRange(instruction.id, at);
       if (instruction.destination && instruction.operands.empty() &&
           (body.kind == MirBodyKind::FieldInitializers ||
            types.slots(resolve(*instruction.destination).typed.type) == 0)) {
@@ -5420,9 +5440,9 @@ private:
     case MirInstructionKind::DrainThreadLocals:
     case MirInstructionKind::BeginThreadLocals:
       break;
+    // Around the question for a loop's end, which findRangeReads judges.
     case MirInstructionKind::ParkRangeCursor:
     case MirInstructionKind::RestoreRangeCursor:
-      unsupported("a parked range cursor");
       break;
     case MirInstructionKind::AsyncCurrentWaker:
       if (types.slots(instruction.info.type) != 0)

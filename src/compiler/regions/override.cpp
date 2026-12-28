@@ -152,10 +152,7 @@ private:
   Region caller(const SignatureShape &shape, Region position) {
     problem.regions.push_back({.universal = true});
     const auto region = static_cast<Region>(problem.regions.size() - 1);
-    names[region] =
-        position <= shape.names.size() && !shape.names[position - 1].empty()
-            ? "'" + shape.names[position - 1] + "'"
-            : "lifetime #" + std::to_string(position - 1);
+    names[region] = lifetimeName(shape, position - 1);
     return region;
   }
   [[nodiscard]] std::string name(Region region) const {
