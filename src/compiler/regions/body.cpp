@@ -2215,7 +2215,8 @@ private:
       const Resolved &place = resolve(operand.place);
       access(at, place, AccessKind::Exclusive, "a move");
       const Storage &storage = storages[place.storage];
-      if (place.place.projections.empty() && storage.variable != noVariable)
+      if (place.place.projections.empty() && storage.variable != noVariable &&
+          emptied(operand.place))
         output.problem.variables[storage.variable].moves.push_back(at);
       return place.typed;
     }
@@ -2297,6 +2298,33 @@ private:
     use(storage, until);
     return storages[storage].typed;
   }
+
+  // Whether the current instruction takes over the duty to destroy the object.
+  // MIR also moves a temporary that it goes on to borrow and then destroys.
+  bool emptied(MirPlaceId place) {
+    bool owed = false;
+    for (const MirDropObligation &duty : body.dropObligations) {
+      if (duty.place != place)
+        continue;
+      owed = true;
+      if (!handedOver) {
+        handedOver.emplace();
+        for (const MirBlock &block : body.blocks)
+          for (const MirInstruction &instruction : block.instructions)
+            if (!instruction.tombstone)
+              for (const MirLifecycleEvent &event : instruction.lifecycle)
+                if (event.kind == MirLifecycleEventKind::Move ||
+                    event.kind == MirLifecycleEventKind::Reparent ||
+                    event.kind == MirLifecycleEventKind::TransferOut)
+                  handedOver->emplace(instruction.id, event.source);
+      }
+      if (handedOver->contains({current, duty.id}))
+        return true;
+    }
+    return !owed;
+  }
+  std::optional<std::set<std::pair<MirInstructionId, MirDropObligationId>>>
+      handedOver;
 
   void define(std::uint32_t storage, Point at) {
     storages[storage].filled = true;
