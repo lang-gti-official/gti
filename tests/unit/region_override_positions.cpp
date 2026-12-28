@@ -257,12 +257,15 @@ GTI_UNIT_TEST(region_check_captured_override_bound_receiver) {
         }
         if (body.name == "main") {
           ++main;
-          // Both twins relied on the same unproved receiver tie. Even
-          // the ended-owner case needs the model's transfer to prove it.
-          require(body.verdict == RegionVerdict::Unsupported &&
-                      body.errors.empty() && !body.row.determined &&
-                      body.unsupported.contains(
-                          "a call of a body that is not covered"),
+          // Without the model's proof the valid twin has no verdict. The
+          // other one keeps a view of an ended text whatever the model does.
+          require(ownerInside
+                      ? body.verdict == RegionVerdict::Rejected &&
+                            !body.row.determined
+                      : body.verdict == RegionVerdict::Unsupported &&
+                            body.errors.empty() && !body.row.determined &&
+                            body.unsupported.contains(
+                                "a call of a body that is not covered"),
                   "no verdict or reusable proof from a disputed receiver tie");
         }
       }

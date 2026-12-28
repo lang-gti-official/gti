@@ -52,5 +52,9 @@ int main() { return formed() + invoked(); }
   if (!rows.at("formed").known ||
       rows.at("formed").accesses != RegionGlobalAccesses{})
     return 4;
-  return !rows.at("invoked").known ? 0 : 5;
+  // The program converts one function that this call can reach.
+  return rows.at("invoked").known &&
+                 rows.at("invoked").accesses == rows.at("touched").accesses
+             ? 0
+             : 5;
 }

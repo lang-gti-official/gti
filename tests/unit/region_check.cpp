@@ -2674,10 +2674,28 @@ int main() {
 }
 )",
                {{"add", accepted},
-                {"run", RegionVerdict::Unsupported},
-                {"main", RegionVerdict::Unsupported, "not covered"},
-                {"function::__gti_operator_call", RegionVerdict::Unsupported},
-                {"function_model::invoke", RegionVerdict::Unsupported}}) != 0;
+                {"run", accepted},
+                {"main", accepted},
+                {"function::__gti_operator_call", accepted},
+                {"function_model::invoke", accepted}}) +
+             // What the callable stores is charged to the call that lent it.
+             check("an erased call that keeps a view of an ended text", R"(
+import std.functional;
+import std.string;
+import std.vector;
+void add(mut std::vector<std::string_view>& list, std::string_view text) {
+  list.push_back(text);
+}
+int main() {
+  std::function<void(mut std::vector<std::string_view>&, std::string_view)>
+      target{add};
+  mut std::vector<std::string_view> list{};
+  { std::string owner = "ab"; target(list, owner.view()); }
+  return list[0u64].size() == 2u64 ? 0 : 1;
+}
+)",
+                   {{"add", accepted}, {"main", rejected}}, {}, {}, true) !=
+         0;
 }
 
 // A closure's result can borrow what the closure captured. Its signature says
@@ -3531,7 +3549,6 @@ int main() { return 0; }
 // LC-9: each call through a `std::function` has its own lifetimes, and what the
 // function needs beyond the signature is asked where the call is.
 GTI_UNIT_TEST(region_check_calls_through_function) {
-  const std::string_view through = "a body that is not covered";
   return check("calls through a function", R"(
 import std.functional;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -3541,8 +3558,8 @@ void unsure(std::function<void(int&)>& f, int& k) { f(k); }
 int main() { return 0; }
 )",
                {{"v_read", accepted}, {"unsure", accepted}}) +
-         // The wrong ones share the interface's method with the valid ones,
-         // and one that needs `static` leaves it without a verdict.
+         // The wrong ones share the interface's method with the valid ones.
+         // One that needs `static` asks for it at every call.
          check("calls through a function that needs more", R"(
 import std.functional;
 import std.string;
@@ -3583,8 +3600,8 @@ int main() { return 0; }
 )",
                {{"w_lent", rejected},
                 {"w_wrap", rejected},
-                {"w_fixed", RegionVerdict::Unsupported, through},
-                {"w_fixedRef", RegionVerdict::Unsupported, through},
+                {"w_fixed", rejected, "the end of its storage"},
+                {"w_fixedRef", rejected, "the end of its storage"},
                 {"w_fixedType", rejected},
                 {"w_move", rejected}},
                {}, {}, true);
@@ -4196,13 +4213,13 @@ void acyclicBad() { int local = 1; acyclic(local); }
 int independent() { return 2; }
 int main() { return independent(); }
 )",
-               {{"direct", unsupported},
-                {"first", unsupported},
-                {"second", unsupported},
-                {"directCaller", unsupported},
-                {"directLocalCaller", unsupported},
-                {"mutualCaller", unsupported},
-                {"mutualLocalCaller", unsupported},
+               {{"direct", rejected, "a mutable global"},
+                {"first", rejected, "a mutable global"},
+                {"second", accepted},
+                {"directCaller", accepted},
+                {"directLocalCaller", rejected},
+                {"mutualCaller", accepted},
+                {"mutualLocalCaller", rejected},
                 {"acyclic", accepted},
                 {"acyclicCaller", accepted},
                 {"acyclicBad", rejected},
@@ -4287,8 +4304,9 @@ int main() { return readOnly(1) + exclusive(2) +
 }
 
 // A sealed read through an owner witness does not become an ambient write.
-// Unknown reads still conflict with an exclusive global borrow, and opaque
-// destruction retains its write barrier even for a borrow-free element type.
+// An operation of a container reaches a global only through the code that it
+// runs: a read of another global leaves an exclusive borrow alone, and the end
+// of an element is what its destructor does.
 GTI_UNIT_TEST(region_check_global_read_effect_modes) {
   return check("global loans across unknown reads", R"(
 import std.vector;
@@ -4296,6 +4314,12 @@ mut std::vector<int> values{};
 mut int state = 1;
 int read() { return values[0]; }
 void destroy() { values.pop_back(); }
+class Loud { public: Loud() {} ~Loud() { state = 2; } };
+mut std::vector<Loud> louds{};
+void destroyLoud() { louds.pop_back(); }
+int same() { return state; }
+int sameRead() { mut int& r = state; int v = same(); r = 2; return r + v; }
+int destroyedLoud() { int& r = state; destroyLoud(); return r; }
 int shared() { int& r = state; int v = read(); return r + v; }
 int exclusive() { mut int& r = state; int v = read(); return r + v; }
 int ended() { mut int& r = state; int v = r; return v + read(); }
@@ -4305,10 +4329,12 @@ int destroyed() { int& r = state; destroy(); return r; }
 int main() { return shared() + ended() + local(); }
 )",
                {{"shared", accepted},
-                {"exclusive", rejected},
+                {"exclusive", accepted},
+                {"sameRead", rejected},
                 {"ended", accepted},
                 {"local", accepted},
-                {"destroyed", rejected}},
+                {"destroyed", accepted},
+                {"destroyedLoud", rejected}},
                {}, {}, true) != 0;
 }
 
@@ -4847,8 +4873,10 @@ int main() { return 0; }
 import std.functional;
 import std.string;
 using Show = std::function<void(std::string_view)>;
-mut int global = 0;
-void unsure(Show& show, std::string_view text) { mut int& r = global; r = 1; }
+using Report = (int, c_string) -> void;
+class Kept { public: static mut c_string text = nullptr; };
+void keeps(int code, c_string text) { unsafe { Kept::text = text; } }
+void unsure(Show& show, std::string_view text) { Report report = keeps; }
 void convert() { std::function_ptr<void(Show&, std::string_view)> p{unsure}; }
 int main() { return 0; }
 )",
@@ -4858,9 +4886,9 @@ int main() { return 0; }
          0;
 }
 
-// A body's verdict comes from the body and from the signatures and published
-// relations of what it calls, never from a callee's code. Each pair differs
-// only in a callee, and the caller's result has to be the same.
+// A body's lifetimes come from the body and from the signatures and published
+// relations of what it calls, never from a callee's code. What a call does to
+// a global is published as well, so there the callee's code can decide.
 GTI_UNIT_TEST(region_check_callee_bodies) {
   const std::string globals = R"(
 import std.functional;
@@ -4881,9 +4909,7 @@ int main() {
 }
 )";
   // `read` borrows from its parameter. Whoever lends it the global answers for
-  // the call that may change it, which is not covered yet.
-  const std::vector<Expected> same = {{"read", accepted},
-                                      {"main", RegionVerdict::Unsupported}};
+  // the call that may change it.
   // A written signature promises the borrow whatever the body returns.
   const std::string written = R"(
 int caller() {
@@ -4900,9 +4926,11 @@ int main() { return caller(); }
                globals +
                    R"(void clobber() { global.name = std::string("x"); })" +
                    pointer,
-               same) +
+               {{"read", accepted}, {"main", rejected, "global storage"}}, {},
+               {}, true) +
          check("a pointer to a function that writes something else",
-               globals + "void clobber() { count = 1; }" + pointer, same) +
+               globals + "void clobber() { count = 1; }" + pointer,
+               {{"read", accepted}, {"main", accepted}}) +
          check("a callee that returns either argument",
                "int&<a> pick<lifetime a>(int&<a> x, int&<a> y) "
                "{ if (x == 0) { return x; } return y; }" +
@@ -7829,7 +7857,7 @@ int main() { return 0; }
        {"sequenceChanged", accepted},
        {"fixed", accepted},
        {"Global::constructor", accepted},
-       {"Counts::constructor", unsupported, "a borrow of a mutable global"}},
+       {"Counts::constructor", rejected, "a mutable global"}},
       {}, {}, true);
   const int bytes = check("the bytes of a file", R"(
 import std.chrono;
@@ -10165,17 +10193,18 @@ int main() {
   };
   // pastRefusals=true uses the existing narrowly scoped old-checker overlook
   // list so invalid source still reaches inspection. No program is executed.
-  const auto unknown =
-      std::vector<Expected>{{"main", unsupported, "not covered"},
-                            {"mut_move_function_model::invoke", unsupported}};
-  int failures = check("valid erased swap without a model proof",
-                       source(false, false), unknown, {}, {}, true);
-  failures += check("invalid erased swap without a model proof",
-                    source(true, false), unknown, {}, {}, true);
-  failures += check("independent conflict beside doubted erased swap",
+  int failures = check("valid erased swap", source(false, false),
+                       {{"main", accepted},
+                        {"mut_move_function_model::invoke", accepted}},
+                       {}, {}, true);
+  failures += check("invalid erased swap", source(true, false),
+                    {{"main", rejected, "the end of its value"},
+                     {"mut_move_function_model::invoke", accepted}},
+                    {}, {}, true);
+  failures += check("independent conflict beside an erased swap",
                     source(false, true),
                     {{"main", rejected, "an assignment"},
-                     {"mut_move_function_model::invoke", unsupported}},
+                     {"mut_move_function_model::invoke", accepted}},
                     {}, {}, true);
   return failures;
 }
@@ -10281,10 +10310,12 @@ using List = std::vector<std::string_view>;
 int global = 1;
 )";
   const std::string uncertain = R"(
-  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+  std::function<void(mut List&, mut List&)> inner{
     [](mut List& a, mut List& b) {
       a.swap(b); unsafe { free(nullptr); }
     }};
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+    [inner=std::move(inner)](mut List& a, mut List& b) { inner(a, b); }};
   std::string owner{"text"};
   mut List out{};
   {

@@ -357,7 +357,10 @@ GTI_UNIT_TEST(region_global_origins) {
   unresolved.problem.loans[0].place.projections = {
       {Projection::Kind::SharedReference, 0}};
   unresolved.loanReferences[0] = {{0, staticRegion}};
-  if (bodyGlobalLoanOrigins(unresolved, solution, types, hir).known)
+  // Nothing that changes can be lent for good, so a reference that lives as
+  // long as the program does not lead to it.
+  const auto lasting = bodyGlobalLoanOrigins(unresolved, solution, types, hir);
+  if (!lasting.known || lasting.loans.size() != 1 || !lasting.loans[0].empty())
     return 11;
   auto caller = unresolved;
   caller.loanReferences[0] = {{0, 2}};
@@ -486,10 +489,11 @@ GTI_UNIT_TEST(region_global_origins) {
   effects = bodyGlobalEffects(body, solution, types, hir);
   if (!effects.known || effects.accesses != RegionGlobalAccesses{})
     return 6;
-  // Missing origin information is not checked empty.
+  // In a verified solution a lifetime that holds nothing came from `static`,
+  // which nothing that changes can be lent for.
   solution.batches.clear();
   effects = bodyGlobalEffects(body, solution, types, hir);
-  if (effects.known)
+  if (!effects.known || effects.accesses != RegionGlobalAccesses{})
     return 7;
   // Missing declaration facts likewise prevent an effect row.
   Storage missing;

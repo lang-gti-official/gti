@@ -8,6 +8,9 @@
 
 #include <iostream>
 #include <map>
+#include <optional>
+#include <string>
+#include <string_view>
 
 GTI_UNIT_TEST(region_global_effect_collection) {
   using namespace lang;
@@ -102,9 +105,10 @@ int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + ca
   if (alias.reads.size() != 1 || !alias.writes.empty() ||
       alias.reads[0].storage == read.reads[0].storage)
     return 6;
-  // Named result lifetimes are copied during generation; their global
-  // origins still require an output acquisition contract.
-  if (!rows.contains("returnedGlobal") || rows.at("returnedGlobal").known)
+  // What never changes can be lent for good, so nobody has to know about it.
+  if (!rows.contains("returnedGlobal") || !rows.at("returnedGlobal").known ||
+      !rows.at("returnedGlobal").outputs.empty() ||
+      !rows.at("returnedGlobal").accesses.writes.empty())
     return 7;
   for (const char *name : {"readLeaf", "readChain"}) {
     const auto &row = propagated.at(name);
@@ -148,6 +152,8 @@ GTI_UNIT_TEST(region_global_native_boundary) {
     }
     report = checkRegions(hir, mir, schemes);
   };
+  // Without an entry this is a part of a program: another part can have given
+  // C a function that writes the global.
   const auto result = Frontend(options).analyze("native-effects.gti", R"(
 extern "C" {
   int32_t other_count(int32_t value);
@@ -163,7 +169,6 @@ int borrowed() {
 }
 int external() { return other_count(1); }
 int forwarding() { return external(); }
-int main() { return forwarding(); }
 )");
   if (!result.canGenerateCode() || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
@@ -184,7 +189,7 @@ int main() { return forwarding(); }
                 body.unsupported.contains("a borrow of a mutable global");
   if (!guarded)
     return 4;
-  for (const char *name : {"external", "forwarding", "main"}) {
+  for (const char *name : {"external", "forwarding"}) {
     const auto &row = rows[name];
     if (!row.known || !row.invokesNativeCallbacks ||
         !row.accesses.readsForeign || !row.accesses.writesForeign ||
@@ -193,5 +198,41 @@ int main() { return forwarding(); }
       return 2;
     }
   }
+  return 0;
+}
+
+// In a complete program C can only call the functions that the program gives
+// it.
+GTI_UNIT_TEST(region_global_native_boundary_of_a_program) {
+  using namespace lang;
+  const auto verdict = [](std::string_view given) {
+    std::optional<RegionVerdict> found;
+    FrontendOptions options;
+    options.inspectMir = [&](RegionSchemeProvider &schemes,
+                             const HirProgram &hir, const MirProgram &mir) {
+      for (const auto &body : checkRegions(hir, mir, schemes).bodies)
+        if (body.name == "borrowed")
+          found = body.verdict;
+    };
+    options.overlook = [](const Diagnostic &) { return true; };
+    (void)Frontend(options).analyze("native-program.gti",
+                                    R"(
+using Hook = () -> void;
+extern "C" { void notify(); void hook(Hook f); }
+mut int changed = 0;
+mut int other = 0;
+void changes() { changed = 1; }
+void leaves() { other = 1; }
+int borrowed() { int& ref = changed; unsafe { notify(); } return ref; }
+int main() { )" + std::string(given) +
+                                        " return borrowed(); }\n");
+    return found;
+  };
+  if (verdict("") != RegionVerdict::Accepted)
+    return 1;
+  if (verdict("unsafe { hook(leaves); }") != RegionVerdict::Accepted)
+    return 2;
+  if (verdict("unsafe { hook(changes); }") != RegionVerdict::Rejected)
+    return 3;
   return 0;
 }

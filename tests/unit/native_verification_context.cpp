@@ -65,14 +65,35 @@ class View<lifetime a>{public:int&<a> value;View(int&<a>x):value(x){}};
   const std::string main = R"gti(
 int main(){int x=1;int y=2;mut std::vector<View<_>> a{};mut std::vector<View<_>> b{};keep(a,b,x,y);return 0;}
 )gti";
-  const auto analyze = [&](std::string globals, std::string tail) {
-    return Frontend(options).analyze(
+  const auto analyzeWith = [&](const FrontendOptions &chosen,
+                               std::string globals, std::string tail) {
+    return Frontend(chosen).analyze(
         "context.gti",
         prefix + globals +
             "void keep(mut std::vector<View<_>>&a,mut "
             "std::vector<View<_>>&b,int&x,int&y){a.push_back(View<_>(x));" +
             tail + "}" + main,
         {library / "prelude.gti"}, {}, {library});
+  };
+  const auto analyze = [&](std::string globals, std::string tail) {
+    return analyzeWith(options, std::move(globals), std::move(tail));
+  };
+  // The older rules leave lifetimes to the complete judgment, which has to
+  // find what they would have.
+  const auto nativelyRejected = [&](std::string_view name, std::string globals,
+                                    std::string tail) {
+    FrontendOptions native = options;
+    native.nativeBorrowCheck = true;
+    native.regionObservation.enabled = true;
+    const auto judged =
+        analyzeWith(native, std::move(globals), std::move(tail));
+    return !judged.canGenerateCode() && !judged.nativeRegionProof() &&
+           judged.regionObservation && judged.regionObservation->report &&
+           std::ranges::any_of(judged.regionObservation->report->bodies,
+                               [&](const auto &body) {
+                                 return body.name == name &&
+                                        body.verdict == RegionVerdict::Rejected;
+                               });
   };
   auto source = analyze("", "b.push_back(View<_>(y));");
   require(source.hirValid && !source.canGenerateCode(),
@@ -124,32 +145,16 @@ int main(){int x=1;int y=2;mut std::vector<View<_>> a{};mut std::vector<View<_>>
               !freshOrdinary.program.requiresNativeBorrowProof(),
           "contextual lowering contaminated subsequent ordinary lowering");
 
-  auto expired = analyze("", R"gti(
+  require(nativelyRejected("keep", "", R"gti(
 mut std::vector<View<_>> local{};
 {int shortOwner=3;local.push_back(View<_>(shortOwner));}
 int used=local[0u64].value;
-)gti");
-  auto expiredCandidate = MirNativeVerificationTestAccess::lower(expired);
-  require(!expiredCandidate.valid() &&
-              std::ranges::any_of(
-                  expiredCandidate.errors,
-                  [](const auto &e) {
-                    return e.borrow.kind ==
-                           MirBorrowRejectionKind::ExpiredDependency;
-                  }),
+)gti"),
           "exact caller-store deferral hid a later expired local");
-
-  auto staticStore = analyze("mut std::vector<View<_>> saved{};",
-                             "saved.push_back(View<_>(y));");
-  auto staticCandidate = MirNativeVerificationTestAccess::lower(staticStore);
-  require(
-      !staticCandidate.valid() &&
-          std::ranges::any_of(staticCandidate.errors,
-                              [](const auto &e) {
-                                return e.borrow.kind ==
-                                       MirBorrowRejectionKind::StaticRetention;
-                              }),
-      "exact caller-store deferral hid a later static store");
+  // What `keep` stores for good, its caller has to provide.
+  require(nativelyRejected("main", "mut std::vector<View<_>> saved{};",
+                           "saved.push_back(View<_>(y));"),
+          "exact caller-store deferral hid a later static store");
 
   const std::string localConflict =
       "int main(){mut int owner=7;int& view=owner;owner=8;return view-7;}";
@@ -195,19 +200,10 @@ int used=local[0u64].value;
               !MirNativeVerificationTestAccess::check(damagedLocal).valid(),
           "direct-local deferral hid later structural corruption");
 
-  auto localThenStatic = analyze("mut std::vector<View<_>> saved{};",
-                                 "mut int local=1;int& held=local;local=2;"
-                                 "int used=held;saved.push_back(View<_>(y));");
-  auto localThenStaticCandidate =
-      MirNativeVerificationTestAccess::lower(localThenStatic);
-  require(
-      !localThenStaticCandidate.valid() &&
-          std::ranges::any_of(localThenStaticCandidate.errors,
-                              [](const auto &e) {
-                                return e.borrow.kind ==
-                                       MirBorrowRejectionKind::StaticRetention;
-                              }),
-      "local conflict deferral hid a later static store");
+  require(nativelyRejected("keep", "mut std::vector<View<_>> saved{};",
+                           "mut int local=1;int& held=local;local=2;"
+                           "int used=held;saved.push_back(View<_>(y));"),
+          "local conflict deferral hid a later static store");
 
   auto legacy = Frontend().analyze("ordinary.gti", "int main(){return 0;}");
   require(legacy.canGenerateCode() && verifyMirProgram(legacy.mir).valid(),

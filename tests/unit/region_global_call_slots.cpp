@@ -212,10 +212,11 @@ int main() { return convert(1); }
   return normalDrop && failureDrop && retained ? 0 : 2;
 }
 
-// Incomplete intrinsic scheme facts cannot turn a trapping holder operation
-// into a checked-empty ambient row. This tests the invocation collector only;
-// the operand-free synthetic instructions are not admitted as verified MIR.
-GTI_UNIT_TEST(region_global_trapping_holder_barrier) {
+// Taking a reference out of a holder, or storing a finished value in one, runs
+// no code of the program, so it reaches no global. This tests the invocation
+// collector only; the operand-free synthetic instructions are not admitted as
+// verified MIR.
+GTI_UNIT_TEST(region_global_holder_operations) {
   using namespace lang;
   using namespace lang::regions;
   int failures = 0;
@@ -245,9 +246,7 @@ GTI_UNIT_TEST(region_global_trapping_holder_barrier) {
       body.blocks.push_back(std::move(block));
       mir_detail::MirInvocationQueries queries(mir);
       const auto rows = bodyGlobalInvocations(body, hir, mir, types, queries);
-      if (rows.size() != 1 || !rows.front().direct.known ||
-          !rows.front().direct.accesses.readsAll ||
-          !rows.front().direct.accesses.writesAll)
+      if (!rows.empty())
         ++failures;
     }
   };
@@ -256,80 +255,66 @@ GTI_UNIT_TEST(region_global_trapping_holder_barrier) {
   return result.canGenerateCode() && result.mirValid && failures == 0 ? 0 : 1;
 }
 
-// Access modes come from sealed effects, while a loan-starting operation also
-// needs its exact readonly owner witness. Missing or exclusive loans and opaque
-// destruction retain the conservative barrier.
-GTI_UNIT_TEST(region_global_unknown_read_modes) {
+// An operation reaches a global through the code that it runs, which MIR names:
+// the constructor of a new element and every destructor of an ended one. A
+// borrow runs none, and what is behind a raw pointer is for unsafe code to
+// answer.
+GTI_UNIT_TEST(region_global_operation_code) {
   using namespace lang;
   using namespace lang::regions;
-  bool observedRead = false, missingLoan = false, exclusiveLoan = false;
-  bool observedMutable = false, observedDestroy = false;
-  bool rawRead = false, rawWrite = false, wrongArgument = false;
-  bool nonLoanRead = false;
+  bool destroyed = false, plainDestroyed = false, constructed = false;
+  bool borrowed = false, rawBorrowed = false;
+  int failures = 0;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     TypeTable types(mir, schemes);
-    const auto mode = [&](const MirBody &body, MirInstructionId instruction,
-                          bool read, bool write) {
+    std::set<CalleeKey> own;
+    for (const auto &one : hir.constructorInstances())
+      if (one.source && one.source->name().lexeme == "Loud")
+        own.emplace(MirBodyKind::Constructor, one.id);
+    for (const auto &one : hir.destructorInstances())
+      if (one.source && one.source->name().lexeme == "Loud")
+        own.emplace(MirBodyKind::Destructor, one.id);
+    const auto visit = [&](const MirBody &body) {
       mir_detail::MirInvocationQueries queries(mir);
       const auto rows = bodyGlobalInvocations(body, hir, mir, types, queries);
-      const auto found =
-          std::ranges::find(rows, instruction, &GlobalInvocation::instruction);
-      return found != rows.end() && found->direct.known &&
-             found->direct.accesses.readsAll == read &&
-             found->direct.accesses.writesAll == write;
-    };
-    for (const auto &function : hir.functionInstances()) {
-      const auto *body = findMirBody(mir, {MirBodyKind::Function, function.id});
-      if (!body)
-        continue;
-      for (const auto &block : body->blocks)
+      for (const auto &block : body.blocks)
         for (const auto &instruction : block.instructions) {
-          if (instruction.intrinsic == IntrinsicKind::ObjectBorrowOwned) {
-            observedRead |= mode(*body, instruction.id, true, false);
-            MirBody damaged = *body;
-            for (auto &b : damaged.blocks)
-              for (auto &i : b.instructions)
-                if (i.id == instruction.id)
-                  i.loan.reset();
-            missingLoan |= mode(damaged, instruction.id, true, true);
-            damaged = *body;
-            for (auto &b : damaged.blocks)
-              for (auto &i : b.instructions)
-                if (i.id == instruction.id)
-                  i.borrowArgument = 0;
-            wrongArgument |= mode(damaged, instruction.id, true, true);
-            damaged = *body;
-            if (instruction.loan)
-              for (auto &loan : damaged.loans)
-                if (loan.id == *instruction.loan)
-                  loan.access = AccessMode::Mutable;
-            exclusiveLoan |= mode(damaged, instruction.id, true, true);
-          } else if (instruction.intrinsic ==
-                     IntrinsicKind::ObjectBorrowOwnedMut)
-            observedMutable |= mode(*body, instruction.id, true, true);
-          else if (instruction.intrinsic == IntrinsicKind::ObjectDestroy)
-            observedDestroy |= mode(*body, instruction.id, true, true);
-          else if (instruction.intrinsic == IntrinsicKind::RawBorrow)
-            rawRead |= mode(*body, instruction.id, true, false);
-          else if (instruction.intrinsic == IntrinsicKind::RawBorrowMut)
-            rawWrite |= mode(*body, instruction.id, true, true);
+          const auto row = std::ranges::find(rows, instruction.id,
+                                             &GlobalInvocation::instruction);
+          const bool none = row == rows.end();
+          const bool runsOwn =
+              !none && std::ranges::any_of(row->invokes, [&](const auto &key) {
+                return own.contains(key);
+              });
+          switch (instruction.intrinsic) {
+          case IntrinsicKind::ObjectBorrowOwned:
+          case IntrinsicKind::ObjectBorrowOwnedMut:
+            borrowed = true;
+            failures += !none;
+            break;
+          case IntrinsicKind::RawBorrow:
+          case IntrinsicKind::RawBorrowMut:
+            rawBorrowed = true;
+            failures += !none;
+            break;
+          case IntrinsicKind::ObjectDestroy:
+            destroyed |= runsOwn;
+            plainDestroyed |= none;
+            break;
+          case IntrinsicKind::ObjectConstruct:
+          case IntrinsicKind::ObjectConstructOwned:
+            constructed |= runsOwn;
+            break;
+          default:
+            break;
+          }
         }
-    }
-    // Collector-only sealed non-loan read, independent of the owner witness.
-    MirBody synthetic;
-    synthetic.entry = 1;
-    MirBlock block;
-    block.id = 1;
-    block.reachable = true;
-    MirInstruction read;
-    read.id = 1;
-    read.kind = MirInstructionKind::Call;
-    read.intrinsic = IntrinsicKind::ThreadJoinable;
-    block.instructions.push_back(std::move(read));
-    synthetic.blocks.push_back(std::move(block));
-    nonLoanRead = mode(synthetic, 1, true, false);
+    };
+    for (const auto address : enumerateMirBodyAddresses(mir))
+      if (const auto *body = findMirBody(mir, address))
+        visit(*body);
   };
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
@@ -337,19 +322,26 @@ GTI_UNIT_TEST(region_global_unknown_read_modes) {
                         .parent_path() /
                     "stdlib";
   const auto result =
-      Frontend(options).analyze("global-read-modes.gti", R"(
+      Frontend(options).analyze("global-operation-code.gti", R"(
 import std.vector;
 import std.memory;
+mut int state = 0;
+class Loud { public: Loud(int n) { state = n; } ~Loud() { state = 2; } };
 int read(std::vector<int>& values) { return values[0]; }
 void write(mut std::vector<int>& values) { values[0] = 3; }
 void destroy(mut std::vector<int>& values) { values.pop_back(); }
+void loud(mut std::vector<Loud>& values) { values.emplace_back(1); values.pop_back(); }
 int rawRead(const int* ptr, int& owner) {
   unsafe { return std::assume_ref(ptr, owner); }
 }
 void rawWrite(int* ptr, mut int& owner) {
   unsafe { std::assume_mut(ptr, owner) = 4; }
 }
-int main() { std::vector<int> values{}; return read(values); }
+int main() {
+  mut std::vector<int> values{}; mut std::vector<Loud> others{};
+  values.push_back(1); write(values); int v = read(values); destroy(values); loud(others);
+  return v;
+}
 )",
                                 {root / "prelude.gti"}, {}, {root});
   if (!result.canGenerateCode() || !result.mirValid) {
@@ -357,11 +349,14 @@ int main() { std::vector<int> values{}; return read(values); }
       std::cerr << diagnostic.message << '\n';
     return 1;
   }
-  return observedRead && missingLoan && exclusiveLoan && observedMutable &&
-                 observedDestroy && rawRead && rawWrite && wrongArgument &&
-                 nonLoanRead
-             ? 0
-             : 2;
+  if (!destroyed || !plainDestroyed || !constructed || !borrowed ||
+      !rawBorrowed || failures) {
+    std::cerr << "destroyed=" << destroyed << " plain=" << plainDestroyed
+              << " constructed=" << constructed << " borrowed=" << borrowed
+              << " raw=" << rawBorrowed << " failures=" << failures << '\n';
+    return 2;
+  }
+  return 0;
 }
 
 // Real native conversion formation, with identity/coverage mutations.
@@ -971,6 +966,11 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
         sites.emplace(id, name + ":fixture:" + std::to_string(id));
       const auto row = bodyGlobalCallbackObligations(
           generated, solved, calls, types, hir, *body, mir, transitive, sites);
+      // This lends for good what can change, whatever its caller provides.
+      if (name == "resultAfter") {
+        failures += row.has_value();
+        continue;
+      }
       if (!row) {
         ++failures;
         continue;
@@ -1160,6 +1160,8 @@ GTI_UNIT_TEST(region_global_callback_comparison) {
     failures += rows["live"].obligations != rows["left"].obligations;
     failures += rows["live"].obligations != rows["right"].obligations;
   };
+  // Without an entry the program is not complete: another package can hand
+  // C a callback that writes the global.
   (void)Frontend(options).analyze("callback-comparison.gti", R"(
 mut int number = 1;
 extern "C" { void boundary(); }
@@ -1169,7 +1171,6 @@ int dead() { int& kept = number; int copy = kept; unsafe { boundary(); } return 
 int left(bool stop) { if (stop) { return live(); } return right(true); }
 int right(bool stop) { return left(stop); }
 int outer() { int& kept = number; int value = right(true); return kept + value; }
-int main() { return outer() + same() + dead(); }
 )");
   return failures + !inspected;
 }
