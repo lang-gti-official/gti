@@ -371,7 +371,8 @@ struct FrontendResult {
 
   [[nodiscard]] bool canGenerateCode() const {
     return sourceValid && syntaxValid && semanticValid && hirValid &&
-           failureMetadataValid && mirValid;
+           failureMetadataValid && mirValid &&
+           (!mir.requiresNativeBorrowProof() || nativeRegionProof_);
   }
 
 private:

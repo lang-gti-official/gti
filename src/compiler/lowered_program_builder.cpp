@@ -2055,6 +2055,13 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     MirProgram *ownedMir,
     std::shared_ptr<const NativeRegionProof> nativeProof) const {
   LoweredProgramBuild build;
+  if ((sourceMir.requiresNativeBorrowProof() ||
+       optimizedMir.requiresNativeBorrowProof()) &&
+      !nativeProof) {
+    addIssue(build.issues, LoweredProgramIssueKind::InvalidSourceMir,
+             "lowered program requires native borrow proof authority");
+    return build;
+  }
   if (nativeProof && sourceMir != nativeProof->sourceMir()) {
     addIssue(build.issues, LoweredProgramIssueKind::InvalidSourceMir,
              "native proof does not match lowered-program source MIR");

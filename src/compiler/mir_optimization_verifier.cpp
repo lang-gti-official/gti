@@ -35,6 +35,14 @@ MirVerificationResult mir_detail::verifyVerifiedMirOptimizationCoherence(
     const std::vector<MirTransformRecord> &records, bool sourceVerified,
     bool optimizedVerified) {
   MirVerificationResult result;
+  // Caller check hints cannot grant the missing native authority.
+  if (source.requiresNativeBorrowProof() ||
+      optimized.requiresNativeBorrowProof()) {
+    result.errors.push_back(
+        {.message =
+             "optimization coherence requires native borrow proof authority"});
+    return result;
+  }
   if (!sourceVerified) {
     const MirVerificationResult sourceVerification = verifyMirProgram(source);
     if (!sourceVerification.valid()) {

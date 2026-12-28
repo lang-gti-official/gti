@@ -11206,6 +11206,12 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
                   MirCarrierAnalysis *analysis = nullptr,
                   mir_detail::VerificationSession *reuse = nullptr,
                   std::string_view structuralKey = {}) {
+  // The partial persistent-storage entry also reaches this engine directly.
+  // Reject before deriving keys or consulting ordinary loan receipts.
+  if (program && program->requiresNativeBorrowProof())
+    return {{{.bodyKind = body.kind,
+              .owner = owner,
+              .message = "MIR requires native borrow proof authority"}}};
   const mir_detail::MirBodyReadScope readScope(body);
   // Always reconstruct what each value carries from actual stores and the
   // current callees. The lowering inventory alone cannot establish lifetime.
@@ -16326,6 +16332,11 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                   const MirProgram *program = nullptr,
                   MirCarrierAnalysis *analysis = nullptr,
                   mir_detail::VerificationSession *reuse = nullptr) {
+  // Includes place-query and receipt paths that bypass the public overload.
+  if (program && program->requiresNativeBorrowProof())
+    return {{{.bodyKind = body.kind,
+              .owner = owner,
+              .message = "MIR requires native borrow proof authority"}}};
   countWork(WorkKind::MirBodyVerification);
   const mir_detail::MirBodyReadScope readScope(body);
   if (reuse)
@@ -22817,12 +22828,20 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
 MirVerificationResult verifyMirBody(const MirBody &body, std::size_t owner,
                                     mir_detail::VerificationSession *reuse,
                                     const MirProgram *program) {
+  if (program && program->requiresNativeBorrowProof())
+    return {{{.bodyKind = body.kind,
+              .owner = owner,
+              .message = "MIR requires native borrow proof authority"}}};
   return verifyMirBodyImpl(body, owner, nullptr, program, nullptr, reuse);
 }
 
 MirVerificationResult verifyMirBody(const MirBody &body, std::size_t owner,
                                     MirCarrierAnalysis &analysis,
                                     mir_detail::VerificationSession *reuse) {
+  if (analysis.program().requiresNativeBorrowProof())
+    return {{{.bodyKind = body.kind,
+              .owner = owner,
+              .message = "MIR requires native borrow proof authority"}}};
   return verifyMirBodyImpl(body, owner, nullptr, &analysis.program(), &analysis,
                            reuse);
 }

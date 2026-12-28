@@ -29846,6 +29846,11 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
                                                const MirProgram *verifiedInput,
                                                VerificationSession *reuse) {
   MirVerificationResult result;
+  if (program.requiresNativeBorrowProof()) {
+    result.errors.push_back(
+        {.message = "MIR requires native borrow proof authority"});
+    return result;
+  }
   // Prove inline sum containment finite before any recursive lifecycle query.
   // Type arguments alone are not storage edges: follow exact variant fields,
   // ordinary class fields/bases and inline builtin aggregates, but never an
@@ -30752,6 +30757,8 @@ void mir_detail::discardRecentMirVerifications() {
 
 MirVerificationResult
 mir_detail::verifyMirOptimizationInput(const MirProgram &program) {
+  if (program.requiresNativeBorrowProof())
+    return {{{.message = "MIR requires native borrow proof authority"}}};
   auto &recent = recentMirVerifications();
   std::optional<MirVerificationResult> proof;
   for (auto &entry : recent) {
@@ -30769,6 +30776,10 @@ mir_detail::verifyMirOptimizationInput(const MirProgram &program) {
 MirVerificationResult verifyMirProgram(const MirProgram &program,
                                        MirVerificationComponents components,
                                        mir_detail::VerificationSession *reuse) {
+  // Reject before consulting ordinary receipts. A pending policy bit must
+  // never select structural-only verification or an earlier legacy success.
+  if (program.requiresNativeBorrowProof())
+    return {{{.message = "MIR requires native borrow proof authority"}}};
   if (components != requiredMirVerificationComponents) {
     MirVerificationResult result;
     result.errors.push_back(

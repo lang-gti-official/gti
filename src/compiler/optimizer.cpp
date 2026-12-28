@@ -1336,6 +1336,11 @@ struct SafetyCensus {
 
 OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
   OptimizedProgram result;
+  if (request.mir.requiresNativeBorrowProof() && !request.nativeProof) {
+    result.report.inputVerification.errors.push_back(
+        {.message = "optimizer input requires native borrow proof authority"});
+    return result;
+  }
   if (request.nativeProof) {
     // IDs, hashes, validity bits and reports are not source correspondence.
     // The request's mutable graph must be the exact compatibility copy of

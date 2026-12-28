@@ -115,6 +115,17 @@ native program proof can replace an explicitly owned legacy rule without
 reconstructing a second per-loan provenance graph; a partial bridge would
 need exact obligation correspondence.
 
+MIR also has an explicit native-proof-required admission marker. It records
+an obligation, not a successful check. Ordinary whole-program, program-aware
+body, loan and optimization-coherence verification reject it before receipt
+lookup or caller verification hints. Optimization, frontend success and lowered
+admission likewise require authority. Legacy staged encoding, macro identity
+construction/restoration and constant execution reject it rather than erase
+the requirement or treat a trusted-staging flag as proof. The marker is not
+yet set by production lowering, and no legacy rule is deferred by this
+checkpoint. A later native candidate path needs an explicit private
+verification context isolated from ordinary success caches.
+
 Qualification rechecks source-backed records. For a detached library the
 bundle configuration identifies the required checker and rules version.
 A comparison build cannot supply that bundle, even when its exported

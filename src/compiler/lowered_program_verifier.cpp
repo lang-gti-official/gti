@@ -755,6 +755,9 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
   }
   // A native proof's lineage is mandatory content verification, not a
   // construction-seal or optional compiler-validation check.
+  if (program.mir_.requiresNativeBorrowProof() && !program.nativeProof_)
+    addIssue(issues, LoweredProgramIssueKind::InvalidSourceMir,
+             "lowered program requires native borrow proof authority");
   if (program.nativeProof_) {
     const auto native = program.nativeProof_->verifyOptimized(
         program.mir_, program.nativeTransformations_);

@@ -2392,6 +2392,10 @@ public:
   }
 
   [[nodiscard]] bool valid() const { return valid_; }
+  // An admission obligation, never evidence that native checking succeeded.
+  [[nodiscard]] bool requiresNativeBorrowProof() const {
+    return nativeBorrowProofRequired_;
+  }
   // The bodies of an invalid program where lowering gave up on a part of the
   // source and went on. They lack that part, so no analysis of one of them can
   // show that it is safe.
@@ -2586,6 +2590,8 @@ private:
   std::vector<ForeignStorageInfo> foreignStorage_;
   friend class MirLowerer;
   friend struct MirProgramTestAccess;
+  friend struct MirNativePolicyTestAccess;
+  friend class Frontend;
   friend struct mir_detail::AsyncFrameLowering;
   friend struct mir_detail::StagedProgramIdentity;
   friend struct mir_detail::StagedProgramCodec;
@@ -2593,6 +2599,7 @@ private:
   bool nativeObjectLayout_ = false;
   std::uint64_t semanticSnapshot_ = 0;
   bool valid_ = true;
+  bool nativeBorrowProofRequired_ = false;
   std::vector<MirBodyAddress> incompleteBodies_;
   SourceDebugProfile sourceDebugProfile_ = SourceDebugProfile::None;
   TargetInfo target_ = TargetInfo::host();

@@ -219,6 +219,14 @@ public:
   MirConstantEvaluation
   runChecked(MirBodyAddress root, std::span<const ConstantValue> arguments,
              const std::optional<ConstantValue> &receiver) {
+    // Trusted staging skips ordinary revalidation, not a new admission
+    // obligation. Native staged authority must be connected explicitly.
+    if (program.requiresNativeBorrowProof())
+      return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
+              .function = root.kind == MirBodyKind::Function ? root.owner : 0,
+              .body = root,
+              .detail =
+                  "Constant execution requires native borrow proof authority"};
     if (!verified) {
       const auto verification = verifyMirProgram(program);
       if (!verification.valid()) {
@@ -4842,8 +4850,11 @@ StagedMirProgram::lower(const HirProgram &source,
   if (reuse)
     lowerer.functionJobs = reuse->bodyJobs;
   auto result = lowerer.lowerForDiagnostics(source, metadata);
-  if (!result.valid()) {
+  if (!result.valid() || result.program.requiresNativeBorrowProof()) {
     errors = std::move(result.errors);
+    if (result.program.requiresNativeBorrowProof())
+      errors.push_back(
+          {.message = "staging requires native borrow proof authority"});
     return nullptr;
   }
   return std::unique_ptr<StagedMirProgram>(

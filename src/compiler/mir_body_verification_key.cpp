@@ -892,26 +892,28 @@ struct StagedProgramIdentity {
     // The snapshot and global source table include the unfinished caller.
     // Normalize their references, never hash the entire application.
     const auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-                 incompleteBodies, sourceDebugProfile, target, executionProfile,
-                 programKind, failureMetadata, embeddingPlan,
-                 programInitialization, textStaticSymbols, pendingImmutableData,
-                 hostedStartupPlan, hostedStartupBody, moduleBody,
-                 threadLocalStorage, payloadEnums, integralEnums, classes,
-                 classesByType, noAmbientStorageImports,
-                 checkedPackageDefinitions, omitsApplicationDefinitions,
-                 hiddenImplementations, assumedPointerTargets,
-                 packageRetentions, packageConstructors, regionRelations,
-                 packageDestructors, functions, nativeCallbacks, threadTasks,
-                 constructors, destructors, lambdas] = program;
+                 nativeBorrowProofRequired, incompleteBodies,
+                 sourceDebugProfile, target, executionProfile, programKind,
+                 failureMetadata, embeddingPlan, programInitialization,
+                 textStaticSymbols, pendingImmutableData, hostedStartupPlan,
+                 hostedStartupBody, moduleBody, threadLocalStorage,
+                 payloadEnums, integralEnums, classes, classesByType,
+                 noAmbientStorageImports, checkedPackageDefinitions,
+                 omitsApplicationDefinitions, hiddenImplementations,
+                 assumedPointerTargets, packageRetentions, packageConstructors,
+                 regionRelations, packageDestructors, functions,
+                 nativeCallbacks, threadTasks, constructors, destructors,
+                 lambdas] = program;
     // A derived lookup index, like the archive's.
     static_cast<void>(classesByType);
     // As for the archive, a unit never stands for a partial application:
     // its verification must not rest on assumptions about omitted code.
     // Staging binds no package definition either, so there is none to name.
-    if (omitsApplicationDefinitions || !hiddenImplementations.empty() ||
-        !assumedPointerTargets.empty() || !checkedPackageDefinitions.empty() ||
-        !packageRetentions.empty() || !packageConstructors.empty() ||
-        !packageDestructors.empty() || !incompleteBodies.empty())
+    if (nativeBorrowProofRequired || omitsApplicationDefinitions ||
+        !hiddenImplementations.empty() || !assumedPointerTargets.empty() ||
+        !checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
+        !packageConstructors.empty() || !packageDestructors.empty() ||
+        !incompleteBodies.empty())
       throw std::logic_error("Incomplete verified macro identity");
 
     // The program-wide native layout flag is not part of the identity: it can
