@@ -1,0 +1,22 @@
+// Text of a temporary's own string is used after the temporary (#1531).
+//@ check-fail
+import std.string;
+import std.string_view;
+
+int size(std::string_view& text) { return int(text.size()); }
+
+class Both {
+  std::string own;
+  std::string_view text;
+
+public:
+  Both(std::string_view text) : own(std::string("own text")), text(text) {}
+  std::string_view mine() { return this.own.view(); }
+};
+
+int own_text() {
+  std::string_view text = Both("abcd").mine();  //~ ERROR GTI-S2045
+  return size(text);
+}
+
+int main() { return 0; }

@@ -2308,9 +2308,43 @@ mirFieldTypeThroughBases(const MirProgram &program,
     const std::function<bool(HirFunctionInstanceId)> &completeReturnProof) {
   const mir_detail::MirBodyReadScope readScope(body);
   std::optional<MirCarrierFlow> ownerlessInputs;
+  // The caller owns the text that a call copies out of a parameter's field, or
+  // out of the receiver's. The call itself was verified to need no loan. If the
+  // flow knows an owner in this body, that text is not the caller's.
+  const auto callerTextProducer = [&](const MirInstruction &producer,
+                                      const MirFunctionInstance &target) {
+    if (!mir_detail::callerTextResult(body, producer) ||
+        producer.borrowOrigin != target.returnBorrowOrigin ||
+        producer.borrowAccess != target.returnBorrowAccess ||
+        producer.borrowArgument != target.returnBorrowParameter ||
+        producer.borrowFields != target.returnBorrowFields)
+      return false;
+    const auto &operand = producer.borrowOrigin == BorrowOriginKind::Receiver
+                              ? *producer.receiver
+                              : producer.operands[producer.borrowArgument];
+    const auto *input = operand.kind == MirOperandKind::Value
+                            ? definitionFor(body, operand.value)
+                            : nullptr;
+    if (!input)
+      return false;
+    if (!ownerlessInputs)
+      ownerlessInputs = deriveMirCarrierFlow(body, &program);
+    const auto held = ownerlessInputs->reads.find(input->id);
+    const auto expired = ownerlessInputs->unavailableReads.find(input->id);
+    const auto ownedHere = [&](MirLoanId id) {
+      const auto *loan = body.findLoan(id);
+      return !loan || !loan->entry;
+    };
+    return (held == ownerlessInputs->reads.end() || !held->second ||
+            std::ranges::none_of(*held->second, ownedHere)) &&
+           (expired == ownerlessInputs->unavailableReads.end() ||
+            !expired->second || expired->second->empty());
+  };
   // A text relay can publish no Stored loan when every declared supplier
   // independently holds no live or expired dependency at its staged read.
   // Neither an absent loan nor an earlier expression trait proves this.
+  // A receiver supplies text as a view itself, or from the one field that the
+  // summary names; text of its own storage has no such field.
   const auto ownerlessTextProducer = [&](const MirInstruction &producer,
                                          const MirFunctionInstance &target) {
     if (producer.kind != MirInstructionKind::Call ||
@@ -2322,21 +2356,47 @@ mirFieldTypeThroughBases(const MirProgram &program,
          target.returnType.kind != SemanticType::CString) ||
         producer.info.type != target.returnType ||
         producer.parameterTypes != target.parameterTypes ||
-        target.returnBorrowOrigin != BorrowOriginKind::Argument ||
         target.returnBorrowAccess != AccessMode::ReadOnly ||
-        target.returnBorrowPlace || !target.returnBorrowFields.empty() ||
-        target.completeReturnBorrow ||
+        target.returnBorrowPlace || target.completeReturnBorrow ||
         producer.borrowOrigin != target.returnBorrowOrigin ||
         producer.borrowAccess != target.returnBorrowAccess ||
         producer.borrowArgument != target.returnBorrowParameter ||
         producer.borrowArguments != target.returnBorrowParameters ||
-        producer.borrowPlace || !producer.borrowFields.empty())
+        producer.borrowPlace ||
+        producer.borrowFields != target.returnBorrowFields)
+      return false;
+    const auto holdsNothing = [&](const MirInstruction &input) {
+      if (!ownerlessInputs)
+        ownerlessInputs = deriveMirCarrierFlow(body, &program);
+      const auto held = ownerlessInputs->reads.find(input.id);
+      const auto expired = ownerlessInputs->unavailableReads.find(input.id);
+      return held != ownerlessInputs->reads.end() && held->second &&
+             held->second->empty() &&
+             expired != ownerlessInputs->unavailableReads.end() &&
+             expired->second && expired->second->empty();
+    };
+    const auto &fields = target.returnBorrowFields;
+    if (target.returnBorrowOrigin == BorrowOriginKind::Receiver) {
+      const auto *input =
+          producer.receiver && producer.receiver->kind == MirOperandKind::Value
+              ? definitionFor(body, producer.receiver->value)
+              : nullptr;
+      if (!input || input->kind != MirInstructionKind::CallInput ||
+          input->callSite != producer.callSite ||
+          input->callInputRole != MirCallInputRole::Receiver)
+        return false;
+      const bool view = input->info.type == target.returnType && fields.empty();
+      const bool field = fields.size() == 1 &&
+                         fields.front().sourceFields.size() == 1 &&
+                         fields.front().resultFields.empty();
+      return (view || field) && holdsNothing(*input);
+    }
+    if (target.returnBorrowOrigin != BorrowOriginKind::Argument ||
+        !fields.empty())
       return false;
     const auto suppliers = target.returnBorrowParameters.empty()
                                ? std::vector{target.returnBorrowParameter}
                                : target.returnBorrowParameters;
-    if (!ownerlessInputs)
-      ownerlessInputs = deriveMirCarrierFlow(body, &program);
     for (const auto index : suppliers) {
       if (index >= producer.operands.size() ||
           index >= target.parameterTypes.size() ||
@@ -2351,12 +2411,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
           input->callInputKind != HirCallInputKind::Value ||
           input->info.type != target.parameterTypes[index])
         return false;
-      const auto held = ownerlessInputs->reads.find(input->id);
-      const auto expired = ownerlessInputs->unavailableReads.find(input->id);
-      if (held == ownerlessInputs->reads.end() || !held->second ||
-          !held->second->empty() ||
-          expired == ownerlessInputs->unavailableReads.end() ||
-          !expired->second || !expired->second->empty())
+      if (!holdsNothing(*input))
         return false;
     }
     return true;
@@ -3040,6 +3095,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
                target->returnType == argumentPlace->type &&
                (target->returnBorrowOrigin == BorrowOriginKind::None ||
                 retainedCarrier || ownerlessTextProducer(*producer, *target) ||
+                callerTextProducer(*producer, *target) ||
                 // Loan flow keeps what a container's elements borrow live
                 // through the call, as for a local lent to it.
                 (opaqueBorrowResult(program, argumentPlace->type) &&
@@ -30219,6 +30275,274 @@ bool mir_detail::opaqueResultLendsReferentContents(
          parameter.arguments.size() == 1 &&
          opaqueBorrowResult(program, result) &&
          !mayReferenceInto(program, result, parameter.arguments.front(), false);
+}
+
+namespace {
+bool asyncRuntimeValue(const SemanticType &type) {
+  return type.kind != SemanticType::Void &&
+         type.kind != SemanticType::TypePack &&
+         type.kind != SemanticType::FunctionSignature &&
+         type.kind != SemanticType::NativeFunction &&
+         type.kind != SemanticType::Function &&
+         type.kind != SemanticType::FunctionItem &&
+         type.kind != SemanticType::TypeName;
+}
+
+// This observation API requires a completely represented concrete type.
+// Trait fallback is not evidence: Unknown can have engaged fallback traits.
+// Recursive nominal shapes are deliberately refused until an SCC proof exists.
+bool completeAsyncInputType(const MirProgram &program, const SemanticType &type,
+                            std::vector<SemanticType> &active,
+                            std::vector<SemanticType> &checked,
+                            std::size_t &budget) {
+  // Bound work even for wide or malformed graphs. Exhaustion is refusal.
+  if (budget == 0 || active.size() >= 64)
+    return false;
+  --budget;
+  if (std::find(checked.begin(), checked.end(), type) != checked.end())
+    return true;
+  if (type.kind == SemanticType::Lambda && !type.hasLambdaShape())
+    return false;
+  if (type.isAssociatedTypeProjection() || type.kind == SemanticType::Unknown ||
+      type.kind == SemanticType::TypeParameter ||
+      type.kind == SemanticType::TypeName ||
+      type.kind == SemanticType::Function ||
+      type.kind == SemanticType::FunctionItem ||
+      (type.kind == SemanticType::TypePack && !type.concretePack) ||
+      std::find(active.begin(), active.end(), type) != active.end())
+    return false;
+  if ((type.kind == SemanticType::Reference ||
+       type.kind == SemanticType::RawPointer ||
+       type.kind == SemanticType::Array ||
+       type.kind == SemanticType::UniqueOwner ||
+       type.kind == SemanticType::SharedPointer) &&
+      type.arguments.size() != 1)
+    return false;
+  if ((type.kind == SemanticType::FunctionSignature ||
+       type.kind == SemanticType::NativeFunction) &&
+      type.arguments.empty())
+    return false;
+  if ((type.kind == SemanticType::Reference ||
+       type.kind == SemanticType::RawPointer ||
+       type.kind == SemanticType::Array ||
+       type.kind == SemanticType::UniqueOwner ||
+       type.kind == SemanticType::SharedPointer) &&
+      !asyncRuntimeValue(type.arguments.front()) &&
+      !(type.kind == SemanticType::RawPointer &&
+        type.arguments.front().kind == SemanticType::Void))
+    return false;
+  active.push_back(type);
+  const auto child = [&](const SemanticType &part) {
+    return completeAsyncInputType(program, part, active, checked, budget);
+  };
+  bool complete = std::ranges::all_of(type.arguments, child);
+  if (type.kind == SemanticType::Class) {
+    const MirClassInstance *owner = nullptr;
+    for (const auto &candidate : program.classInstances())
+      if (candidate.type == type) {
+        if (owner) {
+          complete = false;
+          break;
+        }
+        owner = &candidate;
+      }
+    if (!owner || owner->cOpaqueHandle)
+      complete = false;
+    else {
+      for (const auto &base : owner->structuralBases)
+        complete &= child(base.type);
+      for (const auto &field : owner->declaredFields)
+        complete &= asyncRuntimeValue(field.type) && child(field.type);
+    }
+  } else if (type.kind == SemanticType::Enum) {
+    if (const auto *owner = program.findPayloadEnum(type)) {
+      for (const auto &variant : owner->variants)
+        for (const auto &payload : variant.payloadTypes)
+          complete &= asyncRuntimeValue(payload) && child(payload);
+    } else if (!program.findIntegralEnum(type))
+      complete = false;
+  } else if (type.kind == SemanticType::Lambda) {
+    const MirLambdaInstance *owner = nullptr;
+    for (const auto &candidate : program.lambdaInstances())
+      if (candidate.type == type) {
+        if (owner) {
+          complete = false;
+          break;
+        }
+        owner = &candidate;
+      }
+    if (!owner)
+      complete = false;
+    else
+      for (const auto &capture : owner->captureTypes)
+        complete &= asyncRuntimeValue(capture) && child(capture);
+  }
+  active.pop_back();
+  if (complete)
+    checked.push_back(type);
+  return complete;
+}
+
+bool completeAsyncInputType(const MirProgram &program,
+                            const SemanticType &type) {
+  std::vector<SemanticType> active, checked;
+  std::size_t budget = 4096;
+  return completeAsyncInputType(program, type, active, checked, budget);
+}
+} // namespace
+
+std::optional<std::vector<mir_detail::AsyncTaskInput>>
+mir_detail::asyncTaskRetainedParameters(
+    const MirProgram &program, const std::vector<SemanticType> &parameters) {
+  std::vector<SemanticType> active, checked;
+  std::size_t budget = 4096;
+  for (const auto &type : parameters)
+    if (!asyncRuntimeValue(type) ||
+        !completeAsyncInputType(program, type, active, checked, budget))
+      return std::nullopt;
+  const auto suppliers = asyncTaskSuppliers(program, parameters);
+  if (!suppliers)
+    return std::nullopt;
+  std::vector<AsyncTaskInput> result;
+  for (const std::size_t index : *suppliers) {
+    const SemanticType &type = parameters[index];
+    AsyncTaskInput input;
+    input.parameter = index;
+    input.type = type;
+    if (type.kind == SemanticType::Reference) {
+      input.retention = AsyncTaskInput::Retention::Reference;
+      input.access = type.referenceAccess;
+    }
+    result.push_back(std::move(input));
+  }
+  return result;
+}
+
+std::optional<mir_detail::AsyncTaskContract>
+mir_detail::describeAsyncTaskContract(const MirProgram &program,
+                                      const MirFunctionInstance &function) {
+  const auto *canonical = program.findFunctionInstance(function.id);
+  if (!canonical || canonical->declaration != function.declaration ||
+      canonical->parameterTypes != function.parameterTypes ||
+      canonical->parameterBindings != function.parameterBindings ||
+      canonical->typeArguments != function.typeArguments ||
+      canonical->valueArguments != function.valueArguments ||
+      canonical->owner != function.owner ||
+      canonical->staticMember != function.staticMember ||
+      canonical->receiverMutability != function.receiverMutability ||
+      canonical->returnType != function.returnType ||
+      canonical->body != function.body || canonical->async != function.async)
+    return std::nullopt;
+  if (function.body.kind != MirBodyKind::Function ||
+      function.body.asyncResume != function.async.has_value() ||
+      !function.body.async || function.id == 0 ||
+      !exactMirCapabilityClass(program, function.returnType,
+                               CompilerCapabilityTypeKind::AsyncTask) ||
+      function.returnType.arguments.size() != 1)
+    return std::nullopt;
+  auto inputs = asyncTaskRetainedParameters(program, function.parameterTypes);
+  if (!inputs)
+    return std::nullopt;
+  const SemanticType result =
+      function.async ? function.async->resultType : function.body.returnType;
+  if ((!asyncRuntimeValue(result) && result.kind != SemanticType::Void) ||
+      !completeAsyncInputType(program, result) ||
+      result != function.body.returnType ||
+      result != function.returnType.arguments.front())
+    return std::nullopt;
+  if (function.owner && !function.staticMember) {
+    const auto *owner = program.findClassInstance(*function.owner);
+    if (!owner || !owner->declaration ||
+        owner->type.kind != SemanticType::Class ||
+        owner->type.classId != owner->declaration ||
+        !completeAsyncInputType(program, owner->type) ||
+        function.receiverMutability == ReceiverMutability::Consuming)
+      return std::nullopt; // Consuming receivers need an owned-frame proof.
+    const AccessMode access =
+        receiverAllowsMutation(function.receiverMutability)
+            ? AccessMode::Mutable
+            : AccessMode::ReadOnly;
+    AsyncTaskInput receiver;
+    receiver.source = AsyncTaskInput::Source::Receiver;
+    receiver.type = SemanticType::referenceTo(owner->type, access);
+    receiver.retention = AsyncTaskInput::Retention::Reference;
+    receiver.access = access;
+    inputs->insert(inputs->begin(), std::move(receiver));
+  }
+  return AsyncTaskContract{{MirBodyKind::Function, function.id},
+                           function.returnType,
+                           result,
+                           std::move(*inputs)};
+}
+
+std::optional<mir_detail::AsyncTaskContract>
+mir_detail::describeAsyncTaskContract(const MirProgram &program,
+                                      const MirLambdaInstance &lambda) {
+  if (!lambda.type.hasLambdaShape())
+    return std::nullopt;
+  const auto parameters = lambda.type.lambdaParameterTypes();
+  const auto captures = lambda.type.lambdaCaptureTypes();
+  if (lambda.type.lambdaId != lambda.declaration ||
+      !lambda.type.lambdaReturnType() ||
+      *lambda.type.lambdaReturnType() != lambda.returnType ||
+      parameters.size() != lambda.parameterTypes.size() ||
+      !std::equal(parameters.begin(), parameters.end(),
+                  lambda.parameterTypes.begin()) ||
+      captures.size() != lambda.captureTypes.size() ||
+      !std::equal(captures.begin(), captures.end(),
+                  lambda.captureTypes.begin()) ||
+      lambda.captureTypes.size() != lambda.captureModes.size() ||
+      lambda.captureTypes.size() != lambda.captureSymbols.size() ||
+      lambda.captureTypes.size() != lambda.captureRequiresActiveCleanup.size())
+    return std::nullopt;
+  const auto *canonical = program.findLambda(lambda.id);
+  if (!canonical || canonical->declaration != lambda.declaration ||
+      canonical->type != lambda.type ||
+      canonical->returnType != lambda.returnType ||
+      canonical->parameterTypes != lambda.parameterTypes ||
+      canonical->parameterBindings != lambda.parameterBindings ||
+      canonical->captureTypes != lambda.captureTypes ||
+      canonical->captureRequiresActiveCleanup !=
+          lambda.captureRequiresActiveCleanup ||
+      canonical->captureModes != lambda.captureModes ||
+      canonical->captureSymbols != lambda.captureSymbols ||
+      canonical->capability != lambda.capability ||
+      canonical->body != lambda.body || canonical->async != lambda.async ||
+      !completeAsyncInputType(program, lambda.type) ||
+      lambda.capability == CallableInvocationCapability::Once)
+    return std::nullopt; // Once consumes the environment; mutability is not
+                         // ownership.
+  if (lambda.body.kind != MirBodyKind::Lambda ||
+      lambda.body.asyncResume != lambda.async.has_value() ||
+      !lambda.body.async || lambda.id == 0 ||
+      !exactMirCapabilityClass(program, lambda.returnType,
+                               CompilerCapabilityTypeKind::AsyncTask) ||
+      lambda.returnType.arguments.size() != 1)
+    return std::nullopt;
+  auto inputs = asyncTaskRetainedParameters(program, lambda.parameterTypes);
+  if (!inputs)
+    return std::nullopt;
+  const SemanticType result =
+      lambda.async ? lambda.async->resultType : lambda.body.returnType;
+  if ((!asyncRuntimeValue(result) && result.kind != SemanticType::Void) ||
+      !completeAsyncInputType(program, result) ||
+      result != lambda.body.returnType ||
+      result != lambda.returnType.arguments.front())
+    return std::nullopt;
+  const AccessMode access =
+      lambda.capability == CallableInvocationCapability::Read
+          ? AccessMode::ReadOnly
+          : AccessMode::Mutable;
+  AsyncTaskInput receiver;
+  receiver.source = AsyncTaskInput::Source::Receiver;
+  receiver.type = SemanticType::referenceTo(lambda.type, access);
+  receiver.retention = AsyncTaskInput::Retention::Reference;
+  receiver.access = access;
+  inputs->insert(inputs->begin(), std::move(receiver));
+  return AsyncTaskContract{{MirBodyKind::Lambda, lambda.id},
+                           lambda.returnType,
+                           result,
+                           std::move(*inputs)};
 }
 
 } // namespace lang

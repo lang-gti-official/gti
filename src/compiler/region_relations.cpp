@@ -42,9 +42,6 @@ RegionRelations determinedRegionRelations(std::string_view positions,
 std::optional<RegionRelationPairs>
 regionRelationsForCall(const RegionRelations *row, std::string_view positions,
                        std::size_t count) {
-  // Nothing to relate, whatever the body does.
-  if (count == 0)
-    return RegionRelationPairs{};
   if (!row || !row->determined || row->positions != digest(positions) ||
       std::ranges::any_of(row->pairs, [&](const auto &pair) {
         return pair.first >= count ||

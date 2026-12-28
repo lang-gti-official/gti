@@ -677,6 +677,7 @@ add_library(
   "src/compiler/regions/override.cpp"
   "src/compiler/regions/written.cpp"
   "src/compiler/regions/solver.cpp"
+  "src/compiler/regions/suggestion.cpp"
   "src/compiler/regions/solution_verifier.cpp"
   "src/compiler/regions/types.cpp"
   "src/compiler/mir_verification_cache.cpp"
