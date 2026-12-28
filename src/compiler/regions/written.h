@@ -22,6 +22,10 @@ namespace lang::regions {
 struct BodyWrites {
   std::unordered_map<const VariableDecl *, RegionType> locals;
   std::unordered_map<const Expr *, WrittenRegions> expressions;
+  // Optional type identities, separate from mandatory written lifetimes.
+  std::unordered_map<const Expr *,
+                     std::vector<std::pair<std::size_t, GenericParameterId>>>
+      forwarded;
   // Expressions that write something which nobody can describe.
   std::unordered_set<const Expr *> unknown;
   // The types and names whose meaning is known, by their place in the source.

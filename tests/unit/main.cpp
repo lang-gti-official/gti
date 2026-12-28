@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -63,7 +65,8 @@ std::string displayFile(const std::string &file) {
 
 void usage(std::ostream &out) {
   out << "usage: gti_unit_tests [--list] [--test NAME]... [--timeout SECONDS]\n"
-         "                      [--no-fork] [--test NAME -- ARGS...]\n"
+         "                      [--jobs N | --no-fork] [--test NAME -- "
+         "ARGS...]\n"
          "Runs every unit case, or the named ones, each in a child process.\n"
          "A case returns 0 to pass and 77 to skip.\n";
 }
@@ -98,64 +101,84 @@ struct Outcome {
   std::exit(status);
 }
 
-Outcome runIsolated(const Case &entry, std::vector<char *> &arguments,
-                    double timeoutSeconds) {
+using Clock = std::chrono::steady_clock;
+
+struct Running {
+  const Case *entry;
+  Clock::time_point start;
+  pid_t child;
+  int channel;
   Outcome outcome;
-  const auto start = std::chrono::steady_clock::now();
+};
+
+// Keep the parent single threaded. Children still fork from a clean registry,
+// before any case has installed a macro engine or changed process state.
+void startCase(std::vector<Running> &active, const Case &entry,
+               std::vector<char *> &arguments) {
   int channel[2];
   if (pipe(channel) != 0) {
-    outcome.reason = std::string("pipe failed: ") + std::strerror(errno);
-    return outcome;
+    active.push_back(
+        {&entry,
+         Clock::now(),
+         -1,
+         -1,
+         {.reason = std::string("pipe failed: ") + std::strerror(errno)}});
+    return;
   }
   std::fflush(nullptr);
   const pid_t child = fork();
-  if (child < 0) {
-    outcome.reason = std::string("fork failed: ") + std::strerror(errno);
-    close(channel[0]);
-    close(channel[1]);
-    return outcome;
-  }
   if (child == 0) {
+    for (const auto &other : active)
+      if (other.channel >= 0)
+        close(other.channel);
     close(channel[0]);
     runChild(entry, arguments, channel[1]);
   }
+  if (child < 0) {
+    active.push_back(
+        {&entry,
+         Clock::now(),
+         -1,
+         -1,
+         {.reason = std::string("fork failed: ") + std::strerror(errno)}});
+    close(channel[0]);
+  } else {
+    active.push_back({&entry, Clock::now(), child, channel[0], {}});
+  }
   close(channel[1]);
-  bool timedOut = false;
-  char buffer[4096];
-  while (true) {
-    const double elapsed =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-            .count();
-    const double remaining = timeoutSeconds - elapsed;
-    if (remaining <= 0) {
-      timedOut = true;
-      kill(-child, SIGKILL);
-      kill(child, SIGKILL);
-      break;
-    }
-    pollfd descriptor{channel[0], POLLIN, 0};
-    const int ready =
-        poll(&descriptor, 1, static_cast<int>(remaining * 1000) + 1);
-    if (ready < 0 && errno == EINTR)
-      continue;
-    if (ready <= 0)
-      continue;
-    const ssize_t count = read(channel[0], buffer, sizeof buffer);
-    if (count < 0 && errno == EINTR)
-      continue;
-    if (count <= 0)
-      break;
-    outcome.output.append(buffer, static_cast<std::size_t>(count));
+}
+
+bool finishCase(Running &slot, bool timedOut, double timeoutSeconds) {
+  auto &outcome = slot.outcome;
+  if (slot.child < 0)
+    return true;
+  const auto child = slot.child;
+  if (timedOut) {
+    kill(-child, SIGKILL);
+    kill(child, SIGKILL);
   }
-  close(channel[0]);
+  if (slot.channel >= 0) {
+    close(slot.channel);
+    slot.channel = -1;
+  }
   int status = 0;
-  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  pid_t waited;
+  do {
+    waited = waitpid(child, &status, timedOut ? 0 : WNOHANG);
+  } while (waited < 0 && errno == EINTR);
+  // Closing stdout and stderr does not imply exit. Never block the
+  // other cases or lose this child's timeout while waiting for it.
+  if (waited == 0)
+    return false;
+  if (waited < 0) {
+    outcome.reason = std::string("waitpid failed: ") + std::strerror(errno);
+    return true;
   }
-  // Reap anything the case left running in its process group.
   kill(-child, SIGKILL);
   outcome.seconds =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-          .count();
+      std::chrono::duration<double>(Clock::now() - slot.start).count();
+  if (!outcome.reason.empty())
+    return true;
   if (timedOut) {
     outcome.reason = "timed out after " + std::to_string(timeoutSeconds) + " s";
   } else if (WIFSIGNALED(status)) {
@@ -169,7 +192,7 @@ Outcome runIsolated(const Case &entry, std::vector<char *> &arguments,
   } else {
     outcome.reason = "exit status " + std::to_string(WEXITSTATUS(status));
   }
-  return outcome;
+  return true;
 }
 
 void printIndented(const std::string &text) {
@@ -223,6 +246,7 @@ int main(int argc, char **argv) {
 
   bool list = false;
   bool fork = true;
+  std::size_t jobs = 1;
   double timeoutSeconds = 60;
   std::vector<std::string> selected;
   std::vector<std::string> caseArguments;
@@ -233,6 +257,14 @@ int main(int argc, char **argv) {
       list = true;
     } else if (argument == "--no-fork") {
       fork = false;
+    } else if (argument == "--jobs" && index + 1 < argc) {
+      const std::string_view value = argv[++index];
+      const auto end = value.data() + value.size();
+      const auto parsed = std::from_chars(value.data(), end, jobs);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || jobs == 0) {
+        usage(std::cerr);
+        return 2;
+      }
     } else if (argument == "--test" && index + 1 < argc) {
       selected.emplace_back(argv[++index]);
     } else if (argument == "--timeout" && index + 1 < argc) {
@@ -286,6 +318,10 @@ int main(int argc, char **argv) {
     arguments.push_back(argument.data());
   arguments.push_back(nullptr);
 
+  if (!fork && jobs != 1) {
+    std::cerr << "gti_unit_tests: --no-fork requires one worker\n";
+    return 2;
+  }
   if (!fork) {
     // One process has one engine, so cases that take the default do not run
     // beside one that brings its own.
@@ -313,11 +349,13 @@ int main(int argc, char **argv) {
   }
 
   timeoutSeconds *= timeScale();
+  if (!std::isfinite(timeoutSeconds) || timeoutSeconds <= 0) {
+    usage(std::cerr);
+    return 2;
+  }
   std::size_t passed = 0, failed = 0, skipped = 0;
-  double total = 0;
-  for (const Case *entry : cases) {
-    const Outcome outcome = runIsolated(*entry, arguments, timeoutSeconds);
-    total += outcome.seconds;
+  const auto start = Clock::now();
+  const auto report = [&](const Case *entry, const Outcome &outcome) {
     char seconds[32];
     std::snprintf(seconds, sizeof seconds, "%.2fs", outcome.seconds);
     switch (outcome.kind) {
@@ -339,7 +377,68 @@ int main(int argc, char **argv) {
       break;
     }
     std::cout.flush();
+  };
+
+  std::vector<Running> active;
+  std::vector<pollfd> channels;
+  auto next = cases.begin();
+  while (next != cases.end() || !active.empty()) {
+    while (active.size() < jobs && next != cases.end())
+      startCase(active, **next++, arguments);
+
+    // Poll all outputs until the first deadline. A noisy case must neither
+    // starve another pipe nor restart another case's clock.
+    channels.clear();
+    const auto now = Clock::now();
+    double wait = timeoutSeconds;
+    for (const auto &slot : active) {
+      channels.push_back({slot.channel, POLLIN, 0});
+      if (slot.channel < 0)
+        wait = std::min(wait, 0.001);
+      const double age =
+          std::chrono::duration<double>(now - slot.start).count();
+      wait = std::min(wait, slot.child < 0 ? 0.0 : timeoutSeconds - age);
+    }
+    const int ready = poll(
+        channels.data(), channels.size(),
+        static_cast<int>(std::clamp(std::ceil(wait * 1000), 0.0, 60000.0)));
+    if (ready < 0 && errno == EINTR)
+      continue;
+    const int pollError = errno;
+    for (std::size_t i = active.size(); i-- > 0;) {
+      auto &slot = active[i];
+      const bool expired =
+          std::chrono::duration<double>(Clock::now() - slot.start).count() >=
+          timeoutSeconds;
+      if (slot.channel >= 0 && !expired) {
+        if (ready < 0) {
+          slot.outcome.reason =
+              std::string("poll failed: ") + std::strerror(pollError);
+        } else {
+          if (!channels[i].revents)
+            continue;
+          char buffer[4096];
+          const ssize_t count = read(slot.channel, buffer, sizeof buffer);
+          if (count < 0 && errno == EINTR)
+            continue;
+          if (count > 0) {
+            slot.outcome.output.append(buffer, static_cast<std::size_t>(count));
+            continue;
+          }
+          if (count < 0)
+            slot.outcome.reason =
+                std::string("read failed: ") + std::strerror(errno);
+        }
+      }
+      if (!finishCase(slot, expired || !slot.outcome.reason.empty(),
+                      timeoutSeconds))
+        continue;
+      report(slot.entry, slot.outcome);
+      active.erase(active.begin() + i);
+    }
   }
+  const auto total =
+      std::chrono::duration<double>(Clock::now() - start).count();
   char seconds[32];
   std::snprintf(seconds, sizeof seconds, "%.1f", total);
   std::cout << "RESULT " << (failed == 0 ? "ok" : "fail") << ": " << passed

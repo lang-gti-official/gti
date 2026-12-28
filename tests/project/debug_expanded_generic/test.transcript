@@ -1,0 +1,3 @@
+// Debug information of a generic instance reads what a macro made in it.
+$ gti main.gti -g -O0 --progress=never -o debug
+$ ./debug

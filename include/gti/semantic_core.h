@@ -689,7 +689,8 @@ struct SemanticType {
 
   [[nodiscard]] bool hasLambdaShape() const {
     return kind == Lambda && !arguments.empty() &&
-           lambdaParameterCount + lambdaCaptureCount == arguments.size() - 1;
+           lambdaParameterCount <= arguments.size() - 1 &&
+           lambdaCaptureCount == arguments.size() - 1 - lambdaParameterCount;
   }
 
   [[nodiscard]] const SemanticType *lambdaReturnType() const {

@@ -163,6 +163,11 @@ struct SchemeTypeParameter {
   // arguments of an erased callable, only signatures mention the parameter: a
   // Bound region that substitution puts in it is fresh at each method call.
   bool held = false;
+  // A specialization pattern or stored member mentions this parameter through
+  // a callable signature, transitively through classes, bases and payloads.
+  // With !held this distinguishes signature-only slots from unused or opaque
+  // ones.
+  bool signature = false;
 
   friend bool operator==(const SchemeTypeParameter &,
                          const SchemeTypeParameter &) = default;
@@ -323,6 +328,9 @@ struct WrittenRegions {
   // The type arguments and the lifetime arguments of a call, in order.
   std::vector<RegionType> arguments;
   std::vector<SchemeRegion> lifetimes;
+  // A bare type parameter can carry slots even when no lifetime was
+  // written. Its identity is evidence only at a matching concrete call.
+  std::vector<std::pair<std::size_t, GenericParameterId>> forwarded;
   std::optional<std::string> incomplete;
 };
 
@@ -387,8 +395,7 @@ public:
   // answer is incomplete where a type cannot be described, and where a closure
   // names a lifetime of the function or class around it.
   //
-  // Both read the syntax they are given. The source that HIR names for a macro
-  // expansion in a generic instance can be gone by then (gti#1428).
+  // Both read the syntax they are given.
   //
   // The type written for a local. A parameter's is in its scheme.
   [[nodiscard]] virtual RegionTypes

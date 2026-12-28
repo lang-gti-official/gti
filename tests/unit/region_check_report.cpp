@@ -453,8 +453,8 @@ GTI_UNIT_TEST(region_check_constant_instances_missing) {
 }
 
 // The constructor of a class for one form of argument needs no arguments to be
-// chosen, so it is judged even if nothing calls it. For a class whose argument
-// is a borrow the checker says that it cannot judge the constructor yet.
+// chosen, so it is judged even if nothing calls it. Even when the argument
+// is a borrow, local use is valid and retaining a local in the caller is not.
 GTI_UNIT_TEST(region_check_specialized_constructors) {
   const std::string classes =
       "class Reading<lifetime a> { int&<a> value; public:\n"
@@ -484,8 +484,8 @@ GTI_UNIT_TEST(region_check_specialized_constructors) {
   };
   expect("Box", whole + reads, RegionVerdict::Accepted);
   expect("Box", whole + stores, RegionVerdict::Rejected);
-  expect("Fixed", borrow + reads, RegionVerdict::Unsupported);
-  expect("Fixed", borrow + stores, RegionVerdict::Unsupported);
+  expect("Fixed", borrow + reads, RegionVerdict::Accepted);
+  expect("Fixed", borrow + stores, RegionVerdict::Rejected);
   return failures;
 }
 
@@ -937,14 +937,15 @@ GTI_UNIT_TEST(region_check_proof_identity) {
   report.hasMir = true;
   const std::string firstIdentity =
       formatRegionProofIdentity(first.address, "a b.gti");
-  const std::string text = formatRegionReport(report, true, nullptr, "a b.gti");
+  const std::string text =
+      formatRegionReport(report, true, nullptr, {}, "a b.gti");
   if (firstIdentity != "compilation=6120622e677469 body-kind=3 body-owner=17" ||
       !contains(text,
                 "region-check proof: " + firstIdentity + " verdict=accepted") ||
       !contains(text, "body-kind=3 body-owner=18 verdict=unsupported") ||
       formatRegionProofIdentity(first.address, "other.gti") == firstIdentity ||
       !contains(formatRegionReport(report, true), "compilation=-") ||
-      contains(formatRegionReport(report, false, nullptr, "a b.gti"),
+      contains(formatRegionReport(report, false, nullptr, {}, "a b.gti"),
                "body-owner=17 verdict=accepted")) {
     std::cerr << text;
     return 1;
@@ -1246,7 +1247,8 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
                !distinct[0].hints.empty() && !distinct[1].hints.empty() &&
                distinct[0].hints.back() != distinct[1].hints.back(),
            "shortest witness and cross-file origins");
-    const auto shadow = formatRegionReport(report, true, &sources, "main.gti");
+    const auto shadow =
+        formatRegionReport(report, true, &sources, {}, "main.gti");
     expect(
         contains(shadow, "region-check origin: borrow-file=6d61696e2e677469") &&
             contains(shadow,
@@ -1300,7 +1302,7 @@ GTI_UNIT_TEST(region_check_source_identity) {
     ++(name.evaluated ? evaluated : ordinary);
   }
   const std::string text =
-      formatRegionReport(*report, true, nullptr, "main.gti");
+      formatRegionReport(*report, true, nullptr, {}, "main.gti");
   if (evaluated == 1 && ordinary == 1 &&
       contains(text, "region-check instance: body-kind=3 ") &&
       contains(text, " constant=yes omitted=no coverage=judged") &&
@@ -1366,7 +1368,7 @@ int main() {
       ordinary = arguments.count == 0 && arguments.withLifetimes == 0;
     }
   }
-  const auto text = formatRegionReport(*report, true, nullptr, "main.gti");
+  const auto text = formatRegionReport(*report, true, nullptr, {}, "main.gti");
   return !(
       freePlain == 1 && freeBorrowed == 2 && memberPlain == 1 &&
       memberBorrowed == 1 && ordinary &&

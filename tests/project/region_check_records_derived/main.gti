@@ -1,0 +1,15 @@
+import proof;
+import std.functional;
+import std.memory;
+import std.utility;
+namespace proof {
+int apply<T>(Simple<int(T)>& s, T x) { return 1; }
+int unchanged<lifetime a>(Simple<int(V<_>)>& s, V<a> x) {
+  return apply(s, x);
+}
+}
+int main() {
+  int here = 3;
+  proof::Simple<int(proof::V<_>)> value{};
+  return proof::unchanged(value, proof::V<_>(here)) - 1 + proof::extra();
+}
