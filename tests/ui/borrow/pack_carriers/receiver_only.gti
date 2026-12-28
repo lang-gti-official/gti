@@ -1,0 +1,28 @@
+// A receiver-only result cannot return a view from a copied argument pack.
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+interface InvokeRoot<R, Args...> { R invoke(Args... args) mut; };
+class InvokeModel<Callable, R, Args...> : public InvokeRoot<R, Args...> {
+  mut Callable callable;
+public:
+  InvokeModel(Callable callable) : callable(callable) {}
+  R invoke(Args... args) mut override { return this.callable(args...); } //~ ERROR GTI-S2017
+};
+class ChooseFirst {
+public:
+  ChooseFirst() = default;
+  View<a> operator()<lifetime a, lifetime b>(View<a> first, int separator, View<b> last) mut { return first; }
+};
+int main() {
+  int left = 17;
+  int right = 23;
+  ChooseFirst callable{};
+  mut InvokeModel<ChooseFirst, View, View, int, View> concrete{callable};
+  mut InvokeRoot<View, View, int, View>& target = concrete;
+  View returned = target.invoke(View(left), 0, View(right));
+  return returned.get() - 17;
+}

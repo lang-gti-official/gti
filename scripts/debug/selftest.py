@@ -225,6 +225,7 @@ def main() -> int:
     check_break_build(result)
     for tool, selftest in (("rust_borrow_comparison", "rust_borrow_selftest"),
                            ("borrow_checker_budget", "borrow_checker_budget_selftest"),
+                           ("region_breaks", "region_breaks_selftest"),
                            ("borrow_reports", "borrow_reports_selftest")):
         print(f"{tool}:")
         check_unittests(result, tool, selftest)
