@@ -11,7 +11,14 @@ public:
   mut View<a> item;
   mut int seen = 0;
   C(int&<a> x) : item(View<a>(x)) {
-    if (x > 0) { int t = 9; this.item = View<a>(t); } View<a> v = this.item; this.item = v; this.seen = v.get();  //~ ERROR GTI-S2045
+    if (x > 0) {
+      int t = 9;
+      this.item = View<a>(t);  //~ ERROR GTI-S2045
+    }
+    // Continuing the verifier also diagnoses the expired branch-local owner.
+    View<a> v = this.item;  //~ ERROR GTI-S2017
+    this.item = v;
+    this.seen = v.get();
   }
   int copied() { View<a> v = this.item; return v.get(); }
 };
