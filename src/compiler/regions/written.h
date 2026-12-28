@@ -22,6 +22,9 @@ namespace lang::regions {
 struct BodyWrites {
   std::unordered_map<const VariableDecl *, RegionType> locals;
   std::unordered_map<const Expr *, WrittenRegions> expressions;
+  // Exact source-use descriptions, including those with no lifetime equations.
+  // These cover written syntax only, not inferred/defaulted call arguments.
+  std::unordered_map<const Expr *, WrittenTypeOccurrences> sourceTypes;
   // Optional type identities, separate from mandatory written lifetimes.
   std::unordered_map<const Expr *,
                      std::vector<std::pair<std::size_t, GenericParameterId>>>

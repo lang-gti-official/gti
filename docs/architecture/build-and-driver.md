@@ -193,6 +193,13 @@ that occurrence metadata; old or differently ordered metadata cannot reuse
 the same row. Checker record and build compatibility separately advance the
 checker rule version. This transport is not an opaque
 result contract and does not grant permission to restore a borrow.
+Source-use descriptions are also retained before relation-only pruning, keyed
+by the exact expression and substituted in its current body. They describe only
+explicit syntax, never inferred or defaulted type arguments. Incomplete uses
+publish no descriptor; whole-type bounds written inside a body still take that
+refusal path until their mandatory obligations are represented. Requested
+written-occurrence metadata must match the concrete slot count. Consumers must
+also honor unsupported type queries, not treat metadata as proof authority.
 
 Semantic lifetime schemes record both material storage and callable-signature
 occurrences of a type parameter, including specialization patterns and nested

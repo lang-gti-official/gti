@@ -211,7 +211,7 @@ brk('written: two slots of a value that an alias makes one', BODY, 'own = known-
 brk('written: a value can be shorter than written', BODY, 'flow(at, made[i], own[i], "a written lifetime");', 'if (!BROKEN)\n        flow(at, made[i], own[i], "a written lifetime");')
 brk('written: a value can be longer than written', BODY, 'flow(at, own[i], made[i], "a written lifetime");', 'if (!BROKEN)\n        flow(at, own[i], made[i], "a written lifetime");')
 brk('written: a class before a `::`', BODY, 'relateBoth(at, own(*signature.owner), type->regions);', 'if (!BROKEN)\n        relateBoth(at, own(*signature.owner), type->regions);')
-brk('written: a base that supplies a static member', 'src/compiler/semantic_region_schemes.cpp', '          if (!result.inherits)\n', '          if (!result.inherits || BROKEN)\n')
+brk('written: a base that supplies a static member', 'src/compiler/semantic_region_schemes.cpp', '          if (result.inherits)\n', '          if (result.inherits && !BROKEN)\n')
 brk('written: a static call that does not show its class', BODY, '          !namesOwner(instruction))', '          !namesOwner(instruction) && !BROKEN)')
 brk('written: a type argument of a call', BODY, 'equate(at, own(signature.arguments[i].regions), given[i]);', 'if (!BROKEN)\n          equate(at, own(signature.arguments[i].regions), given[i]);')
 brk('written: a lifetime argument of a call', BODY, 'equate(at, own(signature.lifetimes), lifetimes);', 'if (!BROKEN)\n        equate(at, own(signature.lifetimes), lifetimes);')
@@ -580,6 +580,17 @@ brk('indirect callable drops result provenance', TYPES,
 brk('concrete occurrence provenance discarded', TYPES,
     '                                   : part.slotOrigin(i));',
     '                                   : BROKEN ? RegionSlotOrigin::Unknown : part.slotOrigin(i));')
+
+
+brk('written occurrence descriptions discarded', WRITTEN,
+    '    if (written.sourceTypes) {',
+    '    if (written.sourceTypes && !BROKEN) {')
+brk('written occurrence provenance discarded', TYPES,
+    '  flatten(applied.types.front(), result.regions, false, origins);',
+    '  flatten(applied.types.front(), result.regions, false, BROKEN ? nullptr : origins);')
+brk('written occurrence cardinality unchecked', TYPES,
+    '  if (origins && result.regions.size() != slots(result.type)) {',
+    '  if (!BROKEN && origins && result.regions.size() != slots(result.type)) {')
 
 
 def broken_sources():

@@ -336,8 +336,19 @@ struct RegionTypes {
   std::optional<std::string> incomplete;
 };
 
+// Explicit type occurrences at one source use, before relation-only pruning.
+// This says nothing about inferred or defaulted arguments.
+struct WrittenTypeOccurrences {
+  std::optional<RegionType> type;
+  std::vector<RegionType> arguments;
+};
+
 // What an expression in a body writes about lifetimes.
 struct WrittenRegions {
+  // Missing means unavailable; present and empty describes empty syntax only.
+  // It never supplies an implicit type argument or proves borrow permission.
+  std::optional<WrittenTypeOccurrences> sourceTypes;
+
   // The class it constructs, the target of a cast, or the type before `::`.
   std::optional<RegionType> type;
   // Nothing is written for the class before `::`, but it has bases, and one of
@@ -409,9 +420,9 @@ public:
   // declaration around them, so a closure's for what is inside it. A name has
   // its number in the scheme of `body`, an unwritten slot takes a region from
   // `fresh`, and in generic code the types are open. Nothing at all in the
-  // answer means that no lifetime is written, not even through an alias. The
-  // answer is incomplete where a type cannot be described, and where a closure
-  // names a lifetime of the function or class around it.
+  // relation fields means that no lifetime is written, not even through an
+  // alias. The answer is incomplete where a type cannot be described, and where
+  // a closure names a lifetime of the function or class around it.
   //
   // Both read the syntax they are given.
   //

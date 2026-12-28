@@ -333,8 +333,9 @@ public:
 
   // LC-3: a type written in a body with this signature, for its instance. Its
   // own lifetimes have numbers beyond the signature's.
-  [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
-                                             const RegionType &type);
+  [[nodiscard]] std::optional<Typed>
+  written(const SignatureShape &body, const RegionType &type,
+          std::vector<RegionSlotOrigin> *origins = nullptr);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {

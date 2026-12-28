@@ -689,6 +689,10 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       found.unknown.insert(value.source);
       continue;
     }
+    if (written.sourceTypes) {
+      found.sourceTypes.emplace(value.source, std::move(*written.sourceTypes));
+      written.sourceTypes.reset();
+    }
     if (call && value.functionTarget && !written.forwarded.empty())
       found.forwarded.emplace(value.source, std::move(written.forwarded));
     if (written.type || !written.arguments.empty() ||

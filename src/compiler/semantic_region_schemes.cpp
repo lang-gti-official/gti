@@ -4111,16 +4111,24 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             types.push_back(&*result.type);
           for (const RegionType &argument : result.arguments)
             types.push_back(&argument);
-          if (binds || !writesNothing(types, result.lifetimes, issued))
+          if (binds || !writesNothing(types, result.lifetimes, issued)) {
+            result.sourceTypes =
+                WrittenTypeOccurrences{result.type, result.arguments};
             return;
+          }
+          result.sourceTypes.emplace();
           result.inherits =
               behind && result.type &&
               result.type->erased.kind == SemanticType::Kind::Class &&
               !impl.classInfo(result.type->erased.classId).bases.empty();
-          if (!result.inherits)
-            result.type.reset();
-          for (std::size_t i = 0; i < result.arguments.size(); ++i) {
-            const SemanticType &arg = result.arguments[i].erased;
+          if (result.inherits)
+            result.sourceTypes->type = result.type;
+          else
+            result.sourceTypes->type = std::exchange(result.type, std::nullopt);
+          result.sourceTypes->arguments = std::move(result.arguments);
+          for (std::size_t i = 0; i < result.sourceTypes->arguments.size();
+               ++i) {
+            const SemanticType &arg = result.sourceTypes->arguments[i].erased;
             if (arg.kind == SemanticType::TypeParameter && isParameter(arg))
               result.forwarded.emplace_back(i, arg.genericParameterId);
           }

@@ -622,8 +622,11 @@ void TypeTable::checkSignatures(const RegionType &type,
          "its own");
 }
 
-std::optional<Typed> TypeTable::written(const SignatureShape &body,
-                                        const RegionType &type) {
+std::optional<Typed>
+TypeTable::written(const SignatureShape &body, const RegionType &type,
+                   std::vector<RegionSlotOrigin> *origins) {
+  if (origins)
+    origins->clear();
   // Away from every number that a body writes.
   Region next = Region{1} << 30;
   const RegionTypes applied = schemes.substituteRegionTypes(
@@ -635,7 +638,12 @@ std::optional<Typed> TypeTable::written(const SignatureShape &body,
   }
   checkSignatures(applied.types.front(), {}, true);
   Typed result{.type = applied.types.front().erased};
-  flatten(applied.types.front(), result.regions);
+  flatten(applied.types.front(), result.regions, false, origins);
+  if (origins && result.regions.size() != slots(result.type)) {
+    origins->clear();
+    fail("written occurrence metadata does not describe its concrete type");
+    return std::nullopt;
+  }
   return result;
 }
 

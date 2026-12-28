@@ -10780,3 +10780,149 @@ int main() {
         return failures;
       });
 }
+
+// Same erased type, different type spellings at distinct calls. The written
+// descriptor must be substituted in its current body, never recovered from
+// an intrinsic cache keyed only by SemanticType.
+GTI_UNIT_TEST(region_check_written_occurrence_origins) {
+  using Origin = RegionSlotOrigin;
+  int failures = 0;
+  int visited = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    regions::TypeTable types(mir, schemes);
+    for (const auto &f : hir.functionInstances()) {
+      if (!f.source || f.source->name().lexeme != "exercise")
+        continue;
+      ++visited;
+      const auto *instance = mir.findFunctionInstance(f.id);
+      if (!instance) {
+        ++failures;
+        continue;
+      }
+      const auto *shape = types.signature(
+          {SchemeOwner::Kind::Function, f.declaration}, MirBodyKind::Function,
+          f.id, nullptr, instance->typeArguments, instance->parameterTypes,
+          &instance->returnType);
+      if (!shape) {
+        ++failures;
+        continue;
+      }
+      const auto writes = regions::findWrites(
+          f.body, {SchemeOwner::Kind::Function, f.declaration}, hir, schemes);
+      const std::map<std::string, Origin> expected{
+          {"ordinary_generic", Origin::Omitted},
+          {"promised_generic", Origin::Promised},
+          {"ordinary_concrete", Origin::Omitted},
+          {"promised_concrete", Origin::Promised},
+          {"static_concrete", Origin::Promised},
+          {"ordinary_alias", Origin::Omitted}};
+      std::set<std::string> seen;
+      for (const auto &block : instance->body.blocks)
+        for (const auto &op : block.instructions) {
+          if (op.tombstone || !op.functionTarget)
+            continue;
+          const auto *target = hir.findFunctionInstance(*op.functionTarget);
+          if (!target || !target->source)
+            continue;
+          const auto name = target->source->name().lexeme;
+          const auto want = expected.find(name);
+          const bool noWritten = name == "defaulted";
+          const bool partial = name == "partial";
+          if (want == expected.end() && !noWritten && !partial)
+            continue;
+          const auto *value = f.body.findValue(op.hirValue);
+          if (!value || value->functionTarget != op.functionTarget) {
+            ++failures;
+            std::cerr << name << ": missing exact HIR call linkage\n";
+            continue;
+          }
+          const auto written = writes.sourceTypes.find(value->source);
+          if (name == "promised_generic") {
+            // Whole-type bounds written inside a body are still unsupported.
+            // The partial descriptor must not survive that refusal.
+            failures += !writes.unknown.contains(value->source) ||
+                        written != writes.sourceTypes.end();
+            seen.insert(name);
+            continue;
+          }
+          if (written == writes.sourceTypes.end() ||
+              written->second.arguments.size() != (noWritten ? 0 : 1)) {
+            ++failures;
+            std::cerr << name << ": missing written type argument\n";
+            continue;
+          }
+          if (noWritten || partial) {
+            // Empty/partial syntax is not a complete implicit argument list.
+            seen.insert(name);
+            continue;
+          }
+          std::vector<Origin> origins{Origin::Unknown, Origin::Unknown};
+          const auto typed = types.written(
+              *shape, written->second.arguments.front(), &origins);
+          if (!typed || typed->regions.size() != 1 ||
+              origins != std::vector{want->second}) {
+            ++failures;
+            std::cerr << name << ": wrong substituted written provenance\n";
+          }
+          if (name == "ordinary_generic" || name == "promised_generic")
+            failures += !typed || instance->typeArguments.empty() ||
+                        typed->type != instance->typeArguments.front();
+          seen.insert(name);
+        }
+      if (seen.size() != expected.size() + 2) {
+        ++failures;
+        std::cerr << "seen " << seen.size() << " of " << expected.size()
+                  << " calls\n";
+      }
+      // Absent provenance stays unknown; a previous output must not leak.
+      RegionType unknown{.erased = SemanticType::StringView, .regions = {100}};
+      std::vector<Origin> origins{Origin::Promised, Origin::Promised};
+      const auto typed = types.written(*shape, unknown, &origins);
+      failures += !typed || origins != std::vector{Origin::Unknown};
+      auto malformed = unknown;
+      malformed.regions.push_back(101);
+      malformed.origins = {Origin::Omitted, Origin::Omitted};
+      failures += types.written(*shape, malformed, &origins).has_value();
+      failures += !origins.empty();
+      const auto again = types.written(*shape, unknown, &origins);
+      failures += !again || origins != std::vector{Origin::Unknown};
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "written_origins.gti", R"(
+struct Hidden { std::string_view value; Hidden(std::string_view v):value(v) {} };
+using Alias<lifetime a> = Hidden<a>;
+void ordinary_generic<T>() {}
+void promised_generic<T>() {}
+void ordinary_concrete<T>() {}
+void promised_concrete<T>() {}
+void static_concrete<T>() {}
+void ordinary_alias<T>() {}
+void defaulted<X=Hidden>() {}
+void partial<X, Y=Hidden>() {}
+void exercise<T, lifetime a>(T<a>& v) {
+  ordinary_generic<T>();
+  promised_generic<T<a>>();
+  ordinary_concrete<Hidden>();
+  promised_concrete<Hidden<a>>();
+  static_concrete<Hidden<static>>();
+  ordinary_alias<Alias<_>>();
+  defaulted(); partial<Hidden>();
+}
+int main() { Hidden h{"ok"}; exercise(h); std::string_view text = "ok"; exercise(text); return 0; }
+)",
+      {root / "prelude.gti"}, {}, {root});
+  for (const auto &diagnostic : result.diagnostics)
+    if (diagnostic.severity == DiagnosticSeverity::Error) {
+      ++failures;
+      std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+    }
+  return failures + (visited != 2);
+}
