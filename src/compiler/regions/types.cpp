@@ -695,13 +695,49 @@ std::optional<Typed> TypeTable::written(const SignatureShape &body,
   return result;
 }
 
+namespace {
+
+// A closure's own scheme has a parameter pack in one place, where the concrete
+// type has each of its elements.
+void spreadPacks(RegionType &type, const SemanticType &actual) {
+  if (type.erased.kind != actual.kind)
+    return;
+  if (actual.kind == Kind::Lambda && type.erased.lambdaId == actual.lambdaId) {
+    std::vector<RegionType> arguments;
+    for (RegionType &argument : type.arguments) {
+      const std::size_t next = arguments.size();
+      if (argument.erased.concretePack &&
+          (next >= actual.arguments.size() ||
+           !actual.arguments[next].concretePack))
+        std::ranges::move(argument.arguments, std::back_inserter(arguments));
+      else
+        arguments.push_back(std::move(argument));
+    }
+    type.arguments = std::move(arguments);
+    if (type.arguments.size() != actual.arguments.size())
+      return;
+    type.erased = actual;
+  }
+  if (type.arguments.size() != actual.arguments.size())
+    return;
+  for (std::size_t i = 0; i < type.arguments.size(); ++i)
+    spreadPacks(type.arguments[i], actual.arguments[i]);
+  if (type.erased.arguments.size() == actual.arguments.size())
+    for (std::size_t i = 0; i < type.arguments.size(); ++i)
+      type.erased.arguments[i] = type.arguments[i].erased;
+}
+
+} // namespace
+
 std::optional<Typed>
 TypeTable::concrete(const RegionType &type, const SemanticType &actual,
                     const std::unordered_set<Region> &fresh) {
   checkSignatures(type, fresh, true);
   Typed result{.type = actual};
-  flatten(type, result.regions, true);
-  if (!sameShape(type.erased, actual) ||
+  RegionType spread = type;
+  spreadPacks(spread, actual);
+  flatten(spread, result.regions, true);
+  if (!sameShape(spread.erased, actual) ||
       result.regions.size() != slots(actual)) {
     fail("a scheme that does not describe the concrete type");
     return std::nullopt;
