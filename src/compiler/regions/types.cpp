@@ -111,8 +111,9 @@ std::size_t TypeTable::TypeHash::operator()(const SemanticType &type) const {
   return hash;
 }
 
-TypeTable::TypeTable(const MirProgram &program, RegionSchemeProvider &schemes)
-    : program(program), schemes(schemes) {
+TypeTable::TypeTable(const MirProgram &program, RegionSchemeProvider &schemes,
+                     bool trackClasses)
+    : program(program), schemes(schemes), trackClasses(trackClasses) {
   for (const MirPayloadEnum &payload : program.payloadEnums())
     for (const MirPayloadEnumVariant &variant : payload.variants)
       for (std::size_t i = 0; i < variant.payloadSymbols.size(); ++i)
@@ -2034,42 +2035,71 @@ bool TypeTable::open(const SemanticType &type) const {
          (instance->polymorphic || instance->abstract);
 }
 
+// Expand each distinct query once per consumer, after the final round.
+TypeTable::ClassQueries TypeTable::classQueries() const {
+  ClassQueries result;
+  for (const auto &[key, carriers] : consulted)
+    for (const auto carrier : carriers) {
+      const auto observation = lookups.find(carrier);
+      if (observation == lookups.end())
+        continue;
+      const auto &fixed = observation->second;
+      if (fixed.incomplete)
+        result[key].incomplete = true;
+      for (const auto &[base, implementations] : fixed.queries) {
+        auto &seen = result[key].local[base];
+        seen.insert(implementations.begin(), implementations.end());
+      }
+    }
+  return result;
+}
+
 // A callable for any lifetime can be used as one for some lifetime unless the
 // two uses could then share a place that takes such a value. That is what a
 // `mut` pointer or reference inside it leads to. Its class may only have a
 // virtual method in the way (LC-4): then every class of the program that
 // derives from the interface shows what its objects keep.
 bool TypeTable::fixes(std::size_t carrier) {
+  if (trackClasses && consumer)
+    consulted[*consumer].insert(carrier);
   if (const auto known = fixing.find(carrier); known != fixing.end())
     return known->second;
+  Lookup result;
   const SemanticType type = carriers[carrier - 1];
   Typed value{.type = type};
   const std::vector<SlotKind> kinds = layout(type).kinds;
+  result.incomplete = trackClasses && layoutFailures.contains(type);
   for (std::size_t i = 0; i < kinds.size(); ++i)
     value.regions.push_back(static_cast<Region>(i + 1));
   bool found = false;
   std::vector<Typed> met;
   // Nothing is known about a class whose members can't be described. That is
   // no fault of the body that asks.
-  const Report outer =
-      std::exchange(report, [&](const std::string &) { found = true; });
-  findFixed(value, false, met, [&](Region region) {
+  const Report outer = std::exchange(report, [&](const std::string &) {
+    found = true;
+    result.incomplete = true;
+  });
+  findFixed(value, false, met, result, [&](Region region) {
     if (region != staticRegion && region <= kinds.size())
       found = found || kinds[region - 1] != SlotKind::Value;
   });
   report = outer;
+  if (trackClasses && (result.incomplete || !result.queries.empty()))
+    lookups.emplace(carrier, std::move(result));
   fixing.emplace(carrier, found);
   return found;
 }
 
 void TypeTable::findFixed(const Typed &value, bool base,
-                          std::vector<Typed> &met,
+                          std::vector<Typed> &met, Lookup &result,
                           const std::function<void(Region)> &mark) {
   const auto everything = [&] { std::ranges::for_each(value.regions, mark); };
   if (value.regions.empty())
     return;
-  if (met.size() >= depthLimit)
+  if (met.size() >= depthLimit) {
+    result.incomplete = true;
     return everything();
+  }
   switch (value.type.kind) {
   case Kind::StringView:
   case Kind::CString:
@@ -2089,7 +2119,7 @@ void TypeTable::findFixed(const Typed &value, bool base,
     break;
   case Kind::Lambda:
     for (std::size_t i = 0; i < captures(value.type); ++i)
-      findFixed(capture(value, i), false, met, mark);
+      findFixed(capture(value, i), false, met, result, mark);
     return;
   case Kind::Class:
   case Kind::Enum: {
@@ -2101,8 +2131,10 @@ void TypeTable::findFixed(const Typed &value, bool base,
       if (const auto found = program.findClassByType(value.type);
           found != program.classInstances().end())
         instance = &*found;
-    if (value.type.kind == Kind::Class && !instance)
+    if (value.type.kind == Kind::Class && !instance) {
+      result.incomplete = true;
       return everything();
+    }
     if (instance && instance->compilerCapability ==
                         CompilerCapabilityTypeKind::PolymorphicStorage)
       break;
@@ -2124,9 +2156,10 @@ void TypeTable::findFixed(const Typed &value, bool base,
           mark(region);
     };
     for (const auto &[member, child] : members(value))
-      findFixed(child, member.kind == SchemeMember::Kind::Base, met, own);
+      findFixed(child, member.kind == SchemeMember::Kind::Base, met, result,
+                own);
     if (!base && open(value.type))
-      findFixedBelow(value, met, mark);
+      findFixedBelow(value, met, result, mark);
     met.pop_back();
     return;
   }
@@ -2134,31 +2167,42 @@ void TypeTable::findFixed(const Typed &value, bool base,
     return everything();
   }
   for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-    findFixed(argument(value, i), false, met, mark);
+    findFixed(argument(value, i), false, met, result, mark);
 }
 
 // The same for what the classes that derive from the object's class add.
 void TypeTable::findFixedBelow(const Typed &value, std::vector<Typed> &met,
+                               Lookup &result,
                                const std::function<void(Region)> &mark) {
+  // open() established this exact instance. Record even a negative lookup.
+  auto *implementations =
+      trackClasses ? &result.queries[program.findClassByType(value.type)->id]
+                   : nullptr;
   for (const MirClassInstance &derived : program.classInstances()) {
     if (std::ranges::none_of(derived.bases, [&](const HirBaseInstance &base) {
           return base.type == value.type;
         }))
       continue;
+    if (implementations)
+      implementations->insert(derived.id);
     Typed object{.type = derived.type};
     for (std::size_t i = slots(derived.type); i > 0; --i)
       object.regions.push_back(static_cast<Region>(object.regions.size() + 1));
+    bool mapped = false;
     for (const auto &[member, base] : members(object)) {
       if (member.kind != SchemeMember::Kind::Base || base.type != value.type)
         continue;
+      mapped = true;
       // Its lifetimes that the interface does not name don't matter here.
       Typed seen{.type = derived.type,
                  .regions = std::vector(object.regions.size(), staticRegion)};
       for (std::size_t i = 0; i < base.regions.size(); ++i)
         if (base.regions[i] != staticRegion && base.regions[i] != boundRegion)
           seen.regions[base.regions[i] - 1] = value.regions[i];
-      findFixed(seen, false, met, mark);
+      findFixed(seen, false, met, result, mark);
     }
+    if (!mapped)
+      result.incomplete = true;
   }
 }
 
