@@ -82,11 +82,17 @@ struct ChangedScheme final : RegionSchemeProvider {
   const RegionScheme &lambdaScheme(const SemanticType &type) override {
     return base.lambdaScheme(type);
   }
-  RegionTypes writtenLocalType(const SchemeOwner &owner,
-                               const VariableDecl &local,
-                               const RegionSource &fresh) override {
+  WrittenLocalRegions writtenLocalType(const SchemeOwner &owner,
+                                       const VariableDecl &local,
+                                       const RegionSource &fresh) override {
     return base.writtenLocalType(owner, local, fresh);
   }
+  RegionBounds
+  substituteRegionBounds(const std::vector<SchemeOutlives> &bounds,
+                         const RegionSubstitution &substitution) override {
+    return base.substituteRegionBounds(bounds, substitution);
+  }
+
   WrittenRegions writtenRegions(const SchemeOwner &owner, const Expr &expr,
                                 const RegionSource &fresh) override {
     return base.writtenRegions(owner, expr, fresh);

@@ -2590,15 +2590,29 @@ GTI_UNIT_TEST(region_scheme_written_in_bodies) {
       const auto start = text.find("type: ") + 6;
       return text.substr(start, text.find('\n', start) - start);
     };
+    const auto boundsText = [&](const std::vector<SchemeOutlives> &bounds) {
+      std::string result;
+      for (const auto &bound : bounds) {
+        result += " requires ";
+        if (const auto *region = std::get_if<SchemeRegion>(&bound.longer))
+          result += "'" + names.regions.at(*region).name;
+        else
+          result += "type";
+        result += ": '" + names.regions.at(bound.shorter).name;
+      }
+      return result;
+    };
     for (const HirBinding &binding : body.bindings) {
       if (binding.variable == nullptr)
         continue;
-      const RegionTypes type =
+      const auto type =
           semantics.writtenLocalType(owner, *binding.variable, reset());
       found[prefix + "local " + binding.variable->name().lexeme] =
           type.incomplete      ? "incomplete: " + *type.incomplete
           : type.types.empty() ? "nothing"
                                : spell(type.types.front());
+      found[prefix + "local " + binding.variable->name().lexeme] +=
+          boundsText(type.bounds);
     }
     for (const HirValue &value : body.values) {
       if (value.source == nullptr)
@@ -2630,6 +2644,7 @@ GTI_UNIT_TEST(region_scheme_written_in_bodies) {
         text +=
             " '" + (region < names.regions.size() ? names.regions[region].name
                                                   : std::string("?"));
+      text += boundsText(written.bounds);
       found[prefix + "call " + name] = text.empty() ? "nothing" : text;
     }
   };
@@ -2794,8 +2809,7 @@ int main() {
            {"unwritten call Box", "Box<View<'a>>"},
            {"owned local open", "nothing"},
            {"owned call Box", "nothing"},
-           {"owned local bounded",
-            "incomplete: a lifetime in the body bounds a type parameter"},
+           {"owned local bounded", "Box<T> requires type: 'a"},
            {"owned call make", "View<'a>"},
            {"longer call read", "View<'static>"},
            {"shorter call read", "nothing"},
@@ -3287,4 +3301,188 @@ int main() { return 0; }
           ++failed;
       });
   return failed + !ok;
+}
+
+GTI_UNIT_TEST(region_scheme_whole_type_bound_substitution) {
+  int failures = 0;
+  failures +=
+      !analyze("int main() { return 0; }", [&](SemanticVisitor &semantics,
+                                               const FrontendResult &) {
+        const GenericParameterId parameter = 700;
+        const std::vector<SchemeOutlives> bounds{{parameter, 9}};
+        const auto check = [&](RegionType type,
+                               std::vector<SchemeOutlives> expected,
+                               bool incomplete = false) {
+          RegionSubstitution substitution;
+          substitution.types.emplace(parameter, std::move(type));
+          const auto result =
+              semantics.substituteRegionBounds(bounds, substitution);
+          failures += result.incomplete.has_value() != incomplete ||
+                      result.bounds != expected;
+        };
+        const RegionType integer{.erased = SemanticType::Int32};
+        const RegionType text{.erased = SemanticType::StringView,
+                              .regions = {3}};
+        const RegionType permanent{.erased = SemanticType::StringView,
+                                   .regions = {0}};
+        check(integer, {});
+        check(permanent, {});
+        check(text, {{SchemeRegion{3}, 9}});
+        check(RegionType{}, {}, true);
+        check(RegionType{.erased = SemanticType::StringView}, {}, true);
+        check(RegionType{.erased = SemanticType::Int32, .regions = {3}}, {},
+              true);
+        const auto pack = [&](std::vector<RegionType> parts) {
+          std::vector<SemanticType> erased;
+          for (const auto &part : parts)
+            erased.push_back(part.erased);
+          return RegionType{
+              .erased = SemanticType::concreteTypePack(701, std::move(erased)),
+              .arguments = std::move(parts)};
+        };
+        check(pack({}), {});
+        check(pack({integer, permanent}), {});
+        check(pack({text, integer,
+                    RegionType{.erased = SemanticType::StringView,
+                               .regions = {4}}}),
+              {{SchemeRegion{3}, 9}, {SchemeRegion{4}, 9}});
+        check(pack({integer, RegionType{}}), {}, true);
+        auto missing = pack({integer, text});
+        missing.arguments.pop_back();
+        check(missing, {}, true);
+        check(pack({integer, text}), {{SchemeRegion{3}, 9}});
+        const auto unresolved =
+            semantics.substituteRegionBounds(bounds, RegionSubstitution{});
+        failures +=
+            unresolved.incomplete.has_value() || unresolved.bounds != bounds;
+      });
+  return failures;
+}
+
+GTI_UNIT_TEST(region_scheme_whole_type_bound_binders) {
+  int failures = 0;
+  failures += !analyze(
+      R"(
+import std.functional;
+using Bound = std::function_ref<for<lifetime q> int&<q>(int&<q>)>;
+struct Hidden<lifetime a> { std::string_view<a> text; };
+void typed<lifetime a>(Bound function, Hidden<a> object, int&<a> reference) {}
+void captured(std::string_view text) {
+  auto function = [text](int& value) -> int& {
+    [[discard]] text.size();
+    return value;
+  };
+  int n = 1;
+  [[discard]] function(n);
+}
+int main() { captured("permanent"); return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        const GenericParameterId parameter = 700;
+        const std::vector<SchemeOutlives> bounds{{parameter, 99}};
+        const auto evaluate = [&](const RegionType &type) {
+          RegionSubstitution substitution;
+          substitution.types.emplace(parameter, type);
+          return semantics.substituteRegionBounds(bounds, substitution);
+        };
+        const auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const auto *owner = ownerNamed(owners, SchemeOwner::Kind::Function,
+                                       "typed", semantics.model());
+        if (!owner) {
+          ++failures;
+          return;
+        }
+        const auto &scheme = semantics.regionScheme(*owner);
+        if (scheme.incomplete || scheme.parameters.size() != 3 ||
+            scheme.parameters[0].arguments.size() != 1) {
+          ++failures;
+          return;
+        }
+        const auto signature = scheme.parameters[0].arguments.front();
+        if (signature.binder.empty()) {
+          ++failures;
+          return;
+        }
+        const auto bound = signature.binder.printable().regions.front();
+        const auto good = evaluate(signature);
+        failures += good.incomplete.has_value() || !good.bounds.empty();
+        std::vector<SchemeOutlives> callRequirements;
+        const auto instantiated = instantiateSignature(
+            signature, [](SchemeRegion region) { return region + 3000; },
+            callRequirements);
+        const auto freeSignature = evaluate(instantiated);
+        failures +=
+            freeSignature.incomplete.has_value() ||
+            freeSignature.bounds !=
+                std::vector<SchemeOutlives>{{SchemeRegion{bound + 3000}, 99}};
+        RegionSubstitution rename;
+        for (const auto region : signature.binder.printable().regions)
+          rename.regions.emplace(region, region + 1000);
+        SchemeRegion next = 2000;
+        const auto renamed = semantics.substituteRegionTypes(
+            {signature}, rename, {}, [&] { return next++; });
+        if (renamed.incomplete || renamed.types.size() != 1)
+          ++failures;
+        else {
+          const auto result = evaluate(renamed.types.front());
+          failures += result.incomplete.has_value() || !result.bounds.empty();
+        }
+        for (RegionType material :
+             {RegionType{.erased = SemanticType::StringView,
+                         .regions = {bound}},
+              scheme.parameters[1], scheme.parameters[2]}) {
+          material.binder = signature.binder;
+          if (!material.regions.empty())
+            material.regions.front() = bound;
+          const auto bad = evaluate(material);
+          failures += !bad.incomplete || !bad.bounds.empty();
+        }
+        // A sibling that has the same numeric ID as a callable binder stays
+        // free.
+        const RegionType sibling{.erased = SemanticType::StringView,
+                                 .regions = {bound}};
+        RegionType pack{.erased = SemanticType::concreteTypePack(
+                            701, {signature.erased, sibling.erased}),
+                        .arguments = {signature, sibling}};
+        const auto siblings = evaluate(pack);
+        failures += siblings.incomplete.has_value() ||
+                    siblings.bounds != std::vector<SchemeOutlives>{{bound, 99}};
+        std::size_t captures = 0;
+        for (const auto &lambda : program.hir.lambdaInstances()) {
+          if (lambda.type.lambdaCaptureTypes().empty())
+            continue;
+          const auto fresh =
+              semantics.freshRegionType(lambda.type, [&] { return next++; });
+          if (fresh.incomplete || fresh.types.size() != 1) {
+            ++failures;
+            continue;
+          }
+          auto actual = fresh.types.front();
+          const auto result = evaluate(actual);
+          if (result.incomplete || result.bounds.size() != 1) {
+            ++failures;
+            continue;
+          }
+          ++captures;
+          // Its material environment cannot be hidden by a callable binder.
+          actual.binder = signature.binder;
+          const auto supplier = std::get<SchemeRegion>(result.bounds[0].longer);
+          const std::function<void(RegionType &)> mask = [&](RegionType &part) {
+            for (auto &region : part.regions)
+              if (region == supplier)
+                region = bound;
+            for (auto &child : part.arguments)
+              mask(child);
+          };
+          mask(actual);
+          const auto bad = evaluate(actual);
+          failures += !bad.incomplete || !bad.bounds.empty();
+        }
+        failures += captures != 1;
+        const auto after = evaluate(signature);
+        failures += after.incomplete.has_value() || !after.bounds.empty();
+      },
+      FrontendPhase::Hir);
+  return failures;
 }

@@ -21,6 +21,8 @@ namespace lang::regions {
 // text are the closure's own.
 struct BodyWrites {
   std::unordered_map<const VariableDecl *, RegionType> locals;
+  std::unordered_map<const VariableDecl *, std::vector<SchemeOutlives>>
+      localBounds;
   std::unordered_map<const Expr *, WrittenRegions> expressions;
   // Exact source-use descriptions, including those with no lifetime equations.
   // These cover written syntax only, not inferred/defaulted call arguments.

@@ -221,9 +221,16 @@ const RegionScheme &SemanticVisitor::lambdaScheme(const SemanticType &type) {
   return impl->lambdaScheme(type);
 }
 
-RegionTypes SemanticVisitor::writtenLocalType(const SchemeOwner &body,
-                                              const VariableDecl &local,
-                                              const RegionSource &fresh) {
+RegionBounds SemanticVisitor::substituteRegionBounds(
+    const std::vector<SchemeOutlives> &bounds,
+    const RegionSubstitution &substitution) {
+  return impl->substituteRegionBounds(bounds, substitution);
+}
+
+WrittenLocalRegions
+SemanticVisitor::writtenLocalType(const SchemeOwner &body,
+                                  const VariableDecl &local,
+                                  const RegionSource &fresh) {
   return impl->writtenLocalType(body, local, fresh);
 }
 

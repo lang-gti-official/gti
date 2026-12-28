@@ -622,6 +622,31 @@ void TypeTable::checkSignatures(const RegionType &type,
          "its own");
 }
 
+std::optional<std::vector<std::pair<Region, Region>>>
+TypeTable::writtenBounds(const SignatureShape &body,
+                         const std::vector<SchemeOutlives> &bounds) {
+  const auto applied =
+      schemes.substituteRegionBounds(bounds, body.substitution);
+  if (applied.incomplete) {
+    fail("written bounds cannot be substituted: " + *applied.incomplete);
+    return std::nullopt;
+  }
+  std::vector<std::pair<Region, Region>> result;
+  for (const auto &bound : applied.bounds) {
+    const auto *longer = std::get_if<SchemeRegion>(&bound.longer);
+    if (!longer) {
+      fail("a written bound retains an unresolved type parameter");
+      return std::nullopt;
+    }
+    if (*longer == boundRegion || bound.shorter == boundRegion) {
+      fail("a written bound names a callable's bound lifetime");
+      return std::nullopt;
+    }
+    result.emplace_back(*longer, bound.shorter);
+  }
+  return result;
+}
+
 std::optional<Typed>
 TypeTable::written(const SignatureShape &body, const RegionType &type,
                    std::vector<RegionSlotOrigin> *origins) {

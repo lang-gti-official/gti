@@ -417,7 +417,7 @@ brk('a call need not show what its callee needs of a type argument', BODY,
 brk("an object shows its own type arguments to its constructor's caller", TYPES,
     'if (shape.receiver && scheme.owner.kind != SchemeOwner::Kind::Constructor)', 'if (shape.receiver && (BROKEN || scheme.owner.kind != SchemeOwner::Kind::Constructor))')
 brk('what the signature of a variable says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
-    'if (binds || !writesNothing({&type}', 'if ((binds && !BROKEN) || !writesNothing({&type}')
+    'if (binds || !result.bounds.empty() ||\n              !writesNothing({&type}', 'if ((binds && !BROKEN) || !result.bounds.empty() ||\n              !writesNothing({&type}')
 brk('what a written signature says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
     'if (binds || !writesNothing(types', 'if ((binds && !BROKEN) || !writesNothing(types')
 brk("a row says nothing about its signature's numbering", TYPES,
@@ -592,6 +592,13 @@ brk('written occurrence cardinality unchecked', TYPES,
     '  if (origins && result.regions.size() != slots(result.type)) {',
     '  if (!BROKEN && origins && result.regions.size() != slots(result.type)) {')
 
+
+brk('written whole-type bound is not proved', BODY,
+    '      flow(at, own[0], own[1], "a written whole-type bound");',
+    '      if (!BROKEN) flow(at, own[0], own[1], "a written whole-type bound");')
+brk('written whole-type bound is reversed', BODY,
+    'const auto own = ownRegions({longer, shorter});',
+    'const auto own = BROKEN ? ownRegions({shorter, longer}) : ownRegions({longer, shorter});')
 
 def broken_sources():
     texts = {}

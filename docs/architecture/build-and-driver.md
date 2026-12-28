@@ -196,10 +196,18 @@ result contract and does not grant permission to restore a borrow.
 Source-use descriptions are also retained before relation-only pruning, keyed
 by the exact expression and substituted in its current body. They describe only
 explicit syntax, never inferred or defaulted type arguments. Incomplete uses
-publish no descriptor; whole-type bounds written inside a body still take that
-refusal path until their mandatory obligations are represented. Requested
-written-occurrence metadata must match the concrete slot count. Consumers must
-also honor unsupported type queries, not treat metadata as proof authority.
+publish no descriptor. Whole-type annotations inside a body also retain
+mandatory bounds separately from slot equations. Each matching local definition
+or expression instantiates those bounds against the current body's type arguments
+and emits proof obligations, never assumed relations. An omitted operation is
+unsupported unless its complete substitution proves there are no obligations.
+The bound-substitution API checks supplier shapes and binder scope; unknown
+types, missing slots and binders that hide material suppliers cannot prove an
+empty supplier set. Generic slots may publish a static caller requirement under
+the ordinary inference rules, which callers must then prove.
+Requested written-occurrence metadata must match the concrete slot count.
+Consumers must also honor unsupported type queries, not treat metadata as proof
+authority.
 
 Semantic lifetime schemes record both material storage and callable-signature
 occurrences of a type parameter, including specialization patterns and nested

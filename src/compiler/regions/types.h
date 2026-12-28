@@ -337,6 +337,11 @@ public:
   written(const SignatureShape &body, const RegionType &type,
           std::vector<RegionSlotOrigin> *origins = nullptr);
 
+  // Mandatory obligations in this body, not known relations.
+  [[nodiscard]] std::optional<std::vector<std::pair<Region, Region>>>
+  writtenBounds(const SignatureShape &body,
+                const std::vector<SchemeOutlives> &bounds);
+
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {
     return argument(reference, 0);

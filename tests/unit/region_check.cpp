@@ -6307,11 +6307,17 @@ GTI_UNIT_TEST(region_check_override_clauses) {
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
     }
-    RegionTypes writtenLocalType(const SchemeOwner &body,
-                                 const VariableDecl &local,
-                                 const RegionSource &fresh) override {
+    WrittenLocalRegions writtenLocalType(const SchemeOwner &body,
+                                         const VariableDecl &local,
+                                         const RegionSource &fresh) override {
       return from.writtenLocalType(body, local, fresh);
     }
+    RegionBounds
+    substituteRegionBounds(const std::vector<SchemeOutlives> &bounds,
+                           const RegionSubstitution &substitution) override {
+      return from.substituteRegionBounds(bounds, substitution);
+    }
+
     WrittenRegions writtenRegions(const SchemeOwner &body,
                                   const Expr &expression,
                                   const RegionSource &fresh) override {
@@ -10484,11 +10490,17 @@ GTI_UNIT_TEST(region_check_nonmaterial_nominal_identity_controls) {
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
     }
-    RegionTypes writtenLocalType(const SchemeOwner &body,
-                                 const VariableDecl &local,
-                                 const RegionSource &fresh) override {
+    WrittenLocalRegions writtenLocalType(const SchemeOwner &body,
+                                         const VariableDecl &local,
+                                         const RegionSource &fresh) override {
       return from.writtenLocalType(body, local, fresh);
     }
+    RegionBounds
+    substituteRegionBounds(const std::vector<SchemeOutlives> &bounds,
+                           const RegionSubstitution &substitution) override {
+      return from.substituteRegionBounds(bounds, substitution);
+    }
+
     WrittenRegions writtenRegions(const SchemeOwner &body,
                                   const Expr &expression,
                                   const RegionSource &fresh) override {
@@ -10840,12 +10852,10 @@ GTI_UNIT_TEST(region_check_written_occurrence_origins) {
           }
           const auto written = writes.sourceTypes.find(value->source);
           if (name == "promised_generic") {
-            // Whole-type bounds written inside a body are still unsupported.
-            // The partial descriptor must not survive that refusal.
-            failures += !writes.unknown.contains(value->source) ||
-                        written != writes.sourceTypes.end();
-            seen.insert(name);
-            continue;
+            const auto mandatory = writes.expressions.find(value->source);
+            failures += writes.unknown.contains(value->source) ||
+                        mandatory == writes.expressions.end() ||
+                        mandatory->second.bounds.empty();
           }
           if (written == writes.sourceTypes.end() ||
               written->second.arguments.size() != (noWritten ? 0 : 1)) {
@@ -10925,4 +10935,195 @@ int main() { Hidden h{"ok"}; exercise(h); std::string_view text = "ok"; exercise
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     }
   return failures + (visited != 2);
+}
+
+GTI_UNIT_TEST(region_check_written_whole_type_bounds) {
+  int failures = 0;
+  failures += check("local_ok", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a>(T<a> v) { T<a> copy=v; }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("call_ok", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a>(T<a> v) { tag<T<a>>(); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("box_ok", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime a>(T<a> v){ auto box=Box<T,a>(v); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("call_outlives", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor) requires outlives<b,a> { tag<T<a>>(); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("call_unrelated", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor) { tag<T<a>>(); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", rejected}});
+  failures += check("box_unrelated", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor){ auto box=Box<T,a>(v); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", rejected}});
+  failures += check("call_reverse", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor) requires outlives<a,b> { tag<T<a>>(); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", rejected}});
+  failures += check("local_inferred", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime a>(T v,int&<a> anchor){ T<a> copy=v; }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", rejected}});
+  failures += check("dead_unrelated", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T,lifetime a,lifetime b>(T<b> v,int&<a> anchor) { return; tag<T<a>>(); }
+int main(){int n=1;int m=2;V v{n};test(v,m);return 0;}
+)",
+                    {{"test", unsupported}});
+  failures += check("empty_local", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T>(T v){ T<static> copy=v; }
+int main(){test(1);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("static_plain", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T>(T v) { tag<T<static>>(); }
+int main(){test(1);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check("static_ok", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T>(T<static> v){ tag<T<static>>(); }
+int main(){std::string_view v="ok";test(v);return 0;}
+)",
+                    {{"test", accepted}});
+  failures += check(
+      "static_named", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime b>(T<b> v){ tag<T<static>>(); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+      {{"test",
+        accepted,
+        {},
+        std::set<std::pair<std::size_t, std::size_t>>{{1, staticSlotPosition}}},
+       {"main", rejected}});
+  failures += check(
+      "box_static", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Box<T>{T value;Box(T v):value(v){}};
+void test<T,lifetime b>(T<b> v){ auto box=Box<T,static>(v); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+      {{"test",
+        accepted,
+        {},
+        std::set<std::pair<std::size_t, std::size_t>>{{1, staticSlotPosition}}},
+       {"main", rejected}});
+  failures += check(
+      "static_borrowed", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T>(T v) { tag<T<static>>(); }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+      {{"test",
+        accepted,
+        {},
+        std::set<std::pair<std::size_t, std::size_t>>{{0, staticSlotPosition}}},
+       {"main", rejected}});
+  failures += check(
+      "local_static", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+void test<T>(T v) { T<static> copy=v; }
+int main(){int n=1;V v{n};test(v);return 0;}
+)",
+      {{"test",
+        accepted,
+        {},
+        std::set<std::pair<std::size_t, std::size_t>>{{0, staticSlotPosition}}},
+       {"main", rejected}});
+  return failures;
+}
+
+GTI_UNIT_TEST(region_check_whole_type_bound_nested_suppliers) {
+  int failures = 0;
+  failures += check("multi_static", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Pair<L,R>{L first;R second;Pair(L x,R y):first(x),second(y){}};
+int permanent=7;
+void test<T>(T v){tag<T<static>>();}
+int main(){V x{permanent};V y{permanent};Pair<V,V> pair{x,y};test(pair);return 0;}
+)",
+                    {{"test",
+                      accepted,
+                      {},
+                      std::set<std::pair<std::size_t, std::size_t>>{
+                          {0, staticSlotPosition}, {1, staticSlotPosition}}},
+                     {"main", accepted}});
+  failures += check("multi_first", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Pair<L,R>{L first;R second;Pair(L x,R y):first(x),second(y){}};
+int permanent=7;
+void test<T>(T v){tag<T<static>>();}
+int main(){int local=1;V x{local};V y{permanent};Pair<V,V> pair{x,y};test(pair);return 0;}
+)",
+                    {{"test",
+                      accepted,
+                      {},
+                      std::set<std::pair<std::size_t, std::size_t>>{
+                          {0, staticSlotPosition}, {1, staticSlotPosition}}},
+                     {"main", rejected}});
+  failures += check("multi_second", R"(
+struct V<lifetime a> { int&<a> value; V(int&<a> v):value(v) {} };
+void tag<X>() {}
+struct Pair<L,R>{L first;R second;Pair(L x,R y):first(x),second(y){}};
+int permanent=7;
+void test<T>(T v){tag<T<static>>();}
+int main(){int local=1;V x{permanent};V y{local};Pair<V,V> pair{x,y};test(pair);return 0;}
+)",
+                    {{"test",
+                      accepted,
+                      {},
+                      std::set<std::pair<std::size_t, std::size_t>>{
+                          {0, staticSlotPosition}, {1, staticSlotPosition}}},
+                     {"main", rejected}});
+  return failures;
 }

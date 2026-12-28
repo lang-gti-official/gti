@@ -336,6 +336,19 @@ struct RegionTypes {
   std::optional<std::string> incomplete;
 };
 
+// Mandatory lifetime obligations produced by type substitution.
+struct RegionBounds {
+  std::vector<SchemeOutlives> bounds;
+  std::optional<std::string> incomplete;
+};
+
+// A local can impose whole-type bounds without separate slot equations.
+struct WrittenLocalRegions {
+  std::vector<RegionType> types;
+  std::vector<SchemeOutlives> bounds;
+  std::optional<std::string> incomplete;
+};
+
 // Explicit type occurrences at one source use, before relation-only pruning.
 // This says nothing about inferred or defaulted arguments.
 struct WrittenTypeOccurrences {
@@ -348,6 +361,8 @@ struct WrittenRegions {
   // Missing means unavailable; present and empty describes empty syntax only.
   // It never supplies an implicit type argument or proves borrow permission.
   std::optional<WrittenTypeOccurrences> sourceTypes;
+  // Obligations of this use, never assumptions for its containing body.
+  std::vector<SchemeOutlives> bounds;
 
   // The class it constructs, the target of a cast, or the type before `::`.
   std::optional<RegionType> type;
@@ -404,6 +419,12 @@ public:
                         const std::unordered_set<SchemeRegion> &repeated,
                         const RegionSource &fresh) = 0;
 
+  // Uses the same supplier policy as scheme bounds. Unresolved parameters
+  // remain explicit; consumers cannot ignore them.
+  [[nodiscard]] virtual RegionBounds
+  substituteRegionBounds(const std::vector<SchemeOutlives> &bounds,
+                         const RegionSubstitution &substitution) = 0;
+
   // `type` with a region from `fresh` in every slot, for a value whose type
   // was not written.
   [[nodiscard]] virtual RegionTypes
@@ -427,7 +448,7 @@ public:
   // Both read the syntax they are given.
   //
   // The type written for a local. A parameter's is in its scheme.
-  [[nodiscard]] virtual RegionTypes
+  [[nodiscard]] virtual WrittenLocalRegions
   writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
                    const RegionSource &fresh) = 0;
   // What a call, a construction, a cast or a qualified name writes itself,
