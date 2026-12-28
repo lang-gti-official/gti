@@ -1262,6 +1262,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   // so its virtual methods do the same.
   std::vector<Region> perObject;
   std::vector<Region> perCallable;
+  std::unordered_map<Region, Region> objects;
   if (shape.receiver && !closure &&
       scheme.owner.kind != SchemeOwner::Kind::Constructor) {
     std::unordered_set<Region> tied;
@@ -1295,7 +1296,6 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
           changed = true;
         }
     }
-    std::unordered_map<Region, Region> objects;
     for (std::size_t i = 0; i < kinds.size(); ++i) {
       Region &region = shape.receiver->regions[i];
       if (!apart(region))
@@ -1728,10 +1728,16 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         return lanes->second;
       return {substitution.regions[region]};
     };
-    const std::vector<Region> longer =
+    std::vector<Region> longer =
         std::holds_alternative<SchemeRegion>(relation.longer)
             ? regionsOf(std::get<SchemeRegion>(relation.longer))
             : slotsOf(std::get<GenericParameterId>(relation.longer));
+    // What is said of a type parameter also holds for the lifetimes that the
+    // object's type has in its place.
+    if (!longerRegion)
+      for (std::size_t i = 0, count = longer.size(); i < count; ++i)
+        if (const auto own = objects.find(longer[i]); own != objects.end())
+          longer.push_back(own->second);
     for (const Region from : longer)
       for (const Region to : regionsOf(relation.shorter))
         if (positionOf[from] != positionOf[to] &&
