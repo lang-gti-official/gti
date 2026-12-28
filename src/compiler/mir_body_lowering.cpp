@@ -12192,13 +12192,79 @@ private:
     return id;
   }
 
+  // A transient construction has no local initialization to keep its
+  // shared parent. Prove the exact formal field instead of depending on where
+  // the result happens to be stored. Verification independently replays this.
+  [[nodiscard]] bool retainsSharedEntryField(const HirValue &value,
+                                             const MirLoan &entry,
+                                             MirPlaceId referent) const {
+    if (!value.constructorTarget ||
+        value.borrowOrigin != BorrowOriginKind::Argument ||
+        value.borrowAccess != AccessMode::ReadOnly ||
+        !value.borrowFields.empty() || !value.borrowArguments.empty() ||
+        !entry.entry || entry.kind != MirLoanKind::Parameter || entry.parent ||
+        entry.escapes || entry.access != AccessMode::ReadOnly)
+      return false;
+    const auto *held = output.findLoan(entry.storedDependency);
+    const auto *formal = output.findPlace(entry.source);
+    const auto *place = output.findPlace(referent);
+    const auto arguments = callArgumentValues(value);
+    if (!held || held->kind != MirLoanKind::Stored || !held->entry ||
+        held->parent || held->storedDependency || held->escapes ||
+        held->lifecycleBound || held->twoPhase ||
+        held->source != entry.source || held->access != AccessMode::ReadOnly ||
+        !held->conditions.empty() || !held->additionalDependencies.empty() ||
+        held->designatedFields.empty() ||
+        std::count_if(output.loans.begin(), output.loans.end(),
+                      [&](const MirLoan &candidate) {
+                        return candidate.entry &&
+                               candidate.kind == MirLoanKind::Stored &&
+                               candidate.source == entry.source;
+                      }) != 1 ||
+        !formal || formal->root != MirPlaceRootKind::Binding ||
+        !formal->initiallyAvailable || !formal->projections.empty() ||
+        formal->foreignStorage || formal->capture ||
+        formal->type.kind != SemanticType::Reference ||
+        formal->type.referenceAccess != AccessMode::ReadOnly ||
+        formal->type.arguments.size() != 1 || !place ||
+        place->root != formal->root || place->binding != formal->binding ||
+        place->symbol != formal->symbol || place->foreignStorage ||
+        place->capture || place->access != AccessMode::ReadOnly ||
+        value.borrowArgument >= arguments.size() ||
+        value.borrowArgument >= value.parameterTypes.size() ||
+        place->sourceValue != arguments[value.borrowArgument] ||
+        place->projections.size() != held->designatedFields.size() + 2 ||
+        place->projections.front().kind != MirProjectionKind::Dereference ||
+        place->projections.back().kind != MirProjectionKind::Dereference)
+      return false;
+    SemanticType type = formal->type.arguments.front();
+    for (std::size_t index = 0; index < held->designatedFields.size();
+         ++index) {
+      const auto &part = place->projections[index + 1];
+      if (part.kind != MirProjectionKind::Field ||
+          part.field != held->designatedFields[index])
+        return false;
+      const auto field = borrowedFieldType(type, part.field);
+      if (!field)
+        return false;
+      type = *field;
+    }
+    return type.kind == SemanticType::Reference &&
+           type.referenceAccess == AccessMode::ReadOnly &&
+           type.arguments.size() == 1 &&
+           type.arguments.front() == place->type &&
+           value.parameterTypes[value.borrowArgument] == type;
+  }
+
   // A read-only carrier initialized from a read-only origin loan reborrows
   // that origin when the origin protects the carrier's referent place.
   [[nodiscard]] bool exactReadonlyRetainedParent(const HirValue &value,
                                                  MirLoanId origin,
                                                  MirPlaceId referent) const {
     const MirLoan *selected = output.findLoan(origin);
-    return initializedBindings.contains(value.id) &&
+    return (initializedBindings.contains(value.id) ||
+            (selected &&
+             retainsSharedEntryField(value, *selected, referent))) &&
            value.borrowAccess == AccessMode::ReadOnly && selected != nullptr &&
            selected->access == AccessMode::ReadOnly && referent != 0 &&
            mir_detail::loanProtectsPlace(output, origin, referent,

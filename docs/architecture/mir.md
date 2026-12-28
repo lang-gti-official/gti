@@ -1399,6 +1399,16 @@ dependency, which is none for ownerless text. A temporary accessor result's
 carrier is rooted at the returned referent, and a binding that retains the
 accessor's loan does not move the carrier's source back to the owner. The program verifier admits ownerless text at that exact referent only
 under its result loan.
+
+For an indexed inline array receiver, verification follows the typed field and
+index projections from the binding. A shared field returned through another
+accessor stays relative to that accessor's referent. The verifier checks the
+unique producing call and the child's exact path and parent. For a temporary
+carrier constructed from a shared reference field of a parameter, lowering
+retains both the parameter loan and its stored dependency. Verification
+reconstructs the field path from the formal type and the staged argument.
+Replacing the owner while the child is live still conflicts with the borrow.
+
 Conversely, a completed call with no reference or borrowed-state result can
 retire an unretained transient accessor loan even when its receiver is an
 owning member projected from that accessor. Lowering uses the already
