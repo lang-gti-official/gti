@@ -1,0 +1,35 @@
+// A shared lifetime lets a function store enums and classes that refer to its parameters.
+//@ run-pass
+import std.vector;
+struct Pair<lifetime a> {
+  int&<a> left;
+  int&<a> right;
+  Pair(int&<a> left, int&<a> right) : left(left), right(right) {}
+};
+enum class Slot<lifetime a> { none, one(int&<a> value), both(int&<a> left, int&<a> right) };
+void keep<lifetime a>(mut std::vector<Slot<a>>& slots, int&<a> left, int&<a> right) {
+  slots.push_back(Slot<a>::one(left));
+  slots.emplace_back(Slot<a>::both(left, right));
+}
+void keep_pair<lifetime a>(mut std::vector<Pair<a>>& pairs, int&<a> left, int&<a> right) {
+  pairs.push_back(Pair<a>(left, right));
+}
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::one(auto& value): return value;
+    case Slot::both(auto& left, auto& right): return left * 10 + right;
+  }
+}
+int main() {
+  int left = 1;
+  int right = 2;
+  mut std::vector<Slot> slots{};
+  mut std::vector<Pair> pairs{};
+  slots.push_back(Slot::none);
+  slots.push_back(Slot::one(right));
+  keep(slots, left, right);
+  keep_pair(pairs, left, right);
+  return read(slots[1u64]) + read(slots[2u64]) + read(slots[3u64]) +
+         pairs[0u64].left + pairs[0u64].right - 18;
+}

@@ -1,0 +1,26 @@
+// A getter's result carries the lifetime of what the object holds, which has to
+// outlive the lifetime of the destination.
+//@ check-fail
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Cell<T> {
+  mut T item;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T get() { return this.item; }
+  T& peek() { return this.item; }
+};
+void unrelated<lifetime a, lifetime b>(mut Cell<Num<a>>& to, Cell<Num<b>>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2127
+}
+int main() {
+  int number = 1;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  Cell<Num<_>> from = Cell<Num<_>>(Num<_>(number));
+  unrelated(to, from);
+  return 0;
+}

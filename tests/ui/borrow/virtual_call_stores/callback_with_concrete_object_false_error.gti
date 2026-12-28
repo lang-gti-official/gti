@@ -1,0 +1,36 @@
+// A valid program that is refused (#1424). A callback that takes the object
+// under its own type copies what the object holds, so the object may end
+// before the container is read. The call is held to keep the object itself.
+//@ check-fail
+import std.functional;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+interface Task { void run() mut; };
+
+class Copy<lifetime a> : public Task {
+  mut std::vector<View<a>>& out;
+  mut std::vector<View<a>> own{};
+public:
+  Copy(mut std::vector<View<a>>& out) : out(out) {}
+  void put(int&<a> value) mut { this.own.push_back(View<a>(value)); }
+  void run() mut override {
+    for (auto& view : this.own) { this.out.push_back(view); }
+  }
+};
+
+int main() {
+  mut std::vector<View<_>> out{};
+  int owner = 1;
+  {
+    mut Copy<_> copy{out};
+    copy.put(owner);
+    auto run = std::function<void(mut Copy<_>&)>([](mut Copy<_>& task) -> void { task.run(); });
+    run(copy);
+  }
+  return out[0u64].value - 1;  //~ ERROR GTI-S2017
+}

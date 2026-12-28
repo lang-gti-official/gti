@@ -1,0 +1,88 @@
+// Raw bytes keep taking an enum without references, and an enum with a reference
+// goes into raw storage of an object whose type names it.
+//@ run-pass
+
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+enum class Name { none, some(std::string_view value) };
+
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 9;
+    case Slot::some(auto& value): return value;
+  }
+}
+
+struct Words {
+  mut int64_t first = 0;
+  mut int64_t second = 0;
+  mut int64_t third = 0;
+  mut int64_t fourth = 0;
+  Words() = default;
+};
+
+// Raw bytes for one value of any type.
+class Bytes {
+  mut std::uninitialized<Words> bytes{};
+
+public:
+  Bytes() {}
+  void put<std::layout_queryable T>(T value) mut {
+    unsafe {
+      std::construct_owned_at(
+          std::typed_address<T>(std::erase_address(this.bytes.data())), this, value);
+    }
+  }
+  void move_in<std::layout_queryable T>(mut T value) mut
+      requires std::move_constructible<T> {
+    unsafe {
+      std::initialize_owned_at(
+          std::typed_address<T>(std::erase_address(this.bytes.data())), this,
+          std::move(value));
+    }
+  }
+  T& get<std::layout_queryable T>() {
+    unsafe {
+      return std::assume_ref(
+          std::typed_address<T>(std::erase_address(this.bytes.data())), this);
+    }
+  }
+};
+
+// Raw storage for one T.
+class Cell<std::layout_queryable T> {
+  mut std::uninitialized<T> bytes{};
+
+public:
+  Cell() {}
+  void put(mut T value) mut requires std::move_constructible<T> {
+    unsafe { std::initialize_owned_at(this.bytes.data(), this, std::move(value)); }
+  }
+  T& get() {
+    unsafe { return std::assume_ref(this.bytes.data(), this); }
+  }
+};
+
+int length(Name& name) {
+  switch (name) {
+    case Name::none: return 0;
+    case Name::some(auto& value): return value[0u64] == 'a' ? 1 : 7;
+  }
+}
+
+int main() {
+  mut Bytes copied{};
+  copied.put(Name::some("abc"));
+  if (length(copied.get<Name>()) != 1) { return 1; }
+  mut Bytes moved{};
+  moved.move_in(Name::some("abc"));
+  if (length(moved.get<Name>()) != 1) { return 2; }
+  int number = 3;
+  mut Cell<Slot<_>> cell{};
+  cell.put(Slot<_>::some(number));
+  return read(cell.get()) - 3;
+}

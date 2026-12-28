@@ -1,0 +1,93 @@
+// An edit that makes a getter lend its object's storage is reported at the unedited store of its result.
+import std.meta;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Cell<T> {
+  mut T item;
+  int own = 7;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T get() { return this.item; }
+  T& peek() { return this.item; }
+};
+
+void copy<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.get()); }
+
+int main() {
+  int number = 4;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  {
+    Cell<Num<_>> from = Cell<Num<_>>(Num<_>(number));
+    copy(to, from);
+  }
+  return to.peek().value - 4;
+}
+// --- step 2
+import std.meta;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Cell<T> {
+  mut T item;
+  int own = 7;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T get() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return T(this.own);
+    } else {
+      return this.item;
+    }
+  }
+  T& peek() { return this.item; }
+};
+
+void copy<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.get()); }  //~ ERROR GTI-S2045
+
+int main() {
+  int number = 4;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  {
+    Cell<Num<_>> from = Cell<Num<_>>(Num<_>(number));
+    copy(to, from);
+  }
+  return to.peek().value - 4;
+}
+// --- step 3
+import std.meta;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Cell<T> {
+  mut T item;
+  int own = 7;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T get() { return this.item; }
+  T& peek() { return this.item; }
+};
+
+void copy<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.get()); }
+
+int main() {
+  int number = 4;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  {
+    Cell<Num<_>> from = Cell<Num<_>>(Num<_>(number));
+    copy(to, from);
+  }
+  return to.peek().value - 4;
+}

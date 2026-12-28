@@ -1,0 +1,78 @@
+// A getter can also make its T without a branch: `emplace_back` builds one in a
+// local list from an object that refers to the getter's own storage.
+//@ check-fail
+import std.vector;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+struct Two<lifetime a> {
+  Num<a> number;
+  Two(Num<a> number) : number(number) {}
+};
+class Cell<T> {
+  mut T item;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+};
+void fill<std::vector_element T, U>(mut std::vector<T>& list, U value) {
+  list.emplace_back(value);
+}
+class Keeper<std::vector_element T> {
+  mut std::vector<T> list{};
+
+public:
+  Keeper() = default;
+  void add<U>(U value) mut { this.list.emplace_back(value); }
+  T& first() { return this.list[0u64]; }
+};
+class Source<std::vector_element T> {
+  int own = 7;
+  T held;
+
+public:
+  Source(T held) : held(held) {}
+  T direct() {
+    mut std::vector<T> list{};
+    list.emplace_back(Num(this.own));
+    T kept = list[0u64];
+    return kept;
+  }
+  T by_function() {
+    mut std::vector<T> list{};
+    fill(list, Num(this.own));
+    T kept = list[0u64];
+    return kept;
+  }
+  T by_object() {
+    mut Keeper<T> keeper{};
+    keeper.add(Num(this.own));
+    T kept = keeper.first();
+    return kept;
+  }
+};
+
+void direct<std::vector_element T>(mut Cell<T>& to, Source<T>& from) {
+  to.set(from.direct());  //~ ERROR GTI-S2045
+}
+void by_function<std::vector_element T>(mut Cell<T>& to, Source<T>& from) {
+  to.set(from.by_function());  //~ ERROR GTI-S2045
+}
+void by_object<std::vector_element T>(mut Cell<T>& to, Source<T>& from) {
+  to.set(from.by_object());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  int number = 4;
+  mut Cell<Two<_>> to = Cell<Two<_>>(Two<_>(Num<_>(number)));
+  {
+    Source<Two<_>> from = Source<Two<_>>(Two<_>(Num<_>(number)));
+    direct(to, from);
+    by_function(to, from);
+    by_object(to, from);
+  }
+  return 0;
+}

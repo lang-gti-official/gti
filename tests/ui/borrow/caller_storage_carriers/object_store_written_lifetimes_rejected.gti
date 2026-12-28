@@ -1,0 +1,183 @@
+// #1369, #1329: With its lifetimes written, a function may store a borrow of an
+// object it receives by reference. The object then stays borrowed while the list
+// is read, in every way of reading it.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Pair<lifetime a> {
+  int&<a> held;
+  mut int count = 1;
+  Pair(int&<a> held) : held(held) {}
+  void bump() mut { this.count = 9; }
+};
+
+int&<b> own_of<lifetime a, lifetime b>(Pair<a>&<b> pair) { return pair.count; }
+
+struct Hold<lifetime a> {
+  std::vector<View<a>> v;
+  Hold(std::vector<View<a>> v) : v(std::move(v)) {}
+  int first() { return this.v[0u64].value; }
+};
+
+int readall(std::vector<View<_>>& v) { return v[0u64].value; }
+int readone(View<_>& v) { return v.value; }
+int take(std::vector<View<_>> v) { return v[0u64].value; }
+
+void add<lifetime a>(mut std::vector<View<a>>& out, Pair<a>&<a> pair) {
+  out.push_back(View<a>(own_of(pair)));
+}
+
+int box_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  Hold<_> h{std::move(out)};
+  return h.first();
+}
+
+int copy_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  View<_> v = out[0u64];
+  return v.value;
+}
+
+int front_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  return out.front().value;
+}
+
+int iter_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  return (*out.begin()).value;
+}
+
+int lambda_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  auto f = [&out]() -> int { return readall(out); }; return f();
+}
+
+int loop_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  mut int r = 0; for (auto& v : out) r = v.value; return r;
+}
+
+int loopval_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  mut int r = 0; for (View<_> v : out) r = v.value; return r;
+}
+
+int meth_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  return out[0u64].get();
+}
+
+int moved_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  std::vector<View<_>> w = std::move(out);
+  return w[0u64].value;
+}
+
+int movepass_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  return take(std::move(out));
+}
+
+int pass_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  return readall(out);
+}
+
+int passview_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  return readone(out[0u64]);
+}
+
+int ref_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  View<_>& v = out[0u64];
+  return v.value;
+}
+
+int swap_read() {
+  int x = 7;
+  mut Pair<_> pair{x};
+  Pair<_>& kept = pair;
+  mut std::vector<View<_>> out{};
+  add(out, kept);
+  pair.bump();  //~ ERROR GTI-S2017
+  mut std::vector<View<_>> w{};
+  w.swap(out);
+  return w[0u64].value;
+}
+
+int main() { return 0; }

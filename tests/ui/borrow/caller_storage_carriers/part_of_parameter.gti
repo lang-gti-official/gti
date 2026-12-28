@@ -1,0 +1,26 @@
+// A reference to a part of a by-value object cannot stay with the caller either.
+import std.string_view;
+import std.vector;
+struct Item {
+  int& value;
+  Item(int& value) : value(value) {}
+};
+struct Slot {
+  Item& item;
+  Slot(Item& item) : item(item) {}
+};
+struct ViewSlot {
+  std::string_view& view;
+  ViewSlot(std::string_view& view) : view(view) {}
+};
+struct Named {
+  std::string_view name;
+  Named(std::string_view name) : name(name) {}
+};
+void element(mut Slot& slot, std::vector<Item> items) {
+  slot = Slot(items[0u64]); //~ ERROR GTI-S2045 outlives this function
+}
+void field(mut ViewSlot& slot, Named named) {
+  slot = ViewSlot(named.name); //~ ERROR GTI-S2045 outlives this function
+}
+int main() { return 0; }

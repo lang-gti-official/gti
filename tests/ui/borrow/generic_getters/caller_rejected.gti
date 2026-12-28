@@ -1,0 +1,41 @@
+// The caller of a function that stores a getter's result keeps what the source
+// object holds borrowed, not the object.
+//@ check-fail
+import std.utility;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Cell<T> {
+  mut T item;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T get() { return this.item; }
+  T& peek() { return this.item; }
+};
+void mix<T>(mut Cell<T>& to, Cell<T>& from) { to.set(from.get()); }
+
+int owner_ended() {
+  int number = 1;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  {
+    int near = 2;
+    Cell<Num<_>> from = Cell<Num<_>>(Num<_>(near));
+    mix(to, from);
+  }
+  return to.peek().value;  //~ ERROR GTI-S2017
+}
+int owner_written() {
+  int number = 1;
+  mut int near = 2;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  Cell<Num<_>> from = Cell<Num<_>>(Num<_>(near));
+  mix(to, from);
+  near = 3;  //~ ERROR GTI-S2017
+  return to.peek().value;
+}
+
+int main() { return owner_ended() + owner_written(); }

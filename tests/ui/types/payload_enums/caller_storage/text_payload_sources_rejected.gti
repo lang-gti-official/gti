@@ -1,0 +1,42 @@
+// An enum left with the caller cannot hold text that ends with this function,
+// however the text gets there. The caller's own text may stay.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.vector;
+
+enum class Slot { none, text(std::string_view value) };
+enum class Nested { none, slot(Slot value) };
+std::string_view same(std::string_view text) { return text; }
+
+void parameter_text(mut std::vector<Slot>& slots, std::string_view text) {
+  slots.push_back(Slot::text(same(text)));
+}
+void by_value(mut std::vector<Slot>& slots, std::string text) {
+  slots.push_back(Slot::text(text.view()));  //~ ERROR GTI-S2045
+}
+void parameter_set(mut std::vector<Slot>& slots, mut std::string_view text) {
+  std::string local = std::string("abc");
+  text = local.view();
+  slots.push_back(Slot::text(text));  //~ ERROR GTI-S2045
+}
+void copy_set(mut std::vector<Slot>& slots, std::string_view text) {
+  std::string local = std::string("abc");
+  mut std::string_view copy = text;
+  copy = local.view();
+  slots.push_back(Slot::text(copy));  //~ ERROR GTI-S2045
+}
+void list_element(mut std::vector<Slot>& slots) {
+  mut std::vector<std::string> list{};
+  list.push_back(std::string("abc"));
+  slots.push_back(Slot::text(list[0u64].view()));  //~ ERROR GTI-S2045
+}
+void nested(mut std::vector<Nested>& slots) {
+  std::string local = std::string("abc");
+  slots.push_back(Nested::slot(Slot::text(local.view())));  //~ ERROR GTI-S2045
+}
+void passed_on(mut std::vector<Slot>& slots) {
+  std::string local = std::string("abc");
+  slots.push_back(Slot::text(same(local.view())));  //~ ERROR GTI-S2045
+}
+int main() { return 0; }

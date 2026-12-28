@@ -1,0 +1,18 @@
+// A reference parameter without a shared lifetime may not outlive the vector.
+import std.vector;
+enum class Slot { none, held(int& value) };
+void push(mut std::vector<Slot>& slots, int& owner) {
+  slots.push_back(Slot::held(owner)); //~ ERROR GTI-S2045 outlives this function
+}
+void emplace(mut std::vector<Slot>& slots, int& owner) {
+  slots.emplace_back(Slot::held(owner)); //~ ERROR GTI-S2045 outlives this function
+}
+int main() {
+  mut std::vector<Slot> slots{};
+  {
+    int inner = 5;
+    push(slots, inner);
+    emplace(slots, inner);
+  }
+  return 0;
+}

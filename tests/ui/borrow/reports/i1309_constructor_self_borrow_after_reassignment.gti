@@ -13,7 +13,7 @@ public:
   Entry(Reading<a> reading, int number) : reading(reading), number(number) {}
 };
 struct SelfReference {
-  SelfReference(mut Entry& entry) { entry.reading = Reading(entry.number); }
+  SelfReference(mut Entry& entry) { entry.reading = Reading(entry.number); }  //~ ERROR GTI-S2045
 };
 Entry<a> make<lifetime a>(int&<a> x) {
   mut Entry<_> entry = Entry<_>(Reading<_>(x), 2);

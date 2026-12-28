@@ -1,0 +1,18 @@
+// A reference result cannot name a local enum of the function.
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+Slot& pick(Slot& slot) { return slot; }
+Slot& escape(int& number) {
+  Slot slot = Slot::held(number);
+  Slot& chosen = pick(slot);
+  return chosen; //~ ERROR GTI-S2017
+}
+int main() {
+  int number = 7;
+  return read(escape(number));
+}

@@ -1,0 +1,17 @@
+// The enum cannot move while a reference result names it.
+import std.utility;
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+Slot& pick(Slot& slot) { return slot; }
+int main() {
+  int number = 7;
+  Slot slot = Slot::held(number);
+  Slot& chosen = pick(slot);
+  Slot moved = std::move(slot); //~ ERROR GTI-S2017
+  return read(chosen);
+}

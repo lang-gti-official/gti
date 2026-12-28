@@ -1,0 +1,70 @@
+// What a parameter's reference field names is not the body's own storage, also
+// through a local, a second object or an unwritten result of a type that the
+// parameter does not own.
+//@ run-pass
+import std.vector;
+
+struct Point {
+  mut int y;
+  Point(int y) : y(y) {}
+};
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+struct At<lifetime a> {
+  Point&<a> point;
+  At(Point&<a> point) : point(point) {}
+  Point& get() { return this.point; }
+};
+
+struct Link<lifetime a> {
+  View<a> view;
+  At<a> at;
+  Link(int&<a> value, Point&<a> point)
+      : view(View<a>(value)), at(At<a>(point)) {}
+};
+
+View<a> make<lifetime a>(int&<a> value) { return View<a>(value); }
+At<a> make_at<lifetime a>(Point&<a> point) { return At<a>(point); }
+Point&<a> named<lifetime a>(Link<a>& link) { return link.at.point; }
+Point& get(At& at) { return at.point; }
+
+void local<lifetime a>(mut std::vector<View<a>>& views, View<a> view) {
+  View<_> kept = View<_>(view.value);
+  views.push_back(kept);
+}
+void nested<lifetime a>(mut std::vector<View<a>>& views, Link<a> link) {
+  View<_> kept = make(link.view.value);
+  views.push_back(kept);
+}
+void through_object<lifetime a>(mut std::vector<View<a>>& views, Link<a> link) {
+  View<_> kept = View<_>(link.at.point.y);
+  views.push_back(kept);
+}
+void whole_object<lifetime a>(mut std::vector<At<a>>& points, Link<a>& link) {
+  points.push_back(make_at(named(link)));
+}
+void unwritten(mut At& at, At source) { at = At(get(source)); }
+void unwritten_method(mut At& at, At source) { at = At(source.get()); }
+
+int main() {
+  int x = 5;
+  Point point{6};
+  Point other{1};
+  Link<_> link{x, point};
+  mut std::vector<View<_>> views{};
+  mut std::vector<At<_>> points{};
+  local(views, View<_>(x));
+  nested(views, link);
+  through_object(views, link);
+  whole_object(points, link);
+  mut At first{other};
+  mut At second{other};
+  unwritten(first, At(point));
+  unwritten_method(second, At(point));
+  return views[0u64].value + views[1u64].value + views[2u64].value +
+         points[0u64].point.y + first.point.y + second.point.y - 34;
+}

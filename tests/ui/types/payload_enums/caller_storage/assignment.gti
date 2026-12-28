@@ -1,0 +1,25 @@
+// Assigning to an enum, a field or an element of the caller keeps the borrow too.
+import std.utility;
+import std.vector;
+struct Part {
+  int& value;
+  Part(int& value) : value(value) {}
+};
+enum class Slot { none, held(Part part) };
+struct Bag {
+  mut Slot slot;
+  Bag(Slot slot) : slot(slot) {}
+};
+void whole(mut Slot& slot) {
+  int local = 3;
+  slot = Slot::held(Part(local)); //~ ERROR GTI-S2045 outlives this function
+}
+void field(mut Bag& bag) {
+  int local = 3;
+  bag.slot = Slot::held(Part(local)); //~ ERROR GTI-S2045 outlives this function
+}
+void element(mut std::vector<Slot>& slots) {
+  int local = 3;
+  slots[0u64] = Slot::held(Part(local)); //~ ERROR GTI-S2045 outlives this function
+}
+int main() { return 0; }

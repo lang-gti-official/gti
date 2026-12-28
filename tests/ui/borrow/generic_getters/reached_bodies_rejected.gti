@@ -1,0 +1,243 @@
+// More ways to a compile-time branch that makes a T from the getter's own
+// storage: inside other statements, and in the functions, operators and
+// constructors that the getter calls. Its result may be a borrow of its object.
+//@ check-fail
+import std.meta;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+class Kept<T> {
+  mut T item;
+
+public:
+  Kept(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+  T& peek() { return this.item; }
+};
+
+void fill<T>(T* into, int& number) {
+  if constexpr (std::meta::type_of<T>().is_struct()) {
+    unsafe { *into = T(number); }
+  }
+}
+class Trick<T, lifetime g> {
+  T* into = nullptr;
+  int&<g> number;
+
+public:
+  Trick(T* into, int&<g> number) : into(into), number(number) {}
+  bool operator==(Trick<T, g>& other) {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      unsafe { *this.into = T(this.number); }
+    }
+    return true;
+  }
+};
+struct Maker<T, lifetime g> {
+  mut T made;
+  Maker(T first, int&<g> number) : made(first) {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      this.made = T(number);
+    }
+  }
+};
+
+class InIf<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  InIf(T item) : item(item) {}
+  T get() {
+    if (this.own > 0) {
+      if constexpr (std::meta::type_of<T>().is_struct()) {
+        return T(this.own);
+      }
+    }
+    return this.item;
+  }
+};
+void mix_inif<T>(mut Kept<T>& to, mut InIf<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class InElse<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  InElse(T item) : item(item) {}
+  T get() {
+    if (this.own < 0) {
+      return this.item;
+    } else {
+      if constexpr (std::meta::type_of<T>().is_struct()) {
+        return T(this.own);
+      }
+    }
+    return this.item;
+  }
+};
+void mix_inelse<T>(mut Kept<T>& to, mut InElse<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class InWhile<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  InWhile(T item) : item(item) {}
+  T get() {
+    mut int step = 0;
+    while (step < 1) {
+      if constexpr (std::meta::type_of<T>().is_struct()) {
+        return T(this.own);
+      }
+      step = step + 1;
+    }
+    return this.item;
+  }
+};
+void mix_inwhile<T>(mut Kept<T>& to, mut InWhile<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class Mutual<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  Mutual(T item) : item(item) {}
+  T first(int left) {
+    if (left > 0) {
+      return this.second(left - 1);
+    }
+    return this.item;
+  }
+  T second(int left) {
+    if (left > 5) {
+      return this.first(left);
+    }
+    return this.last();
+  }
+  T last() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return T(this.own);
+    }
+    return this.item;
+  }
+  T get() { return this.first(3); }
+};
+void mix_mutual<T>(mut Kept<T>& to, mut Mutual<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class Recursive<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  Recursive(T item) : item(item) {}
+  T walk(int left) {
+    if (left > 0) {
+      return this.walk(left - 1);
+    }
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return T(this.own);
+    }
+    return this.item;
+  }
+  T get() { return this.walk(2); }
+};
+void mix_recursive<T>(mut Kept<T>& to, mut Recursive<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class ThroughPointer<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  ThroughPointer(T item) : item(item) {}
+  T get() {
+    mut T made = this.item;
+    fill<T>(&made, this.own);
+    return made;
+  }
+};
+void mix_throughpointer<T>(mut Kept<T>& to, mut ThroughPointer<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class ThroughOperator<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  ThroughOperator(T item) : item(item) {}
+  T get() {
+    mut T made = this.item;
+    Trick<T, _> trick{&made, this.own};
+    bool same = trick == trick;
+    return made;
+  }
+};
+void mix_throughoperator<T>(mut Kept<T>& to, mut ThroughOperator<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+class FromField<T> {
+  mut T item;
+  mut int own = 7;
+
+public:
+  FromField(T item) : item(item) {}
+  T get() {
+    Maker<T, _> maker{this.item, this.own};
+    return maker.made;
+  }
+};
+void mix_fromfield<T>(mut Kept<T>& to, mut FromField<T>& from) {
+  to.set(from.get());  //~ ERROR GTI-S2045
+}
+
+int main() {
+  int number = 1;
+  mut Kept<Num<_>> to = Kept<Num<_>>(Num<_>(number));
+  {
+    mut InIf<Num<_>> from = InIf<Num<_>>(Num<_>(number));
+    mix_inif(to, from);
+  }
+  {
+    mut InElse<Num<_>> from = InElse<Num<_>>(Num<_>(number));
+    mix_inelse(to, from);
+  }
+  {
+    mut InWhile<Num<_>> from = InWhile<Num<_>>(Num<_>(number));
+    mix_inwhile(to, from);
+  }
+  {
+    mut Mutual<Num<_>> from = Mutual<Num<_>>(Num<_>(number));
+    mix_mutual(to, from);
+  }
+  {
+    mut Recursive<Num<_>> from = Recursive<Num<_>>(Num<_>(number));
+    mix_recursive(to, from);
+  }
+  {
+    mut ThroughPointer<Num<_>> from = ThroughPointer<Num<_>>(Num<_>(number));
+    mix_throughpointer(to, from);
+  }
+  {
+    mut ThroughOperator<Num<_>> from = ThroughOperator<Num<_>>(Num<_>(number));
+    mix_throughoperator(to, from);
+  }
+  {
+    mut FromField<Num<_>> from = FromField<Num<_>>(Num<_>(number));
+    mix_fromfield(to, from);
+  }
+  return to.peek().value - 1;
+}

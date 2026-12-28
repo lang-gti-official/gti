@@ -1,0 +1,22 @@
+// A pack moves an enum that stores a mut reference.
+//@ run-pass
+import std.utility;
+import std.vector;
+enum class Slot { none, held(mut int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+int take(Slot slot) { return read(slot); }
+int forward<Args...>(Args... args) { return take(args...); }
+int main() {
+  mut int first = 1;
+  mut int second = 1;
+  first = 3;
+  second = 4;
+  mut std::vector<Slot> slots{};
+  slots.emplace_back(Slot::held(first));
+  return forward(Slot::held(second)) + read(slots[0u64]) - 7;
+}

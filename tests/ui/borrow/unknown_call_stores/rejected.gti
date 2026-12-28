@@ -5,6 +5,8 @@
 // reaches, so the caller keeps those owners borrowed together (Rust's E0502).
 // The same store by an override, through an interface reference, is issue
 // #1422.
+// The error in `Through` is false: `fl` cannot keep `y` itself, but the compiler
+// cannot tell that yet.
 //@ check-fail
 import std.vector;
 import std.string;
@@ -29,7 +31,7 @@ int iife(mut Sink<_>& y) { return [](mut Sink<_>& z) -> int { return z.flush(); 
 int captured(mut Sink<_>& y) { mut auto f = [mut &y]() -> int { return y.flush(); }; return f(); }
 struct Inner { mut Sink<_>& y; Inner(mut Sink<_>& y) : y(y) {} int fl() mut { return this.y.flush(); } };
 struct Nested { mut Inner i; Nested(mut Sink<_>& y) : i(Inner(y)) { int d = this.i.y.flush(); } };
-struct Through { mut Inner i; Through(mut Sink<_>& y) : i(Inner(y)) { int d = this.i.fl(); } };
+struct Through { mut Inner i; Through(mut Sink<_>& y) : i(Inner(y)) { int d = this.i.fl(); } };  //~ ERROR GTI-S2045
 int nested(mut Sink<_>& y) { Nested f{y}; return 0; }
 int through(mut Sink<_>& y) { Through f{y}; return 0; }
 

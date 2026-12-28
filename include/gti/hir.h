@@ -799,6 +799,9 @@ struct HirFunctionInstance {
   std::vector<DeclaredStore> declaredStores;
   // FunctionInfo::storedOnlyResultParameters.
   std::vector<std::size_t> storedOnlyResultParameters;
+  // FunctionInfo::resultBorrowsContentsOnly, and so for every function whose
+  // result reaches this one.
+  bool resultBorrowsContentsOnly = false;
   // FunctionInfo::dependentTextReturn.
   bool dependentTextReturn = false;
   std::optional<SemanticOwnerlessTextContractProof> ownerlessTextContractProof;

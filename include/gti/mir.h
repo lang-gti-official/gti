@@ -1784,6 +1784,9 @@ struct MirFunctionContract {
   // argument at one of these positions reaches the result only through the
   // references the argument stores.
   std::vector<std::size_t> storedOnlyResultParameters;
+  // HirFunctionInstance::resultBorrowsContentsOnly: the result borrows what
+  // the receiver and the arguments hold, never their own storage.
+  bool resultBorrowsContentsOnly = false;
   // The returned value views the referent of read-only reference formal
   // returnBorrowParameter at the one returnBorrowFields path (L-OWN-02).
   bool dependentTextReturn = false;

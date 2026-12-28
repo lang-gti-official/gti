@@ -1,0 +1,16 @@
+// A copy made through the result keeps the stored referent borrowed.
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+Slot& pick(Slot& slot) { return slot; }
+int main() {
+  mut int number = 7;
+  Slot slot = Slot::held(number);
+  Slot copy = pick(slot);
+  number = 9; //~ ERROR GTI-S2017
+  return read(copy);
+}

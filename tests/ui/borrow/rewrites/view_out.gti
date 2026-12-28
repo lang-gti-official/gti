@@ -1,0 +1,59 @@
+// The caller assigns a view of the own storage of an object that holds a reference.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Pair<lifetime a> {
+public:
+  mut int count;
+  int&<a> other;
+  Pair(int count, int&<a> other) : count(count), other(other) {}
+};
+
+class Box<lifetime a> {
+public:
+  mut Pair<a> pair;
+  Box(Pair<a> pair) : pair(std::move(pair)) {}
+};
+
+int& own_ref(Pair& p) {
+  return p.count;
+}
+
+int local_owner() {
+  int far = 3;
+  mut Pair<_> owner{4, far};  //~ WARN GTI-S2096
+  int far0 = 1;
+  mut View<_> out{far0};
+  out = View<_>(own_ref(owner));
+  return out.value - 4;
+}
+
+int list_element() {
+  int far = 3;
+  mut std::vector<Pair<_>> owner{};
+  owner.push_back(Pair<_>(4, far));
+  int far0 = 1;
+  mut View<_> out{far0};
+  out = View<_>(own_ref(owner[0u64]));
+  return out.value - 4;
+}
+
+int field_owner() {
+  int far = 3;
+  mut Box<_> owner{Pair<_>(4, far)};  //~ WARN GTI-S2096
+  int far0 = 1;
+  mut View<_> out{far0};
+  out = View<_>(own_ref(owner.pair));
+  return out.value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

@@ -1,0 +1,19 @@
+// Text of a view parameter may stay with the caller unless local text replaced it.
+import std.string;
+import std.string_view;
+import std.vector;
+enum class Token { none, word(std::string_view text) };
+void keep(mut std::vector<Token>& tokens, std::string_view source) {
+  std::string_view same = source;
+  tokens.push_back(Token::word(source));
+  tokens.emplace_back(Token::word(same));
+}
+void keep_referenced(mut std::vector<Token>& tokens, std::string_view& source) {
+  tokens.push_back(Token::word(source));
+}
+void replaced(mut std::vector<Token>& tokens, mut std::string_view source) {
+  std::string local = std::string("abc");
+  source = local.view();
+  tokens.push_back(Token::word(source)); //~ ERROR GTI-S2045 outlives this function
+}
+int main() { return 0; }

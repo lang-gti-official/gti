@@ -1,0 +1,30 @@
+// A borrow of an object behind an unwritten reference parameter names storage
+// that the caller may end first. No caller check sees that, so the store is
+// refused, also for a caller that keeps the object.
+import std.memory;
+import std.vector;
+
+struct Owner {
+  int& held;
+  mut std::unique_ptr<int> box;
+  Owner(int& held) : held(held), box(std::make_unique<int>(9)) {}
+};
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+};
+
+void keep(mut std::vector<View>& out, Owner& owner) {
+  out.push_back(View(*owner.box));  //~ ERROR GTI-S2045
+}
+
+int main() {
+  int x = 5;
+  mut std::vector<View> out{};
+  {
+    Owner owner{x};
+    keep(out, owner);
+  }
+  return out[0u64].value - 9;
+}

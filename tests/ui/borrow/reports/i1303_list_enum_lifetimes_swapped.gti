@@ -1,0 +1,13 @@
+// #1303: An enum with swapped lifetimes goes into the caller's list.
+import std.vector;
+enum class Two<lifetime a, lifetime b> { none, both(int&<a> first, int&<b> second) };
+void keep<lifetime a, lifetime b>(mut std::vector<Two<a, b>>& twos, int&<a> left, int&<b> right) {
+  twos.push_back(Two<_, _>::both(right, left));  //~ ERROR GTI-S2127
+}
+int main() {
+  int x = 0;
+  int y = 0;
+  mut std::vector<Two<_, _>> twos{};
+  keep(twos, x, y);
+  return int(twos.size()) - 1;
+}

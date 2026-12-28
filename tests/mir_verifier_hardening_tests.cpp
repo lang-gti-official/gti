@@ -965,6 +965,97 @@ int main() { int x=3; int y=4; int z=5; Two<_, _> own{x, y}; Two<_, _> other{y, 
   expect(checked, "#1496 the fixture returns a reference into the object");
 }
 
+// A pack element that is an enum storing a reference is a formal of its own,
+// and a reference result naming such an enum borrows the enum object.
+void checkPayloadEnumCarrierReferences() {
+  const auto frontend =
+      analyzeWithStandardLibrary("payload-enum-carriers.gti", R"(
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) { case Slot::none: return 100;
+    case Slot::held(auto& value): return value; }
+}
+int sum(Slot left, Slot right) { return read(left) + read(right); }
+int forward<Args...>(Args... args) { return sum(args...); }
+Slot& pick(Slot& slot) { return slot; }
+int main() { int x=3; int y=4; Slot a=Slot::held(x); Slot b=Slot::held(y);
+  Slot& chosen=pick(a); return forward(a,b)+read(chosen)-10; }
+)");
+  expect(frontend.canGenerateCode() &&
+             lang::verifyMirProgram(frontend.mir).valid(),
+         "#1171 #1172 enums storing references verify as carriers");
+  if (!frontend.canGenerateCode())
+    return;
+  bool checkedPack = false;
+  bool checkedResult = false;
+  for (std::size_t function = 0;
+       function < frontend.mir.functionInstances().size(); ++function) {
+    const auto &body = frontend.mir.functionInstances()[function].body;
+    const auto rejects =
+        [&](const std::function<void(lang::MirBody &)> &change) {
+          auto malformed = frontend.mir;
+          change(writable(malformed.functionInstances()[function]).body);
+          return !lang::verifyMirProgram(malformed).valid();
+        };
+    std::vector<lang::MirLoanId> lanes;
+    for (const auto &loan : body.loans) {
+      const auto *source = body.findPlace(loan.source);
+      if (loan.entry && source && source->projections.size() == 1 &&
+          source->projections.front().kind ==
+              lang::MirProjectionKind::PackElement &&
+          source->type.kind == lang::SemanticType::Enum)
+        lanes.push_back(loan.id);
+    }
+    if (lanes.size() == 2) {
+      checkedPack = true;
+      const auto first = lanes[0] - 1;
+      const auto second = lanes[1] - 1;
+      expect(!body.loans[first].conditions.empty(),
+             "#1172 a pack entry names the alternative holding its reference");
+      expect(rejects([&](auto &copy) { copy.loans[first].conditions.clear(); }),
+             "#1172 a pack entry without its alternative is rejected");
+      expect(rejects([&](auto &copy) {
+               copy.loans[first].designatedFields.clear();
+             }),
+             "#1172 a pack entry without its reference path is rejected");
+      expect(rejects([&](auto &copy) {
+               copy.loans[first].access = lang::AccessMode::Mutable;
+             }),
+             "#1172 a pack entry with stronger access is rejected");
+      expect(rejects([&](auto &copy) {
+               copy.loans[first].source = copy.loans[second].source;
+             }),
+             "#1172 two entries for one pack element are rejected");
+      expect(rejects([&](auto &copy) { copy.loans[first].carriers.clear(); }),
+             "#1172 a pack entry without its carrier is rejected");
+    }
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.kind != lang::MirInstructionKind::Call ||
+            !instruction.loan ||
+            instruction.info.category != lang::ValueCategory::Place ||
+            instruction.info.type.kind != lang::SemanticType::Enum)
+          continue;
+        const auto result = *instruction.loan - 1;
+        const auto dependency = body.loans[result].storedDependency;
+        checkedResult = true;
+        expect(body.loans[result].kind == lang::MirLoanKind::CallResult,
+               "#1171 a reference result borrows the enum object");
+        expect(rejects([&](auto &copy) {
+                 copy.loans[result].kind = lang::MirLoanKind::Stored;
+               }),
+               "#1171 a reference result cannot claim only stored owners");
+        if (const auto *group = body.findLoan(dependency))
+          expect(rejects([&](auto &copy) {
+                   copy.loans[result].source = group->source;
+                 }),
+                 "#1171 a reference result cannot name the stored referent");
+      }
+  }
+  expect(checkedPack, "#1172 the fixture forwards two enum pack elements");
+  expect(checkedResult, "#1171 the fixture returns a reference to an enum");
+}
+
 // A complete mixed enum result keeps the declaration's shared alternatives,
 // not just the mutable formal's primary permission or the attached claim.
 void checkMixedEnumResultContracts() {
@@ -2257,6 +2348,7 @@ int main() {
   checkProvenanceOnlyCarrierOwners();
   checkConstructorFieldCopies();
   checkFreshFactoryPayloadAncestry();
+  checkPayloadEnumCarrierReferences();
   checkNamedCarrierPayloadAncestry();
   checkOverwrittenTextStoreIsNotBlamed();
   // A static method maps its result field by field, a free function does not.

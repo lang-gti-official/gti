@@ -1,0 +1,24 @@
+// A reference to a by-value borrowing object cannot stay with the caller.
+import std.vector;
+struct Item {
+  int& value;
+  Item(int& value) : value(value) {}
+};
+struct Slot {
+  Item& item;
+  Slot(Item& item) : item(item) {}
+};
+void push(mut std::vector<Slot>& slots, Item item) {
+  slots.push_back(Slot(item)); //~ ERROR GTI-S2045 outlives this function
+}
+void assign(mut Slot& slot, Item item) {
+  slot = Slot(item); //~ ERROR GTI-S2045 outlives this function
+}
+void local(mut Slot& slot, Item item) {
+  Item copy = item;
+  slot = Slot(copy); //~ ERROR GTI-S2045 outlives this function
+}
+void keep_object(mut std::vector<Item>& items, Item item) {
+  items.push_back(item);
+}
+int main() { return 0; }

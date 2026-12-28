@@ -1,0 +1,25 @@
+// Vector elements, front and iterators give references to such an enum.
+//@ run-pass
+import std.vector;
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+int main() {
+  int number = 7;
+  mut std::vector<Slot> slots{};
+  slots.push_back(Slot::none);
+  slots.push_back(Slot::held(number));
+  Slot& indexed = slots[1u64];
+  Slot& first = slots.front();
+  auto cursor = slots.begin();
+  auto& same = *cursor;
+  mut int total = 0;
+  for (Slot& slot : slots) {
+    total += read(slot);
+  }
+  return read(indexed) + read(first) + read(same) + total - 314;
+}

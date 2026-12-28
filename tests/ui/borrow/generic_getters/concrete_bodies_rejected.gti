@@ -1,0 +1,124 @@
+// A generic body can make a T from the object's own storage where it is checked
+// for the concrete type only: in a compile-time branch or by a protocol concept.
+// Such a getter, and one that relays it, lends that storage (#1481).
+//@ check-fail
+import std.meta;
+import std.utility;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+struct Two<A, B> {
+  A first;
+  B second;
+  Two(A first, B second) : first(first), second(second) {}
+};
+struct Held<T> {
+  T held;
+  Held(T held) : held(held) {}
+};
+concept made<T> {
+  T make(int& from);
+};
+for <lifetime a> concept made<Num<a>> {
+  Num make(int& from) { return Num(from); }
+};
+class Cell<T> {
+  mut T item;
+
+public:
+  Cell(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+};
+class Source<T> {
+  int own = 7;
+  T held;
+
+public:
+  Source(T held) : held(held) {}
+  T branch() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return T(this.own);
+    } else {
+      return this.held;
+    }
+  }
+  T relayed() { return this.branch(); }
+  T through_local() {
+    T kept = this.relayed();
+    return kept;
+  }
+  Two<T, int> both() { return Two<T, int>(this.branch(), 1); }
+  T part() { return this.both().first; }
+  // The result is an object that holds the T.
+  Held<T> wrapped() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return Held<T>(T(this.own));
+    } else {
+      return Held<T>(this.held);
+    }
+  }
+  T unwrapped() { return this.wrapped().held; }
+  int& storage() { return this.own; }
+  T protocol() requires made<T> { return made<T>::make(this.own); }
+};
+class Base<T> {
+public:
+  T held;
+  Base(T held) : held(held) {}
+  virtual T get() { return this.held; }
+};
+class Derived<T> : public Base<T> {
+  int own = 7;
+
+public:
+  Derived(T held) : Base<T>(held) {}
+  T get() override {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return T(this.own);
+    } else {
+      return this.held;
+    }
+  }
+};
+
+void branch<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.branch()); }  //~ ERROR GTI-S2045
+void relayed<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.relayed()); }  //~ ERROR GTI-S2045
+void through_local<T>(mut Cell<T>& to, Source<T>& from) {
+  T kept = from.through_local();
+  to.set(kept);  //~ ERROR GTI-S2045
+}
+void part<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.part()); }  //~ ERROR GTI-S2045
+void wrapped<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.wrapped().held); }  //~ ERROR GTI-S2045
+void unwrapped<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.unwrapped()); }  //~ ERROR GTI-S2045
+// The branch may also be in the function that stores.
+void own_branch<T>(mut Cell<T>& to, Source<T>& from) {
+  if constexpr (std::meta::type_of<T>().is_struct()) {
+    to.set(T(from.storage()));  //~ ERROR GTI-S2045
+  }
+}
+void protocol<T>(mut Cell<T>& to, Source<T>& from) requires made<T> {
+  to.set(from.protocol());  //~ ERROR GTI-S2045
+}
+// The call may reach the override.
+void overridden<T>(mut Cell<T>& to, Base<T>& from) { to.set(from.get()); }  //~ ERROR GTI-S2045
+
+int main() {
+  int number = 4;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  {
+    Source<Num<_>> from = Source<Num<_>>(Num<_>(number));
+    Derived<Num<_>> derived = Derived<Num<_>>(Num<_>(number));
+    branch(to, from);
+    relayed(to, from);
+    through_local(to, from);
+    part(to, from);
+    wrapped(to, from);
+    unwrapped(to, from);
+    own_branch(to, from);
+    protocol(to, from);
+    overridden(to, derived);
+  }
+  return 0;
+}

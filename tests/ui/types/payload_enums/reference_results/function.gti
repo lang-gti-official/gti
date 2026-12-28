@@ -1,0 +1,22 @@
+// A reference result can name a payload enum that stores a reference.
+//@ run-pass
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+Slot& pick(Slot& slot) { return slot; }
+int relay(Slot& slot) {
+  Slot& first = pick(slot);
+  Slot& second = pick(first);
+  return read(second);
+}
+int main() {
+  int number = 7;
+  Slot slot = Slot::held(number);
+  Slot& chosen = pick(slot);
+  Slot copy = chosen;
+  return read(chosen) + relay(slot) + read(copy) - 21;
+}

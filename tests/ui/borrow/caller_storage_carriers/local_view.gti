@@ -1,0 +1,16 @@
+// A reference to a local view cannot stay with the caller, even when its text can.
+import std.string_view;
+import std.vector;
+struct Slot {
+  std::string_view& view;
+  Slot(std::string_view& view) : view(view) {}
+};
+void local(mut std::vector<Slot>& slots, std::string_view text) {
+  std::string_view copy = text;
+  slots.push_back(Slot(copy)); //~ ERROR GTI-S2045 outlives this function
+}
+void literal(mut std::vector<Slot>& slots) {
+  std::string_view literal = "abc";
+  slots.push_back(Slot(literal)); //~ ERROR GTI-S2045 outlives this function
+}
+int main() { return 0; }

@@ -1,0 +1,17 @@
+// A declared lifetime still lets a function store a reference to a view.
+//@ run-pass
+import std.string_view;
+import std.vector;
+struct Slot<lifetime a> {
+  std::string_view&<a> view;
+  Slot(std::string_view&<a> view) : view(view) {}
+};
+void keep<lifetime a>(mut std::vector<Slot<a>>& slots, std::string_view&<a> view) {
+  slots.push_back(Slot<a>(view));
+}
+int main() {
+  std::string_view view = "abc";
+  mut std::vector<Slot> slots{};
+  keep(slots, view);
+  return slots.size() == 1u64 ? 0 : 1;
+}

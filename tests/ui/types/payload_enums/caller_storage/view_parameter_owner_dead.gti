@@ -1,0 +1,16 @@
+// The caller sees which text a function stored in its vector.
+import std.string;
+import std.vector;
+enum class Token { none, word(std::string_view text) };
+void keep(mut std::vector<Token>& tokens, std::string_view source) {
+  tokens.push_back(Token::word(source));
+  tokens.emplace_back(Token::word(source));
+}
+int main() {
+  mut std::vector<Token> tokens{};
+  {
+    std::string owner = std::string("abc");
+    keep(tokens, owner.view());
+  }
+  return tokens.size() == 2u64 ? 0 : 1; //~ ERROR GTI-S2017
+}

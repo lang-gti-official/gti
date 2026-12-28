@@ -1,0 +1,17 @@
+// The check covers references at any depth of the enum.
+import std.vector;
+enum class Inner { none, held(int& value) };
+struct Wrapper {
+  Inner inner;
+  Wrapper(Inner inner) : inner(inner) {}
+};
+enum class Outer { none, inner(Inner value) };
+void through_enum(mut std::vector<Outer>& slots) {
+  int local = 3;
+  slots.emplace_back(Outer::inner(Inner::held(local))); //~ ERROR GTI-S2045 outlives this function
+}
+void through_class(mut std::vector<Wrapper>& slots) {
+  int local = 3;
+  slots.emplace_back(Wrapper(Inner::held(local))); //~ ERROR GTI-S2045 outlives this function
+}
+int main() { return 0; }

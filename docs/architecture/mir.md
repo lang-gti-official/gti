@@ -756,6 +756,41 @@ parent, access and path under the selected payload field and variant guard.
 The program verifier independently checks the complete ordered field mapping;
 this ancestry adapter supplies no proof for missing or unknown owners.
 
+A payload enum that stores a reference is a carrier like a class that does. A
+call returning a reference to one borrows the enum object, through a
+`CallResult` loan whose stored dependency is the enum's own group. It does not
+stand for the stored referents alone. Each element of a concrete parameter pack
+with such a type is a formal of its own: its entry loan has the same guarded
+paths, alternatives and external referents as an ordinary formal's, and
+`completeBorrowParameterEntryFact` proves them for that element.
+
+Caller storage rejects an enum that refers to storage of the body, as it does a
+class. The check looks at the value that produced the stored loan, so it needs
+no knowledge of the container. An enum that publishes the text of a view
+parameter keeps that text's owner, which the caller sees stored, and is
+allowed. A declared lifetime allows a value that refers to several parameters
+only when each of those stores is declared.
+
+A stored reference to an object that itself borrows has two parts: the loan
+names the object, and its stored dependency names what the object holds. The
+check applies to the object even when the caller supplied its contents. A
+declared store accepts such a reference only for the declared parameter and
+that parameter's own entry group.
+
+A loan rooted at a parameter that borrows may name the object or what it holds.
+`heldByFormal` answers from facts MIR already has. The loan reaches held
+storage when its path follows a reference field, or when it is the result of a
+call whose signature draws it only from references its arguments store
+(`storedOnlyResultParameters`). So `View(pick(pair))` may stay with the caller
+and `View(own_of(pair))` may not. A reference result also reaches held storage
+when the parameter owns nothing of the result's type, as with
+`Point& get(Holder&)` when a `Holder` only refers to a `Point`. An unproved
+source counts as the object. So does a parameter that the body replaced.
+
+This check asks only whether the borrow names the object's own storage. Another
+object that a reference field leads to (`link.pair.own()`) has storage and a
+lifetime of its own. MIR does not compare that lifetime with the destination's.
+
 Moving a named class into a payload hands over every dependency with its own
 source, parent and access. Independently supplied fields therefore keep
 separate parents, and body verification checks each source against its own

@@ -1,0 +1,21 @@
+// A mut reference result keeps exclusive access to the enum while it lives.
+//@ run-pass
+enum class Slot { none, held(mut int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+mut Slot& pick(mut Slot& slot) { return slot; }
+int main() {
+  mut int number = 1;
+  number = 7;
+  mut Slot slot = Slot::held(number);
+  mut int seen = 0;
+  {
+    mut Slot& chosen = pick(slot);
+    seen = read(chosen);
+  }
+  return seen + read(slot) - 14;
+}

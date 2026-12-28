@@ -1,0 +1,26 @@
+// A user-defined container keeps the borrow as a vector does.
+import std.vector;
+enum class Slot { none, held(int& value) };
+struct Box {
+  mut std::vector<Slot> slots{};
+  Box() = default;
+  void add(Slot slot) mut { this.slots.push_back(slot); }
+  void build<Args...>(Args... args) mut { this.slots.emplace_back(args...); }
+  void own() mut {
+    int local = 3;
+    this.slots.push_back(Slot::held(local)); //~ ERROR GTI-S2045 outlives this function
+  }
+};
+void add(mut Box& box) {
+  int local = 3;
+  box.add(Slot::held(local)); //~ ERROR GTI-S2045 outlives this function
+}
+void build(mut Box& box) {
+  int local = 3;
+  box.build(Slot::held(local)); //~ ERROR GTI-S2045 outlives this function
+}
+int main() {
+  mut Box box{};
+  box.own();
+  return 0;
+}

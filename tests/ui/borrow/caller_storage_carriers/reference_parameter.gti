@@ -1,0 +1,22 @@
+// A borrowing object behind an undeclared reference may end before the caller's storage.
+import std.string_view;
+import std.vector;
+struct Item {
+  int& value;
+  Item(int& value) : value(value) {}
+};
+struct Slot {
+  Item& item;
+  Slot(Item& item) : item(item) {}
+};
+void object(mut Slot& slot, Item& item) {
+  slot = Slot(item); //~ ERROR GTI-S2045 outlives this function
+}
+struct ViewSlot {
+  std::string_view& view;
+  ViewSlot(std::string_view& view) : view(view) {}
+};
+void view(mut std::vector<ViewSlot>& slots, std::string_view& text) {
+  slots.push_back(ViewSlot(text)); //~ ERROR GTI-S2045 outlives this function
+}
+int main() { return 0; }

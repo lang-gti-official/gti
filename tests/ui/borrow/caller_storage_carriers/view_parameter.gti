@@ -1,0 +1,33 @@
+// A reference to a by-value view parameter cannot stay with the caller, unlike its text.
+import std.string_view;
+import std.vector;
+struct Slot {
+  std::string_view& view;
+  Slot(std::string_view& view) : view(view) {}
+};
+void push(mut std::vector<Slot>& slots, std::string_view text) {
+  slots.push_back(Slot(text)); //~ ERROR GTI-S2045 outlives this function
+}
+void emplace(mut std::vector<Slot>& slots, std::string_view text) {
+  slots.emplace_back(Slot(text)); //~ ERROR GTI-S2045 outlives this function
+}
+void named(mut std::vector<Slot>& slots, std::string_view text) {
+  Slot slot = Slot(text);
+  slots.push_back(slot); //~ ERROR GTI-S2045 outlives this function
+}
+void branch(mut std::vector<Slot>& slots, std::string_view text) {
+  if (text.size() == 3u64) {
+    slots.push_back(Slot(text)); //~ ERROR GTI-S2045 outlives this function
+  }
+}
+void alias(mut std::vector<Slot>& slots, std::string_view text) {
+  std::string_view& same = text;
+  slots.push_back(Slot(same)); //~ ERROR GTI-S2045 outlives this function
+}
+void assign(mut Slot& slot, std::string_view text) {
+  slot = Slot(text); //~ ERROR GTI-S2045 outlives this function
+}
+void keep_text(mut std::vector<std::string_view>& views, std::string_view text) {
+  views.push_back(text);
+}
+int main() { return 0; }
