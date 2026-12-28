@@ -177,9 +177,9 @@ int main() {
                             .target = TargetInfo::host()});
     require(optimized.valid(), "invalid async debug frames");
     lowered = LoweredProgramBuilder().build(
-        frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-        std::move(optimized.mir), optimized.report.transformations,
-        TargetInfo::host());
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), std::move(optimized.mir),
+        optimized.report.transformations, TargetInfo::host());
     require(lowered.valid(), "invalid async debug lowered program");
   }
   std::vector<LoweredProgramIssue> issues;

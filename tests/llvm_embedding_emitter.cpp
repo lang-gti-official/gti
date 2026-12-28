@@ -46,8 +46,8 @@ int main(int argc, char **argv) {
     if (!optimized.valid())
       throw std::runtime_error("optimization rejected");
     auto lowered = lang::LoweredProgramBuilder().build(
-        frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-        optimized.mir, optimized.report.transformations,
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), optimized.mir, optimized.report.transformations,
         lang::TargetInfo::host());
     if (!lowered.valid())
       throw std::runtime_error("lowering rejected");

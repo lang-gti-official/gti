@@ -1390,7 +1390,7 @@ int main() {
     return std::nullopt;
   }
   lang::LoweredProgramBuild build = lang::LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations,
       lang::TargetInfo::host());
   if (!build.valid()) {
@@ -1695,9 +1695,10 @@ int main() {
   forged.front().requiredAnalyses.dominance =
       !forged.front().requiredAnalyses.dominance;
   const lang::LoweredProgramBuild rejected =
-      lang::LoweredProgramBuilder().build(
-          frontend.program, frontend.semantics, frontend.hir,
-          optimized.sourceMir, optimized.mir, forged, lang::TargetInfo::host());
+      lang::LoweredProgramBuilder().build(frontend.program, frontend.semantics,
+                                          frontend.hir, optimized.sourceMir(),
+                                          optimized.mir, forged,
+                                          lang::TargetInfo::host());
   expect(!rejected.valid() &&
              hasIssue(rejected.issues,
                       lang::LoweredProgramIssueKind::InvalidOptimization),
@@ -2148,7 +2149,7 @@ void testDebugValueEvents() {
                                         .target = lang::TargetInfo::host()});
   expect(optimized.valid(), "debug events preserve optimizer eligibility");
   auto built = lang::LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations,
       lang::TargetInfo::host());
   expect(built.valid(), "verified promotion seals debug value events");
@@ -2218,8 +2219,8 @@ int main() { return probe(4); }
                                           .level = lang::OptimizationLevel::O3,
                                           .target = lang::TargetInfo::host()});
     auto built = lang::LoweredProgramBuilder().build(
-        frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-        optimized.mir, optimized.report.transformations,
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), optimized.mir, optimized.report.transformations,
         lang::TargetInfo::host());
     expect(built.valid(), "lexical-end controls seal");
     if (!built.valid())

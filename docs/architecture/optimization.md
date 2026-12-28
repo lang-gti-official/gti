@@ -166,7 +166,14 @@ when every instance has the same value.
 ## Owned MIR Path
 
 `run(OptimizationRequest)` takes ownership of a `MirProgram` and returns an `OptimizedProgram` containing both the unchanged canonical
-`sourceMir` snapshot and the possibly transformed `mir`.
+`sourceMir()` snapshot and the possibly transformed `mir`.
+The source is privately owned and exposed only as const. Consumers can share
+its owner without copying the MIR graph. Sharing grants no verification
+authority. Returning source MIR to a retained frontend moves its storage only
+when it has never published a shared owner and no other optimizer result owns
+it; otherwise the return is an independent copy. Publication permanently
+freezes the source, including for weak observers. Moving an optimizer result
+keeps its source accessible in both objects while moving the mutable output.
 
 The frontend verifies the source MIR of every program it accepts: that is the
 borrow checker, and it always runs. Everything this document says the optimizer

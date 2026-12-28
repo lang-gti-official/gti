@@ -2072,9 +2072,9 @@ int main() {
                                 .level = lang::OptimizationLevel::O0,
                                 .compatibility = &compatibility});
   expect(o0.valid() && o0.report.passes.empty() &&
-             lang::MirPrinter().print(o0.sourceMir) == original &&
+             lang::MirPrinter().print(o0.sourceMir()) == original &&
              lang::MirPrinter().print(o0.mir) == original &&
-             lang::verifyMirOptimizationCoherence(o0.sourceMir, o0.mir,
+             lang::verifyMirOptimizationCoherence(o0.sourceMir(), o0.mir,
                                                   o0.report.transformations)
                  .valid(),
          "O0 should preserve the owned MIR snapshot byte-for-byte and schedule "
@@ -2104,8 +2104,8 @@ int main() {
       "the literal-identity report should expose exact edits, shadow "
       "agreement, repair, and bounded invalidation");
   expect(lang::verifyMirProgram(o1.mir).valid() &&
-             lang::MirPrinter().print(o1.sourceMir) == original &&
-             lang::verifyMirOptimizationCoherence(o1.sourceMir, o1.mir,
+             lang::MirPrinter().print(o1.sourceMir()) == original &&
+             lang::verifyMirOptimizationCoherence(o1.sourceMir(), o1.mir,
                                                   o1.report.transformations)
                  .valid() &&
              lang::MirPrinter().print(o1.mir) != original &&
@@ -2122,7 +2122,7 @@ int main() {
         !forgedFunctions.front().constexprFunction;
   }
   expect(changedHeader && lang::verifyMirProgram(forgedHeader).valid() &&
-             !lang::verifyMirOptimizationCoherence(o1.sourceMir, forgedHeader,
+             !lang::verifyMirOptimizationCoherence(o1.sourceMir(), forgedHeader,
                                                    o1.report.transformations)
                   .valid(),
          "optimization coherence should reject a generically valid constexpr "
@@ -2151,7 +2151,7 @@ int main() {
   expect(changedDomain && lang::verifyMirProgram(forgedDomain).valid() &&
              lang::MirPrinter().print(forgedDomain) ==
                  lang::MirPrinter().print(o1.mir) &&
-             !lang::verifyMirOptimizationCoherence(o1.sourceMir, forgedDomain,
+             !lang::verifyMirOptimizationCoherence(o1.sourceMir(), forgedDomain,
                                                    o1.report.transformations)
                   .valid(),
          "optimization coherence should compare the exact place snapshot "
@@ -2226,8 +2226,9 @@ int main() {
                                       .owner = replacementEntry == nullptr
                                                    ? 0
                                                    : replacementEntry->id} &&
-             !lang::verifyMirOptimizationCoherence(
-                  o1.sourceMir, forgedHostedAddress, o1.report.transformations)
+             !lang::verifyMirOptimizationCoherence(o1.sourceMir(),
+                                                   forgedHostedAddress,
+                                                   o1.report.transformations)
                   .valid(),
          "optimization coherence should freeze the exact final hosted body "
          "address even after a structurally valid entry retarget");
@@ -8671,7 +8672,7 @@ int main() { if (lt()) { return 0; } return 1; }
                                 .level = lang::OptimizationLevel::O1,
                                 .compatibility = &compatibility});
   expect(o1.valid() && lang::verifyMirProgram(o1.mir).valid() &&
-             lang::verifyMirOptimizationCoherence(o1.sourceMir, o1.mir,
+             lang::verifyMirOptimizationCoherence(o1.sourceMir(), o1.mir,
                                                   o1.report.transformations)
                  .valid(),
          "the folded program should verify with coherent retained source");
@@ -8723,7 +8724,7 @@ void testBinaryFloatComputeFold() {
   const std::string printed = lang::MirPrinter().print(optimized.mir);
   expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid() &&
              lang::verifyMirOptimizationCoherence(
-                 optimized.sourceMir, optimized.mir,
+                 optimized.sourceMir(), optimized.mir,
                  optimized.report.transformations)
                  .valid() &&
              printed.find("compute-fold:convert:") != std::string::npos &&
@@ -8768,7 +8769,7 @@ int main() { if (pick() == 3) { return 0; } return 1; }
                                 .level = lang::OptimizationLevel::O1,
                                 .compatibility = &compatibility});
   expect(o1.valid() && lang::verifyMirProgram(o1.mir).valid() &&
-             lang::verifyMirOptimizationCoherence(o1.sourceMir, o1.mir,
+             lang::verifyMirOptimizationCoherence(o1.sourceMir(), o1.mir,
                                                   o1.report.transformations)
                  .valid(),
          "the folded branch should verify with coherent retained source");
@@ -8802,7 +8803,7 @@ int main() { if (pick() == 3) { return 0; } return 1; }
     }
   }
   expect(redirected && !lang::verifyMirOptimizationCoherence(
-                            o1.sourceMir, forged, o1.report.transformations)
+                            o1.sourceMir(), forged, o1.report.transformations)
                             .valid(),
          "a forged branch-fold target must fail the coherence replay");
   expect(!lang::verifyMirOptimizationCoherence(o1.mir, o1.mir,
@@ -9467,7 +9468,7 @@ int main() {
     expect(optimized.valid() && result &&
                result->rangeIterations == body->rangeIterations &&
                lang::verifyMirOptimizationCoherence(
-                   optimized.sourceMir, optimized.mir,
+                   optimized.sourceMir(), optimized.mir,
                    optimized.report.transformations)
                    .valid(),
            "O0/O2/O3 preserve and independently replay range publication");
@@ -9501,10 +9502,11 @@ int main() {
       auto forged = optimized.mir;
       lang::findMirBody(forged, address)->rangeIterations.front().elementOwner =
           range.owner;
-      expect(!lang::verifyMirOptimizationCoherence(
-                  optimized.sourceMir, forged, optimized.report.transformations)
-                  .valid(),
-             "evidence replay rejects substituted range publication storage");
+      expect(
+          !lang::verifyMirOptimizationCoherence(
+               optimized.sourceMir(), forged, optimized.report.transformations)
+               .valid(),
+          "evidence replay rejects substituted range publication storage");
     }
   }
 }

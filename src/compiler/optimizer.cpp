@@ -1334,14 +1334,14 @@ struct SafetyCensus {
 } // namespace
 
 OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
-  OptimizedProgram result{.sourceMir = std::move(request.mir)};
+  OptimizedProgram result(std::move(request.mir));
   result.report.verificationEnabled = request.options.verifyMir;
 
   // Vocabulary admission is unconditional. Disabling expensive verification
   // must never let an unknown terminator masquerade as a CFG exit.
   for (const MirBodyAddress address :
-       enumerateMirBodyAddresses(result.sourceMir)) {
-    const MirBody *body = findMirBody(result.sourceMir, address);
+       enumerateMirBodyAddresses(result.sourceMir())) {
+    const MirBody *body = findMirBody(result.sourceMir(), address);
     if (body == nullptr) {
       result.report.inputVerification.errors.push_back(
           {.bodyKind = address.kind,
@@ -1359,11 +1359,11 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
     const PhaseTimeScope timeScope("mir-verify-input");
     result.report.inputVerification =
         request.level == OptimizationLevel::O0
-            ? verifyMirProgram(result.sourceMir)
-            : mir_detail::verifyMirOptimizationInput(result.sourceMir);
+            ? verifyMirProgram(result.sourceMir())
+            : mir_detail::verifyMirOptimizationInput(result.sourceMir());
   }
 
-  result.mir = result.sourceMir;
+  result.mir = result.sourceMir();
   if (!result.report.inputVerification.valid())
     return result;
 
@@ -1378,7 +1378,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
     MirBodyAnalysisManager analyses;
     analyses.verifyEdits = request.options.verifyMir;
     if (request.options.verifyMir)
-      analyses.verifiedInput = &result.sourceMir;
+      analyses.verifiedInput = &result.sourceMir();
     MirPassContext context{
         .hir = request.hir, .program = result.mir, .target = request.target};
     const auto execute = [&](MirPass &pass) {
@@ -1460,7 +1460,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
             result.report.transformations.end(), mirTransformRecordLess);
 
   const SafetyCensus sourceChecks =
-      countSafetyOperations(result.sourceMir, false);
+      countSafetyOperations(result.sourceMir(), false);
   const SafetyCensus emittedChecks = countSafetyOperations(result.mir, true);
   result.report.safety.sourceOperations = sourceChecks.total;
   result.report.safety.emittedOperations = emittedChecks.total;
@@ -1485,7 +1485,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
     const PhaseTimeScope timeScope("mir-verify-output-coherence");
     result.report.outputVerification =
         mir_detail::verifyVerifiedMirOptimizationCoherence(
-            result.sourceMir, result.mir, result.report.transformations, true,
+            result.sourceMir(), result.mir, result.report.transformations, true,
             false);
   }
   return result;

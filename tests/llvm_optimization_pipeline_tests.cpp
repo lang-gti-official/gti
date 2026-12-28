@@ -1014,13 +1014,15 @@ int main() {
         (optimized.report.transformations.empty() ||
          LoweredProgramBuilder()
              .build(frontend.program, frontend.semantics, frontend.hir,
-                    optimized.sourceMir, optimized.mir, {}, TargetInfo::host())
+                    optimized.sourceMir(), optimized.mir, {},
+                    TargetInfo::host())
              .valid()))
       throw std::runtime_error("discharged-check fixture must require "
                                "independently verified proofs");
     auto lowered = LoweredProgramBuilder().build(
-        frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-        optimized.mir, optimized.report.transformations, TargetInfo::host());
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), optimized.mir, optimized.report.transformations,
+        TargetInfo::host());
     if (!lowered.valid())
       throw std::runtime_error("invalid discharged-check lowering");
     std::vector<LoweredProgramIssue> issues;
@@ -1082,7 +1084,7 @@ void verifyColdTerminalFailures() {
   const auto optimized = OptimizationPipeline().run(
       {frontend.hir, frontend.mir, OptimizationLevel::O3});
   auto lowered = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations, TargetInfo::host());
   if (!optimized.valid() || !lowered.valid())
     throw std::runtime_error("invalid cold terminal failure MIR");
@@ -1185,7 +1187,7 @@ int main() {
   const auto optimized = OptimizationPipeline().run(
       {frontend.hir, frontend.mir, OptimizationLevel::O3});
   auto lowered = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations, TargetInfo::host());
   if (!optimized.valid() || !lowered.valid())
     throw std::runtime_error("invalid inductive dispatch MIR");

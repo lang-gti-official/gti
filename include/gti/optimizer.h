@@ -5,8 +5,10 @@
 #include "gti/mir.h"
 #include "gti/optimization/report.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,15 +43,61 @@ struct OptimizationRequest {
   const OptimizationResult *compatibility = nullptr;
 };
 
-struct OptimizedProgram {
-  // Immutable authority snapshot presented to the optimizer. Backends compare
-  // the optimized program against this source MIR and admit only rewrites
-  // authorized by the controlled MIR editor.
-  MirProgram sourceMir;
+class OptimizedProgram {
+public:
+  OptimizedProgram() : OptimizedProgram(MirProgram{}) {}
+  explicit OptimizedProgram(MirProgram source)
+      : sourceMir_(std::make_shared<Source>(std::move(source))) {}
+
+  OptimizedProgram(const OptimizedProgram &) = default;
+  OptimizedProgram &operator=(const OptimizedProgram &) = default;
+  OptimizedProgram(OptimizedProgram &&other) noexcept
+      : mir(std::move(other.mir)), report(std::move(other.report)),
+        sourceMir_(other.sourceMir_) {}
+  OptimizedProgram &operator=(OptimizedProgram &&other) noexcept {
+    if (this != &other) {
+      sourceMir_ = other.sourceMir_;
+      mir = std::move(other.mir);
+      report = std::move(other.report);
+    }
+    return *this;
+  }
+
+  // Shared ownership is not a verification receipt. The source cannot be
+  // changed through this interface; consumers still require their proofs.
+  [[nodiscard]] const MirProgram &sourceMir() const {
+    return sourceMir_->program;
+  }
+  [[nodiscard]] std::shared_ptr<const MirProgram> sourceMirOwner() const {
+    // Once published, even a weak owner must never observe extraction mutate
+    // this snapshot after all other strong owners have gone away.
+    sourceMir_->published.store(true, std::memory_order_release);
+    return {sourceMir_, &sourceMir_->program};
+  }
+  // Preserve the driver's no-copy return to a retained frontend when this is
+  // the last owner. An outstanding source owner must retain its exact value.
+  [[nodiscard]] MirProgram takeSourceMir() && {
+    if (sourceMir_.use_count() == 1 &&
+        !sourceMir_->published.load(std::memory_order_acquire)) {
+      auto source =
+          std::exchange(sourceMir_, std::make_shared<Source>(MirProgram{}));
+      return std::move(source->program);
+    }
+    return sourceMir_->program;
+  }
+
   MirProgram mir;
   OptimizationReport report;
 
   [[nodiscard]] bool valid() const { return report.valid(); }
+
+private:
+  struct Source {
+    explicit Source(MirProgram value) : program(std::move(value)) {}
+    MirProgram program;
+    std::atomic<bool> published = false;
+  };
+  std::shared_ptr<Source> sourceMir_;
 };
 
 using IntegerConstant = ConstantInteger;

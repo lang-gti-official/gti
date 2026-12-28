@@ -882,7 +882,7 @@ void optimizedOutDeclarations() {
   if (!optimized.valid())
     throw std::runtime_error("invalid optimized debug MIR");
   auto lowered = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations, TargetInfo::host());
   if (!lowered.valid())
     throw std::runtime_error("invalid optimized debug lowering");
@@ -1120,7 +1120,7 @@ int main() { return inspect(debug_input()) == 4 ? 0 : 1; }
                                   .level = OptimizationLevel::O3,
                                   .target = TargetInfo::host()});
   auto lowered = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations, TargetInfo::host());
   if (!lowered.valid())
     throw std::runtime_error("invalid production value lowering");

@@ -4337,7 +4337,7 @@ void forgedFrames(const lang::FrontendResult &frontend) {
 void forgedReplay(const lang::FrontendResult &frontend) {
   const lang::OptimizedProgram optimized =
       optimize(frontend, lang::OptimizationLevel::O0);
-  expect(lang::verifyMirOptimizationCoherence(optimized.sourceMir,
+  expect(lang::verifyMirOptimizationCoherence(optimized.sourceMir(),
                                               optimized.mir,
                                               optimized.report.transformations)
              .valid(),
@@ -4353,7 +4353,7 @@ void forgedReplay(const lang::FrontendResult &frontend) {
   if (frame != records.end())
     frame->relatedBlocks.push_back(frame->block);
   const auto missing = lang::verifyMirOptimizationCoherence(
-      optimized.sourceMir, optimized.mir, records);
+      optimized.sourceMir(), optimized.mir, records);
   expect(!missing.valid() &&
              std::any_of(missing.errors.begin(), missing.errors.end(),
                          [](const lang::MirVerificationError &error) {
@@ -4373,7 +4373,7 @@ void forgedReplay(const lang::FrontendResult &frontend) {
       forged = true;
     }
   expect(forged && !lang::verifyMirOptimizationCoherence(
-                        optimized.sourceMir, reordered,
+                        optimized.sourceMir(), reordered,
                         optimized.report.transformations)
                         .valid(),
          "coherence rejects a lowered frame the source does not replay to");

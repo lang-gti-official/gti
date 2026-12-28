@@ -287,7 +287,7 @@ LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
           (report.verificationEnabled && report.outputVerification.valid())};
   return LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir,
-      optimizedProgram.sourceMir, std::move(optimizedProgram.mir),
+      optimizedProgram.sourceMir(), std::move(optimizedProgram.mir),
       optimizedProgram.report.transformations, request.target(), verified);
 }
 
@@ -345,7 +345,8 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
   const OptimizationOutputRequest &optimizationOutputs =
       request.optimizationOutputs();
   if (optimizationOutputs.capturePreMir) {
-    result.preOptimizationMir = MirPrinter().print(optimizedProgram.sourceMir);
+    result.preOptimizationMir =
+        MirPrinter().print(optimizedProgram.sourceMir());
   }
   if (optimizationOutputs.capturePostMir) {
     result.postOptimizationMir = MirPrinter().print(optimizedProgram.mir);
@@ -460,7 +461,7 @@ CompilationResult detail::generateArtifact(const CompilationRequest &request,
       sealBackendInput(request, frontend, optimizedProgram);
   if (retain) {
     *retain = std::move(frontend);
-    retain->mir = std::move(optimizedProgram.sourceMir);
+    retain->mir = std::move(optimizedProgram).takeSourceMir();
   } else {
     BackgroundRelease::release(std::exchange(frontend, {}));
     BackgroundRelease::release(std::exchange(optimizedProgram, {}));

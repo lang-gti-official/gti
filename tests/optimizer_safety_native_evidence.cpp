@@ -182,8 +182,8 @@ EmittedProgram emitProgram(const lang::FrontendResult &frontend,
   lang::BackendArtifact generated;
   try {
     generated = lang::LlvmBackend().generate(gti_test::lowerProgram(
-        frontend, optimized.sourceMir, optimized.mir, lang::TargetInfo::host(),
-        optimized.report.transformations));
+        frontend, optimized.sourceMir(), optimized.mir,
+        lang::TargetInfo::host(), optimized.report.transformations));
   } catch (const std::exception &error) {
     expect(false, "LLVM backend threw for " + std::string(label) + ": " +
                       error.what());
@@ -681,7 +681,7 @@ void testRelationalBoundsEmission(const std::string &compiler,
     const std::string label =
         optimized ? "relational-llvm-o3" : "relational-llvm-o0";
     auto lowered = gti_test::lowerProgram(
-        frontend, program->sourceMir, program->mir, lang::TargetInfo::host(),
+        frontend, program->sourceMir(), program->mir, lang::TargetInfo::host(),
         program->report.transformations);
     const auto artifact =
         lang::LlvmBackend(

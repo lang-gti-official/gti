@@ -65,7 +65,7 @@ inline lang::LoweredProgram lowerOptimizedProgram(
     lang::OptimizationLevel level = lang::OptimizationLevel::O0,
     const lang::TargetInfo &target = lang::TargetInfo::host()) {
   const lang::OptimizedProgram optimized = optimizeProgram(frontend, level);
-  return lowerProgram(frontend, optimized.sourceMir, optimized.mir, target,
+  return lowerProgram(frontend, optimized.sourceMir(), optimized.mir, target,
                       optimized.report.transformations);
 }
 

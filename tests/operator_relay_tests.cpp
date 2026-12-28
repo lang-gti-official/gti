@@ -49,8 +49,8 @@ void checkBackend(const lang::FrontendResult &frontend,
     expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
            "optimizer retains exact field, view and allocated-value authority");
     auto lowered = gti_test::lowerProgram(
-        frontend, optimized.sourceMir, optimized.mir, lang::TargetInfo::host(),
-        optimized.report.transformations);
+        frontend, optimized.sourceMir(), optimized.mir,
+        lang::TargetInfo::host(), optimized.report.transformations);
     expect(lang::verifyLoweredProgram(lowered).empty(),
            "lowered snapshot is coherent");
     std::string error;

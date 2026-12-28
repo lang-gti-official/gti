@@ -62,7 +62,7 @@ int replay(int argc, char **argv) {
     throw std::runtime_error(
         "packet source failed MIR optimization verification");
   auto lowered = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations, TargetInfo::host());
   if (!lowered.valid())
     throw std::runtime_error("packet source failed lowered publication");

@@ -239,14 +239,14 @@ void testSemanticAndLoweringRoots() {
                     .level = lang::OptimizationLevel::O2,
                     .target = lang::TargetInfo::host(),
                     .compatibility = &compatibility});
-  expect(optimized.valid() && optimized.sourceMir.embeddingPlan() ==
+  expect(optimized.valid() && optimized.sourceMir().embeddingPlan() ==
                                   optimized.mir.embeddingPlan(),
          "optimization should preserve the immutable embedding plan");
   if (!optimized.valid()) {
     return;
   }
   lang::LoweredProgramBuild lowered = lang::LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
+      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations,
       lang::TargetInfo::host());
   expect(lowered.valid() && lowered.program->embeddingPlan() &&

@@ -1232,12 +1232,12 @@ void testOptimizationCoherence(const lang::FrontendResult &frontend) {
                                 .compatibility = &compatibility});
   bool moduleIdentityFold = false;
   bool exactTags = optimized.mir.module().blocks.size() ==
-                   optimized.sourceMir.module().blocks.size();
+                   optimized.sourceMir().module().blocks.size();
   for (std::size_t index = 0;
        index < optimized.mir.module().blocks.size() && exactTags; ++index) {
     exactTags =
         optimized.mir.module().blocks[index].programInitializationStep ==
-        optimized.sourceMir.module().blocks[index].programInitializationStep;
+        optimized.sourceMir().module().blocks[index].programInitializationStep;
     for (const lang::MirInstruction &item :
          optimized.mir.module().blocks[index].instructions) {
       moduleIdentityFold = moduleIdentityFold ||
@@ -1247,9 +1247,9 @@ void testOptimizationCoherence(const lang::FrontendResult &frontend) {
   }
   expect(optimized.valid() && moduleIdentityFold && exactTags &&
              optimized.mir.programInitializationPlan() ==
-                 optimized.sourceMir.programInitializationPlan() &&
+                 optimized.sourceMir().programInitializationPlan() &&
              lang::verifyMirOptimizationCoherence(
-                 optimized.sourceMir, optimized.mir,
+                 optimized.sourceMir(), optimized.mir,
                  optimized.report.transformations)
                  .valid(),
          "O1 should admit an instruction-only Module identity fold while "

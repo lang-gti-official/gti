@@ -78,8 +78,8 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
   MirProgram input = frontend.mir;
   const auto *functions = input.functionInstances().data();
   const auto accepted = optimize(std::move(input));
-  if (!accepted.valid() || accepted.sourceMir != frontend.mir ||
-      accepted.sourceMir.functionInstances().data() != functions ||
+  if (!accepted.valid() || accepted.sourceMir() != frontend.mir ||
+      accepted.sourceMir().functionInstances().data() != functions ||
       accepted.mir.functionInstances().data() == functions) {
     std::cerr
         << "optimizer must keep the submitted MIR as its immutable source\n";
@@ -120,7 +120,7 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
                           sameError) ||
       !std::ranges::equal(full.errors, cached.report.inputVerification.errors,
                           sameError) ||
-      cold.mir != forged || cached.sourceMir != forged)
+      cold.mir != forged || cached.sourceMir() != forged)
     return 1;
   return 0;
 }
@@ -202,7 +202,7 @@ GTI_UNIT_TEST(mir_replay_releases_optimized_program) {
     if (!frontend.canGenerateCode())
       return 1;
     auto optimized = gti_test::optimizeProgram(frontend, OptimizationLevel::O3);
-    if (optimized.mir == optimized.sourceMir ||
+    if (optimized.mir == optimized.sourceMir() ||
         optimized.mir.classInstances().size() != 1 ||
         !mir_detail::verifyMirOptimizationInput(optimized.mir).valid()) {
       std::cerr << "expected an optimized program with a transformed body\n";
@@ -210,7 +210,7 @@ GTI_UNIT_TEST(mir_replay_releases_optimized_program) {
     }
     lifetime = trackCopies(optimized.mir.classInstances().front().type);
     const auto replay = verifyMirOptimizationCoherence(
-        optimized.sourceMir, optimized.mir, optimized.report.transformations);
+        optimized.sourceMir(), optimized.mir, optimized.report.transformations);
     if (!replay.valid())
       return 1;
   }

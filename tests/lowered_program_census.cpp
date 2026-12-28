@@ -118,8 +118,9 @@ int main(int argc, char **argv) {
       return 1;
     }
     lang::LoweredProgramBuild lowered = lang::LoweredProgramBuilder().build(
-        frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir,
-        optimized.mir, optimized.report.transformations, target);
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), optimized.mir, optimized.report.transformations,
+        target);
     if (!lowered.valid()) {
       std::cerr << name << ": lowering rejected corpus source\n";
       for (const lang::LoweredProgramIssue &issue : lowered.issues) {

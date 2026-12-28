@@ -3735,7 +3735,7 @@ int main() { return apply(40) - 41; }
     return;
   std::vector<LoweredProgramIssue> issues;
   const auto input = verifiedLoweredProgram(
-      gti_test::lowerProgram(frontend, optimized.sourceMir, optimized.mir,
+      gti_test::lowerProgram(frontend, optimized.sourceMir(), optimized.mir,
                              TargetInfo::host(),
                              optimized.report.transformations),
       issues);
