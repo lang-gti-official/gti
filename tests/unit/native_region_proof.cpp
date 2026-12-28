@@ -221,18 +221,22 @@ GTI_UNIT_TEST(native_region_proof) {
     options.inspectSemantics = {};
   }
   const std::string unsupportedSource =
-      "import std.async; async int main() { return 0; }";
+      "#macro int call<F>(F action) { int saved = action(); return saved; }\n"
+      "thread_local int first = call!([]() -> int { return 7; });\n"
+      "int main() { return first; }";
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
                            .parent_path()
                            .parent_path() /
                        "stdlib";
-  auto supportedByLegacy = Frontend().analyze(
-      "async.gti", unsupportedSource, {library / "prelude.gti"}, {}, {library});
+  auto supportedByLegacy =
+      Frontend().analyze("unjudged.gti", unsupportedSource,
+                         {library / "prelude.gti"}, {}, {library});
   require(supportedByLegacy.canGenerateCode(),
           "native-only refusal control does not pass legacy checking");
-  auto unsupported = Frontend(options).analyze(
-      "async.gti", unsupportedSource, {library / "prelude.gti"}, {}, {library});
+  auto unsupported =
+      Frontend(options).analyze("unjudged.gti", unsupportedSource,
+                                {library / "prelude.gti"}, {}, {library});
   require(!unsupported.canGenerateCode() && !unsupported.nativeRegionProof() &&
               std::ranges::any_of(
                   unsupported.diagnostics,

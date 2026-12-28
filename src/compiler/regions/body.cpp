@@ -692,8 +692,8 @@ private:
   // Where `static` came from; these flows have no other record.
   std::vector<Region> staticInto;
 
-  // The flows of `T: 'r` for a parameter `T 'r&`, where nothing else of the
-  // callee has the lifetime of that borrow.
+  // The flows of `T: 'r` for a parameter `T 'r&`, where only references have
+  // the lifetime of that borrow (`isOwnBorrow`).
   std::unordered_set<std::size_t> ownBorrows;
   // Lifetimes that a call's callee, or a function as a callable, relates to
   // others.
@@ -711,8 +711,8 @@ private:
   // nothing, what it does holds for any lifetime as well.
   // It can also relate some of them only to each other: `make_shared<T>` needs
   // what `T` and its argument have to be the same. That holds for any lifetime
-  // that all of them are. One value can then have only one of them, or it would
-  // seem to be for several lifetimes that need no relation.
+  // that all of them are. One value can then have only one of them, once, or it
+  // would seem to be for several lifetimes that need no relation.
   // Everything that takes part in another relation is in use here.
   void leaveUnusedUndecided() {
     if (std::ranges::none_of(callableFlows, [&](const CallableFlow &flow) {
@@ -772,12 +772,11 @@ private:
         group[groupOf(region)] = groupOf(other);
     std::unordered_set<Region> shared;
     const auto single = [&](const std::vector<Region> &value) {
-      std::unordered_map<Region, Region> first;
+      std::unordered_set<Region> seen;
       for (const Region region : value)
-        if (region != boundRegion && region != staticRegion)
-          if (first.try_emplace(groupOf(region), region).first->second !=
-              region)
-            shared.insert(groupOf(region));
+        if (region != boundRegion && region != staticRegion &&
+            !seen.insert(groupOf(region)).second)
+          shared.insert(groupOf(region));
     };
     for (const std::vector<Region> &value : callValues)
       single(value);
@@ -2557,8 +2556,8 @@ private:
     // MIR does not say so of a task's other moves. Nothing may use a variable
     // after `std::move`, and only one of the two can own the frame.
     if (const MirPlace *source = body.findPlace(place);
-        source && source->root == MirPlaceRootKind::Binding &&
-        explicitMove && types.isTask(source->type))
+        source && source->root == MirPlaceRootKind::Binding && explicitMove &&
+        types.isTask(source->type))
       return true;
     bool owed = false;
     for (const MirDropObligation &duty : body.dropObligations) {
@@ -2821,7 +2820,8 @@ private:
           named(operand);
       }
       makesLoan = false;
-      if (block.terminator.invokeInstruction != 0 && !block.instructions.empty())
+      if (block.terminator.invokeInstruction != 0 &&
+          !block.instructions.empty())
         if (const MirInstruction &last = block.instructions.back();
             last.id == block.terminator.invokeInstruction && last.loan &&
             waiting.contains(*last.loan))
@@ -3557,7 +3557,8 @@ private:
   [[nodiscard]] bool computedWhileCompiling(MirInstructionId store) const {
     return body.kind == MirBodyKind::Module &&
            std::ranges::any_of(
-               program.programInitializationPlan().steps, [&](const auto &step) {
+               program.programInitializationPlan().steps,
+               [&](const auto &step) {
                  return step.storageInitialization == store &&
                         step.dataInitialization !=
                             MirProgramDataInitializationKind::None;
@@ -3663,17 +3664,19 @@ private:
     return lending.contains(callee) || recordedLending.contains(callee);
   }
 
-  // Whether a lifetime of the signature is only that of one reference which a
-  // parameter or the receiver is.
+  // Whether a lifetime of the signature is only that of references which the
+  // receiver, the parameters and the result are. No value that the body gets
+  // stores something with that lifetime, so the body has no place to keep what
+  // outlives it.
   static bool isOwnBorrow(const SignatureShape &shape, Region number) {
     std::size_t places = 0;
     std::size_t borrows = 0;
     const auto count = [&](const Typed &value) {
-      places += static_cast<std::size_t>(
-          std::ranges::count(value.regions, number));
-      borrows += static_cast<std::size_t>(
-          value.type.kind == Kind::Reference && !value.regions.empty() &&
-          value.regions.front() == number);
+      places +=
+          static_cast<std::size_t>(std::ranges::count(value.regions, number));
+      borrows += static_cast<std::size_t>(value.type.kind == Kind::Reference &&
+                                          !value.regions.empty() &&
+                                          value.regions.front() == number);
     };
     if (shape.receiver)
       count(*shape.receiver);
@@ -3681,7 +3684,7 @@ private:
       count(parameter);
     if (shape.result)
       count(*shape.result);
-    return places == 1 && borrows == 1;
+    return places != 0 && places == borrows;
   }
 
   // Fresh lifetimes for one call, with what the callee requires of them.
@@ -4321,8 +4324,8 @@ private:
       }
       if (std::all_of(values.begin(), values.end(),
                       [](const Typed &value) { return value.regions.empty(); }))
-        // Nothing borrowed goes in, and the fields' initializers are good for any
-        // lifetimes. So the object has whichever its use asks for.
+        // Nothing borrowed goes in, and the fields' initializers are good for
+        // any lifetimes. So the object has whichever its use asks for.
         return unborrowed(type);
       unsupported("a construction without a declared constructor");
       return std::nullopt;
@@ -4958,10 +4961,10 @@ private:
     case MirOperation::PayloadConstruct: {
       // The enum can have no slot for a payload that has to be `static`.
       if (resultSlots == 0 &&
-          std::ranges::all_of(
-              instruction.operands, [&](const MirOperand &operand) {
-                return types.slots(operand.type) == 0;
-              })) {
+          std::ranges::all_of(instruction.operands,
+                              [&](const MirOperand &operand) {
+                                return types.slots(operand.type) == 0;
+                              })) {
         evaluateAll();
         copyOut(values);
         return;

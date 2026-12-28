@@ -82,7 +82,10 @@ GTI_UNIT_TEST(native_region_observation) {
                                rejected.regionObservation->report.get(), true)
                  .starts_with("region-check NOT JUDGED"),
             "actual native rejection was replaced by an absent judgment");
-  auto unsupported = analyze("import std.async; async int main(){return 0;}");
+  auto unsupported = analyze(
+      "#macro int call<F>(F action) { int saved = action(); return saved; }\n"
+      "thread_local int first = call!([]() -> int { return 7; });\n"
+      "int main() { return first; }");
   require(!unsupported.canGenerateCode() && !unsupported.nativeRegionProof() &&
               unsupported.regionObservation &&
               std::ranges::any_of(unsupported.regionObservation->report->bodies,

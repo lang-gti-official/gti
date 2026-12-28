@@ -11346,3 +11346,75 @@ int main() { return 0; }
                 {"w_static", rejected}},
                {}, {}, true);
 }
+
+// A macro's type parameters, and a field that is called without `this`.
+GTI_UNIT_TEST(region_check_written_names) {
+  return check("names in macros and called fields", R"(
+import std.functional;
+import std.string;
+#macro bool same<T>(T value, T other) { T saved = value; return saved == other; }
+class Holder {
+  std::function_ptr<int(int)> run;
+public:
+  Holder(std::function_ptr<int(int)> run) : run(run) {}
+  int once(int n) { return run(n); }
+};
+bool v_macro() { return same!(3, 4); }
+bool v_text() { std::string a{"a text"}; return same!(a.view(), "b"); }
+int v_field() { std::function_ptr<int(int)> f{[](int n) -> int { return n; }}; Holder h{f}; return h.once(2); }
+bool w_text() { mut std::string_view t = ""; { std::string a{"a text"}; t = a.view(); } return same!(t, "b"); }
+int main() { return 0; }
+)",
+               {{"v_macro", accepted},
+                {"v_text", accepted},
+                {"v_field", accepted},
+                {"w_text", rejected}},
+               {}, {}, true);
+}
+
+// The rows of an array, a closure with `auto` parameters and enum payloads.
+GTI_UNIT_TEST(region_check_rows_closures_payloads) {
+  return check("rows, closures and payloads", R"(
+import std.string;
+enum class Any { Plain(int value), Text(std::string_view value), Empty };
+void fill(mut int[3]& row) { row[0u64] = 1; }
+int v_row() { mut int grid[2][3] = {{1, 2, 3}, {4, 5, 6}}; mut int[2][3]& all = grid; mut int[3]& row = all[1]; fill(row); return grid[1][0]; }
+int w_row() { mut int grid[2][3] = {{1, 2, 3}, {4, 5, 6}}; mut int[2][3]& all = grid; mut int[3]& row = all[1]; grid[1][0] = 2; fill(row); return 0; }
+int v_closure() { mut int n = 1; auto f = [&n](x) { return x; }; int a = f(3); bool b = f(true); n = 2; return b ? a : n; }
+int w_closure() { mut int n = 1; auto f = [&n](x) { return x; }; int a = f(3); n = 2; bool b = f(true); return b ? a : n; }
+int v_payload() { int k = 1; std::string s{"a text"}; Any b = Any::Text(s.view()); return k == 1 && b == Any::Text("abc") ? 1 : 0; }
+int w_payload() { int k = 1; mut std::string s{"a text"}; Any b = k == 1 ? Any::Text(s.view()) : Any::Empty; s.clear(); return b == Any::Text("abc") ? 1 : 0; }
+int main() { return 0; }
+)",
+               {{"v_row", accepted},
+                {"w_row", rejected},
+                {"v_closure", accepted},
+                {"w_closure", rejected},
+                {"v_payload", accepted},
+                {"w_payload", rejected}},
+               {}, {}, true);
+}
+
+// Lifetimes that a callee only relates to each other.
+GTI_UNIT_TEST(region_check_callable_related_arguments) {
+  return check("lifetimes that are related to each other", R"(
+import std.functional;
+import std.memory;
+import std.string;
+using Fn = std::function<int(std::string_view)>;
+int v_shared() { Fn f{[](std::string_view n) -> int { return int(n.size()); }}; auto held = std::make_shared<Fn>(std::move(f)); int a = (*held)("hi"); { std::string s{"a text"}; int b = (*held)(s.view()); } return a; }
+int v_clone() { Fn f{[](std::string_view n) -> int { return int(n.size()); }}; Fn g = f.clone(); std::string s{"a text"}; return g(s.view()); }
+int main() { return 0; }
+)",
+               {{"v_shared", accepted}, {"v_clone", accepted}}, {}, {}, true) |
+         check("a shared callable for static text", R"(
+import std.functional;
+import std.memory;
+import std.string;
+mut std::string_view<static> kept = "x";
+using Fn = std::function<int(std::string_view<static>)>;
+int w_shared() { Fn f{[](std::string_view<static> n) -> int { kept = n; return 1; }}; auto held = std::make_shared<Fn>(std::move(f)); { std::string s{"a text"}; int b = (*held)(s.view()); } return int(kept.size()); }
+int main() { return 0; }
+)",
+               {{"w_shared", rejected}}, {}, {}, true);
+}
