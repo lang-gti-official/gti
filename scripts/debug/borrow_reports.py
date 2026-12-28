@@ -207,6 +207,10 @@ def declarations(source: str) -> dict[str, tuple[str, str]]:
             header, body = " ".join(header.split()), " ".join(body.split())
             before = found.get(name, ("", ""))
             found[name] = (before[0] + header, before[1] + body)
+            # The checker calls the initializers of all fields of a class so.
+            if owner and not kind and not function:
+                before = found.get(f"{owner}::fields", ("", ""))
+                found[f"{owner}::fields"] = (before[0] + header, before[1] + body)
             if kind and not header.startswith("enum"):
                 scan(re.sub(r"\b(public|private|protected):", "", body), kind[1])
 

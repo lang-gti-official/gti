@@ -55,6 +55,12 @@ public:
     return std::nullopt;
   }
 
+  // A type with known arguments can name one that only the declarations of a
+  // program decide, such as that of a reflected field. This is that type.
+  [[nodiscard]] virtual SemanticType computedType(SemanticType type) const {
+    return type;
+  }
+
   // Cleanup which can use/release checked dependencies retains them through
   // destruction. Implementations refine this conservative fallback using
   // source destructors and recursively borrowed fields/bases; unrelated owned
@@ -213,6 +219,7 @@ public:
   lifecycleBoundBorrowCarrierFor(const SemanticType &type) const override;
   [[nodiscard]] std::optional<EnumTypeInfo>
   enumTypeFor(const SemanticType &type) const override;
+  [[nodiscard]] SemanticType computedType(SemanticType type) const override;
 
   // Semantic type/entry selection only; callers still need a represented
   // invocation loan and join-all lifetime proof before executable admission.

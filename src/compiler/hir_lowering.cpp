@@ -155,10 +155,11 @@ public:
     }
     auto parameters = function->parameterTypes;
     for (auto &type : parameters)
-      type = substitute(type, substitution);
+      type = provider.computedType(substitute(type, substitution));
     if (enqueueFunction(*function, ownerTypes, ownerValues, std::move(types),
                         std::move(values),
-                        substitute(function->returnType, substitution),
+                        provider.computedType(
+                            substitute(function->returnType, substitution)),
                         std::move(parameters)) == 0) {
       output.program.valid_ = false;
       return std::move(output);

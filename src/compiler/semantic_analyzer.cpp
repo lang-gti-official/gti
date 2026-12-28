@@ -595,6 +595,10 @@ SemanticVisitor::enumTypeFor(const SemanticType &type) const {
   return impl->enumTypeFor(type);
 }
 
+SemanticType SemanticVisitor::computedType(SemanticType type) const {
+  return impl->computedType(std::move(type));
+}
+
 std::optional<ScopedThreadTaskShape>
 SemanticVisitor::scopedThreadTaskShapeFor(const SemanticType &type) {
   return impl->scopedThreadTaskShapeFor(type);

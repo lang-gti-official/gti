@@ -470,6 +470,9 @@ public:
   lifecycleBoundBorrowCarrierFor(const SemanticType &type) const override;
   [[nodiscard]] std::optional<EnumTypeInfo>
   enumTypeFor(const SemanticType &type) const override;
+  [[nodiscard]] SemanticType computedType(SemanticType type) const override {
+    return selectExactClassSpecialization(std::move(type));
+  }
 
   void attachDeclarationDocumentation(SymbolId symbol, const Stmt &declaration);
 

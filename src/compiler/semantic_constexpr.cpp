@@ -223,6 +223,10 @@ public:
     const StagedModelReading::Suspended own(reading);
     return facts.enumTypeFor(type);
   }
+  SemanticType computedType(SemanticType type) const override {
+    const StagedModelReading::Suspended own(reading);
+    return facts.computedType(std::move(type));
+  }
   SemanticInstanceAnalysis analyzeFunctionInstance(
       FunctionId id, const std::vector<SemanticType> &ownerTypes,
       const std::vector<CompileTimeValue> &ownerValues,
