@@ -37,7 +37,7 @@ GTI_UNIT_TEST(native_caller_store_admission) {
     auto caseOptions = options;
     const bool textCase = std::string_view(path).starts_with("tests/project/");
     // Match executable reachability for text; full unfiltered graph coverage is
-    // separately required to fail closed below while its gaps remain.
+    // separately required to retain its own complete proof below.
     caseOptions.retainApplicationBodies = !textCase;
     caseOptions.lowerReachableOnly = textCase;
     caseOptions.lowerLibraryReachableOnly = textCase;
@@ -55,12 +55,8 @@ GTI_UNIT_TEST(native_caller_store_admission) {
     if (textCase) {
       auto unfiltered = Frontend(options).analyze(
           "unfiltered.gti", code, {library / "prelude.gti"}, {}, {library});
-      require(
-          !unfiltered.canGenerateCode() && !unfiltered.nativeRegionProof() &&
-              std::any_of(unfiltered.diagnostics.begin(),
-                          unfiltered.diagnostics.end(),
-                          [](const auto &d) { return d.code == "GTI-S2145"; }),
-          "unproven unfiltered bodies gained native authority");
+      require(unfiltered.canGenerateCode() && unfiltered.nativeRegionProof(),
+              "proven erased-reference library bodies lost native authority");
     }
     auto proof = native.nativeRegionProof();
     require(

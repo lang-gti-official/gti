@@ -1,0 +1,2 @@
+// Native erased-reference lifetime and permission checks.
+$ python3 check.py "$GTI"

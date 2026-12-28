@@ -1,0 +1,2 @@
+import std.memory; import std.string;
+int main(){mut std::string_view t="";{std::string owner{"abcdefghijklmnop"};std::erased_object& e=std::erase_ref(owner);unsafe{t=std::restore_ref<std::string>(e).view();}}return int(t.size());}

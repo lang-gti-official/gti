@@ -1,0 +1,2 @@
+import std.memory;
+int main(){mut int x=7;mut std::erased_object& e=std::erase_mut(x);unsafe{std::restore_mut<int>(e)=42;}return x-42;}

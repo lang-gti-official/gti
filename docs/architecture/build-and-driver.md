@@ -114,6 +114,18 @@ remain active. Missing authority rejects instead of selecting a legacy path.
 Replacing a stored view can still conservatively retain the previous owner's
 borrow, including when every branch assigns a new live owner. Such safe
 overwrite-then-release programs remain a known false rejection.
+Native erasure preserves the input reference's lifetime and access. Read-only
+restoration propagates the erased input's loans to every restored lifetime slot.
+Until operation-scoped unknown lifetimes are implemented, mutable restoration
+of a borrow-bearing type and shared restoration of a type with noncovariant
+lifetime slots fail closed. These refusals also apply to uncalled generic
+helpers in the checked graph. Scalar restoration and shared covariant reads
+can obtain complete proof; retained reads must still end before owner mutation
+or expiry. The native erasure project tests both executable behavior and
+refusal with compiler validation disabled, and its unit tests require actual
+frontend proof issuance without observation callbacks or ignored diagnostics.
+The required safe reference-field and reference-capture restoration cases,
+including the output-view case, remain switch prerequisites.
 This does not switch the compiler default or complete the RFC acceptance gates.
 
 Native reporting retains an owned observation of the actual checked graph
@@ -272,7 +284,8 @@ erased lifetime to each lifetime in the result, so reads keep their owners
 borrowed. The erased type cannot tell the checker how long a replacement
 borrow must live. The checker reports a restoration as unsupported if mutable
 access can replace a borrow, or if shared access reaches a lifetime slot
-that is not covariant. This verdict appears in the comparison report only.
+that is not covariant. This verdict appears in the comparison report and, under explicit native
+qualification, prevents proof issuance.
 
 Semantic lifetime schemes record both material storage and callable-signature
 occurrences of a type parameter, including specialization patterns and nested
