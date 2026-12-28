@@ -7235,6 +7235,33 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         if (loanState == MirLoanFlowState::Reserved && !write) {
           continue;
         }
+        // Direct accesses to known local storage are a lifetime obligation
+        // of the complete native judgment. Availability, parent authority,
+        // permissions and persistent effects above remain mandatory. Keep
+        // walking: a deferred overlap must not hide a later unresolved check.
+        const auto directStorage = [](const MirCanonicalPlace &selected) {
+          return selected.root == MirPlaceRootKind::Binding &&
+                 selected.binding != 0 && !selected.ambiguous &&
+                 selected.capture == 0 && selected.throughLoan == 0 &&
+                 selected.accessors.empty() &&
+                 selected.payloadSelections.empty() &&
+                 std::ranges::all_of(selected.projections, [](const auto &p) {
+                   return p.kind == MirProjectionKind::Field ||
+                          p.kind == MirProjectionKind::Base ||
+                          (p.kind == MirProjectionKind::Index &&
+                           p.constantIndex.has_value());
+                 });
+        };
+        if (native && primaryConflict && !additionalConflict &&
+            !carrierConflict && loan.kind == MirLoanKind::Local &&
+            !loan.entry && loan.parent == 0 && loan.storedDependency == 0 &&
+            loan.additionalDependencies.empty() &&
+            madeThrough[loan.id - 1].empty() &&
+            exclusiveThrough[loan.id - 1].empty() &&
+            exclusiveOrigins[loan.id - 1].empty() && carriers.empty() &&
+            directStorage(place) && directStorage(protectedPlace) &&
+            sameCanonicalRoot(place, protectedPlace))
+          continue;
         MirVerificationResult rejected =
             failure(body, owner,
                     std::string(write ? "write" : "read") +

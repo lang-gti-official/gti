@@ -5,6 +5,7 @@
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
 #include "gti/optimizer.h"
+#include "gti/region_check.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -149,6 +150,64 @@ int used=local[0u64].value;
                                        MirBorrowRejectionKind::StaticRetention;
                               }),
       "exact caller-store deferral hid a later static store");
+
+  const std::string localConflict =
+      "int main(){mut int owner=7;int& view=owner;owner=8;return view-7;}";
+  auto localSource = Frontend().analyze("local.gti", localConflict);
+  require(localSource.hirValid && !localSource.canGenerateCode(),
+          "ordinary direct-local conflict control must reject");
+  auto localCandidate = MirNativeVerificationTestAccess::lower(localSource);
+  require(localCandidate.valid() &&
+              localCandidate.program.requiresNativeBorrowProof() &&
+              !verifyMirProgram(localCandidate.program).valid() &&
+              !OptimizationPipeline()
+                   .run({.hir = localSource.hir,
+                         .mir = localCandidate.program,
+                         .options = {.verifyMir = false}})
+                   .valid(),
+          "provisional direct-local conflict escaped mandatory authority");
+  FrontendOptions localOptions;
+  localOptions.nativeBorrowCheck = true;
+  localOptions.regionObservation.enabled = true;
+  auto nativeLocal = Frontend(localOptions).analyze("local.gti", localConflict);
+  require(!nativeLocal.canGenerateCode() && !nativeLocal.nativeRegionProof() &&
+              nativeLocal.regionObservation &&
+              nativeLocal.regionObservation->report &&
+              std::ranges::any_of(nativeLocal.regionObservation->report->bodies,
+                                  [](const auto &body) {
+                                    return body.verdict ==
+                                           RegionVerdict::Rejected;
+                                  }),
+          "complete native judgment did not reject the deferred conflict");
+  auto damagedLocal = localCandidate.program;
+  bool localDamaged = false;
+  for (const auto &function : damagedLocal.functionInstances()) {
+    if (function.entryKind == ProgramEntryKind::None ||
+        function.body.blocks.empty())
+      continue;
+    auto &body = const_cast<MirBody &>(function.body);
+    body.blocks.back().terminator.target = body.blocks.size() + 1;
+    body.blocks.back().terminator.kind = MirTerminatorKind::Goto;
+    localDamaged = true;
+    break;
+  }
+  require(localDamaged &&
+              !MirNativeVerificationTestAccess::check(damagedLocal).valid(),
+          "direct-local deferral hid later structural corruption");
+
+  auto localThenStatic = analyze("mut std::vector<View<_>> saved{};",
+                                 "mut int local=1;int& held=local;local=2;"
+                                 "int used=held;saved.push_back(View<_>(y));");
+  auto localThenStaticCandidate =
+      MirNativeVerificationTestAccess::lower(localThenStatic);
+  require(
+      !localThenStaticCandidate.valid() &&
+          std::ranges::any_of(localThenStaticCandidate.errors,
+                              [](const auto &e) {
+                                return e.borrow.kind ==
+                                       MirBorrowRejectionKind::StaticRetention;
+                              }),
+      "local conflict deferral hid a later static store");
 
   auto legacy = Frontend().analyze("ordinary.gti", "int main(){return 0;}");
   require(legacy.canGenerateCode() && verifyMirProgram(legacy.mir).valid(),

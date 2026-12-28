@@ -1,0 +1,1 @@
+int main(){mut int owner=7;mut int& first=owner;int& second=first;owner=8;return second-7;}

@@ -1,0 +1,2 @@
+// Native lifetime judgment of exact direct binding conflicts.
+$ python3 check.py "$GTI"
