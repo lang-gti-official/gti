@@ -1,4 +1,4 @@
-// #1558: The destructor reads a global that is declared before the elements.
+// #1558: Global elements retain their dependencies; their destructors do not run at program exit.
 //@ check-pass
 import std.panic;
 import std.vector;
@@ -18,7 +18,7 @@ std::vector<int> numbers() {
 }
 
 std::vector<int> name = numbers();
-mut std::vector<Last> held{};
+mut std::vector<Last> held{};  //~ WARN GTI-S2143
 
 void check() {
   if (name.size() != uint64_t(1)) { std::panic("a destroyed global is read"); }

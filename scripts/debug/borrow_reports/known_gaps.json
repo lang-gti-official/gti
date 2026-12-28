@@ -1171,19 +1171,24 @@
    "report": "#1443"
   },
   {
+   "name": "i1202_kept_bare_name_ok",
+   "got": "reject",
+   "report": "The legacy CallerReference rule rejects inferred retention; native RFC 0021 proof transfer is still pending."
+  },
+  {
+   "name": "i1202_kept_in_nested_list_ok",
+   "got": "reject",
+   "report": "The legacy CallerReference rule rejects inferred retention; native RFC 0021 proof transfer is still pending."
+  },
+  {
    "name": "i1202_kept_in_list_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
   },
   {
    "name": "i1202_kept_in_nested_list_owner_dies",
-   "got": "ice",
-   "report": "#1394"
-  },
-  {
-   "name": "i1202_kept_two_lifetimes",
-   "got": "accept",
-   "report": "#1202"
+   "got": "reject",
+   "report": "Legacy CallerReference rejects keep at line 4, masking the required owner-expiry rejection in main at line 5."
   },
   {
    "name": "i1202_two_owners_swapped",

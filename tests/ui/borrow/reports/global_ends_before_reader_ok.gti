@@ -1,4 +1,4 @@
-// RFC 0021: The text is declared first, so it ends after the object that reads it.
+// RFC 0021: Direct initialization borrows text from program-wide storage, which never ends.
 //@ check-pass
 import std.io;
 import std.string;
@@ -12,7 +12,7 @@ public:
   ~Reporter() { std::println(this.seen); }
 };
 std::string text = "a text that is long enough for the heap";
-Reporter reporter = Reporter(text.view());
+Reporter reporter = Reporter(text.view());  //~ WARN GTI-S2143
 
 int main() {
   return 0;

@@ -1,4 +1,4 @@
-// #1559: The borrowed global has no destructor.
+// #1559: The borrowed plain global and its global carrier remain alive through program exit.
 //@ check-pass
 import std.memory;
 import std.panic;
@@ -16,7 +16,7 @@ public:
   }
 };
 
-mut std::vector<Late<static>> held{};
+mut std::vector<Late<static>> held{};  //~ WARN GTI-S2143
 int name = 41;
 
 int main() {
