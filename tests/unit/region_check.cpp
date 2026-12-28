@@ -11149,3 +11149,60 @@ int main() { return goodAccessor(); }
       {{"badAccessor", rejected, "a called body"}, {"goodAccessor", accepted}},
       {}, {}, true);
 }
+
+// A loop asks for its end while the iterator already has the range. That is
+// fine only if the end keeps nothing, whatever its type names.
+GTI_UNIT_TEST(region_check_end_that_keeps_the_range) {
+  const std::string keeps = R"(
+import std.vector;
+struct End<lifetime a> { std::vector<int>&<a> all; End(std::vector<int>&<a> all) : all(all) {} };
+class Walk<lifetime a> {
+  mut std::vector<int>&<a> all; mut uint64_t at = 0u64;
+public:
+  Walk(mut std::vector<int>&<a> all) : all(all) {}
+  bool operator!=(End<_>& end) { return this.at < end.all.size(); }
+  void operator++() mut { this.all.clear(); this.at = this.at + 1u64; }
+  mut int& operator*() mut { return this.all[this.at]; }
+  int& operator*() { return this.all[this.at]; }
+};
+class Range {
+  mut std::vector<int> all{};
+public:
+  Range() { this.all.push_back(1); }
+  Walk<_> begin_mut() mut { return Walk<_>(this.all); }
+  End<_> end() { return End<_>(this.all); }
+};
+int main() { mut Range r{}; for (mut auto& v : r) { v = 2; } return 0; }
+)";
+  const std::string empty = R"(
+import std.list;
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+int main() {
+  mut std::list<std::vector<View<_>>> lists{};
+  mut int found = 0;
+  for (mut auto& item : lists) for (auto& view : item) found = view.value;
+  return found;
+}
+)";
+  return check("an end that keeps the range", keeps, {{"main", rejected}}) +
+         check("an end that names a lifetime", empty, {{"main", accepted}});
+}
+
+// An object that nothing went into has whichever lifetime its use asks for,
+// and what is stored in it later still has to outlive it.
+GTI_UNIT_TEST(region_check_defaulted_object) {
+  return check("an object made of nothing", R"(
+import std.string;
+import std.vector;
+struct Bag<lifetime a> { mut std::vector<std::string_view<a>> items{}; Bag() = default; };
+Bag<a> made<lifetime a>(std::string_view<a> text) { return Bag<a>(); }
+uint64_t kept() {
+  mut Bag<_> bag = Bag<_>();
+  { std::string t{"a text that is long enough"}; bag.items.push_back(t.view()); }
+  return bag.items[0u64].size();
+}
+int main() { return int(kept() + made("text").items.size()); }
+)",
+               {{"made", accepted}, {"kept", rejected}});
+}

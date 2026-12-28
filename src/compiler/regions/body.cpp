@@ -2744,15 +2744,16 @@ private:
       return true;
     if (type.kind != Kind::Class)
       return false;
-    const auto &classes = program.classInstances();
+    // MIR lists only the fields that have something to clean up.
+    const auto &classes = hir.classInstances();
     const auto found =
-        std::ranges::find(classes, type, &MirClassInstance::type);
+        std::ranges::find(classes, type, &HirClassInstance::type);
     return found != classes.end() &&
            found->compilerCapability == CompilerCapabilityTypeKind::None &&
            found->syntaxKind == CompileTimeSyntaxKind::None &&
            !found->lifecycleBoundBorrowCarrier &&
-           !found->mutexGuardBorrowCarrier && found->fields.empty() &&
-           found->bases.empty() && found->structuralBases.empty();
+           !found->mutexGuardBorrowCarrier && !found->cOpaqueHandle &&
+           found->fields.empty() && found->bases.empty();
   }
 
   // A range loop asks for its end right after its iterator, which may borrow
