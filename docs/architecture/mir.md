@@ -1458,6 +1458,15 @@ projections of a call result retain its complete observed owners; a new
 reference crossing, unknown result, missing owner or permission upgrade does
 not receive this proof.
 
+When an owner-aware accessor lends a carrier, a subsequent getter may
+return that carrier's external referent rather than storage inside the
+container element. The compact stored-reference path requires the first
+invocation's independently reconstructed, known singleton live contents,
+its exact retained group, and a complete typed singleton reference inventory.
+Direct chains and named reference aliases then use the same source and lender
+checks. Unknown contents or an unrelated retained group cannot select this
+path; ordinary physical projection checks remain in force.
+
 A view of a materialized owning temporary borrows the temporary's allocation.
 For example, a span of a temporary vector of string views expires when the
 vector is destroyed, even if the strings remain live. Lowering preserves the

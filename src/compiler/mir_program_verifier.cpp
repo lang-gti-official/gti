@@ -6176,41 +6176,74 @@ projectedMirType(const MirProgram &program, SemanticType current,
           const auto *produced = producer && producer->result
                                      ? body.findValue(*producer->result)
                                      : nullptr;
-          const auto projected =
-              projectedFieldSource(physical->id, mapping.sourceFields);
-          if (physical->foreignStorage || physical->binding ||
-              physical->symbol || physical->capture || physical->temporary ||
-              physical->value || accessor->entry || accessor->escapes ||
-              accessor->parent || accessor->storedDependency ||
-              accessor->lifecycleBound || accessor->twoPhase ||
-              !accessor->conditions.empty() ||
-              !accessor->additionalDependencies.empty() ||
-              !accessor->designatedFields.empty() ||
-              accessor->access != AccessMode::ReadOnly || several ||
-              !producer || producer->tombstone ||
-              producer->kind != MirInstructionKind::Call ||
-              producer->intrinsic != IntrinsicKind::None ||
-              producer->dispatch != CallDispatch::Static ||
-              !producer->functionTarget || !produced ||
-              definitionFor(body, *producer->result) != producer ||
-              produced->sourceValue != physical->sourceValue ||
-              producer->info.category != ValueCategory::Place ||
-              producer->info.type != physical->type ||
-              producer->hirValue != physical->sourceValue ||
-              accessor->producedBy != physical->sourceValue || projected == 0 ||
-              loan->kind != MirLoanKind::CallResult ||
-              loan->source != projected || loan->parent != accessor->id ||
-              loan->storedDependency != accessor->storedDependency ||
-              loan->access != AccessMode::ReadOnly ||
-              !loan->conditions.empty() ||
-              !loan->additionalDependencies.empty())
-            return verificationFailure(
-                body, owner, "inexact accessor-relative field publication",
-                block.id, instruction.id);
-          mappedCallSources.push_back({.source = projected,
-                                       .designatedFields = mapping.resultFields,
-                                       .access = mapping.access});
-          continue;
+          // An owner-aware accessor can lend a carrier whose stored
+          // reference reaches a different owner. Prove that invocation's
+          // live contents before choosing the compact field mapping below.
+          // Its physical element storage is not the stored referent.
+          const bool storedContents = [&] {
+            if (several || !producer || !produced || !producer->result ||
+                physical->foreignStorage || physical->binding ||
+                physical->symbol || physical->capture || physical->temporary ||
+                physical->value ||
+                definitionFor(body, *producer->result) != producer ||
+                produced->sourceValue != physical->sourceValue ||
+                producer->info.category != ValueCategory::Place ||
+                producer->info.type != physical->type ||
+                producer->hirValue != physical->sourceValue ||
+                accessor->producedBy != physical->sourceValue)
+              return false;
+            const auto inventory =
+                findStoredCarrierReferenceInventory(program, physical->type);
+            if (!inventory || inventory->size() != 1 ||
+                inventory->front().fields != mapping.sourceFields ||
+                !inventory->front().conditions.empty())
+              return false;
+            if (!carriedValues)
+              carriedValues = carrierAnalysis.flow(body);
+            const auto contents = ownedCallResultContents(
+                program, body, *producer, *carriedValues);
+            return contents && contents->size() == 1 &&
+                   accessor->storedDependency == contents->front() &&
+                   namesOwnedContents(body, *accessor, *contents);
+          }();
+          if (!storedContents) {
+            const auto projected =
+                projectedFieldSource(physical->id, mapping.sourceFields);
+            if (physical->foreignStorage || physical->binding ||
+                physical->symbol || physical->capture || physical->temporary ||
+                physical->value || accessor->entry || accessor->escapes ||
+                accessor->parent || accessor->storedDependency ||
+                accessor->lifecycleBound || accessor->twoPhase ||
+                !accessor->conditions.empty() ||
+                !accessor->additionalDependencies.empty() ||
+                !accessor->designatedFields.empty() ||
+                accessor->access != AccessMode::ReadOnly || several ||
+                !producer || producer->tombstone ||
+                producer->kind != MirInstructionKind::Call ||
+                producer->intrinsic != IntrinsicKind::None ||
+                producer->dispatch != CallDispatch::Static ||
+                !producer->functionTarget || !produced ||
+                definitionFor(body, *producer->result) != producer ||
+                produced->sourceValue != physical->sourceValue ||
+                producer->info.category != ValueCategory::Place ||
+                producer->info.type != physical->type ||
+                producer->hirValue != physical->sourceValue ||
+                accessor->producedBy != physical->sourceValue ||
+                projected == 0 || loan->kind != MirLoanKind::CallResult ||
+                loan->source != projected || loan->parent != accessor->id ||
+                loan->storedDependency != accessor->storedDependency ||
+                loan->access != AccessMode::ReadOnly ||
+                !loan->conditions.empty() ||
+                !loan->additionalDependencies.empty())
+              return verificationFailure(
+                  body, owner, "inexact accessor-relative field publication",
+                  block.id, instruction.id);
+            mappedCallSources.push_back(
+                {.source = projected,
+                 .designatedFields = mapping.resultFields,
+                 .access = mapping.access});
+            continue;
+          }
         }
         auto carrierType = input->type;
         if (carrierType.kind == SemanticType::Reference &&
