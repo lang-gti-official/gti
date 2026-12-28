@@ -1,6 +1,7 @@
 // The RFC 0021 borrow check on GTI programs. Each function's verdict is the
 // new check's own; today's checker may disagree with it.
 #include "gti/region_check.h"
+#include "../../src/compiler/regions/body.h"
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/types.h"
 #include "gti/frontend.h"
@@ -403,6 +404,381 @@ int main() {
                 {"whole", rejected, "conflicts with a borrow"},
                 {"again", accepted},
                 {"twoPhase", accepted}}) != 0;
+}
+
+// Change one MIR fact at a time after ordinary lowering. Check the original
+// program and an unmodified sibling in the same edited MIR.
+GTI_UNIT_TEST(region_check_unactivated_assignment) {
+  const std::string source = R"(
+class Line {
+  mut int cells[2] = {1, 2};
+public:
+  Line() = default;
+  mut int& operator[](int i) mut { return this.cells[i]; }
+  int& operator[](int i) { return this.cells[i]; }
+};
+void replace(mut Line& row) { row[0] = row[1]; }
+void other(mut Line& row) { row[0] = row[1]; }
+int main() { return 0; }
+)";
+  int edits = 0;
+  const int normal = check("indexed assignment", source,
+                           {{"replace", accepted}, {"other", accepted}});
+  const int damaged =
+      check("lost activation", source,
+            {{"replace", unsupported,
+              "a mutable borrow that is used and never starts"},
+             {"other", accepted}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              auto &body = bodyOf(hir, mir, "replace");
+              for (auto &block : body.blocks)
+                for (auto &op : block.instructions)
+                  if (op.kind == MirInstructionKind::ActivateBorrow &&
+                      !op.tombstone && op.loan && body.findLoan(*op.loan) &&
+                      body.findLoan(*op.loan)->twoPhase) {
+                    op.tombstone = true;
+                    ++edits;
+                  }
+            });
+  return normal + damaged + (edits != 1);
+}
+
+GTI_UNIT_TEST(region_check_detached_capture) {
+  const std::string source = R"(
+int read() { mut int x = 0; int& y = x; return y; }
+int other() { mut int x = 0; int& y = x; return y; }
+int main() { return 0; }
+)";
+  int edits = 0;
+  const int normal =
+      check("ordinary read", source, {{"read", accepted}, {"other", accepted}});
+  const int damaged = check(
+      "lost closure", source,
+      {{"read", unsupported, "a captured variable apart from its closure"},
+       {"other", accepted}},
+      [&](const HirProgram &hir, MirProgram &mir) {
+        auto &body = bodyOf(hir, mir, "read");
+        for (auto &block : body.blocks)
+          for (auto &op : block.instructions) {
+            if (op.tombstone || op.kind != MirInstructionKind::Initialize ||
+                !op.destination || op.operands.size() != 1 ||
+                op.operands.front().kind != MirOperandKind::Loan)
+              continue;
+            const auto *loan = body.findLoan(op.operands.front().loan);
+            auto *place =
+                const_cast<MirPlace *>(body.findPlace(*op.destination));
+            if (loan && !loan->entry && place && place->capture == 0 &&
+                place->root == MirPlaceRootKind::Binding &&
+                place->projections.empty() &&
+                place->type.kind == SemanticType::Kind::Reference) {
+              place->capture = 1;
+              ++edits;
+            }
+          }
+      });
+  return normal + damaged + (edits != 1);
+}
+
+GTI_UNIT_TEST(region_check_kept_access) {
+  const std::string source = R"(
+int read() { mut int x = 0; int& y = x; int& z = x; return y + z; }
+int other() { mut int x = 0; int& y = x; int& z = x; return y + z; }
+int main() { return 0; }
+)";
+  int edits = 0;
+  const int normal = check("ordinary shared reads", source,
+                           {{"read", accepted}, {"other", accepted}});
+  // Give the first operand exclusive access. The reference that retains
+  // it only allows reads. The second read must still be possible.
+  const int changed = check(
+      "access of a kept reference", source,
+      {{"read", accepted}, {"other", accepted}},
+      [&](const HirProgram &hir, MirProgram &mir) {
+        auto &body = bodyOf(hir, mir, "read");
+        for (auto &block : body.blocks)
+          for (auto &op : block.instructions) {
+            if (op.tombstone || op.kind != MirInstructionKind::Initialize ||
+                !op.destination || op.operands.size() != 1)
+              continue;
+            const auto *place = body.findPlace(*op.destination);
+            auto &operand = op.operands.front();
+            const auto *loan = operand.kind == MirOperandKind::Loan
+                                   ? body.findLoan(operand.loan)
+                                   : nullptr;
+            if (loan && !loan->entry && place &&
+                place->root == MirPlaceRootKind::Binding &&
+                place->projections.empty() &&
+                place->type.kind == SemanticType::Kind::Reference &&
+                place->type.referenceAccess == AccessMode::ReadOnly &&
+                operand.place && !edits) {
+              operand.kind = MirOperandKind::BorrowWrite;
+              operand.loan = 0;
+              ++edits;
+            }
+          }
+      });
+  return normal + changed + (edits != 1);
+}
+
+GTI_UNIT_TEST(region_check_consumed_end) {
+  const std::string source = R"(
+import std.utility;
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Loud<lifetime o> {
+  mut Box&<o> direct;
+public:
+  Loud(mut Box&<o> direct) : direct(direct) {}
+  ~Loud() { this.direct.value = 99; }
+  int take() && { return this.direct.value; }
+};
+int read() { mut Box box{1}; mut Loud<_> held{box}; return std::move(held).take(); }
+int other() { mut Box box{1}; mut Loud<_> held{box}; return std::move(held).take(); }
+int main() { return 0; }
+)";
+  int edits = 0;
+  const int normal = check("ordinary consumption", source,
+                           {{"read", accepted}, {"other", accepted}});
+  const int damaged =
+      check("lost consumer drop", source,
+            {{"read", unsupported, "a consumed object whose end is not known"},
+             {"other", accepted}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              auto &body = bodyOf(hir, mir, "read");
+              for (auto &block : body.blocks)
+                for (auto &op : block.instructions)
+                  if (op.kind == MirInstructionKind::Drop && op.destination &&
+                      !op.tombstone && body.findPlace(*op.destination) &&
+                      body.findPlace(*op.destination)->root ==
+                          MirPlaceRootKind::Value) {
+                    op.tombstone = true;
+                    ++edits;
+                  }
+            });
+  return normal + damaged + (edits != 1);
+}
+// A copied, normally lowered MIR class is marked alternative-bearing. This
+// reaches receiver and consuming-reference forms that today's frontend does
+// not permit in unions. Layout bytes are irrelevant to these region rules.
+// Only the direct region checker sees the copy; no damaged GTI is executed.
+int alternative(const HirProgram &hir, MirProgram &mir, std::string_view name) {
+  int edits = 0;
+  for (const auto &owner : hir.classInstances())
+    if (owner.source && owner.source->name().lexeme == name) {
+      auto found = mir.findClassByType(owner.type);
+      if (found != mir.classInstances().end() && !found->unionLayout) {
+        const_cast<MirClassInstance &>(*found).unionLayout = MirUnionLayout{};
+        ++edits;
+      }
+    }
+  return edits;
+}
+
+GTI_UNIT_TEST(region_check_alternative_receiver) {
+  const std::string source = R"(
+class Item { public: mut int value = 0; Item() = default;
+  void operator+=(int n) mut { this.value += n; }
+};
+class Alternative { public: mut Item item; Alternative() = default; };
+class Ordinary { public: mut Item item; Ordinary() = default; };
+int alter(mut Alternative& x) { x.item.value = 1; return 2; }
+int alterOther(mut Ordinary& x) { x.item.value = 1; return 2; }
+void changed(mut Alternative& x) { x.item += alter(x); }
+void sibling(mut Ordinary& x) { x.item += alterOther(x); }
+int main() { return 0; }
+)";
+  int edits = 0;
+  int normal = check("ordinary receiver", source,
+                     {{"changed", accepted}, {"sibling", accepted}});
+  int altered = check("alternative receiver", source,
+                      {{"changed", rejected, "first use of a mutable borrow"},
+                       {"sibling", accepted}},
+                      [&](const HirProgram &hir, MirProgram &mir) {
+                        edits = alternative(hir, mir, "Alternative");
+                      });
+  return normal + altered + (edits != 1);
+}
+
+GTI_UNIT_TEST(region_check_alternative_consumption) {
+  const std::string source = R"(
+struct Box { mut int value; Box(int v) : value(v) {} };
+class Alternative<lifetime a> {
+  mut Box&<a> held;
+public:
+  Alternative(mut Box&<a> held) : held(held) {}
+  int&<a> take() && { return this.held.value; }
+};
+class Ordinary<lifetime a> {
+  mut Box&<a> held;
+public:
+  Ordinary(mut Box&<a> held) : held(held) {}
+  int&<a> take() && { return this.held.value; }
+};
+int main() { return 0; }
+)";
+  int edits = 0;
+  int normal =
+      check("ordinary consumed field", source,
+            {{"Alternative::take", accepted}, {"Ordinary::take", accepted}});
+  int altered =
+      check("alternative consumed field", source,
+            {{"Alternative::take", rejected, "signature does not say so"},
+             {"Ordinary::take", accepted}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              edits = alternative(hir, mir, "Alternative");
+            });
+  return normal + altered + (edits != 1);
+}
+// These two rules affect the generated graph even when the first receiver
+// loan or an earlier conflict leaves the final verdict unchanged.
+int checkLoanGraph(
+    std::string_view name,
+    const std::function<bool(const MirBody &, const regions::GeneratedBody &)>
+        &matches) {
+  int seen = 0;
+  bool matched = false;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    regions::TypeTable types(hir, mir, schemes);
+    for (const auto &f : hir.functionInstances()) {
+      if (!f.source || f.source->name().lexeme != name)
+        continue;
+      ++seen;
+      const auto writes = regions::findWrites(
+          f.body, {SchemeOwner::Kind::Function, f.declaration}, hir, schemes);
+      const auto generated =
+          regions::generateBody(hir, mir, types, {MirBodyKind::Function, f.id},
+                                {}, {}, &f.body, writes);
+      const auto *body = findMirBody(mir, {MirBodyKind::Function, f.id});
+      matched = body && generated.unsupported.empty() &&
+                generated.problem.loans.size() == generated.loans.size() &&
+                matches(*body, generated);
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", R"(
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  int operator+(int other) { return this.n + other; }
+};
+class Hold<lifetime a> {
+public:
+  mut Item&<a> ref;
+  mut int other = 0;
+  Hold(mut Item&<a> ref) : ref(ref) {}
+};
+int choice(mut Hold& h, bool b) { return h.ref + (b ? 1 : 2); }
+int keep() {
+  mut Item x{};
+  Hold<_> h{x};
+  Hold& held = h;
+  return held.other;
+}
+int main() { return 0; }
+)",
+      {root / "prelude.gti"}, {}, {root});
+  if (seen == 1 && matched && result.diagnostics.empty())
+    return 0;
+  for (const auto &d : result.diagnostics)
+    std::cerr << d.message << '\n';
+  std::cerr << "wrong loan graph for " << name << '\n';
+  return 1;
+}
+
+// Each function in this fixture has one instruction of the requested kind.
+const MirInstruction *uniqueOrigin(const MirBody &mir,
+                                   MirInstructionKind kind) {
+  const MirInstruction *found = nullptr;
+  for (const auto &block : mir.blocks)
+    for (const auto &op : block.instructions)
+      if (!op.tombstone && op.kind == kind) {
+        if (found)
+          return nullptr;
+        found = &op;
+      }
+  return found;
+}
+
+GTI_UNIT_TEST(region_check_storage_identity) {
+  // Defining h changes the reference it holds. It cannot retire a loan
+  // of h itself.
+  return checkLoanGraph(
+      "keep", [](const MirBody &mir, const regions::GeneratedBody &body) {
+        const auto *op = uniqueOrigin(mir, MirInstructionKind::Borrow);
+        if (!op || op->operands.size() != 1)
+          return false;
+        const auto *source = mir.findPlace(op->operands.front().place);
+        if (!source || source->root != MirPlaceRootKind::Binding ||
+            source->type.kind != SemanticType::Kind::Class ||
+            !source->projections.empty())
+          return false;
+        const auto &p = body.problem;
+        int found = 0;
+        for (std::size_t i = 0; i < p.loans.size(); ++i) {
+          if (body.loans[i] != op->id)
+            continue;
+          const auto &loan = p.loans[i];
+          if (!loan.local || loan.exclusive || !loan.place.projections.empty())
+            return false;
+          for (const auto &retired : p.retired)
+            if (retired.first == i)
+              return false;
+          ++found;
+        }
+        return found == 1;
+      });
+}
+
+GTI_UNIT_TEST(region_check_receiver_per_arm) {
+  return checkLoanGraph(
+      "choice", [](const MirBody &mir, const regions::GeneratedBody &body) {
+        const auto *op = uniqueOrigin(mir, MirInstructionKind::Call);
+        if (!op || !op->receiver)
+          return false;
+        const auto *place = mir.findPlace(op->receiver->place);
+        if (!place || place->projections.size() != 3 ||
+            place->projections[1].kind != MirProjectionKind::Field)
+          return false;
+        const auto &p = body.problem;
+        const auto &entry = p.blocks.at(p.entry);
+        if (entry.successors.size() != 2 ||
+            entry.successors.front() == entry.successors.back())
+          return false;
+        const auto in = [&](std::size_t i, const regions::Block &block) {
+          const auto &loan = p.loans[i];
+          return body.loans[i] == op->id && !loan.exclusive &&
+                 block.first <= loan.issued && loan.issued <= block.last;
+        };
+        using Kind = regions::Projection::Kind;
+        const std::vector<regions::Projection> path{
+            {Kind::MutableReference},
+            regions::fieldPart(place->projections[1].field),
+            {Kind::MutableReference}};
+        for (std::size_t i = 0; i < p.loans.size(); ++i) {
+          const auto &initial = p.loans[i].place;
+          if (!in(i, entry) || initial.projections != path)
+            continue;
+          for (const auto successor : entry.successors) {
+            bool found = false;
+            for (std::size_t j = 0; j < p.loans.size(); ++j)
+              if (in(j, p.blocks.at(successor)) && p.loans[j].place == initial)
+                found = true;
+            if (!found)
+              return false;
+          }
+          for (const auto &retired : p.retired)
+            if (retired.first == i && retired.second == entry.first)
+              return true;
+        }
+        return false;
+      });
 }
 
 // Borrows that one statement makes and uses later: the reference to a row of
