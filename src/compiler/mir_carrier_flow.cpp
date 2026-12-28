@@ -2721,6 +2721,15 @@ const SemanticType &withoutReference(const SemanticType &type) {
 }
 
 } // namespace
+bool mirUnloanedView(const MirBody &body, const MirPlace &place,
+                     const MirTemporaryMaterialization &materialization) {
+  return mirJoinedView(place, materialization) ||
+         (materialization && place.type.kind == SemanticType::StringView &&
+          place.traits.containsBorrowedState &&
+          materialization.producer->info.type == place.type &&
+          mir_detail::callerTextResult(body, *materialization.producer));
+}
+
 const MirInstruction *mirClosureOf(const MirBody &body, const MirLoan &loan) {
   for (const auto &block : body.blocks)
     for (const auto &instruction : block.instructions)
@@ -5104,8 +5113,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           instruction.kind == MirInstructionKind::Modify ||
           instruction.kind == MirInstructionKind::EnsureThreadLocal ||
           instruction.kind == MirInstructionKind::DrainThreadLocals ||
-          instruction.kind == MirInstructionKind::BeginThreadLocals ||
-          instruction.kind == MirInstructionKind::RetireProgramStorage) {
+          instruction.kind == MirInstructionKind::BeginThreadLocals) {
         result.complete = false;
         if (!scalarMemoryAccess)
           incompleteEffects();

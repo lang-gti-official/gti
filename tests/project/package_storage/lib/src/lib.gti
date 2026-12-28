@@ -10,10 +10,18 @@ export namespace numbers {
     public:
         Log() = default;
         void add(std::string_view word) mut { text.append(word); }
-        ~Log() { std::println("{} closed", text.view()); }
+        ~Log() { std::println("never printed"); }
+        std::string_view words() { return text.view(); }
     };
 
     mut Log log{};
+
+    class Closing {
+    public:
+        Closing() {}
+        ~Closing() { std::println("{} closed", log.words()); }
+    };
+
     thread_local mut int calls = 0;
 
     using Callback = (int) -> int;

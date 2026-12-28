@@ -1,0 +1,6 @@
+// A unit's symbol does not come from the duration, but its signature says so.
+import std.chrono;
+int main() {
+  std::string_view symbol = std::chrono::seconds(3i64).unit_symbol();
+  return int(symbol.size()) - 1;
+}

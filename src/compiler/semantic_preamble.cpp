@@ -134,7 +134,7 @@ auto SemanticVisitor::Impl::adoptPreambleState() -> void {
           declaration->isConstexpr() || declaration->isProceduralMacro());
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
-  requestSession.stagedConstants->onProgram = onConstantProgram;
+  requestSession.stagedConstants->instances = constantInstances;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;

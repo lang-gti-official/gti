@@ -1,0 +1,54 @@
+// #1557: A thread that nobody joins names a global when `main` returns.
+//@ run-pass
+//@ slow
+//@ execution-profile: concurrent
+import std.atomic;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.thread;
+import std.vector;
+
+// A panic would only end the thread.
+extern "C" { void abort(); }
+
+std::vector<std::string> fill() {
+  mut std::vector<std::string> all{};
+  for (mut int i = 0; i < 1000000; ++i) {
+    all.push_back(std::string("a text that is too long to be kept inside the string itself"));
+  }
+  return all;
+}
+
+// If globals were destroyed, this one would be after `name` and take a while.
+std::vector<std::string> many = fill();
+std::string name{"a text that is far too long to be kept inside the string itself"};
+std::atomic<bool> started{false};
+
+void watch() {
+  started.store(true);
+  for (mut int i = 0; i < 200000000; ++i) {
+    if (name.size() != uint64_t(63)) {
+      abort();
+    }
+  }
+}
+
+class Node {
+public:
+  mut std::vector<std::shared_ptr<std::ref_cell<Node>>> next{};
+  mut std::vector<std::unique_ptr<std::thread>> runs{};
+  Node() {}
+};
+
+int main() {
+  // The node owns itself, so its thread is never joined.
+  auto node = std::make_shared<std::ref_cell<Node>>(Node());
+  mut auto at = node->borrow_mut();
+  at->runs.push_back(std::make_unique<std::thread>(
+      std::thread::start([]() -> void { watch(); }).value()));
+  at->next.push_back(node.clone());
+  while (!started.load()) {}
+  return 0;
+}

@@ -1,8 +1,7 @@
-// A first TLS destructor failure still destroys namespace objects.
+// The main thread destroys its thread_local values, and no global after them.
 //@ run-fail
 //@ exit-code: 70
 //@ stdout: 2
-//@ stdout: 1
 //@ stderr-contains: division_by_zero
 class Marker {
   int value;
@@ -16,6 +15,6 @@ public:
     if (checked == 99) { std::println(99); }
   }
 };
-Marker global{1, 1};
+Marker global{1, 1}; //~ WARN GTI-S2143 never destroyed
 thread_local Marker local{2, 0};
 int main() { return local.read() - 2; }

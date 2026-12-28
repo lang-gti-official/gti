@@ -1,0 +1,44 @@
+// [[releases_memory_only]] silences the warning for a class's own destructor, not for what the class holds.
+import std.memory;
+import std.vector;
+
+[[releases_memory_only]] class Pool {
+public:
+  Pool() {}
+  ~Pool() { std::println("never printed"); }
+};
+[[releases_memory_only]] struct Tag {
+  mut int value = 0;
+public:
+  Tag() = default;
+  ~Tag() { this.value = 1; }
+};
+class Session {
+public:
+  Session() {}
+  ~Session() { std::println("saved"); }
+};
+[[releases_memory_only]] class Holder {
+  Session session{};
+public:
+  Holder() {}
+  ~Holder() { std::println("never printed"); }
+};
+class Derived : public Pool {
+public:
+  Derived() : Pool() {}
+};
+
+Pool pool{};
+Tag tag{};
+Derived derived{};
+Pool pools[2] = {Pool(), Pool()};
+std::vector<Pool> marked{};
+Holder holder{};           //~ WARN GTI-S2143 the destructor of 'Session' never runs
+std::vector<Session> sessions{};  //~ WARN GTI-S2143 the destructor of 'Session' never runs
+
+int main() {
+  // The mark is about globals. A local is destroyed as ever.
+  Pool local{};
+  return 0;
+}

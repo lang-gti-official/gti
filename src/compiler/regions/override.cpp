@@ -27,10 +27,47 @@ public:
   // `inner` is the base as the object of the override's class has it, with
   // that object's positions.
   void run(const Typed &inner) {
-    if (!base.receiver || own.receiver->type.kind != base.receiver->type.kind ||
+    if (!own.receiver || !base.receiver ||
+        own.receiver->type.kind != base.receiver->type.kind ||
         own.parameters.size() != base.parameters.size() ||
         own.result.has_value() != base.result.has_value())
       return fail("an override whose signature has another form");
+    // Bound slots are not indexes into an ordinary signature namespace.
+    // Receiver/base storage needs a separate quantified comparison; refusing
+    // it here must precede every indexing or assumption about those slots.
+    const auto numbered = [](const SignatureShape &shape, Region position) {
+      return position != boundRegion && position <= shape.unwritten.size();
+    };
+    const auto valid = [&](const SignatureShape &shape) {
+      const auto typed = [&](const Typed &type, bool allowBound) {
+        return std::ranges::all_of(type.regions, [&](Region position) {
+          return (allowBound && position == boundRegion) ||
+                 numbered(shape, position);
+        });
+      };
+      if (!typed(*shape.receiver, false) ||
+          (shape.receiver->type.kind == Kind::Reference &&
+           shape.receiver->regions.empty()))
+        return false;
+      for (const auto &parameter : shape.parameters)
+        if (!typed(parameter, true))
+          return false;
+      if (shape.result && !typed(*shape.result, true))
+        return false;
+      return std::ranges::all_of(shape.declared, [&](const auto &relation) {
+        return numbered(shape, relation.first) &&
+               numbered(shape, relation.second);
+      });
+    };
+    if (!valid(own) || !valid(base) ||
+        !std::ranges::all_of(inner.regions, [&](Region position) {
+          return numbered(own, position) &&
+                 (position == staticRegion ||
+                  std::ranges::find(own.receiver->regions, position) !=
+                      own.receiver->regions.end());
+        }))
+      return fail(
+          "an override without ordinary receiver and relation positions");
     // The object's lifetimes and the borrow of it are the caller's too.
     mine.assign(own.unwritten.size() + 1, staticRegion);
     for (const Region position : own.receiver->regions)
@@ -126,8 +163,11 @@ private:
   }
 
   void flow(Region longer, Region shorter) {
-    if (longer != shorter && longer != staticRegion)
-      problem.flows.push_back({0, longer, shorter});
+    if (longer == boundRegion || shorter == boundRegion)
+      return fail("an override relation without its callable binder context");
+    if (longer == shorter || longer == staticRegion)
+      return;
+    problem.flows.push_back({0, longer, shorter});
   }
   void relate(const Typed &from, const Typed &to) {
     if (!sameShape(from.type, to.type) ||
@@ -140,6 +180,22 @@ private:
 
 } // namespace
 
+bool isNeeded(const InferredRelations *needs, Region number) {
+  return needs && std::ranges::any_of(*needs, [&](const auto &relation) {
+           return relation.first == number - 1 || relation.second == number - 1;
+         });
+}
+
+OverrideResult compareOverrideShapes(TypeTable &types,
+                                     const SignatureShape &own,
+                                     const SignatureShape &base,
+                                     const Typed &baseInOwn,
+                                     HirFunctionInstanceId method) {
+  OverrideResult result;
+  Comparison(types, own, base, method, result).run(baseInOwn);
+  return result;
+}
+
 OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
                                const MirFunctionInstance &function) {
   OverrideResult result;
@@ -149,8 +205,12 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
   open.erase(function.declaration);
   const MirClassInstance *owner =
       function.owner ? program.findClassInstance(*function.owner) : nullptr;
-  if (open.empty() || !owner)
+  if (open.empty())
     return result;
+  if (!owner) {
+    result.unsupported.push_back("an override without its owning class");
+    return result;
+  }
   types.setReport([&](std::string reason) {
     result.unsupported.push_back(std::move(reason));
   });
@@ -162,7 +222,9 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
                            &method.returnType);
   };
   const SignatureShape *own = signature(function, owner->type);
-  if (own && own->receiver) {
+  if (own && own->receiver &&
+      !(own->receiver->type.kind == Kind::Reference &&
+        own->receiver->regions.empty())) {
     std::vector<Typed> pending{own->receiver->type.kind == Kind::Reference
                                    ? types.referent(*own->receiver)
                                    : *own->receiver};
@@ -185,11 +247,24 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
                    method.virtualRoots.begin(), method.virtualRoots.end(),
                    [&](FunctionId root) { return roots.contains(root); })))
             continue;
-          open.erase(method.declaration);
-          for (const FunctionId root : method.virtualRoots)
-            open.erase(root);
-          if (const SignatureShape *base = signature(method, inner.type))
-            Comparison(types, *own, *base, method.id, result).run(inner);
+          if (const SignatureShape *base = signature(method, inner.type)) {
+            open.erase(method.declaration);
+            for (const FunctionId root : method.virtualRoots)
+              open.erase(root);
+            auto compared =
+                compareOverrideShapes(types, *own, *base, inner, method.id);
+            result.missing.insert(result.missing.end(),
+                                  compared.missing.begin(),
+                                  compared.missing.end());
+            result.unsupported.insert(result.unsupported.end(),
+                                      compared.unsupported.begin(),
+                                      compared.unsupported.end());
+            if (compared.verification)
+              result.verification = std::move(compared.verification);
+          } else {
+            result.unsupported.push_back(
+                "an override without the signature of its base method");
+          }
         }
       }
     }
@@ -197,6 +272,86 @@ OverrideResult compareOverride(const MirProgram &program, TypeTable &types,
   if (!open.empty())
     result.unsupported.push_back("an override without the method it overrides");
   types.setReport({});
+  return result;
+}
+
+OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
+                               const InferredRelations *needs,
+                               const SignatureShape &promised) {
+  OverrideResult result;
+  const auto fail = [&](std::string reason) {
+    result.unsupported.push_back(std::move(reason));
+  };
+  if (target.parameters.size() != promised.parameters.size() ||
+      target.result.has_value() != promised.result.has_value()) {
+    fail("a conversion to a callable whose signature has another form");
+    return result;
+  }
+  Problem problem;
+  problem.regions.push_back({.universal = true});
+  problem.blocks.push_back({.first = 0, .last = 1, .successors = {}});
+  problem.pointCount = 2;
+  const auto add = [&](bool universal) {
+    problem.regions.push_back({.universal = universal});
+    return static_cast<Region>(problem.regions.size() - 1);
+  };
+  // The caller through the callable chooses its lifetimes, and the call finds
+  // the target's.
+  std::vector<Region> theirs, mine;
+  for (std::size_t i = 0; i < promised.unwritten.size(); ++i)
+    theirs.push_back(add(true));
+  for (std::size_t i = 0; i < target.unwritten.size(); ++i)
+    mine.push_back(add(false));
+  for (const Region region : target.generic)
+    if (!isNeeded(needs, region))
+      mine[region - 1] = boundRegion;
+  // How long the borrow of the target lasts is nobody's choice.
+  if (target.receiver)
+    for (const Region region : target.receiver->regions)
+      if (region != staticRegion && region != boundRegion &&
+          mine[region - 1] != boundRegion)
+        problem.regions[mine[region - 1]].universal = true;
+  const auto at = [](const std::vector<Region> &regions, Region number) {
+    return number == staticRegion || number == boundRegion
+               ? number
+               : regions[number - 1];
+  };
+  const auto flow = [&](Region longer, Region shorter) {
+    // What a signature binds outlives whatever the declaration asks.
+    if (longer == shorter || longer == staticRegion || longer == boundRegion)
+      return;
+    if (shorter == boundRegion)
+      return fail("a callable for one lifetime where each call chooses");
+    problem.flows.push_back({0, longer, shorter});
+  };
+  const auto relate = [&](const Typed &from, const Typed &to) {
+    if (!sameShape(from.type, to.type) || !types.flows(from, to, flow))
+      fail("a conversion to a callable whose types are not its own");
+  };
+  for (const auto &[longer, shorter] : promised.declared)
+    problem.known.emplace_back(at(theirs, longer), at(theirs, shorter));
+  for (const auto &[longer, shorter] : target.declared)
+    flow(at(mine, longer), at(mine, shorter));
+  if (needs)
+    for (const auto &[longer, shorter] : *needs)
+      flow(mine[longer],
+           shorter == staticSlotPosition ? staticRegion : mine[shorter]);
+  for (std::size_t i = 0; i < target.parameters.size(); ++i)
+    relate(renamed(promised.parameters[i], theirs),
+           renamed(target.parameters[i], mine));
+  if (target.result)
+    relate(renamed(*target.result, mine), renamed(*promised.result, theirs));
+
+  const Solution solution = solve(problem);
+  if (auto wrong = verifySolution(problem, solution))
+    result.verification = std::move(wrong);
+  // The callable's lifetimes have the first regions, in their order.
+  for (const MissingRelation &missing : solution.missing) {
+    if (missing.longer > theirs.size() || missing.shorter > theirs.size())
+      fail("a conversion that needs something of the function's own object");
+    else
+      result.needs.emplace_back(missing.longer, missing.shorter);
+  }
   return result;
 }
 

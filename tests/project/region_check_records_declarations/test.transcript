@@ -1,0 +1,63 @@
+// The records of tests/project/region_check_records, after edits of
+// declarations.
+env GTI_REGION_CHECK=all,records
+$ gti build
+stderr: region-check record: accepted slots (
+$ python3 edit.py "v + 1" "v + 2"
+$ gti build
+stderr: region-check reused: main (
+// Only the lifetimes of a signature change. Whoever names the function is
+// compiled again, and the callers of those are not.
+$ python3 edit.py "pass<lifetime a, lifetime b>(mut View<a>& into, View<a> x, View<b> y) { fill(into, x, y); }" "pass<lifetime a, lifetime b>(mut View<a>& into, View<b> x, View<a> y) { fill(into, y, x); }"
+$ gti build
+stderr: region-check record: rejected near (
+stderr: region-check part record: rejected near (
+stderr: region-check part record: accepted pass (
+stderr: region-check reused: slots (
+$ python3 edit.py "pass<lifetime a, lifetime b>(mut View<a>& into, View<b> x, View<a> y) { fill(into, y, x); }" "pass<lifetime a, lifetime b>(mut View<a>& into, View<a> x, View<b> y) { fill(into, x, y); }"
+$ gti build
+stderr: region-check record: accepted near (
+!stderr: record: rejected
+// What else a caller depends on. A constexpr function that a condition asks:
+$ python3 edit.py "return false" "return true"
+$ gti build
+stderr: region-check part record: rejected by_constant (
+stderr: region-check reused: by_overload (
+$ python3 edit.py "return true" "return false"
+// A default argument:
+$ python3 edit.py "int v = 1" "int v = 2"
+$ gti build
+stderr: region-check part record: accepted uses_default (
+stderr: region-check reused: main (
+// A new overload that a call takes instead:
+$ python3 edit.py "int64_t z) { return x; }" "int64_t z) { return x; } View<b> choose<lifetime a, lifetime b>(View<a> x, View<b> y, int z) { return y; }"
+$ gti build
+stderr: region-check part record: rejected by_overload (
+stderr: region-check reused: by_constant (
+$ python3 edit.py " View<b> choose<lifetime a, lifetime b>(View<a> x, View<b> y, int z) { return y; }" ""
+// An edit of any other declaration that the check reads brings all bodies back:
+// an alias, a field, a base, an attribute, a destructor, a conformance.
+$ python3 edit.py "struct Slots" "[[unsafe_drop_unobserved]] struct Slots"
+$ gti build
+stderr: region-check record: accepted slots (
+!stderr: region-check reused
+$ python3 edit.py "{ int n; }" "{ int n; ~Plain() {} }"
+$ gti build
+stderr: region-check record: accepted slots (
+!stderr: region-check reused
+$ python3 edit.py "for concept mark<Plain> { int of(Plain& value) { return value.n; } };" ""
+$ gti build
+stderr: region-check record: accepted slots (
+!stderr: region-check reused
+$ python3 edit.py "= Pair<a, b>;" "= Pair<b, a>;"
+$ gti build
+stderr: region-check record: rejected main (
+!stderr: region-check reused
+$ python3 edit.py "  int&<b> other;" "  int&<b> other; int more = 1;"
+$ gti build
+stderr: region-check record: accepted slots (
+!stderr: region-check reused
+$ python3 edit.py "class Leaf {" "class Leaf : public Base {"
+$ gti build
+stderr: region-check record: accepted slots (
+!stderr: region-check reused

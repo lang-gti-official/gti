@@ -63,6 +63,9 @@ def main() -> None:
         "tests/unit/language_queries_tests.cpp",
         "tests/unit/mir_contract_forgery_tests.cpp",
         "tests/unit/semantic_request_reuse_tests.cpp",
+        # Copies the semantic model and rechecks a second program on one
+        # visitor. Frontend creates independent snapshots for each request.
+        "tests/unit/projected_store_slots.cpp",
         # Rechecks parsed syntax without a SourceManager to verify source-text
         # queries reject missing owning buffers; Frontend always supplies one.
         "tests/unit/expression_text_api_tests.cpp",
