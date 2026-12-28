@@ -2278,7 +2278,10 @@ marker role used by `?` propagation, which through `std::tryable` branches on
 its `has_value` call and returns the residual's construction or registered conversion. Each propagation
 failure edge retains a path-exclusive boundary alongside the one ordinary
 continuation boundary, so verification can prove exact temporary and lexical
-cleanup without reopening HIR. Program v48 and body v44 serialize the exact
+cleanup without reopening HIR. If propagation leaves nested result regions,
+the residual path unwinds each region from the inside out. Each region's locals
+end before the enclosing expression's loans and temporaries. The success path
+keeps its original scope and temporary state. Program v48 and body v44 serialize the exact
 designated stored-reference field on a by-value carrier's `Stored` entry loan.
 Verification binds that field to the unprojected formal-parameter source and
 uses it to prove the exact runtime referent or returned carrier transfer without
@@ -5050,6 +5053,16 @@ and annotate payload constructions, call results and local reads and moves.
 The program verifier checks each annotation against its own reconstruction. A local's set after an `if` joins both branches' owners and
 alternatives; a loop forgets every local set, a `switch` keeps only sets no arm
 changed, and lending a local mutably forgets its set.
+
+When several whole-value stores attach different loan groups to the same
+binding, a read-only call borrowing that binding must use the group reaching
+the call. The verifier follows the exact typed producer and checks its group
+against executable store effects. Every incoming path must agree. A write,
+an expired loan or an unknown effect invalidates the proof. The full list of
+owners, permissions and guards must agree with the reconstructed value. A
+compact constructor loan can omit its sole field path only when the typed
+constructor proof recovers that path. A constructor retaining the call result
+must observe the same live group and preserve all its owners.
 
 A loan's carriers are MIR's own: a loan starts with the binding or formal
 that holds it, and lowering each later transfer records its recipient.
