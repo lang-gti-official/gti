@@ -2,6 +2,7 @@
 #include "gti/ast_clone.h"
 #include "gti/background_release.h"
 #include "gti/instance_identities.h"
+#include "gti/native_region_proof.h"
 
 #include "application_body_cache.h"
 #include "diagnostic_registry.h"
@@ -3527,6 +3528,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     const auto resetLowering = [&] {
       result.inspectionGap.clear();
       result.qualifiedRegions.reset();
+      result.nativeRegionProof_.reset();
       result.semanticValid = true;
       result.mirBorrowRejected = false;
       result.hirValid = result.failureMetadataValid = result.mirValid = false;
@@ -3638,6 +3640,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
            options.cancellation->load(std::memory_order_relaxed));
       if (cancelled) {
         result.cancelled = true;
+        result.nativeRegionProof_.reset();
         if (retryingPackageSources)
           resetLowering();
       }
@@ -4542,6 +4545,62 @@ void Frontend::verifyLowering(
     result.mir.setHiddenImplementations(*executableHidden);
     result.hir.setHiddenImplementations(*std::move(executableHidden));
   }
+  retainNativeRegionProof(entryPath, result, semantics);
+}
+
+void Frontend::retainNativeRegionProof(const std::filesystem::path &entryPath,
+                                       FrontendResult &result,
+                                       SemanticVisitor &semantic) const {
+  result.nativeRegionProof_.reset();
+  // Observers can access the live provider, so this transaction cannot
+  // establish unchanged pairing when either callback is configured. Keep
+  // their diagnostic behavior, but do not issue execution authority.
+  if (!options.requireRegions || !options.retainNativeProof ||
+      options.inspectMir || options.inspectSemantics ||
+      !result.canGenerateCode() || result.cancelled ||
+      result.hadSuppressedDiagnostics || !result.inspectionGap.empty() ||
+      hasErrorDiagnostics(result.diagnostics) ||
+      (options.cancellation &&
+       options.cancellation->load(std::memory_order_relaxed)))
+    return;
+
+  // This is the final pair, after executable trimming and hidden-target
+  // replacement. An earlier diagnostic graph's report cannot certify it.
+  const PhaseTimeScope timeScope("region-check-final-proof");
+  if (!verifyMirProgram(result.mir).valid()) {
+    result.diagnostics.push_back(makeDiagnostic(
+        "GTI-B0001", DiagnosticPhase::Backend,
+        SourceSpan{entryPath.string(), 0, 0, 1},
+        "Internal compiler error: final native proof input has invalid MIR."));
+    result.mirValid = false;
+    return;
+  }
+  auto report = checkRegions(result.hir, result.mir, semantic);
+  settleRegionBodies(result.hir, result.mir, semantic, report);
+  auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
+                                       result.sources, entryPath.string());
+  if (!errors.empty()) {
+    append(result.diagnostics, errors);
+    result.semanticValid = false;
+    result.mirBorrowRejected = true;
+    result.mirValid = false;
+    return;
+  }
+  if (options.cancellation &&
+      options.cancellation->load(std::memory_order_relaxed))
+    return;
+  std::vector<std::pair<MirBodyAddress, RegionRelations>> rows;
+  rows.reserve(report.bodies.size());
+  for (auto &body : report.bodies)
+    rows.emplace_back(body.address, std::move(body.row));
+
+  // Freeze by moving the exact checked graph. The compatibility field is a
+  // distinct working copy; later optimizer adoption must compare it exactly
+  // and share this source, rather than make a third graph.
+  MirSource source(std::move(result.mir));
+  result.mir = source.program();
+  result.nativeRegionProof_ = std::shared_ptr<const NativeRegionProof>(
+      new NativeRegionProof(std::move(source), std::move(rows)));
 }
 
 void Frontend::appendParserDiagnostics(

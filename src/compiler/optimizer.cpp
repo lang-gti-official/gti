@@ -1,4 +1,5 @@
 #include "gti/optimizer.h"
+#include "gti/native_region_proof.h"
 #include "gti/support.h"
 
 #include "gti/mir_editor.h"
@@ -1334,7 +1335,22 @@ struct SafetyCensus {
 } // namespace
 
 OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
-  OptimizedProgram result(std::move(request.mir));
+  OptimizedProgram result;
+  if (request.nativeProof) {
+    // IDs, hashes, validity bits and reports are not source correspondence.
+    // The request's mutable graph must be the exact compatibility copy of
+    // the privately issued immutable source before any optimization runs.
+    if (request.mir != request.nativeProof->sourceMir()) {
+      result.report.inputVerification.errors.push_back(
+          {.message = "native proof does not match optimizer source MIR"});
+      return result;
+    }
+    result.sourceMir_ = request.nativeProof->source_;
+    result.nativeProof_ = std::move(request.nativeProof);
+    result.mir = std::move(request.mir);
+  } else {
+    result = OptimizedProgram(std::move(request.mir));
+  }
   result.report.verificationEnabled = request.options.verifyMir;
 
   // Vocabulary admission is unconditional. Disabling expensive verification
@@ -1363,7 +1379,8 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
             : mir_detail::verifyMirOptimizationInput(result.sourceMir());
   }
 
-  result.mir = result.sourceMir();
+  if (!result.nativeProof_)
+    result.mir = result.sourceMir();
   if (!result.report.inputVerification.valid())
     return result;
 

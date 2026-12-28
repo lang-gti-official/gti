@@ -35,6 +35,7 @@
 namespace lang {
 
 struct RegionCheckReport;
+class NativeRegionProof;
 class RegionSchemeProvider;
 class SemanticVisitor;
 class VerifiedMacroUnit;
@@ -115,6 +116,10 @@ struct FrontendOptions {
   // RFC 0021 judgment before it can produce an artifact. A reporting hook
   // cannot supply that judgment or suppress a diagnostic.
   bool requireRegions = false;
+  // Retain a fresh final executable judgment for future native admission.
+  // Diagnostic-only clients leave this off. Observer callbacks make proof
+  // issuance unavailable; they still run. It never disables legacy rules.
+  bool retainNativeProof = false;
   [[nodiscard]] bool needsRegionFacts() const {
     return requireRegions || inspectMir;
   }
@@ -359,12 +364,18 @@ struct FrontendResult {
   // FrontendOptions::deferPreambleBuild.
   std::shared_ptr<SemanticPreambleBuild> deferredPreambleBuild;
 
+  [[nodiscard]] std::shared_ptr<const NativeRegionProof>
+  nativeRegionProof() const {
+    return nativeRegionProof_;
+  }
+
   [[nodiscard]] bool canGenerateCode() const {
     return sourceValid && syntaxValid && semanticValid && hirValid &&
            failureMetadataValid && mirValid;
   }
 
 private:
+  std::shared_ptr<const NativeRegionProof> nativeRegionProof_;
   struct LookupCandidate {
     Token token;
     bool uniqueSpelling;
@@ -486,6 +497,10 @@ private:
                  HirLoweringResult &hir, SemanticVisitor &semantics,
                  LoweringReuse *reuse,
                  std::unordered_set<const FunctionDecl *> &retrySources) const;
+
+  void retainNativeRegionProof(const std::filesystem::path &entryPath,
+                               FrontendResult &result,
+                               SemanticVisitor &semantic) const;
 
   FrontendOptions options;
 };

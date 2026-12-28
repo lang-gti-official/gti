@@ -84,6 +84,29 @@ Only the final lowering attempt contributes diagnostics. The editor
 uses this path for full verification. Partial editor queries provide no
 evidence that a program passed.
 
+An internal opt-in, `FrontendOptions::retainNativeProof`, retains a private
+`NativeRegionProof` only alongside required native checking. The frontend
+issues it inside its own final lowering transaction, while the exact HIR and
+semantic visitor remain alive. After reachable trimming and hidden-target
+replacement it verifies MIR again and performs a fresh complete native check.
+Retries and cancellation discard the candidate. Inspection callbacks still
+run but make issuance unavailable because they expose mutable semantic state.
+An uninstantiated generic declaration is not a missing executable instance;
+every actual instance remains subject to complete checking.
+
+The proof owns immutable source MIR and final relations, independently of the
+public compatibility MIR and diagnostic reports. No caller-supplied provider,
+validity flag, report, or fingerprint can issue it. Optimizer adoption compares
+the entire mutable input with the certified source, even when compiler
+validation is disabled, and shares source ownership while consuming the
+existing working copy. This checkpoint does not remove any legacy rule or
+authorize backend admission: mandatory proof transfer through canonical
+rewrites, lowered-program verification, constants, macros and package reuse
+remains required before native rules can replace legacy rules. A complete
+native program proof can replace an explicitly owned legacy rule without
+reconstructing a second per-loan provenance graph; a partial bridge would
+need exact obligation correspondence.
+
 Qualification rechecks source-backed records. For a detached library the
 bundle configuration identifies the required checker and rules version.
 A comparison build cannot supply that bundle, even when its exported

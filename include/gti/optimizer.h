@@ -3,9 +3,9 @@
 #include "gti/constant_evaluator.h"
 #include "gti/hir.h"
 #include "gti/mir.h"
+#include "gti/mir_source.h"
 #include "gti/optimization/report.h"
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -18,6 +18,7 @@
 namespace lang {
 
 class OptimizationResult;
+class NativeRegionProof;
 
 enum class OptimizationLevel {
   O0,
@@ -41,63 +42,39 @@ struct OptimizationRequest {
   TargetInfo target = TargetInfo::host();
   OptimizationOptions options;
   const OptimizationResult *compatibility = nullptr;
+  std::shared_ptr<const NativeRegionProof> nativeProof;
 };
 
 class OptimizedProgram {
 public:
-  OptimizedProgram() : OptimizedProgram(MirProgram{}) {}
+  OptimizedProgram() = default;
   explicit OptimizedProgram(MirProgram source)
-      : sourceMir_(std::make_shared<Source>(std::move(source))) {}
+      : sourceMir_(std::move(source)) {}
 
-  OptimizedProgram(const OptimizedProgram &) = default;
-  OptimizedProgram &operator=(const OptimizedProgram &) = default;
-  OptimizedProgram(OptimizedProgram &&other) noexcept
-      : mir(std::move(other.mir)), report(std::move(other.report)),
-        sourceMir_(other.sourceMir_) {}
-  OptimizedProgram &operator=(OptimizedProgram &&other) noexcept {
-    if (this != &other) {
-      sourceMir_ = other.sourceMir_;
-      mir = std::move(other.mir);
-      report = std::move(other.report);
-    }
-    return *this;
-  }
-
-  // Shared ownership is not a verification receipt. The source cannot be
-  // changed through this interface; consumers still require their proofs.
+  // Source ownership is shared; mutable optimized MIR and reports are copied.
   [[nodiscard]] const MirProgram &sourceMir() const {
-    return sourceMir_->program;
+    return sourceMir_.program();
   }
   [[nodiscard]] std::shared_ptr<const MirProgram> sourceMirOwner() const {
-    // Once published, even a weak owner must never observe extraction mutate
-    // this snapshot after all other strong owners have gone away.
-    sourceMir_->published.store(true, std::memory_order_release);
-    return {sourceMir_, &sourceMir_->program};
+    return sourceMir_.share();
   }
-  // Preserve the driver's no-copy return to a retained frontend when this is
-  // the last owner. An outstanding source owner must retain its exact value.
   [[nodiscard]] MirProgram takeSourceMir() && {
-    if (sourceMir_.use_count() == 1 &&
-        !sourceMir_->published.load(std::memory_order_acquire)) {
-      auto source =
-          std::exchange(sourceMir_, std::make_shared<Source>(MirProgram{}));
-      return std::move(source->program);
-    }
-    return sourceMir_->program;
+    return std::move(sourceMir_).take();
   }
 
+  [[nodiscard]] std::shared_ptr<const NativeRegionProof>
+  nativeRegionProof() const {
+    return nativeProof_;
+  }
   MirProgram mir;
   OptimizationReport report;
 
   [[nodiscard]] bool valid() const { return report.valid(); }
 
 private:
-  struct Source {
-    explicit Source(MirProgram value) : program(std::move(value)) {}
-    MirProgram program;
-    std::atomic<bool> published = false;
-  };
-  std::shared_ptr<Source> sourceMir_;
+  MirSource sourceMir_;
+  std::shared_ptr<const NativeRegionProof> nativeProof_;
+  friend class OptimizationPipeline;
 };
 
 using IntegerConstant = ConstantInteger;

@@ -175,6 +175,16 @@ it; otherwise the return is an independent copy. Publication permanently
 freezes the source, including for weak observers. Moving an optimizer result
 keeps its source accessible in both objects while moving the mutable output.
 
+The shared `MirSource` owner is also used by the private native-region
+proof producer. An optimizer request with such a proof must exactly match its
+source before it can adopt the compatibility MIR as the working graph. It
+shares the certified source instead of copying another graph. Ordinary
+non-retained codegen therefore needs two graphs; returning a mutable source to
+a retained frontend can require an additional copy while the proof remains
+alive. Early-copy peak memory and this retained path require measurement.
+Source adoption does not bypass existing verification or establish final
+native backend admission.
+
 The frontend verifies the source MIR of every program it accepts: that is the
 borrow checker, and it always runs. Everything this document says the optimizer
 and the lowered-program builder verify after that, including input
