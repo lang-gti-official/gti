@@ -71,6 +71,35 @@ takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.
 
+A symbolic type argument used only for its identity can retain nested
+structure such as `Cell<T>&` without a concrete storage layout. The comparison
+checker verifies the argument against the declaration's region scheme before
+omitting it from callable slot classification. Types used for a receiver,
+parameter, result or stored value still require their ordinary layout.
+A missing nominal declaration leaves the check incomplete.
+
+The comparison checker uses the caller’s numbered lifetime slots when a
+call explicitly forwards a type parameter and recovers a typed pointer.
+A raw borrow preserves each callable slot of the pointee, including repeated
+bound occurrences. The owner still bounds the reference and mutable borrows
+still require retention. Missing identity evidence leaves the ordinary
+pointer recovery checks in force.
+
+For a store through an overloaded subscript, MIR lowering and the comparison
+checker use the same argument selection. The index evaluates under the
+receiver reservation. The returned mutable reference protects the subsequent
+store. A nested store within an index still contributes its entire evaluation
+to the outer reservation.
+
+Only an accepted body publishes a determined relation row. When an erased
+callable's contract is uncertain, a provisional rejection can depend on tying
+the receiver to an invocation's arguments. The comparison checker propagates
+that uncertainty to affected callers, including callers of a function with a
+missing callee definition. It checks the diagnostic again without the disputed
+ties. Independent errors keep their own source paths. If none survive, the
+body is unsupported. This diagnostic check cannot establish acceptance or
+supply a relation row.
+
 An artifact that is built from source alone is judged in the build's own
 analysis (`BuildRegionCheck`), which must compile, print and save the same as
 without the check. Constructors that nothing calls are lowered apart for it.
@@ -133,9 +162,20 @@ lifetimes fresh through a generic holder. Unused parameters and opaque uses do
 not establish that property. Named outside lifetimes retain covariance or
 contravariance; mutable paths retain invariance, and erased targets still have
 to satisfy their signature and override contracts.
+When reconstructing a specialized class from an erased type, the declaration
+supplies its lifetime pattern. A callable result tied to the enclosing object
+keeps that lifetime even with no arguments. An unwritten nullary result still
+defaults to static. Each reconstruction freshens local binders independently.
 A returned callable's bound signature slots need no ordinary input supplier;
 this is decided after numbering, so generic or material occurrences that make
 the slot an outside lifetime retain the supplier requirement.
+
+Before comparing overrides, the checker verifies that receiver positions,
+projected base positions and declared lifetime relations refer to numbered
+slots in their own signatures or to static storage. A callable lifetime
+bound at invocation has no ordinary receiver slot. If an override requires
+that mapping or a base signature is unavailable, the checker reports
+incomplete coverage and withholds the judgment.
 
 Receiver evaluation keeps the place selected before the arguments. A staged
 method receiver rooted in a local/reference binding or `this`, with only stable

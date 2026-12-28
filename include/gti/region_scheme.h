@@ -328,6 +328,9 @@ struct WrittenRegions {
   // The type arguments and the lifetime arguments of a call, in order.
   std::vector<RegionType> arguments;
   std::vector<SchemeRegion> lifetimes;
+  // A bare type parameter can carry slots even when no lifetime was
+  // written. Its identity is evidence only at a matching concrete call.
+  std::vector<std::pair<std::size_t, GenericParameterId>> forwarded;
   std::optional<std::string> incomplete;
 };
 

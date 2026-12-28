@@ -3249,6 +3249,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
+    semantic.setProjectedStoreRecording(options.recordProjectedStores);
     semantic.setLambdaSchemeRecording(options.inspectSemantics ||
                                       options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,

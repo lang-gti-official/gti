@@ -116,6 +116,9 @@ struct SignatureShape {
   std::optional<std::pair<std::size_t, std::size_t>> pack;
   // A method that takes its parameters from an erased callable's signature.
   bool callable = false;
+  // Receiver occurrences bound inside its callable type that also reach
+  // material formal arguments. Diagnostic provenance only, before numbering.
+  std::vector<std::size_t> invocationSlots;
 
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;
@@ -125,6 +128,10 @@ struct SignatureShape {
   // takes all that are left. Then the lifetimes it can write, and the slots of
   // the class before the `::` of a static member.
   struct Argument {
+    GenericParameterId parameter = 0;
+    // Only a direct T* result can use this argument as its whole pointee.
+    bool returnedPointee = false;
+    bool canonical = false;
     std::vector<Region> regions;
     bool pack = false;
   };
@@ -184,6 +191,7 @@ struct IntrinsicShape {
   // Of the declaration, where the operation has one that says something.
   std::optional<SignatureShape> signature;
   std::vector<std::pair<Region, Region>> relations;
+  std::vector<std::pair<Region, Region>> callableIdentities;
   // The object made from the inputs that follow the first `firstArgument`.
   std::optional<Typed> construction;
   std::size_t firstArgument = 0;

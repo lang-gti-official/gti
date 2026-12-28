@@ -12,6 +12,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <regex>
 #include <set>
 #include <string>
@@ -27,6 +28,7 @@ struct Expected {
   RegionVerdict verdict;
   // Part of the first error.
   std::string_view error = {};
+  std::optional<std::set<std::pair<std::size_t, std::size_t>>> required = {};
 };
 constexpr RegionVerdict accepted = RegionVerdict::Accepted;
 constexpr RegionVerdict rejected = RegionVerdict::Rejected;
@@ -117,6 +119,11 @@ int check(std::string_view what, const std::string &source,
       if (body.verdict != one.verdict) {
         fail(one.function, "unexpected verdict");
         std::cerr << formatRegionReport({{body}}, true);
+      } else if (one.required &&
+                 (one.required->size() != body.inferred.size() ||
+                  *one.required !=
+                      std::set(body.inferred.begin(), body.inferred.end()))) {
+        fail(one.function, "unexpected caller lifetime requirements");
       } else if (!one.error.empty()) {
         // An unsupported body has reasons and no errors.
         std::string all;
@@ -4328,6 +4335,35 @@ int main() { return 0; }
                 {"Fine::constructor", accepted}}) != 0;
 }
 
+// Reconstructing the class pattern cannot invent a static result, or
+// remove the requirement when the caller actually writes static.
+GTI_UNIT_TEST(region_check_specialized_result) {
+  return check("specialized result", R"(
+struct Callback<R&<environment>(Args...), lifetime environment> {
+  R&<environment> value;
+  Callback(R&<environment> input) : value(input) {}
+};
+int read<lifetime a>(int&<a> input) {
+  Callback<int&<a>(), a> value{input};
+  return value.value;
+}
+int fixed(int&<static> input) {
+  Callback<int&<static>(), static> value{input};
+  return value.value;
+}
+int wrong<lifetime a>(int&<a> input) {
+  Callback<int&<static>(), static> value{input};
+  return value.value;
+}
+int main(){return 0;}
+)",
+               {{"read", accepted},
+                {"fixed", accepted},
+                {"wrong", rejected, "must outlive static"},
+                {"Callback::constructor", accepted}},
+               {}, {}, true);
+}
+
 // LC-7: a constructor with an unwritten parameter lifetime says by its body
 // that the object keeps it. With a lifetime of its own it has to write that.
 GTI_UNIT_TEST(region_check_constructor_lifetimes) {
@@ -7190,6 +7226,52 @@ int main() { auto zones = std::chrono::tzdb::try_load_default(); return 0; }
   return elements + bytes;
 }
 
+// Reflection can name a method's type parameter without constructing it.
+// Material occurrences and unknown identities still need a concrete type.
+GTI_UNIT_TEST(region_check_reflected_method_identity) {
+  const std::string source = R"(
+import std.meta;
+class Queries {
+public:
+  T echo<T>(T value) { return value; }
+};
+int material<T>(T value) { return 1; }
+int main() {
+  static_assert(std::meta::is_same<std::meta::return_type<Queries, 0>,
+                                    std::meta::parameter_type<Queries, 0, 0>>());
+  return material<int>(0);
+}
+)";
+  int failures = check(
+      "reflected method identity", source,
+      {{"is_same", accepted}, {"material", accepted}, {"main", accepted}});
+  const auto substitute = [](std::string_view name, SemanticType type,
+                             bool material) -> Edit {
+    return [=](const HirProgram &hir, MirProgram &mir) {
+      for (const auto &fn : hir.functionInstances())
+        if (fn.source && fn.source->name().lexeme == name) {
+          auto *instance = const_cast<MirFunctionInstance *>(
+              mir.findFunctionInstance(fn.id));
+          instance->typeArguments.at(0) = type;
+          if (material)
+            instance->parameterTypes.at(0) = type;
+          return;
+        }
+      throw std::runtime_error("missing reflected identity control");
+    };
+  };
+  auto projection = SemanticType::typeParameter(1);
+  projection.projectionConcept = 1;
+  for (const auto &type : {SemanticType::typeParameter(0), projection,
+                           SemanticType(SemanticType::Unknown)})
+    failures += check("missing identity", source, {{"is_same", unsupported}},
+                      substitute("is_same", type, false));
+  failures +=
+      check("material parameter", source, {{"material", unsupported}},
+            substitute("material", SemanticType::typeParameter(1), true));
+  return failures;
+}
+
 // `field.get(object)` is the field itself, also in a `constexpr for`.
 GTI_UNIT_TEST(region_check_reflected_fields) {
   return check("reflected fields", R"(
@@ -9245,6 +9327,47 @@ int main() { return 0; }
              {}, true);
 }
 
+// The index evaluates before operator[] returns, the compound RHS after it.
+GTI_UNIT_TEST(region_check_index_reservation_end) {
+  const std::string source = R"(class Row {
+  mut int cells[2] = {};
+public:
+  Row() = default;
+  mut int& operator[](uint64_t i) mut { return this.cells[i]; }
+};
+class Table {
+  mut Row rows[2] = {};
+public:
+  Table() {}
+  mut Row& operator[](uint64_t i) mut { return this.rows[i]; }
+  mut Row& get() mut { return this.rows[0]; }
+};
+uint64_t change(mut Table& t) { t.get()[0u64] = 1; return 0u64; }
+void nested(mut Table& t) { t[uint64_t(0)][uint64_t(1)] += 4; }
+void loop(mut Table& t) { for (mut int i = 0; i < 3; i += 1) { t.get()[uint64_t(0)] += 3; } }
+void conflict(mut Table& t, bool b) { t.get()[b ? change(t) : 0u64] += 3; }
+void otherArm(mut Table& t, bool b) { for (mut int i = 0; i < 2; i += 1) { t.get()[b ? 0u64 : change(t)] += 3; } }
+void inner(mut Table& t, mut Table& u) { t.get()[uint64_t(u.get()[0u64] += int(change(t)))] += 3; }
+void separate(mut Table& t, mut Table& u) { t.get()[uint64_t(u.get()[0u64] += 1)] += 3; }
+int main() { return 0; }
+)";
+  const std::vector<Expected> expected{{"nested", accepted},
+                                       {"loop", accepted},
+                                       {"conflict", rejected, "conflicts"},
+                                       {"otherArm", rejected, "conflicts"},
+                                       {"inner", rejected, "conflicts"},
+                                       {"separate", accepted}};
+  return check("index reservation", source, expected, {}, {}, true) +
+         check(
+             "renumbered index reservation", source, expected,
+             [](const HirProgram &hir, MirProgram &mir) {
+               for (const auto *name : {"nested", "loop", "conflict",
+                                        "otherArm", "inner", "separate"})
+                 reverseBlocks(bodyOf(hir, mir, name));
+             },
+             {}, true);
+}
+
 // A returned callable binds its own input lifetimes, while a static or
 // generic outside slot keeps the declared invocation restriction.
 GTI_UNIT_TEST(region_check_returned_callable_signatures) {
@@ -9387,4 +9510,741 @@ GTI_UNIT_TEST(region_check_callable_row_rank_identity) {
     return 1;
   }
   return 0;
+}
+
+// A doubted erased model supplies no body proof;
+// uncertainty must neither invent a rejection nor hide an unrelated conflict.
+GTI_UNIT_TEST(region_check_erasure_doubt_preserves_independent_errors) {
+  const std::string prefix = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List = std::vector<std::string_view>;
+int main() {
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+    [](mut List& a, mut List& b) {
+      a.swap(b); unsafe { free(nullptr); }
+    }};
+)";
+  const auto source = [&](bool shortOwner, bool independent) {
+    std::string text = prefix;
+    if (!shortOwner)
+      text += "  std::string owner{\"text\"};\n";
+    text += "  mut List out{};\n  {\n";
+    if (shortOwner)
+      text += "    std::string owner{\"text\"};\n";
+    text += R"(
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out,in);
+  }
+)";
+    if (independent)
+      text += R"(
+  mut int unrelated = 1;
+  int& held = unrelated;
+  unrelated = 2;
+  int observed = held;
+)";
+    text += "  return out[0u64] == \"text\" ? 0 : 1;\n}\n";
+    return text;
+  };
+  // pastRefusals=true uses the existing narrowly scoped old-checker overlook
+  // list so invalid source still reaches inspection. No program is executed.
+  const auto unknown =
+      std::vector<Expected>{{"main", unsupported, "not covered"},
+                            {"mut_move_function_model::invoke", unsupported}};
+  int failures = check("valid erased swap without a model proof",
+                       source(false, false), unknown, {}, {}, true);
+  failures += check("invalid erased swap without a model proof",
+                    source(true, false), unknown, {}, {}, true);
+  failures += check("independent conflict beside doubted erased swap",
+                    source(false, true),
+                    {{"main", rejected, "an assignment"},
+                     {"mut_move_function_model::invoke", unsupported}},
+                    {}, {}, true);
+  return failures;
+}
+
+// Omitted callees must seed doubt propagation
+// again when removing their provisional receiver tie withdraws a rejection.
+GTI_UNIT_TEST(region_check_omitted_receiver_tie_reaches_grandcaller) {
+  const std::string source = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+using List=std::vector<std::string_view>;
+int forward(int& marker) {
+  mut std::move_only_function<void(mut List&,mut List&) mut> exchange{
+    [](mut List& a,mut List& b) { a.swap(b); unsafe { free(nullptr); } }};
+  std::string owner{"text"};
+  mut List out{};
+  { mut List in{}; in.push_back(owner.view()); exchange(out,in); }
+  return out[0u64]=="text" ? 0 : 1;
+}
+int grandcaller(int& marker) { return forward(marker); }
+int recursive(int& marker, bool repeat) {
+  if (repeat) { return recursive(marker, false); }
+  return forward(marker);
+}
+int main() { int n = 1; return grandcaller(n)+recursive(n, true); }
+)";
+  int failures = 0;
+  // Test both absent evidence and an explicitly undetermined stored row.
+  for (const bool stored : {false, true}) {
+    unsigned omitted = 0;
+    const Edit omit = [&](const HirProgram &hir, MirProgram &mir) {
+      std::set<HirFunctionInstanceId> targets;
+      for (const auto &function : hir.functionInstances()) {
+        if (!function.source || function.source->name().lexeme != "forward")
+          continue;
+        const auto *body = mir.findFunctionInstance(function.id);
+        if (!body)
+          continue;
+        for (const auto &block : body->body.blocks)
+          for (const auto &instruction : block.instructions) {
+            if (instruction.kind != MirInstructionKind::Call ||
+                !instruction.functionTarget)
+              continue;
+            const auto *callee =
+                mir.findFunctionInstance(*instruction.functionTarget);
+            if (!callee || !callee->owner)
+              continue;
+            for (const auto &owner : hir.classInstances())
+              if (owner.id == *callee->owner && owner.source &&
+                  owner.source->name().lexeme == "move_only_function")
+                targets.insert(callee->id);
+          }
+      }
+      for (const auto id : targets) {
+        auto *callee =
+            const_cast<MirFunctionInstance *>(mir.findFunctionInstance(id));
+        callee->body.blocks.clear();
+        callee->definitionKind = MirDefinitionKind::Declaration;
+        // Do not fabricate an accepted empty contract. Undetermined means
+        // the body is unproved even when a row object exists.
+        if (stored)
+          mir.recordRegionRelations({MirBodyKind::Function, id},
+                                    RegionRelations{});
+        ++omitted;
+      }
+    };
+    failures += check(stored ? "undetermined callee row reaches grandcaller"
+                             : "omitted callee reaches grandcaller",
+                      source,
+                      {{"forward", unsupported},
+                       {"grandcaller", unsupported},
+                       {"recursive", unsupported},
+                       {"main", unsupported}},
+                      omit, {}, true);
+    if (omitted != 1) {
+      ++failures;
+      std::cerr << "expected one actual erased invocation target, got "
+                << omitted << '\n';
+    }
+  }
+  return failures;
+}
+
+// Uncertain callable ties cannot erase written caller bounds or material
+// retention.
+GTI_UNIT_TEST(
+    region_check_erasure_doubt_preserves_written_and_material_errors) {
+  const std::string declarations = R"(
+import std.functional;
+import std.string;
+import std.vector;
+extern "C" { void free(void* p); }
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int count<T>(T value) { return 1; }
+int both<T>(T first, T second) { return 1; }
+using List = std::vector<std::string_view>;
+int global = 1;
+)";
+  const std::string uncertain = R"(
+  mut std::move_only_function<void(mut List&, mut List&) mut> exchange{
+    [](mut List& a, mut List& b) {
+      a.swap(b); unsafe { free(nullptr); }
+    }};
+  std::string owner{"text"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out,in);
+  }
+  int observed = out[0u64] == "text" ? 0 : 1;
+)";
+  const auto source =
+      [&](bool doubt) {
+        const std::string before = doubt ? uncertain : "  int observed = 0;\n";
+        return declarations + R"(
+int named<lifetime a, lifetime b>(View<a> first, View<b> second) {
+)" + before + R"(
+  return observed + count<View<b>>(first);
+}
+int fixed<lifetime a>(View<a> first) {
+)" + before + R"(
+  return observed + count<View<static>>(first);
+}
+int repeated<lifetime a, lifetime b>(View<a> first, View<b> second) {
+)" + before + R"(
+  // Both arguments must meet the same written caller lifetime. Matching the
+  // first one cannot make the independently named second argument valid.
+  return observed + both<View<a>>(first,second);
+}
+int retained() {
+)" + before + R"(
+  mut List kept{};
+  {
+    std::string shortOwner{"short"};
+    kept.push_back(shortOwner.view());
+  }
+  return observed + (kept[0u64] == "short" ? 0 : 1);
+}
+int main() {
+  return named(View(global),View(global)) + fixed(View(global)) +
+         repeated(View(global),View(global)) + retained();
+}
+)";
+      };
+  const std::vector<Expected> independent{
+      {"named", rejected, "'a' must outlive 'b'"},
+      {"fixed", rejected, "must outlive static"},
+      {"repeated", rejected, "'b' must outlive 'a'"},
+      {"retained", rejected, "the end of its value"}};
+  auto alongside = independent;
+  alongside.push_back({"mut_move_function_model::invoke", unsupported});
+  // Preserve the existing narrow old-checker overlook list. These cases are
+  // inspection-only and must still reach the new checker with source anchors.
+  return check("written and material errors without callable doubt",
+               source(false), independent, {}, {}, true) +
+         check("written and material errors beside uncertain callable ties",
+               source(true), alongside, {}, {}, true);
+}
+
+// A shared payload has a callback signature with lifetimes chosen at each
+// invocation. Both borrowing the payload and destroying it preserve that type.
+GTI_UNIT_TEST(region_check_shared_callback_storage) {
+  const std::string source = R"fixture(
+import std.memory;
+import std.functional;
+struct Ctx {
+  int& value;
+  Ctx(int& x) : value(x) {}
+};
+using Callback = std::move_only_function<void(mut Ctx&)>;
+void paint(std::shared_ptr<Callback>& cb, mut Ctx& ctx) {
+  (*cb)(ctx);
+}
+int main() {
+  int x = 1;
+  mut Ctx ctx{x};
+  auto cb = std::make_shared<Callback>([](mut Ctx& c) -> void {});
+  paint(cb, ctx);
+  return 0;
+}
+)fixture";
+  return check("shared callback storage", source,
+               {{"dispose_shared", accepted},
+                {"shared_control::constructor", accepted},
+                {"shared_ptr::__gti_operator_dereference", accepted}}) +
+         check("no written type evidence", source,
+               {{"dispose_shared", unsupported, "a pointer that hides"}},
+               [](const HirProgram &hir, MirProgram &mir) {
+                 for (auto &block : bodyOf(hir, mir, "dispose_shared").blocks)
+                   for (auto &instruction : block.instructions)
+                     if (instruction.functionTarget)
+                       instruction.hirValue = 0;
+               });
+}
+
+// Equal erasures do not equate T and U. A swapped pointer needs the caller
+// to prove both directions; an unused type argument must add no requirement.
+GTI_UNIT_TEST(region_check_forwarded_pointee_positions) {
+  using Edges = std::set<std::pair<std::size_t, std::size_t>>;
+  return check("explicit pointer type arguments", R"fixture(
+import std.memory;
+class V<lifetime a> {
+public:
+  int&<a> value;
+  V(int&<a> value) : value(value) {}
+};
+unsafe B* recover<A,B>(void* raw) { return std::typed_address<B>(raw); }
+unsafe T* same<T,U>(void* raw) { unsafe { return recover<U,T>(raw); } }
+unsafe U* swapped<T,U>(void* raw) { unsafe { return recover<U,T>(raw); } }
+int main() {
+  unsafe {
+    auto a = same<V<_>,V<_>>(nullptr);
+    auto b = swapped<V<_>,V<_>>(nullptr);
+  }
+  return 0;
+}
+)fixture",
+               {{"recover", accepted, {}, Edges{}},
+                {"same", accepted, {}, Edges{}},
+                {"swapped", accepted, {}, Edges{{0, 1}, {1, 0}}},
+                {"main", unsupported, "a pointer that hides"}});
+}
+
+// The callback's bound slots stay with the same storage. The owner still
+// determines the lifetime of the outer reference, including for mutation.
+GTI_UNIT_TEST(region_check_raw_callback_owner) {
+  return check("raw callback owner", R"fixture(
+import std.memory;
+import std.functional;
+class V<lifetime a> {
+public:
+  int&<a> value;
+  V(int&<a> value) : value(value) {}
+};
+using Callback = std::function_ptr<void(V<_>, V<_>)>;
+Callback&<o> read_bound<lifetime o>(const Callback* address, Callback&<o> owner) {
+  unsafe { return std::assume_ref(address, owner); }
+}
+mut Callback&<o> write_bound<lifetime o>(Callback* address, mut Callback&<o> owner) {
+  unsafe { return std::assume_mut(address, owner); }
+}
+mut Callback&<a> wrong_owner<lifetime a, lifetime b>(Callback* address, mut Callback&<b> owner, int&<a> other) {
+  unsafe { return std::assume_mut(address, owner); }
+}
+int main() { return 0; }
+)fixture",
+               {{"read_bound", accepted},
+                {"write_bound", accepted},
+                {"assume_ref", accepted},
+                {"assume_mut", accepted},
+                {"wrong_owner", rejected, "must outlive"}},
+               {}, {}, true);
+}
+
+GTI_UNIT_TEST(region_check_structural_reflected_identity) {
+  return check("structural reflected identity requires_8", R"(
+// General requires: symbolic type identities preserve equality and outer distinctions.
+//@ check-pass
+import std.meta;
+struct Cell<T> { public: Cell() = default; };
+struct End { public: End() = default; };
+constexpr bool identities<T>() {
+  return std::meta::is_same<Cell<T>&, Cell<T>&>() &&
+         !std::meta::is_same<Cell<T>&, End&>() &&
+         !std::meta::is_same<Cell<T>&, Cell<T>>();
+}
+concept stable<T> = identities<T>();
+int accepts<stable T>(T value) { return 1; }
+int forward<T>(T value) { return accepts(value); }
+constexpr bool equal<T, U>() { return std::meta::is_same<T, U>(); }
+int main() {
+  static_assert(equal<int, int>());
+  static_assert(!equal<int, bool>());
+  return forward(1) - 1;
+}
+
+)",
+               {{"identities", accepted},
+                {"is_same", accepted},
+                {"accepts", accepted},
+                {"forward", accepted},
+                {"equal", accepted},
+                {"main", accepted}},
+               [](const HirProgram &hir, MirProgram &mir) {
+                 const auto symbolic = [&](const auto &self,
+                                           const SemanticType &type) -> bool {
+                   if (type.kind == SemanticType::TypeParameter &&
+                       type.genericParameterId)
+                     return true;
+                   return std::ranges::any_of(type.arguments,
+                                              [&](const SemanticType &child) {
+                                                return self(self, child);
+                                              });
+                 };
+                 std::size_t comparisons = 0, callers = 0;
+                 for (const auto &fn : hir.functionInstances()) {
+                   if (!fn.source)
+                     continue;
+                   const auto *instance = mir.findFunctionInstance(fn.id);
+                   if (!instance)
+                     throw std::runtime_error("missing identity MIR instance");
+                   if (!std::ranges::any_of(instance->typeArguments,
+                                            [&](const SemanticType &type) {
+                                              return symbolic(symbolic, type);
+                                            }))
+                     continue;
+                   if (fn.source->name().lexeme == "is_same")
+                     ++comparisons;
+                   if (fn.source->name().lexeme == "identities")
+                     ++callers;
+                 }
+                 if (comparisons != 3 || callers != 1)
+                   throw std::runtime_error(
+                       "requires_8 lost its three symbolic "
+                       "comparisons or symbolic caller");
+               });
+}
+
+GTI_UNIT_TEST(region_check_structural_reflected_identity_controls) {
+  const std::string source = R"(
+import std.meta;
+class Cell<T> { public: Cell() = default; };
+class Queries { public: T echo<T>(T value) { return value; } };
+int material<T>(T value) { return 1; }
+T resultOnly<std::default_initializable T>() { return T(); }
+int localOnly<std::default_initializable T>() { T value = T(); return 1; }
+class Material<T> { public: T value; Material(T value):value(value){} int observe() { return 1; } };
+int main() {
+  Material<int> object{0};
+  int used = resultOnly<int>() + localOnly<int>() + object.observe();
+  static_assert(std::meta::is_same<Cell<std::meta::return_type<Queries, 0>>&,
+                                  Cell<std::meta::parameter_type<Queries, 0, 0>>&>());
+  return material<int>(0) - 1;
+}
+)";
+  int failures = check("nested reflected identity", source,
+                       {{"is_same", accepted},
+                        {"material", accepted},
+                        {"resultOnly", accepted},
+                        {"Material::observe", accepted},
+                        {"localOnly", accepted},
+                        {"main", accepted}});
+  enum class Damage {
+    Unknown,
+    MissingIdentity,
+    Projection,
+    MissingNominal,
+    ForeignClass,
+    ForeignEnum,
+    ExtraArgument,
+    Callable,
+    NestedCallable,
+    NestedPack,
+    Material,
+    MaterialResult,
+    MaterialReceiver,
+    MaterialLocal
+  };
+  const auto damage = [](Damage kind) -> Edit {
+    return [=](const HirProgram &hir, MirProgram &mir) {
+      std::optional<SemanticType> original;
+      std::vector<MirFunctionInstance *> identities;
+      MirFunctionInstance *material = nullptr;
+      MirFunctionInstance *resultOnly = nullptr, *receiver = nullptr,
+                          *localOnly = nullptr;
+      for (const auto &fn : hir.functionInstances()) {
+        if (!fn.source)
+          continue;
+        auto *instance =
+            const_cast<MirFunctionInstance *>(mir.findFunctionInstance(fn.id));
+        if (!instance)
+          continue;
+        if (fn.source->name().lexeme == "is_same") {
+          if (instance->typeArguments.empty())
+            throw std::runtime_error("missing reflected type argument");
+          original = instance->typeArguments.front();
+          identities.push_back(instance);
+        }
+        if (fn.source->name().lexeme == "material")
+          material = instance;
+        if (fn.source->name().lexeme == "resultOnly")
+          resultOnly = instance;
+        if (fn.source->name().lexeme == "observe")
+          receiver = instance;
+        if (fn.source->name().lexeme == "localOnly")
+          localOnly = instance;
+      }
+      if (!original || identities.empty() ||
+          original->kind != SemanticType::Reference ||
+          original->arguments.size() != 1 ||
+          original->arguments.front().kind != SemanticType::Class ||
+          original->arguments.front().arguments.size() != 1 ||
+          original->arguments.front().arguments.front().kind !=
+              SemanticType::TypeParameter ||
+          !original->arguments.front().arguments.front().genericParameterId)
+        throw std::runtime_error("missing actual nested symbolic identity");
+      SemanticType changed = *original;
+      auto &cell = changed.arguments.front();
+      auto &symbol = cell.arguments.front();
+      switch (kind) {
+      case Damage::Unknown:
+        symbol = SemanticType::Unknown;
+        break;
+      case Damage::MissingIdentity:
+        symbol.genericParameterId = 0;
+        break;
+      case Damage::Projection:
+        symbol.projectionConcept = 1;
+        break;
+      case Damage::MissingNominal:
+        cell.classId = 0;
+        break;
+      case Damage::ForeignClass:
+        cell.classId = static_cast<ClassId>(-1);
+        break;
+      case Damage::ForeignEnum:
+        cell = SemanticType::Enum;
+        cell.enumId = static_cast<EnumId>(-1);
+        break;
+      case Damage::ExtraArgument:
+        changed.arguments.push_back(cell);
+        break;
+      case Damage::Callable:
+        changed = SemanticType::functionSignature(symbol, {symbol});
+        break;
+      case Damage::NestedCallable: {
+        const auto originalSymbol = symbol;
+        symbol =
+            SemanticType::functionSignature(originalSymbol, {originalSymbol});
+        break;
+      }
+      case Damage::NestedPack: {
+        const auto originalSymbol = symbol;
+        symbol = SemanticType::concreteTypePack(
+            originalSymbol.genericParameterId, {originalSymbol});
+        break;
+      }
+      case Damage::MaterialResult:
+        if (!resultOnly || resultOnly->typeArguments.size() != 1)
+          throw std::runtime_error("missing material result control");
+        resultOnly->typeArguments.front() = changed;
+        resultOnly->returnType = changed;
+        resultOnly->body.returnType = changed;
+        return;
+      case Damage::MaterialReceiver: {
+        if (!receiver || !receiver->owner)
+          throw std::runtime_error("missing material receiver control");
+        auto *owner = const_cast<MirClassInstance *>(
+            mir.findClassInstance(*receiver->owner));
+        if (!owner || owner->type.arguments.size() != 1)
+          throw std::runtime_error("missing concrete receiver type");
+        owner->type.arguments.front() = changed;
+        return;
+      }
+      case Damage::MaterialLocal: {
+        if (!localOnly || localOnly->typeArguments.size() != 1)
+          throw std::runtime_error("missing body-local control");
+        localOnly->typeArguments.front() = changed;
+        bool sawValue = false;
+        for (auto &value : localOnly->body.values)
+          if (value.info.type == SemanticType::Int32) {
+            value.info.type = changed;
+            sawValue = true;
+          }
+        if (!sawValue)
+          throw std::runtime_error("missing body-local material value");
+        return;
+      }
+      case Damage::Material:
+        if (!material || material->typeArguments.size() != 1 ||
+            material->parameterTypes.size() != 1)
+          throw std::runtime_error("missing material control");
+        material->typeArguments.front() = changed;
+        material->parameterTypes.front() = changed;
+        return;
+      }
+      for (auto *instance : identities)
+        instance->typeArguments.front() = changed;
+    };
+  };
+  for (Damage kind :
+       {Damage::Unknown, Damage::MissingIdentity, Damage::Projection,
+        Damage::MissingNominal, Damage::ForeignClass, Damage::ForeignEnum,
+        Damage::ExtraArgument, Damage::Callable, Damage::NestedCallable,
+        Damage::NestedPack})
+    failures += check("unproved nested identity", source,
+                      {{"is_same", unsupported}}, damage(kind));
+  failures += check("symbolic material still requires layout", source,
+                    {{"material", unsupported}}, damage(Damage::Material));
+  failures +=
+      check("material result retains concrete proof", source,
+            {{"resultOnly", unsupported}}, damage(Damage::MaterialResult));
+  failures += check("material receiver retains concrete proof", source,
+                    {{"Material::observe", unsupported}},
+                    damage(Damage::MaterialReceiver));
+  failures += check(
+      "body-local material retains concrete proof", source,
+      {{"localOnly", unsupported, "a type the compiler did not make concrete"}},
+      damage(Damage::MaterialLocal));
+  failures +=
+      check("reflection cannot hide an ordinary conflict", source + R"(
+int conflict() { mut int value = 0; int& kept = value; value = 1; return kept; }
+)",
+            {{"is_same", accepted}, {"conflict", rejected}}, {}, {}, true);
+  return failures;
+}
+
+GTI_UNIT_TEST(region_check_nonmaterial_nominal_identity_controls) {
+  class Changed : public RegionSchemeProvider {
+  public:
+    Changed(RegionSchemeProvider &from, RegionScheme row) : from(from) {
+      changed.emplace(row.owner.id, std::move(row));
+    }
+    PersistentInstanceIdentities
+    instanceIdentities(const HirProgram &program) const override {
+      return from.instanceIdentities(program);
+    }
+    const RegionScheme &regionScheme(const SchemeOwner &owner) override {
+      const auto found = changed.find(owner.id);
+      return owner.kind == SchemeOwner::Kind::Class && found != changed.end()
+                 ? found->second
+                 : from.regionScheme(owner);
+    }
+    RegionTypes
+    substituteRegionTypes(const std::vector<RegionType> &types,
+                          const RegionSubstitution &substitution,
+                          const std::unordered_set<SchemeRegion> &repeated,
+                          const RegionSource &fresh) override {
+      return from.substituteRegionTypes(types, substitution, repeated, fresh);
+    }
+    RegionTypes freshRegionType(const SemanticType &type,
+                                const RegionSource &fresh) override {
+      return from.freshRegionType(type, fresh);
+    }
+    const RegionScheme &lambdaScheme(const SemanticType &type) override {
+      return from.lambdaScheme(type);
+    }
+    RegionTypes writtenLocalType(const SchemeOwner &body,
+                                 const VariableDecl &local,
+                                 const RegionSource &fresh) override {
+      return from.writtenLocalType(body, local, fresh);
+    }
+    WrittenRegions writtenRegions(const SchemeOwner &body,
+                                  const Expr &expression,
+                                  const RegionSource &fresh) override {
+      return from.writtenRegions(body, expression, fresh);
+    }
+
+    std::vector<SchemeOwner>
+    intrinsicDeclarations(IntrinsicKind kind) override {
+      return from.intrinsicDeclarations(kind);
+    }
+
+    std::vector<const Stmt *> declarations() override {
+      return from.declarations();
+    }
+
+    std::map<std::size_t, RegionScheme> changed;
+
+  private:
+    RegionSchemeProvider &from;
+  };
+
+  int failures = 0;
+  std::size_t seen = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    for (const auto &fn : hir.functionInstances()) {
+      if (!fn.source || fn.source->name().lexeme != "tag")
+        continue;
+      const auto *instance = mir.findFunctionInstance(fn.id);
+      if (!instance || instance->typeArguments.size() != 1)
+        throw std::runtime_error("missing nonmaterial instance");
+      const auto &argument = instance->typeArguments.front();
+      if (argument.kind != SemanticType::Reference ||
+          argument.arguments.size() != 1)
+        throw std::runtime_error("missing nominal reference identity");
+      const auto &nominalType = argument.arguments.front();
+      if (nominalType.kind != SemanticType::Class ||
+          nominalType.arguments.size() != 2 ||
+          nominalType.arguments.front().kind != SemanticType::TypeParameter ||
+          !nominalType.arguments.front().genericParameterId)
+        throw std::runtime_error("nonmaterial control became concrete");
+      ++seen;
+      const auto row =
+          schemes.regionScheme({SchemeOwner::Kind::Class, nominalType.classId});
+      if (!row.receiver || row.receiver->arguments.size() != 2 ||
+          row.receiver->erased.arguments.size() != 2 ||
+          row.receiver->regions.size() != 2 || row.typeParameters.size() != 2)
+        throw std::runtime_error("missing canonical nominal slots");
+      const auto probe = [&](RegionSchemeProvider &provider, bool accepted) {
+        regions::TypeTable types(mir, provider);
+        bool unsupported = false;
+        types.setReport([&](const std::string &) { unsupported = true; });
+        const auto *shape = types.signature(
+            {SchemeOwner::Kind::Function, instance->declaration},
+            MirBodyKind::Function, instance->id, nullptr,
+            instance->typeArguments, instance->parameterTypes,
+            &instance->returnType);
+        if ((shape && !unsupported) != accepted) {
+          ++failures;
+          std::cerr << "nonmaterial nominal identity: wrong proof outcome\n";
+        }
+      };
+      probe(schemes, true);
+      for (int mutation = 0; mutation != 6; ++mutation) {
+        Changed provider(schemes, row);
+        auto &damaged = provider.changed.at(row.owner.id);
+        auto &receiver = *damaged.receiver;
+        switch (mutation) {
+        case 0: // Repeated type pattern cannot describe two distinct actuals.
+          receiver.arguments[1] = receiver.arguments[0];
+          receiver.erased.arguments[1] = receiver.erased.arguments[0];
+          break;
+        case 1: // A static specialization cannot absorb a fresh own slot.
+          receiver.regions[0] = staticSchemeRegion;
+          break;
+        case 2: // Repeated specialization slot cannot silently equate fresh
+                // slots.
+          receiver.regions[1] = receiver.regions[0];
+          break;
+        case 3: // Signature-only nominal carriers need callable proof.
+          damaged.typeParameters[0].signature = true;
+          damaged.typeParameters[0].held = false;
+          damaged.typeParameters[0].variance = RegionVariance::Covariant;
+          break;
+        case 4:
+          receiver.erased.valueArguments.push_back(CompileTimeValue::uint64(1));
+          break;
+        case 5:
+          receiver.arguments[1].packExpansion = true;
+          break;
+        }
+        probe(provider, false);
+      }
+      probe(schemes, true);
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "nonmaterial_identity.gti", R"(
+import std.meta;
+class Queries { public: T echo<T>(T value) { return value; } };
+class Pair<T,U> {
+public:
+  int& first;
+  int& second;
+  Pair(int& first, int& second): first(first), second(second) {}
+};
+int tag<T>() { return 1; }
+int main() { return tag<Pair<std::meta::return_type<Queries, 0>, int>&>(); }
+)",
+      {root / "prelude.gti"}, {}, {root});
+  if (seen != 1 || !result.semanticValid) {
+    ++failures;
+    std::cerr << "missing symbolic ordinary tag instance\n";
+  }
+  return failures;
+}
+
+// Even a nonmaterial use cannot discard the rank proof of a nominal callable
+// carrier.
+GTI_UNIT_TEST(region_check_nonmaterial_signature_carrier) {
+  return check("nominal callable identity still needs rank proof", R"(
+import std.meta;
+import std.functional;
+class Queries { public: T echo<T>(T value) { return value; } };
+struct Carrier<T> { std::function_ptr<int(T)> invoke; };
+int tag<T>() { return 1; }
+int main() { return tag<Carrier<std::meta::return_type<Queries, 0>>>(); }
+)",
+               {{"tag", unsupported}});
 }

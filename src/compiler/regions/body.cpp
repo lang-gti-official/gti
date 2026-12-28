@@ -2,6 +2,7 @@
 #include "override.h"
 
 #include "gti/hir.h"
+#include "gti/hir_index_argument.h"
 #include "gti/mir_effects.h"
 
 #include <algorithm>
@@ -468,7 +469,14 @@ private:
         for (const HirCallArgument &argument : of.callPlan->arguments)
           pending.push_back(argument.value);
     };
-    inputs(*value);
+    // Restrict only the outer accessor. Nested assignments in an argument
+    // still evaluate their entire RHS before this call.
+    if (const auto index = indexStoreArgument(*value);
+        index && call.functionTarget == value->functionTarget &&
+        call.operands.size() == 1)
+      pending.push_back(*index);
+    else
+      inputs(*value);
     // Without a receiver of its own, the first operand is the receiver.
     const std::optional<HirValueId> receiver =
         value->receiver           ? value->receiver
@@ -623,6 +631,7 @@ private:
     SlotKind kind = SlotKind::Callable;
     MirInstructionId instruction = 0;
     std::string_view what;
+    std::optional<CalleeKey> invocation;
   };
   std::vector<CallableFlow> callableFlows;
 
@@ -642,7 +651,7 @@ private:
     relates(from);
     relates(to);
     if (from != to)
-      callableFlows.push_back({at, from, to, kind, current, what});
+      callableFlows.push_back({at, from, to, kind, current, what, {}});
   }
   void decideCallables() {
     std::vector<bool> outside(undecided.size());
@@ -690,6 +699,9 @@ private:
               [&](Region longer, Region shorter) {
                 if (longer == staticRegion)
                   return;
+                if (one.invocation)
+                  output.invocationTies.emplace_back(
+                      output.problem.flows.size(), *one.invocation);
                 output.problem.flows.push_back({one.at, longer, shorter});
                 output.flows.push_back({current, one.what});
               }))
@@ -2932,6 +2944,7 @@ private:
              output.positionOf.at(region) >= shape->names.size()))
           continue;
         const Region copy = callerRegion();
+        output.resultSlots.emplace(copy, i);
         if (region == staticRegion)
           output.staticResults.insert(copy);
         if (layout.variance[i] != RegionVariance::Contravariant)
@@ -3212,8 +3225,10 @@ private:
                                      std::pair<MirBodyKind, std::size_t> callee,
                                      Point at) {
     std::vector<Region> positions;
-    for (std::size_t i = 0; i < shape.unwritten.size(); ++i)
+    for (std::size_t i = 0; i < shape.unwritten.size(); ++i) {
       positions.push_back(temporaryRegion());
+      output.callPositions.emplace(positions.back(), i);
+    }
     const InferredRelations *const needs = needsOf(callee);
     for (const Region number : shape.generic)
       if (!isNeeded(needs, number))
@@ -3495,9 +3510,22 @@ private:
                              : std::unordered_set<Region>{});
     std::size_t next = 0;
     if (instruction.receiver) {
-      if (signature.receiver)
-        pass(at, renamed(*signature.receiver, positions), values[0],
-             *instruction.receiver);
+      if (signature.receiver) {
+        const auto before = callableFlows.size();
+        const Typed receiver = renamed(*signature.receiver, positions);
+        pass(at, receiver, values[0], *instruction.receiver);
+        // Only the receiver pass, never the argument, return, or storage
+        // edges of this same instruction. Each formal has fresh positions.
+        for (const auto slot : signature.invocationSlots)
+          for (std::size_t i = before; i < callableFlows.size(); ++i) {
+            auto &tie = callableFlows[i];
+            if (tie.kind == SlotKind::FixedCallable &&
+                tie.to == receiver.regions[slot] && tie.to != boundRegion &&
+                tie.to != staticRegion && tie.from != boundRegion &&
+                tie.from != staticRegion)
+              tie.invocation = callee;
+          }
+      }
       if (signature.receiver &&
           signature.receiver->type.kind != Kind::Reference)
         consume(*instruction.receiver, renamed(*signature.receiver, positions),
@@ -3530,12 +3558,66 @@ private:
       shown.insert(parameter.regions.begin(), parameter.regions.end());
     std::vector<Region> pointed;
     behindPointers(*signature.result, false, pointed);
+    if (!pointed.empty())
+      recoverPointee(instruction, signature, positions, shown, at);
     for (const Region region : pointed)
       if (region != staticRegion && region != boundRegion &&
           !shown.contains(region))
         regained.push_back(positions[region - 1]);
     finishResult(instruction, result, at);
     return true;
+  }
+
+  // A written type parameter can identify a recovered lifetime even when
+  // the call spells no lifetime. Use the actual parameter identities on
+  // both sides, never a search for a type of the same layout.
+  void recoverPointee(const MirInstruction &instruction,
+                      const SignatureShape &signature,
+                      const std::vector<Region> &fresh,
+                      const std::unordered_set<Region> &shown, Point at) {
+    if (!source || !output.signature || !instruction.functionTarget ||
+        !instruction.hirValue || writes.forwarded.empty())
+      return;
+    const auto *value = source->findValue(instruction.hirValue);
+    if (!value || value->functionTarget != instruction.functionTarget)
+      return;
+    const auto *target = hir.findFunctionInstance(*instruction.functionTarget);
+    const auto found = writes.forwarded.find(value->source);
+    if (!target || found == writes.forwarded.end() ||
+        target->typeArguments.size() != signature.arguments.size() ||
+        std::ranges::any_of(signature.arguments,
+                            [](const auto &arg) { return arg.pack; }))
+      return;
+    const auto &outer = *output.signature;
+    for (const auto &[index, id] : found->second) {
+      if (index >= signature.arguments.size())
+        continue;
+      const auto &arg = signature.arguments[index];
+      if (!arg.canonical || !arg.returnedPointee)
+        continue;
+      const auto actual = std::ranges::find(
+          outer.arguments, id, &SignatureShape::Argument::parameter);
+      if (actual == outer.arguments.end() || !actual->canonical ||
+          actual->regions.size() != arg.regions.size() ||
+          outer.substitution.types.at(id).erased !=
+              target->typeArguments[index] ||
+          signature.substitution.types.at(arg.parameter).erased !=
+              target->typeArguments[index])
+        continue;
+      for (std::size_t i = 0; i < arg.regions.size(); ++i) {
+        const auto slot = arg.regions[i], origin = actual->regions[i];
+        if (slot == staticRegion || slot == boundRegion ||
+            slot > fresh.size() || shown.contains(slot) ||
+            (origin != boundRegion && origin > positions.size()))
+          continue;
+        const auto from = callerPosition(origin), to = fresh[slot - 1];
+        if (isCallable(from) || isCallable(to))
+          joinCallables(at, from, to, SlotKind::FixedCallable,
+                        "a forwarded pointee");
+        else
+          relateBoth(at, {to}, {from});
+      }
+    }
   }
 
   void behindPointers(const Typed &value, bool behind,
@@ -3598,6 +3680,18 @@ private:
 
   void finishResult(const MirInstruction &instruction, const Typed &value,
                     Point at) {
+    const auto receive = [&](const Typed &into) {
+      if (into.regions.size() == value.regions.size())
+        for (std::size_t i = 0; i < into.regions.size(); ++i)
+          output.receivedSlots.emplace(
+              std::pair(instruction.id, into.regions[i]), i);
+    };
+    if (instruction.result)
+      receive(storages[valueStorage(*instruction.result)].typed);
+    if (instruction.destination)
+      receive(resolve(*instruction.destination).typed);
+    else if (instruction.successResultDestination)
+      receive(resolve(*instruction.successResultDestination).typed);
     defineResult(instruction, at, value, "the result of a call");
     if (!instruction.result)
       writeType(instruction, at, value);
@@ -3881,6 +3975,9 @@ private:
     };
     for (const auto &[longer, shorter] : shape.relations)
       flow(at, region(longer), region(shorter), "an operation");
+    for (const auto &[from, to] : shape.callableIdentities)
+      joinCallables(at, region(from), region(to), SlotKind::FixedCallable,
+                    "a raw borrow");
     for (const Region number : shape.unverified) {
       regained.push_back(region(number));
       leave({.type = {}, .regions = {region(number)}}, Unrelated::Untyped);

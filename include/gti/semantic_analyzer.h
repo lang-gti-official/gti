@@ -138,6 +138,9 @@ public:
   // Keep what lambdaScheme needs from checked generic lambdas. Set before
   // check(); without it those schemes are incomplete.
   void setLambdaSchemeRecording(bool record);
+  // Comparison-only, nonpersistent projected-store observations. Resets any
+  // prior observations; set before check(). No acceptance consumer exists.
+  void setProjectedStoreRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
   // Keep what constants are evaluated from, for an inspection. No result that

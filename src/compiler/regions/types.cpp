@@ -1228,14 +1228,170 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         ordinary.insert(value.regions[i]);
   });
   const bool constructor = scheme.owner.kind == SchemeOwner::Kind::Constructor;
+  if (shape.receiver && !constructor) {
+    const auto &kinds = layout(shape.receiver->type).kinds;
+    for (std::size_t slot = 0; slot < kinds.size(); ++slot) {
+      const Region identity = shape.receiver->regions[slot];
+      if (identity == staticRegion || identity == boundRegion ||
+          !perCall.contains(identity) || positionOf[identity] != staticRegion ||
+          kinds[slot] != SlotKind::FixedCallable)
+        continue;
+      for (const Typed &parameter : shape.parameters) {
+        const auto &formal = layout(parameter.type).kinds;
+        bool material = false;
+        for (std::size_t i = 0; i < formal.size(); ++i)
+          if (formal[i] == SlotKind::Value && parameter.regions[i] == identity)
+            material = true;
+        if (material) {
+          shape.invocationSlots.push_back(slot);
+          break;
+        }
+      }
+    }
+  }
   const auto isBound = [&](Region region) {
     return region != staticRegion && positionOf[region] == staticRegion &&
            !ordinary.contains(region);
+  };
+  // A nonmaterial type identity is not a value layout. Skip callable-lane
+  // classification only for a structurally known symbolic argument that has
+  // no occurrence in the receiver, parameters or result. The concrete value
+  // checks above and every subsequent material use still require layout().
+  std::unordered_set<GenericParameterId> materialParameters;
+  const auto material = [&](const auto &self, const RegionType &type) -> void {
+    if (isParameter(type.erased))
+      materialParameters.insert(type.erased.genericParameterId);
+    for (const RegionType &argument : type.arguments)
+      self(self, argument);
+  };
+  if (scheme.receiver)
+    material(material, *scheme.receiver);
+  for (const RegionType &parameter : scheme.parameters)
+    material(material, parameter);
+  if (scheme.result)
+    material(material, *scheme.result);
+  const auto identityOnly = [&](GenericParameterId id, const RegionType &type) {
+    if (materialParameters.contains(id))
+      return false;
+    bool symbolic = false;
+    const auto identity = [&](const auto &self, const RegionType &part,
+                              std::size_t depth) -> bool {
+      const SemanticType &erased = part.erased;
+      if (depth > depthLimit || part.packExpansion || erased.concretePack ||
+          erased.isAssociatedTypeProjection() || !part.binder.empty() ||
+          !part.binder.printable().bounds.empty() ||
+          part.arguments.size() != erased.arguments.size())
+        return false;
+      for (std::size_t i = 0; i < part.arguments.size(); ++i)
+        if (part.arguments[i].erased != erased.arguments[i] ||
+            !self(self, part.arguments[i], depth + 1))
+          return false;
+      switch (erased.kind) {
+      case Kind::TypeParameter:
+        if (!erased.genericParameterId || !part.arguments.empty() ||
+            !part.regions.empty())
+          return false;
+        symbolic = true;
+        return true;
+      case Kind::Reference:
+        return part.arguments.size() == 1 && part.regions.size() == 1;
+      case Kind::RawPointer:
+      case Kind::Array:
+      case Kind::UniqueOwner:
+      case Kind::SharedPointer:
+        return part.arguments.size() == 1 && part.regions.empty() &&
+               erased.arrayLengthParameterId == 0;
+      case Kind::Class:
+      case Kind::Enum: {
+        const SchemeOwner owner{
+            erased.kind == Kind::Class ? SchemeOwner::Kind::Class
+                                       : SchemeOwner::Kind::Enum,
+            erased.kind == Kind::Class ? erased.classId : erased.enumId};
+        if (!owner.id)
+          return false;
+        const RegionScheme &nominal = schemes.regionScheme(owner);
+        if (nominal.incomplete || nominal.owner != owner || !nominal.receiver ||
+            !nominal.receiver->binder.empty() ||
+            !nominal.receiver->binder.printable().bounds.empty() ||
+            nominal.receiver->packExpansion || nominal.regions.empty() ||
+            nominal.regions.front().kind != SchemeRegionKind::Static ||
+            std::ranges::any_of(nominal.receiver->regions,
+                                [&](SchemeRegion region) {
+                                  return region >= nominal.regions.size() ||
+                                         nominal.regions[region].kind ==
+                                             SchemeRegionKind::Bound;
+                                }) ||
+            nominal.receiver->erased.kind != erased.kind ||
+            nominal.receiver->erased.classId != erased.classId ||
+            nominal.receiver->erased.enumId != erased.enumId ||
+            nominal.receiver->arguments.size() != part.arguments.size() ||
+            nominal.receiver->erased.arguments.size() !=
+                part.arguments.size() ||
+            !nominal.receiver->erased.valueArguments.empty() ||
+            !erased.valueArguments.empty() ||
+            nominal.typeParameters.size() != part.arguments.size() ||
+            nominal.receiver->regions.size() != part.regions.size() ||
+            std::ranges::any_of(
+                nominal.typeParameters,
+                [](const auto &parameter) { return parameter.signature; }))
+          return false;
+        // Admit only a plain nominal parameter list, never a specialization
+        // pattern. Every argument names a different declared type parameter;
+        // no hidden, repeated, fixed, packed or value argument is inferred.
+        std::unordered_set<GenericParameterId> identities;
+        for (std::size_t i = 0; i < nominal.typeParameters.size(); ++i) {
+          const auto &parameter = nominal.typeParameters[i];
+          const RegionType &argument = nominal.receiver->arguments[i];
+          if (!parameter.id || !identities.insert(parameter.id).second ||
+              argument.erased != SemanticType::typeParameter(parameter.id) ||
+              nominal.receiver->erased.arguments[i] != argument.erased ||
+              argument.packExpansion || !argument.regions.empty() ||
+              !argument.arguments.empty() || !argument.binder.empty() ||
+              !argument.binder.printable().bounds.empty())
+            return false;
+        }
+        std::unordered_set<SchemeRegion> ownSlots;
+        for (SchemeRegion region : nominal.receiver->regions)
+          if (region == staticSchemeRegion || !ownSlots.insert(region).second)
+            return false;
+        RegionSubstitution matched;
+        RegionBindingRemainder remaining;
+        return bindRegionType(*nominal.receiver, part, matched, remaining) &&
+               remaining.differing.empty() && remaining.bounds.empty();
+      }
+      case Kind::Void:
+      case Kind::Int8:
+      case Kind::Int16:
+      case Kind::Int32:
+      case Kind::Int64:
+      case Kind::UInt8:
+      case Kind::UInt16:
+      case Kind::UInt32:
+      case Kind::UInt64:
+      case Kind::Float:
+      case Kind::Double:
+      case Kind::Bool:
+      case Kind::Char:
+      case Kind::NullPtr:
+      case Kind::TypeName:
+        return part.arguments.empty() && part.regions.empty();
+      case Kind::StringView:
+      case Kind::CString:
+        return part.arguments.empty() && part.regions.size() == 1;
+      // Callable positions (including nested ones), packs, unknown identities
+      // and anything not established above retain the ordinary refusal path.
+      default:
+        return false;
+      }
+    };
+    return identity(identity, type, 0) && symbolic;
   };
   std::vector<Region> passed;
   for (const SchemeTypeParameter &parameter : scheme.typeParameters)
     if (const auto type = substitution.types.find(parameter.id);
         type != substitution.types.end()) {
+      if (identityOnly(parameter.id, type->second))
+        continue;
       const std::vector<SlotKind> kinds = layout(type->second.erased).kinds;
       const std::vector<Region> regions = slotsOf(parameter.id);
       for (std::size_t i = 0; i < std::min(kinds.size(), regions.size()); ++i)
@@ -1269,6 +1425,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         positionOf[value.regions[i]] = boundRegion;
   });
   for (const auto &[id, type] : substitution.types) {
+    if (identityOnly(id, type))
+      continue;
     std::vector<Region> numbers;
     flatten(type, numbers, true);
     const std::vector<SlotKind> &kinds = layout(type.erased).kinds;
@@ -1315,9 +1473,44 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   };
   for (const GenericParameterId id : ownParameters) {
     SignatureShape::Argument &argument = shape.arguments.emplace_back();
+    argument.parameter = id;
     argument.pack = packIds.contains(id);
     for (const Region region : slotsOf(id))
       argument.regions.push_back(positionOf[region]);
+    if (argument.pack || argument.regions.empty())
+      continue;
+    // Check in the original namespace, before positionOf merges bound
+    // occurrences. Both ends of a forwarding edge must match the canonical
+    // type with the same binders, bounds and repeated free slots.
+    const auto &original = substitution.types.at(id);
+    Region serial = 0;
+    const auto plain =
+        schemes.freshRegionType(original.erased, [&] { return ++serial; });
+    std::vector<std::pair<Region, Region>> pairs;
+    if (plain.incomplete || plain.types.size() != 1 ||
+        !pairRegions(original, plain.types.front(), pairs) ||
+        !pairRegions(plain.types.front(), original, pairs))
+      continue;
+    std::vector<Region> left, right;
+    flatten(original, left, true);
+    flatten(plain.types.front(), right, true);
+    if (left.size() != right.size())
+      continue;
+    std::unordered_map<Region, Region> forward{{staticRegion, staticRegion}},
+        reverse = forward;
+    argument.canonical = true;
+    for (std::size_t i = 0; i < left.size(); ++i)
+      if (forward.emplace(left[i], right[i]).first->second != right[i] ||
+          reverse.emplace(right[i], left[i]).first->second != left[i])
+        argument.canonical = false;
+    if (scheme.result && scheme.result->erased.kind == Kind::RawPointer &&
+        scheme.result->arguments.size() == 1 && shape.result &&
+        shape.result->regions == argument.regions) {
+      const auto &pointee = scheme.result->arguments.front().erased;
+      argument.returnedPointee = pointee.kind == Kind::TypeParameter &&
+                                 !pointee.isAssociatedTypeProjection() &&
+                                 pointee.genericParameterId == id;
+    }
   }
   const RegionScheme *owner =
       object && !closure ? declaration(*object) : nullptr;
@@ -1657,6 +1850,27 @@ TypeTable::makeIntrinsic(IntrinsicKind kind,
       return shape;
     }
     break;
+  }
+  // Raw borrowing re-exposes the very same object. The flow description
+  // already checked both directions of binder correspondence. It omits
+  // locally bound slots from outlives edges, so keep each callable occurrence
+  // by position, including repeated occurrences of a single bound lifetime.
+  if (kind == IntrinsicKind::RawBorrow || kind == IntrinsicKind::RawBorrowMut) {
+    const auto &pointer = use.parameters.at(0);
+    const auto &object = pointer.arguments.at(0);
+    const auto &source = shape.parameters.front().regions;
+    const auto &target = shape.result.regions;
+    const auto &kinds = layout(object.erased).kinds;
+    if (pointer.erased.kind != Kind::RawPointer ||
+        result.kind != Kind::Reference ||
+        object.erased != use.result.arguments.at(0).erased ||
+        source.size() != kinds.size() || target.size() != 1 + kinds.size()) {
+      fail("a raw borrow without matching pointee slots");
+      return shape;
+    }
+    for (std::size_t i = 0; i < kinds.size(); ++i)
+      if (kinds[i] != SlotKind::Value)
+        shape.callableIdentities.emplace_back(source[i], target[i + 1]);
   }
   for (const SchemeOutlives &relation : flow.relations)
     shape.relations.emplace_back(numberOf(relation.longer),

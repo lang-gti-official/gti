@@ -522,7 +522,58 @@ private:
   SchemeRegion named(const TypeRef &argument, Frame &frame);
 
   // Types without a written form.
-  RegionType skeleton(const SemanticType &type, Frame &frame);
+  // Only identities supplied by the enclosing object override elision.
+  // A bare type parameter, including each pack element, is reconstructed
+  // in the frame of its occurrence (e.g. a callable input or result).
+  struct PatternSlots {
+    using Map = std::map<SchemeRegion, SchemeRegion>;
+    struct Layer {
+      const RegionType *part;
+      const Map *slots;
+    };
+    std::vector<Layer> layers;
+
+    PatternSlots child(std::size_t index, const SemanticType &actual) const {
+      PatternSlots result;
+      for (auto [part, slots] : layers) {
+        const auto &args = part->arguments;
+        if (args.empty() ||
+            (index >= args.size() && !args.back().packExpansion))
+          throw Incomplete{"a specialization has extra arguments"};
+        const auto &arg = args[std::min(index, args.size() - 1)];
+        if (arg.packExpansion && &arg != &args.back())
+          throw Incomplete{"an interior pack in a specialization"};
+        if (isParameter(arg.erased))
+          continue;
+        if (arg.erased.kind != actual.kind ||
+            arg.erased.classId != actual.classId ||
+            arg.erased.enumId != actual.enumId)
+          throw Incomplete{"a specialization changed the head of a type"};
+        result.layers.push_back({&arg, slots});
+      }
+      return result;
+    }
+
+    SchemeRegion region(const RegionSource &elide,
+                        std::size_t index = 0) const {
+      std::optional<SchemeRegion> supplied;
+      for (auto [part, slots] : layers) {
+        if (index >= part->regions.size())
+          continue;
+        const auto slot = part->regions[index];
+        const auto found = slots->find(slot);
+        if (slot != staticSchemeRegion && found == slots->end())
+          continue;
+        const auto value = slot == staticSchemeRegion ? slot : found->second;
+        if (supplied && *supplied != value)
+          throw Incomplete{"nested specialization lifetime disagreement"};
+        supplied = value;
+      }
+      return supplied ? *supplied : elide();
+    }
+  };
+  RegionType skeleton(const SemanticType &type, Frame &frame,
+                      PatternSlots pattern = {});
   RegionType callableSkeleton(const SemanticType &type, Frame &frame);
   void bindErased(const RegionType &open, const SemanticType &actual,
                   RegionSubstitution &substitution, Frame &frame);
@@ -1416,13 +1467,37 @@ auto SemanticVisitor::Impl::RegionSchemes::described(
 // ---- Types without a written form -----------------------------------------
 
 auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
-                                                    Frame &frame)
+                                                    Frame &frame,
+                                                    PatternSlots pattern)
     -> RegionType {
+  // Imported and substituted arguments may nest nominal identities. Check
+  // each one before isComputed or ownRegions indexes the declaration table.
+  if ((type.kind == SemanticType::Class &&
+       (!type.classId || type.classId > impl.classes.size())) ||
+      (type.kind == SemanticType::Enum &&
+       (!type.enumId || type.enumId > impl.enums.size())))
+    throw Incomplete{"a nominal type without a declaration"};
   RegionType result;
   result.erased = type;
+  // Supply each nominal slot before elision. Eliding then overwriting it
+  // would leave a spurious binder or a bound on the signature result.
+  const auto nominal = [&](Kind kind, std::size_t id) {
+    if (pattern.layers.empty())
+      return ownRegions(kind, id, {}, nullptr, frame);
+    Frame scoped = frame;
+    std::size_t index = 0;
+    scoped.elide = [&] { return pattern.region(frame.elide, index++); };
+    auto slots = ownRegions(kind, id, {}, nullptr, scoped);
+    for (const auto &layer : pattern.layers)
+      if (layer.part->regions.size() != slots.size() || index != slots.size())
+        throw Incomplete{
+            "a specialization changed the number of lifetime slots"};
+    return slots;
+  };
   const auto nested = [&] {
     for (const SemanticType &argument : type.arguments) {
-      result.arguments.push_back(skeleton(argument, frame));
+      result.arguments.push_back(skeleton(
+          argument, frame, pattern.child(result.arguments.size(), argument)));
       if (argument.kind == SemanticType::TypePack && !argument.concretePack)
         result.arguments.back().packExpansion = true;
     }
@@ -1447,10 +1522,10 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     break;
   case SemanticType::StringView:
   case SemanticType::CString:
-    result.regions.push_back(frame.elide());
+    result.regions.push_back(pattern.region(frame.elide));
     break;
   case SemanticType::Reference:
-    result.regions.push_back(frame.elide());
+    result.regions.push_back(pattern.region(frame.elide));
     nested();
     break;
   case SemanticType::RawPointer:
@@ -1462,16 +1537,41 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     nested();
     break;
   case SemanticType::Class:
+    if (!isComputed(type.classId) && !type.arguments.empty() &&
+        !impl.classInfo(type.classId)
+             .declaration->genericArgumentPatterns()
+             .empty()) {
+      const Key key{Kind::Class, type.classId};
+      if (std::ranges::any_of(building, [&](const Group *group) {
+            return group->members.contains(key);
+          }))
+        throw Incomplete{
+            "a recursive specialization still has provisional regions"};
+      const auto &owner = scheme({Kind::Class, type.classId});
+      if (owner.incomplete || !owner.receiver)
+        throw Incomplete{"a specialization has no region pattern"};
+      result.regions = nominal(Kind::Class, type.classId);
+      std::map<SchemeRegion, SchemeRegion> slots;
+      const auto &declared = owner.receiver->regions;
+      if (declared.size() != result.regions.size())
+        throw Incomplete{"a specialization has different region counts"};
+      for (std::size_t i = 0; i < declared.size(); ++i)
+        if (!slots.emplace(declared[i], result.regions[i]).second &&
+            slots.at(declared[i]) != result.regions[i])
+          throw Incomplete{"a specialization separates one lifetime"};
+      pattern.layers.push_back({&*owner.receiver, &slots});
+      nested();
+      break;
+    }
     nested();
     if (isComputed(type.classId))
       result.regions.push_back(computedRegion(result.arguments, frame));
     else
-      result.regions =
-          ownRegions(Kind::Class, type.classId, {}, nullptr, frame);
+      result.regions = nominal(Kind::Class, type.classId);
     break;
   case SemanticType::Enum:
     nested();
-    result.regions = ownRegions(Kind::Enum, type.enumId, {}, nullptr, frame);
+    result.regions = nominal(Kind::Enum, type.enumId);
     break;
   case SemanticType::TypeName:
   case SemanticType::Function:
@@ -1491,7 +1591,8 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     std::vector<RegionType> parameters;
     for (std::size_t index = 1; index < type.arguments.size(); ++index) {
       const SemanticType &parameter = type.arguments[index];
-      parameters.push_back(skeleton(parameter, inner));
+      parameters.push_back(
+          skeleton(parameter, inner, pattern.child(index, parameter)));
       if (parameter.kind == SemanticType::TypePack && !parameter.concretePack)
         parameters.back().packExpansion = true;
     }
@@ -1501,7 +1602,9 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
         supplied = signatureResultRegion(parameters, result, frame);
       return *supplied;
     };
-    result.arguments.push_back(skeleton(type.arguments.front(), inner));
+    result.arguments.push_back(
+        skeleton(type.arguments.front(), inner,
+                 pattern.child(0, type.arguments.front())));
     for (RegionType &parameter : parameters)
       result.arguments.push_back(std::move(parameter));
     break;
@@ -3860,7 +3963,12 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
               result.type->erased.kind == SemanticType::Kind::Class &&
               !impl.classInfo(result.type->erased.classId).bases.empty();
           if (!result.inherits)
-            result = {};
+            result.type.reset();
+          for (std::size_t i = 0; i < result.arguments.size(); ++i) {
+            const SemanticType &arg = result.arguments[i].erased;
+            if (arg.kind == SemanticType::TypeParameter && isParameter(arg))
+              result.forwarded.emplace_back(i, arg.genericParameterId);
+          }
           result.arguments.clear();
           result.lifetimes.clear();
         });

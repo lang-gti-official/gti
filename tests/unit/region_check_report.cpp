@@ -453,8 +453,8 @@ GTI_UNIT_TEST(region_check_constant_instances_missing) {
 }
 
 // The constructor of a class for one form of argument needs no arguments to be
-// chosen, so it is judged even if nothing calls it. For a class whose argument
-// is a borrow the checker says that it cannot judge the constructor yet.
+// chosen, so it is judged even if nothing calls it. Even when the argument
+// is a borrow, local use is valid and retaining a local in the caller is not.
 GTI_UNIT_TEST(region_check_specialized_constructors) {
   const std::string classes =
       "class Reading<lifetime a> { int&<a> value; public:\n"
@@ -484,8 +484,8 @@ GTI_UNIT_TEST(region_check_specialized_constructors) {
   };
   expect("Box", whole + reads, RegionVerdict::Accepted);
   expect("Box", whole + stores, RegionVerdict::Rejected);
-  expect("Fixed", borrow + reads, RegionVerdict::Unsupported);
-  expect("Fixed", borrow + stores, RegionVerdict::Unsupported);
+  expect("Fixed", borrow + reads, RegionVerdict::Accepted);
+  expect("Fixed", borrow + stores, RegionVerdict::Rejected);
   return failures;
 }
 
