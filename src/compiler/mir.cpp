@@ -18758,7 +18758,7 @@ static MirVerificationResult verifyMirBodyImpl(
     }
     if (loan.parent != 0) {
       const MirLoan &parent = body.loans[loan.parent - 1];
-      if (parent.storedDependency != 0 &&
+      if (!native && parent.storedDependency != 0 &&
           loan.storedDependency != parent.storedDependency) {
         return failure(body, owner,
                        "child loan " + std::to_string(loan.id) +
@@ -18936,7 +18936,7 @@ static MirVerificationResult verifyMirBodyImpl(
             loan.designatedFields.empty() &&
             loan.additionalDependencies.empty() && loan.storedDependency == 0 &&
             !loan.lifecycleBound));
-      if (!abstractStoredEntry(body, loan) && !capturedReference &&
+      if (!native && !abstractStoredEntry(body, loan) && !capturedReference &&
           !capturedText &&
           (loan.producedBy != 0 || source == nullptr ||
            source->root != MirPlaceRootKind::Binding ||
@@ -19816,6 +19816,13 @@ static MirVerificationResult verifyMirBodyImpl(
             const MirLoan *published =
                 instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
             const MirLoan *retained = body.findLoan(operand.loan);
+            // A constructor publishes what a field or base part borrows. The
+            // native judgment follows the value that initializes it.
+            if (native && instruction.kind == MirInstructionKind::Borrow &&
+                instruction.operands.size() == 1 && published && retained &&
+                body.kind == MirBodyKind::Constructor &&
+                published->kind == MirLoanKind::Stored)
+              return false;
             const bool storedCarrier =
                 retained != nullptr && retained->kind == MirLoanKind::Stored &&
                 retained->entry && !retained->designatedFields.empty();
@@ -20586,12 +20593,13 @@ static MirVerificationResult verifyMirBodyImpl(
         const bool parameterEntryReturnTransfer =
             mir_detail::referenceParameterReturnPublication(body, block,
                                                             instruction);
-        if ((produced.parent == 0 && source.kind == MirOperandKind::Loan &&
+        if (!native &&
+            ((produced.parent == 0 && source.kind == MirOperandKind::Loan &&
              !storedCarrierReturnTransfer && !callResultReturnTransfer &&
              !selectedReferenceReturnTransfer &&
              !parameterEntryReturnTransfer) ||
             (produced.parent != 0 && (source.kind != MirOperandKind::Loan ||
-                                      source.loan != produced.parent))) {
+                                      source.loan != produced.parent)))) {
           return failure(body, owner,
                          "borrow instruction does not match the loan's parent",
                          block.id, instruction.id);

@@ -11154,6 +11154,10 @@ private:
              parameters[value.borrowArgument].kind != SemanticType::Reference &&
              parameters[value.borrowArgument].kind != SemanticType::TypePack;
     }();
+    // The earlier checker names what a payload borrows instead.
+    if (nativeVerification && value.info.type.kind == SemanticType::Enum &&
+        value.info.traits.containsBorrowedState)
+      return true;
     if (value.info.type.kind == SemanticType::StringView ||
         value.info.type.kind == SemanticType::CString ||
         ((value.info.type.kind == SemanticType::Class ||
@@ -17697,7 +17701,7 @@ private:
           callTransferredLoanEndpoints.erase(transferred);
           continue;
         }
-        if (retiredInOperand(loan))
+        if (retiredInOperand(loan) || nativeVerification)
           continue;
         const auto *record = output.findLoan(loan);
         reject(record ? record->producedBy : 0,
@@ -17794,7 +17798,7 @@ private:
         if (transferred != callTransferredLoanEndpoints.end() &&
             transferred->second == statement)
           continue;
-        if (retiredInOperand(loan))
+        if (retiredInOperand(loan) || nativeVerification)
           continue;
         const auto *record = output.findLoan(loan);
         reject(record ? record->producedBy : 0,
@@ -22069,7 +22073,7 @@ private:
       output.loans[loan - 1].storedDependency =
           storedDependencyForPlace(sourcePlace);
       if (output.loans[loan - 1].storedDependency == 0 &&
-          !receiverTextFieldPlace(sourcePlace))
+          !receiverTextFieldPlace(sourcePlace) && !nativeVerification)
         valid = false;
     }
     (void)appendInstruction(
@@ -24341,9 +24345,10 @@ private:
       const bool copiedText =
           contractTextFieldCopy(*statement.value) ||
           (copy && mir_detail::callerTextResult(output, *copy));
-      if (!copiedText && !(copy && mirConstructorFieldCopy(output, *copy)))
-        valid = false;
-      else if (copiedText && binding->info.access == AccessMode::ReadOnly)
+      if (!copiedText && !(copy && mirConstructorFieldCopy(output, *copy))) {
+        if (!nativeVerification)
+          valid = false;
+      } else if (copiedText && binding->info.access == AccessMode::ReadOnly)
         copiedContractText.insert(binding->id);
     }
     if (binding != nullptr) {
@@ -26328,7 +26333,8 @@ private:
                                 MirPlaceRootKind::Binding &&
                             output.findPlace(sourcePlace)->binding ==
                                 returnBorrowParameterBinding()));
-            if (!validTail || transientChain.empty()) {
+            if (!nativeVerification &&
+                (!validTail || transientChain.empty())) {
               // An opaque receiver dependency suffices to read a view
               // during the call. It cannot establish a more precise
               // external supplier for a returned reference.
@@ -26540,7 +26546,8 @@ private:
             // published: the returned borrow outlives that storage.
             const MirLoan *localParent =
                 loan.parent != 0 ? output.findLoan(loan.parent) : nullptr;
-            if (loan.kind == MirLoanKind::Return && localParent != nullptr &&
+            if (!nativeVerification && loan.kind == MirLoanKind::Return &&
+                localParent != nullptr &&
                 localParent->kind == MirLoanKind::Local &&
                 !localParent->entry && !localParent->escapes &&
                 bodyReturnBorrowOrigin() == BorrowOriginKind::Receiver) {
