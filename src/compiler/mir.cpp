@@ -8468,7 +8468,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                           : text      ? MirBorrowRejectionKind::CallerRetention
                                       : MirBorrowRejectionKind::CallerReference,
                   .loan = loan};
-              if (!staticStore && !text)
+              if (!staticStore)
                 rejected.errors.back().borrow.callerStore =
                     MirCallerStoreTarget{target.kind, target.identity,
                                          target.packElement};
@@ -8478,6 +8478,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
               // native judgment. Continue all other checks and state updates.
               if (native)
                 continue;
+              // Ordinary text checking retains its immediate rejection.
+              if (text)
+                return rejected;
               // Retain the failure while continuing the ordinary state walk.
               // A later conflict, unknown store or structural failure still
               // rejects; no unresolved store can produce a valid receipt.

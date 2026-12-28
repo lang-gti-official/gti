@@ -78,9 +78,10 @@ enum class MirBorrowRejectionKind {
   PayloadUnresolvedBorrows,
 };
 
-// The exact caller-store rule that rejected a retained reference. This is a
-// witness of an unmet obligation, never permission to suppress the rejection.
-// Persistent/captured writes diagnosed by another rule have no such witness.
+// The exact caller-store rule that rejected retained text or references. This
+// is a witness of an unmet obligation, never permission to suppress the
+// rejection. Persistent/captured writes diagnosed by another rule have no such
+// witness.
 struct MirCallerStoreTarget {
   MirPlaceRootKind root = MirPlaceRootKind::Binding;
   std::size_t identity = 0;

@@ -1,0 +1,10 @@
+// Native text retention: indirect mutation.
+import std.functional;
+import std.string;
+class Named {
+  std::string_view name;
+public:
+  Named(std::string& owner) : name(owner.view()) {}
+  uint64_t size() { return this.name.size(); }
+};
+void change(mut std::string& x){x.clear();} int use(std::function_ptr<void(mut std::string&)> f){mut std::string text{"abc"};Named named{text};f(text);return int(named.size());} int main(){return use(std::function_ptr<void(mut std::string&)>(change));}

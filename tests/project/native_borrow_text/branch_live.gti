@@ -1,0 +1,8 @@
+// Native caller-text retention: independently reviewed branch live.
+import std.functional;
+import std.string;
+class Named { public: mut std::string_view name;
+ Named(std::string& owner): name(owner.view()) {}
+ uint64_t size(){return this.name.size();}
+};
+int run(bool flag){std::string a{"aaa"};std::string b{"bbbb"};mut Named n{a};if(flag){n.name=b.view();} return n.size()==(flag?4u64:3u64)?0:1;} int main(){return run(true)+run(false);}

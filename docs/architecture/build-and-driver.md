@@ -108,9 +108,12 @@ The proof and rewrite records remain owned by the detached lowered program.
 
 The off-by-default qualification switch `GTI_NATIVE_BORROW_CHECK=1` (or
 `FrontendOptions::nativeBorrowCheck`) enables native admission for the exact
-witnessed caller-store rule. It requires a fresh complete native judgment,
-retained source authority and canonical optimizer replay. Other legacy rules
+witnessed nonstatic caller-store rule, including retained text. It requires a
+fresh complete native judgment, retained source authority and canonical optimizer replay. Other legacy rules
 remain active. Missing authority rejects instead of selecting a legacy path.
+Replacing a stored view can still conservatively retain the previous owner's
+borrow, including when every branch assigns a new live owner. Such safe
+overwrite-then-release programs remain a known false rejection.
 This does not switch the compiler default or complete the RFC acceptance gates.
 
 Native reporting retains an owned observation of the actual checked graph

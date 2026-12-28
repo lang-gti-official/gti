@@ -1,0 +1,9 @@
+// Native text retention: clear.
+import std.string;
+class Named {
+  std::string_view name;
+public:
+  Named(std::string& owner) : name(owner.view()) {}
+  uint64_t size() { return this.name.size(); }
+};
+int main(){ mut std::string text{"abc"}; Named named{text}; text.clear(); return named.size()==3u64?0:1; }
