@@ -6287,6 +6287,33 @@ projectedMirType(const MirProgram &program, SemanticType current,
                         .access = storage->kind == MirOperandKind::BorrowWrite
                                       ? AccessMode::Mutable
                                       : AccessMode::ReadOnly}};
+          else if (storage->kind == MirOperandKind::Loan &&
+                   storage->type.kind == SemanticType::Reference &&
+                   storage->type.arguments.size() == 1) {
+            const auto *authority = body.findLoan(storage->loan);
+            const auto *address = body.findPlace(storage->place);
+            if (authority && address &&
+                (authority->kind == MirLoanKind::Local ||
+                 authority->kind == MirLoanKind::Parameter ||
+                 authority->kind == MirLoanKind::CallResult) &&
+                !authority->referenceSelection &&
+                authority->designatedFields.empty() &&
+                authority->conditions.empty() &&
+                authority->additionalDependencies.empty() &&
+                storage->type.arguments.front() == address->type &&
+                (storage->type.referenceAccess == AccessMode::ReadOnly ||
+                 authority->access == AccessMode::Mutable) &&
+                (storage->type.referenceAccess == AccessMode::ReadOnly ||
+                 address->access == AccessMode::Mutable)) {
+              const auto selected =
+                  canonicalBorrowOrigin(body, address->id, bindingLoans, true);
+              const auto protectedSource = canonicalBorrowOrigin(
+                  body, authority->source, bindingLoans, true);
+              if (sameCanonicalPlace(selected, protectedSource))
+                sources = {{.source = address->id,
+                            .access = storage->type.referenceAccess}};
+            }
+          }
         }
         const auto prefixOf = [](const auto &prefix, const auto &fields) {
           return prefix.size() <= fields.size() &&
@@ -6934,9 +6961,48 @@ projectedMirType(const MirProgram &program, SemanticType current,
             const auto prefix = std::span<const MirPlaceProjection>(
                 place->projections.data(), place->projections.size() - 1);
             // projectedMirType also knows smart-pointer dereferences. The
-            // terminal step here must instead be the declared shared reference.
+            // terminal step must be a declared reference read through a shared
+            // parameter.
             const auto reference =
                 projectedMirType(program, formal->type, prefix);
+            const auto exactEntryInventory = [&] {
+              if (formal->type.arguments.size() != 1 || !held || !reference ||
+                  reference->kind != SemanticType::Reference)
+                return false;
+              const auto inventory = findStoredCarrierReferenceInventory(
+                  program, formal->type.arguments.front());
+              if (!inventory || inventory->empty() ||
+                  inventory->size() != held->additionalDependencies.size() + 1)
+                return false;
+              size_t selected = 0;
+              for (size_t i = 0; i < inventory->size(); ++i) {
+                const auto &path = (*inventory)[i];
+                if (!path.conditions.empty())
+                  return false;
+                if (!i) {
+                  if (held->designatedFields != path.fields ||
+                      held->access != path.reference.referenceAccess)
+                    return false;
+                } else if (held->additionalDependencies[i - 1] !=
+                           MirLoanDependency{
+                               .designatedFields = path.fields,
+                               .access = path.reference.referenceAccess})
+                  return false;
+                if (path.fields.size() + 2 == place->projections.size() &&
+                    std::equal(path.fields.begin(), path.fields.end(),
+                               place->projections.begin() + 1,
+                               [](SymbolId f, const auto &step) {
+                                 return step.field == f;
+                               })) {
+                  if (path.reference != *reference)
+                    return false;
+                  ++selected;
+                }
+              }
+              return selected == 1;
+            };
+            auto readType = reference.value_or(SemanticType::Unknown);
+            readType.referenceAccess = AccessMode::ReadOnly;
             const bool exact =
                 instruction.hirValue != 0 &&
                 stage->callSite == instruction.hirValue &&
@@ -6951,10 +7017,9 @@ projectedMirType(const MirProgram &program, SemanticType current,
                 held->kind == MirLoanKind::Stored && !held->parent &&
                 !held->storedDependency && !held->escapes &&
                 !held->lifecycleBound && !held->twoPhase &&
-                held->source == entry->source &&
-                held->access == AccessMode::ReadOnly &&
+                held->source == entry->source && exactEntryInventory() &&
                 held->conditions.empty() &&
-                held->additionalDependencies.empty() &&
+
                 std::count_if(body.loans.begin(), body.loans.end(),
                               [&](const MirLoan &candidate) {
                                 return candidate.entry &&
@@ -6970,20 +7035,12 @@ projectedMirType(const MirProgram &program, SemanticType current,
                 place->symbol == formal->symbol && !place->capture &&
                 !place->foreignStorage &&
                 place->access == AccessMode::ReadOnly &&
-                place->sourceValue == stage->hirValue &&
-                place->projections.size() ==
-                    held->designatedFields.size() + 2 &&
-                std::equal(held->designatedFields.begin(),
-                           held->designatedFields.end(),
-                           place->projections.begin() + 1,
-                           [](SymbolId field, const auto &part) {
-                             return part.field == field;
-                           }) &&
-                reference && reference->kind == SemanticType::Reference &&
-                reference->referenceAccess == AccessMode::ReadOnly &&
+                place->sourceValue == stage->hirValue && reference &&
+                reference->kind == SemanticType::Reference &&
+
                 reference->arguments.size() == 1 &&
                 reference->arguments.front() == place->type &&
-                passed.type == *reference && argument.type == passed.type &&
+                passed.type == readType && argument.type == passed.type &&
                 stage->info.type == passed.type &&
                 loan->kind == MirLoanKind::Stored &&
                 loan->source == place->id && loan->parent == entry->id &&
@@ -20859,6 +20916,30 @@ enum class CompleteBorrowEvidence {
           operand.place != 0)
         if (auto fact = fromReferencePlace(state, operand.place))
           return fact;
+      // A staged reference may use an entry parameter's authority while
+      // addressing an exact stored-field referent. Keep that executable
+      // address; the parameter's whole source loses which field was read.
+      const auto *place = body.findPlace(operand.place);
+      if (loan && loan->entry && loan->kind == MirLoanKind::Parameter &&
+          !loan->parent && !loan->escapes &&
+          loan->access == AccessMode::ReadOnly &&
+          operand.type.kind == SemanticType::Reference &&
+          operand.type.referenceAccess == AccessMode::ReadOnly &&
+          operand.type.arguments.size() == 1 && place &&
+          operand.type.arguments.front() == place->type &&
+          place->access == AccessMode::ReadOnly &&
+          projectedReferenceSource(*place)) {
+        const auto address =
+            canonicalBorrowOrigin(body, place->id, bindingLoans, true);
+        if (!address.ambiguous && address.throughLoan == loan->id)
+          if (auto fact = fromReferencePlace(state, place->id)) {
+            for (auto &dependency : fact->dependencies) {
+              dependency.access = AccessMode::ReadOnly;
+              dependency.parent = loan->id;
+            }
+            return fact;
+          }
+      }
       return fromReferenceLoan(state, operand.loan);
     }
     if (operand.kind == MirOperandKind::BorrowRead ||

@@ -1409,6 +1409,24 @@ retains both the parameter loan and its stored dependency. Verification
 reconstructs the field path from the formal type and the staged argument.
 Replacing the owner while the child is live still conflicts with the borrow.
 
+The entry inventory includes every unconditional stored reference, with each
+field's own permission. Reading a mutable stored reference through a shared
+parameter yields read-only access and retains its lender. Return-flow
+reconstruction consumes the exact staged field address, independently of the
+parameter loan's whole retained group.
+
+For a result field written in a named region, a reference parameter's physical
+storage supplies it only when the written outer region supplies that region.
+The stored fields are checked separately against their own regions. Elided
+result regions and unresolved parameter syntax retain conservative suppliers.
+A whole-input mapping through a local reference alias uses its verified
+physical address; the alias's external stored dependencies remain separate.
+
+Copying an exact, independently rooted shared field does not acquire a mutable
+sibling's parent authority. Conditional mappings, aggregate ancestry and a
+selected dependency with its own parent retain the existing conservative chain;
+this rule cannot erase an exclusive ancestor.
+
 A view of a materialized owning temporary borrows the temporary's allocation.
 For example, a span of a temporary vector of string views expires when the
 vector is destroyed, even if the strings remain live. Lowering preserves the

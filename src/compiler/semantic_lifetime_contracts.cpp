@@ -4038,6 +4038,8 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
     SymbolId globalRoot = 0;
     // The region a parameter's written type gives this stored path.
     std::optional<std::string> region;
+    // Distinguish a known elided outer region from unavailable syntax.
+    bool wholeParameterRegionKnown = false;
   };
   std::vector<Source> sources;
   // The region a parameter's stored path holds as its written type binds
@@ -4208,6 +4210,25 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
     std::vector<SemanticType> expanded;
     for (const SemanticType &type : function.parameterTypes)
       SemanticType::appendExpandedArgument(expanded, type);
+    std::vector<const TypeRef *> writtenParameters;
+    if (writtenSyntax != nullptr &&
+        (!writtenSyntax->requiresClause() ||
+         writtenSyntax->requiresClause()->expression.applications.empty())) {
+      const auto &parameters = writtenSyntax->parameters();
+      const auto packs =
+          std::count_if(parameters.begin(), parameters.end(),
+                        [](const Parameter &p) { return bool(p.pack); });
+      const auto fixed = parameters.size() - packs;
+      if (packs <= 1 && expanded.size() >= fixed &&
+          (packs == 1 || expanded.size() == fixed)) {
+        for (const auto &parameter : parameters) {
+          const std::size_t width =
+              parameter.pack ? expanded.size() - fixed : 1;
+          writtenParameters.insert(writtenParameters.end(), width,
+                                   &parameter.type);
+        }
+      }
+    }
     if (typeParameterSuppliers &&
         typeParameterSuppliers->size() != expanded.size())
       typeParameterSuppliers.reset();
@@ -4235,6 +4256,12 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
                            {},
                            {},
                            parameter.referenceAccess});
+        if (index < writtenParameters.size() &&
+            writtenParameters[index]->reference) {
+          sources.back().wholeParameterRegionKnown = true;
+          sources.back().region = writtenReferenceRegion(
+              writtenParameters[index]->referenceLifetime);
+        }
         if (containsBorrowedState(parameter.arguments.front()) &&
             !addStored(BorrowOriginKind::Argument, index,
                        parameter.arguments.front()))
@@ -4302,8 +4329,16 @@ auto SemanticVisitor::Impl::signatureCompleteReturnBorrow(
           std::find(pathSuppliers->begin(), pathSuppliers->end(),
                     source.parameter) == pathSuppliers->end())
         continue;
-      // Within a supplying parameter, only a stored path whose written
-      // region outlives the path's region supplies it.
+      // A named result region may use the reference's physical storage
+      // only when the written outer region supplies that result. An elided
+      // outer region does not supply a named stored region; unavailable
+      // syntax remains conservative instead of removing a possible owner.
+      if (pathSuppliers != nullptr &&
+          source.origin == BorrowOriginKind::Argument &&
+          source.wholeParameterRegionKnown && !source.region)
+        continue;
+      // Within a supplying parameter, only a path whose written region
+      // outlives the result path's region supplies it.
       if (pathSuppliers != nullptr &&
           source.origin == BorrowOriginKind::Argument && source.region &&
           !regionSupplies(*source.region, *pathRegion))
