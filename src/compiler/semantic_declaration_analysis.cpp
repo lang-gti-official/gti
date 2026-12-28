@@ -8275,8 +8275,9 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
             !diagnostics.empty() && diagnostics.back().code == "GTI-S2045" &&
             diagnostics.back().primary == tokenSpan(field.declaration->name()))
           arrayFieldRefusals.emplace(
-              field.declaration, NestedCarrierRefusal{field.declaration,
-                  diagnostics.size() - 1, diagnostics.back()});
+              field.declaration,
+              NestedCarrierRefusal{field.declaration, diagnostics.size() - 1,
+                                   diagnostics.back()});
       }
     }
     if (!owner.storedReference) {
@@ -8306,7 +8307,8 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
               nestedCarrierRefusals.emplace(
                   constructor.declaration,
                   NestedCarrierRefusal{path->fields.front().declaration,
-                                       diagnostics.size() - 1, diagnostics.back()});
+                                       diagnostics.size() - 1,
+                                       diagnostics.back()});
             unboundBorrowConstructors.insert(constructor.declaration);
           }
         }

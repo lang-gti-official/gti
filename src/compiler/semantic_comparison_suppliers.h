@@ -55,11 +55,11 @@ inline bool comparisonSupplierSelectionEqual(const ResolvedCallInfo &a,
         v.function, v.declaration, v.returnType, v.parameterTypes,
         v.typeArguments, v.valueArguments, v.borrowOrigin, v.borrowArgument,
         v.borrowAccess, v.borrowArguments, v.borrowFields, v.borrowPlace,
-        v.returnedTextReference,
-        v.dispatch, v.dispatchOwner, v.receiverMode, v.argumentReceiver,
-        v.intrinsic, v.provisionalRequirement, v.provisionalTextRelays,
-        v.neverReturns, v.noNormalBorrowResult, v.dependentTextPublication,
-        v.dependentTextReturn, v.ephemeralBorrowArguments, v.defaultArguments,
+        v.returnedTextReference, v.dispatch, v.dispatchOwner, v.receiverMode,
+        v.argumentReceiver, v.intrinsic, v.provisionalRequirement,
+        v.provisionalTextRelays, v.neverReturns, v.noNormalBorrowResult,
+        v.dependentTextPublication, v.dependentTextReturn,
+        v.ephemeralBorrowArguments, v.defaultArguments,
         v.retainedReceiverProjection, v.retainedReceiverOwner,
         v.functionPointerFunction, v.functionPointerLambda);
   };
@@ -112,8 +112,8 @@ comparisonSingleConstructionSupplier(const ResolvedConstructionInfo &v,
          target.borrowParameter == v.borrowArgument &&
          v.borrowArgument < v.parameterTypes.size() &&
          !target.parameterTypes.empty() && !target.parameterPack &&
-         target.parameterTypes == v.parameterTypes &&
-         sole(v.borrowArguments) && sole(target.borrowParameters) &&
+         target.parameterTypes == v.parameterTypes && sole(v.borrowArguments) &&
+         sole(target.borrowParameters) &&
          (target.completeBorrow
               ? v.borrowFields == target.completeBorrow->dependencies
               : v.borrowFields.empty()) &&

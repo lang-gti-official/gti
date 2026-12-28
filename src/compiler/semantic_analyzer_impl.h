@@ -4392,16 +4392,17 @@ private:
   };
   [[nodiscard]] std::optional<ReturnBorrowContract>
   currentReturnBorrowContract() const;
-  [[nodiscard]] bool comparisonStorageInventory(
-      const BindingInfo *binding, const SemanticType &type);
+  [[nodiscard]] bool comparisonStorageInventory(const BindingInfo *binding,
+                                                const SemanticType &type);
 
   // Replay only direct typed source identities. This is comparison evidence,
   // not a replacement for the lambda's caller contract or complete MIR proof.
-  [[nodiscard]] bool lambdaComparisonReturnBindings(
-      const Lambda &lambda, const SemanticType &result,
-      std::span<const SemanticType> parameters,
-      std::span<const LambdaCaptureInfo> captures,
-      ProgramEffectOwner sourceOwner) const;
+  [[nodiscard]] bool
+  lambdaComparisonReturnBindings(const Lambda &lambda,
+                                 const SemanticType &result,
+                                 std::span<const SemanticType> parameters,
+                                 std::span<const LambdaCaptureInfo> captures,
+                                 ProgramEffectOwner sourceOwner) const;
 
   struct LambdaReturnContext {
     const Lambda *declaration = nullptr;
@@ -5122,8 +5123,9 @@ private:
   [[nodiscard]] bool comparisonCallTargetInProgress(
       const detail::ComparisonCallSuppliers &selection) const;
   void recordComparisonCallSuppliers(const Call &call);
-  [[nodiscard]] bool comparisonCallHasSuppliers(
-      const Call &call, const SemanticType &returnType) const;
+  [[nodiscard]] bool
+  comparisonCallHasSuppliers(const Call &call,
+                             const SemanticType &returnType) const;
 
   void recordProceduralUse(const Token &site);
   void recordSelectedCallOccurrence(const Call &call,
@@ -5508,12 +5510,11 @@ private:
   activeTypePackIdentity(const TypeRef &type) const;
 
   enum class ReferencePlacement { Other, InstanceField, ConstructorParameter };
-  void validateReferencePlacement(const TypeRef &type, bool allowTopLevel,
-                                  std::string_view context,
-                                  bool allowRvalueReference = false,
-                                  bool typeMetadata = false,
-                                  bool contractedReferenceResult = false,
-                                  ReferencePlacement placement = ReferencePlacement::Other);
+  void validateReferencePlacement(
+      const TypeRef &type, bool allowTopLevel, std::string_view context,
+      bool allowRvalueReference = false, bool typeMetadata = false,
+      bool contractedReferenceResult = false,
+      ReferencePlacement placement = ReferencePlacement::Other);
 
   void validateReferenceReferent(const SemanticType &type, const Token &site);
 

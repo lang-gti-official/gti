@@ -2489,7 +2489,8 @@ Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
     return;
   // An embedding may reuse options between an inspection and a build. The
   // build must keep every diagnostic, even when a callback is still installed.
-  if (!options.inspectionOnly || (!options.inspectMir && !options.inspectSemantics)) {
+  if (!options.inspectionOnly ||
+      (!options.inspectMir && !options.inspectSemantics)) {
     options.overlook = nullptr;
     return;
   }

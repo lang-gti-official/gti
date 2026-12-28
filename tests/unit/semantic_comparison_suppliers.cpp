@@ -96,25 +96,21 @@ GTI_UNIT_TEST(region_comparison_supplier_receipts) {
   if (checked.selection.returnedTextReference != text.returnedTextReference)
     return failures + 1;
   expect("exact returned text owner", checked, true);
-  mutate("same type text owner field substituted", [](auto &v) {
-    ++v.selection.returnedTextReference->field;
-  });
-  mutate("same type text owner payload substituted", [](auto &v) {
-    ++v.selection.returnedTextReference->payload;
-  });
-  mutate("text owner receiver substituted", [](auto &v) {
-    v.selection.returnedTextReference->receiver = true;
-  });
-  mutate("text owner parameter substituted", [](auto &v) {
-    v.selection.returnedTextReference->parameter = 1;
-  });
-  mutate("text owner relay omitted", [](auto &v) {
-    v.selection.returnedTextReference.reset();
-  });
+  mutate("same type text owner field substituted",
+         [](auto &v) { ++v.selection.returnedTextReference->field; });
+  mutate("same type text owner payload substituted",
+         [](auto &v) { ++v.selection.returnedTextReference->payload; });
+  mutate("text owner receiver substituted",
+         [](auto &v) { v.selection.returnedTextReference->receiver = true; });
+  mutate("text owner parameter substituted",
+         [](auto &v) { v.selection.returnedTextReference->parameter = 1; });
+  mutate("text owner relay omitted",
+         [](auto &v) { v.selection.returnedTextReference.reset(); });
   auto changedOperator = text;
   changedOperator.returnedTextReference->field = 83;
   auto changed = checked;
-  changed.selection = detail::comparisonOperatorSupplierSelection(changedOperator);
+  changed.selection =
+      detail::comparisonOperatorSupplierSelection(changedOperator);
   expect("operator text owner substituted", changed, false);
   checked.selection.borrowOrigin = BorrowOriginKind::Global;
   checked.selection.borrowPlace = BorrowOriginPlace{.root = 70};
@@ -266,7 +262,8 @@ GTI_UNIT_TEST(region_comparison_consuming_body_settlement) {
         ++refusals;
     if (refusals == 1 && offered == unsigned(complete))
       return 0;
-    std::cerr << name << " refusals=" << refusals << " offered=" << offered << '\n';
+    std::cerr << name << " refusals=" << refusals << " offered=" << offered
+              << '\n';
     for (const auto &error : result.diagnostics)
       std::cerr << error.code << " " << error.message << '\n';
     return 1;
@@ -277,7 +274,8 @@ struct Holder {
   int& take() && { return this.value; }
 };
 int main() { return 0; }
-)", true) +
+)",
+               true) +
          check("deferred.gti", R"(
 struct Holder {
   int value;
@@ -287,5 +285,6 @@ struct Holder {
   }
 };
 int main() { return 0; }
-)", false);
+)",
+               false);
 }

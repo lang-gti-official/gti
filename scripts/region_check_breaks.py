@@ -136,7 +136,7 @@ brk('callers through a base are not in doubt', CHECK, '      if (key.first == Mi
 brk('every written lifetime counts as unwritten', TYPES, '    shape.unwritten.push_back(unwritten);', '    shape.unwritten.push_back(unwritten || BROKEN);')
 brk('inferred relations are not published', CHECK, '      inferred[key] = report.inferred;', '      if (!BROKEN) inferred[key] = report.inferred;')
 brk('one round of inference', CHECK, '        if (queued.insert(caller).second)', '        if (!(BROKEN && reports[caller].rounds != 0) && queued.insert(caller).second)')
-brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();\n    suggest', '    if (!BROKEN) doubtCallers();\n    suggest')
+brk('callers of an uncovered body are accepted', CHECK, '    doubtCallers();', '    if (!BROKEN) doubtCallers();')
 brk('overrides are not compared', CHECK, '    checkOverrides(listed);', '    if (!BROKEN) checkOverrides(listed);')
 brk('override: only the first method counts', OVERRIDE, '              (!roots.contains(method.declaration) &&\n', '              (!roots.contains(method.declaration) && !BROKEN &&\n')
 brk('override: what it takes for granted is not asked', OVERRIDE, '      flow(mine[longer], mine[shorter]);', '      if (!BROKEN) flow(mine[longer], mine[shorter]);')
@@ -224,7 +224,7 @@ brk('suggestion: a new name forgets what the result held', CHECK, '    if (renam
 brk('suggestion: a longer lifetime counts too', CHECK, 'renamed.contains(*slot) && !implied)', 'renamed.contains(*slot) && (BROKEN || !implied))')
 brk("suggestion: the result's own slots count", CHECK, ' || longer->kind == shorter->kind)', ' || (!BROKEN && longer->kind == shorter->kind))')
 
-brk('an overlooked error fails the instance of a generic', 'src/compiler/hir_lowering.cpp', '      if (permitsBorrowComparisonContinuation(diagnostic) &&\n          overlook && overlook(diagnostic))\n        continue;\n      failed |=', '      if (permitsBorrowComparisonContinuation(diagnostic) &&\n          overlook && overlook(diagnostic)) {\n        failed |= BROKEN;\n        continue;\n      }\n      failed |=')
+brk('an overlooked error fails the instance of a generic', 'src/compiler/hir_lowering.cpp', '      if (permitsBorrowComparisonContinuation(diagnostic) && overlook &&\n          overlook(diagnostic))\n        continue;\n      failed |=', '      if (permitsBorrowComparisonContinuation(diagnostic) && overlook &&\n          overlook(diagnostic)) {\n        failed |= BROKEN;\n        continue;\n      }\n      failed |=')
 
 # --- the signature of a function that a caller's error comes from
 brk('suggestion: a written promise is changed', CHECK, '           !writesLifetimes(body->function->returnType()) &&', '           (BROKEN || !writesLifetimes(body->function->returnType())) &&')

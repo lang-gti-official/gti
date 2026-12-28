@@ -103,7 +103,8 @@ struct Diagnostic {
   // with the list; settleOmittedRefusals then drops it or makes it the error.
   bool omittedRefusal = false;
   // Default closed, including diagnostics reconstructed without this evidence.
-  DiagnosticContinuation continuation = DiagnosticContinuation::RequiresStructure;
+  DiagnosticContinuation continuation =
+      DiagnosticContinuation::RequiresStructure;
 
   friend bool operator==(const Diagnostic &, const Diagnostic &) = default;
 };
@@ -114,7 +115,8 @@ struct Diagnostic {
 permitsBorrowComparisonContinuation(const Diagnostic &diagnostic) {
   return diagnostic.severity == DiagnosticSeverity::Error &&
          diagnostic.phase == DiagnosticPhase::Semantics &&
-         diagnostic.continuation == DiagnosticContinuation::BorrowConstraintOnly;
+         diagnostic.continuation ==
+             DiagnosticContinuation::BorrowConstraintOnly;
 }
 
 [[nodiscard]] inline bool

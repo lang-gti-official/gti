@@ -5835,13 +5835,15 @@ auto SemanticVisitor::Impl::normalizedCompleteReturnBorrow(
       syntax->parameters().size() != function.parameterTypes.size())
     return std::nullopt;
   return normalizedCompleteBorrow(function, syntax->parameters(),
-                                  syntax->receiverMutability(), complete, refusal);
+                                  syntax->receiverMutability(), complete,
+                                  refusal);
 }
 
 auto SemanticVisitor::Impl::normalizedCompleteBorrow(
     const FunctionInfo &function, std::span<const Parameter> parameters,
     ReceiverMutability receiverMutability,
-    const SemanticBorrowDependencySet &complete, DiagnosticContinuation *refusal)
+    const SemanticBorrowDependencySet &complete,
+    DiagnosticContinuation *refusal)
     -> std::optional<FunctionBorrowDependencySummary> {
   if (refusal)
     *refusal = DiagnosticContinuation::RequiresStructure;
@@ -8293,8 +8295,9 @@ auto SemanticVisitor::Impl::resolveGenericReturnBorrowContract(
 auto SemanticVisitor::Impl::comparisonStorageInventory(
     const BindingInfo *binding, const SemanticType &type) -> bool {
   if (!binding || !binding->symbol || binding->type != type ||
-      binding->foreignStorage || binding->staticStorage || binding->threadLocal ||
-      binding->internalLinkage || !isConcreteExactSpecializationType(type))
+      binding->foreignStorage || binding->staticStorage ||
+      binding->threadLocal || binding->internalLinkage ||
+      !isConcreteExactSpecializationType(type))
     return false;
   const auto *record = semanticModel.database().findSymbol(binding->symbol);
   if (!record || record->id != binding->symbol || record->type != type)
@@ -8323,10 +8326,13 @@ auto SemanticVisitor::Impl::comparisonStorageInventory(
       return false;
     const auto fields = storedFieldSymbols(*element, path.fields);
     if (fields.size() != path.fields.size() ||
-        std::ranges::any_of(fields, [&](SymbolId id) {
-          const auto *field = semanticModel.database().findSymbol(id);
-          return !id || !field || field->id != id;
-        }) || !storedConditionSymbols(*element, path.conditions))
+        std::ranges::any_of(fields,
+                            [&](SymbolId id) {
+                              const auto *field =
+                                  semanticModel.database().findSymbol(id);
+                              return !id || !field || field->id != id;
+                            }) ||
+        !storedConditionSymbols(*element, path.conditions))
       return false;
   }
   return true;
@@ -8347,16 +8353,22 @@ auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
     return false;
   const auto &returned = reference ? result.arguments.front() : result;
   if (!isConcreteExactSpecializationType(returned) ||
-      returned.kind == SemanticType::Void || returned.kind == SemanticType::Reference)
+      returned.kind == SemanticType::Void ||
+      returned.kind == SemanticType::Reference)
     return false;
   const auto unref = [](const SemanticType &type) -> const SemanticType & {
     return type.kind == SemanticType::Reference && type.arguments.size() == 1
-               ? type.arguments.front() : type;
+               ? type.arguments.front()
+               : type;
   };
-  struct Source { SemanticType type; AccessMode access; };
+  struct Source {
+    SemanticType type;
+    AccessMode access;
+  };
   std::unordered_map<SymbolId, Source> sources;
   std::unordered_set<SymbolId> receiverCaptures;
-  const auto add = [&](SymbolId id, const SemanticType &type, AccessMode access) {
+  const auto add = [&](SymbolId id, const SemanticType &type,
+                       AccessMode access) {
     const auto *record = semanticModel.database().findSymbol(id);
     if (!id || !record || record->id != id || record->type != type ||
         !isConcreteExactSpecializationType(type) || record->threadLocal ||
@@ -8368,13 +8380,15 @@ auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
     const auto &parameter = lambda.parameters()[index];
     const auto *binding = semanticModel.findBinding(parameter);
     if (parameter.pack || !binding || binding->type != parameters[index] ||
-        binding->foreignStorage || binding->staticStorage || binding->threadLocal ||
-        binding->internalLinkage || !add(binding->symbol, binding->type, binding->access))
+        binding->foreignStorage || binding->staticStorage ||
+        binding->threadLocal || binding->internalLinkage ||
+        !add(binding->symbol, binding->type, binding->access))
       return false;
   }
   for (std::size_t index = 0; index < captures.size(); ++index) {
     const auto &capture = captures[index];
-    if (!capture.initializer || capture.initializer != lambda.captures()[index].initializer.get() ||
+    if (!capture.initializer ||
+        capture.initializer != lambda.captures()[index].initializer.get() ||
         !capture.bindingSymbol || capture.bindingSymbol == capture.sourceSymbol)
       return false;
     const Expr *sourceExpression = capture.initializer;
@@ -8382,34 +8396,43 @@ auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
       sourceExpression = group->expression().get();
     const auto *sourceVariable = exprAs<Variable>(sourceExpression);
     const bool receiver = exprAs<This>(sourceExpression) != nullptr;
-    const auto *initializer = semanticModel.findExpression(*capture.initializer);
+    const auto *initializer =
+        semanticModel.findExpression(*capture.initializer);
     if (!initializer || unref(initializer->type) != unref(capture.type))
       return false;
     if (receiver) {
       // declareReceiverState deliberately has no source binding SymbolId.
       // Its identity is the exact enclosing method plus the recorded receiver
       // place; the environment binding remains an ordinary nonzero symbol.
-      const auto *function = sourceOwner.kind == ProgramEffectOwnerKind::Function && sourceOwner.id
-                                 ? semanticModel.findFunction(sourceOwner.id) : nullptr;
+      const auto *function =
+          sourceOwner.kind == ProgramEffectOwnerKind::Function && sourceOwner.id
+              ? semanticModel.findFunction(sourceOwner.id)
+              : nullptr;
       const auto *place = semanticModel.findPlace(*sourceExpression);
-      if (!function || function->id != sourceOwner.id || !currentFunctionDeclaration ||
-          function->bodyDeclaration() != currentFunctionDeclaration || function->staticMember ||
-          !currentClass || function->ownerClass != *currentClass ||
-          capture.capture.kind != TokenKind::THIS || !isBorrowingCapture(capture.mode) ||
-          capture.sourceSymbol != 0 || capture.type.kind != SemanticType::Reference ||
+      if (!function || function->id != sourceOwner.id ||
+          !currentFunctionDeclaration ||
+          function->bodyDeclaration() != currentFunctionDeclaration ||
+          function->staticMember || !currentClass ||
+          function->ownerClass != *currentClass ||
+          capture.capture.kind != TokenKind::THIS ||
+          !isBorrowingCapture(capture.mode) || capture.sourceSymbol != 0 ||
+          capture.type.kind != SemanticType::Reference ||
           capture.type.arguments.size() != 1 ||
           capture.type.arguments.front().kind != SemanticType::Class ||
           capture.type.arguments.front().classId != *currentClass || !place ||
-          !place->domain.snapshot || place->domain.snapshot != semanticModel.placeSnapshot() ||
+          !place->domain.snapshot ||
+          place->domain.snapshot != semanticModel.placeSnapshot() ||
           !place->receiver || place->root != 0 || !place->projections.empty())
         return false;
     } else {
       // Zero here still means missing evidence: only the actual This case
       // above has the compiler's anonymous receiver representation.
       if (!capture.sourceSymbol || !sourceVariable ||
-          semanticModel.findResolvedSymbol(*sourceVariable) != capture.sourceSymbol)
+          semanticModel.findResolvedSymbol(*sourceVariable) !=
+              capture.sourceSymbol)
         return false;
-      const auto *source = semanticModel.database().findSymbol(capture.sourceSymbol);
+      const auto *source =
+          semanticModel.database().findSymbol(capture.sourceSymbol);
       if (!source || source->id != capture.sourceSymbol ||
           source->type.kind == SemanticType::Unknown ||
           unref(source->type) != unref(capture.type))
@@ -8417,8 +8440,9 @@ auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
     }
     const auto access = capture.type.kind == SemanticType::Reference
                             ? capture.type.referenceAccess
-                            : lambda.captures()[index].mutKeyword.has_value()
-                                  ? AccessMode::Mutable : AccessMode::ReadOnly;
+                        : lambda.captures()[index].mutKeyword.has_value()
+                            ? AccessMode::Mutable
+                            : AccessMode::ReadOnly;
     if (!add(capture.bindingSymbol, capture.type, access))
       return false;
     if (receiver)
@@ -8444,7 +8468,8 @@ auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
     const Source *source = nullptr;
     SemanticType sourceType;
     if (const auto *variable = exprAs<Variable>(expression)) {
-      const auto found = sources.find(semanticModel.findResolvedSymbol(*variable));
+      const auto found =
+          sources.find(semanticModel.findResolvedSymbol(*variable));
       if (found == sources.end())
         return false;
       source = &found->second;
@@ -8453,7 +8478,8 @@ auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
       // Only an exact recorded owned-field projection of the explicit this
       // capture. No spelling fallback, raw dereference, operator or index.
       if (get->access().kind != TokenKind::DOT || !get->object() ||
-          !exprAs<This>(get->object().get()) || semanticModel.findOperator(*get))
+          !exprAs<This>(get->object().get()) ||
+          semanticModel.findOperator(*get))
         return false;
       const auto *alias = semanticModel.findExpressionAlias(*get->object());
       const auto *variable = exprAs<Variable>(alias);
@@ -8463,18 +8489,24 @@ auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
       const auto found = sources.find(id);
       const auto *root = semanticModel.findPlace(*variable);
       const auto *place = semanticModel.findPlace(*get);
-      if (!receiverCaptures.contains(id) || found == sources.end() || !root || !place ||
-          !root->domain.snapshot || root->domain.snapshot != semanticModel.placeSnapshot() ||
+      if (!receiverCaptures.contains(id) || found == sources.end() || !root ||
+          !place || !root->domain.snapshot ||
+          root->domain.snapshot != semanticModel.placeSnapshot() ||
           root->receiver || root->root != id || !root->projections.empty() ||
-          place->domain != root->domain || place->receiver || place->root != id ||
-          place->projections.size() != 1 || place->projections.front().kind != PlaceProjectionKind::Field)
+          place->domain != root->domain || place->receiver ||
+          place->root != id || place->projections.size() != 1 ||
+          place->projections.front().kind != PlaceProjectionKind::Field)
         return false;
       const auto *member = findMember(unref(found->second.type), get->name());
-      if (!member || member->symbol.staticMember || member->symbol.type.kind == SemanticType::Reference ||
-          symbolForDeclaration(member->symbol.declaration) != place->projections.front().field)
+      if (!member || member->symbol.staticMember ||
+          member->symbol.type.kind == SemanticType::Reference ||
+          symbolForDeclaration(member->symbol.declaration) !=
+              place->projections.front().field)
         return false;
-      const auto *field = semanticModel.database().findSymbol(place->projections.front().field);
-      if (!field || !field->id || field->id != place->projections.front().field ||
+      const auto *field =
+          semanticModel.database().findSymbol(place->projections.front().field);
+      if (!field || !field->id ||
+          field->id != place->projections.front().field ||
           field->type != member->symbol.type)
         return false;
       source = &found->second;
@@ -8483,10 +8515,12 @@ auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
       return false;
     }
     const auto *info = semanticModel.findExpression(*expression);
-    if (!source || !info || sourceType != returned || unref(info->type) != returned ||
+    if (!source || !info || sourceType != returned ||
+        unref(info->type) != returned ||
         (reference && info->category != ValueCategory::Place) ||
         (reference && result.referenceAccess == AccessMode::Mutable &&
-         (source->access != AccessMode::Mutable || info->access != AccessMode::Mutable)))
+         (source->access != AccessMode::Mutable ||
+          info->access != AccessMode::Mutable)))
       return false;
   }
   return true;
@@ -8525,8 +8559,8 @@ auto SemanticVisitor::Impl::reportMissingLambdaReturnBorrowSummary(
   diagnostics.emplace_back(std::move(diagnostic));
 }
 
-auto SemanticVisitor::Impl::comparisonCallSupplierSelection(const Call &call) const
-    -> std::optional<detail::ComparisonCallSuppliers> {
+auto SemanticVisitor::Impl::comparisonCallSupplierSelection(
+    const Call &call) const -> std::optional<detail::ComparisonCallSuppliers> {
   detail::ComparisonCallSuppliers proof;
   proof.call = &call;
   proof.snapshot = semanticModel.placeSnapshot();
@@ -8590,7 +8624,8 @@ auto SemanticVisitor::Impl::comparisonCallSupplierSelection(const Call &call) co
       return std::nullopt;
   }
   if (!validResolvedCallArguments(call, &selected) ||
-      resolvedCallArgumentCount(call, &selected) != selected.parameterTypes.size())
+      resolvedCallArgumentCount(call, &selected) !=
+          selected.parameterTypes.size())
     return std::nullopt;
   for (std::size_t i = 0; i < selected.parameterTypes.size(); ++i) {
     const auto *argument = resolvedCallArgument(call, &selected, i);
@@ -8599,12 +8634,14 @@ auto SemanticVisitor::Impl::comparisonCallSupplierSelection(const Call &call) co
                             : nullptr;
     if (!typed || typed->type == SemanticType::Unknown ||
         selected.parameterTypes[i] == SemanticType::Unknown ||
-        !callArgumentMatches(selected.parameterTypes[i], typed->type, *argument))
+        !callArgumentMatches(selected.parameterTypes[i], typed->type,
+                             *argument))
       return std::nullopt;
     proof.arguments.push_back(input(**argument, *typed));
   }
   if (receiver) {
-    const auto *typed = *receiver ? semanticModel.findExpression(**receiver) : nullptr;
+    const auto *typed =
+        *receiver ? semanticModel.findExpression(**receiver) : nullptr;
     if (!typed || typed->type == SemanticType::Unknown ||
         typed->type != selected.dispatchOwner)
       return std::nullopt;
@@ -8618,16 +8655,17 @@ auto SemanticVisitor::Impl::comparisonCallTargetInProgress(
   if (selection.lambdaType != SemanticType::Unknown) {
     const auto lambda = lambdaInfoFor(selection.lambdaType);
     return !lambda || (currentLambdaReturn &&
-                        currentLambdaReturn->declaration == lambda->declaration);
+                       currentLambdaReturn->declaration == lambda->declaration);
   }
   const auto *target = semanticModel.findFunction(selection.selection.function);
   if (!target && instanceBaseModel)
     target = instanceBaseModel->findFunction(selection.selection.function);
   return !target || (target->bodyDeclaration() &&
-                      bodiesInProgress.contains(target->bodyDeclaration()));
+                     bodiesInProgress.contains(target->bodyDeclaration()));
 }
 
-auto SemanticVisitor::Impl::recordComparisonCallSuppliers(const Call &call) -> void {
+auto SemanticVisitor::Impl::recordComparisonCallSuppliers(const Call &call)
+    -> void {
   if (!recordsComparisonSuppliers)
     return;
   comparisonCallSuppliers.erase(&call);
@@ -8644,7 +8682,8 @@ auto SemanticVisitor::Impl::recordComparisonCallSuppliers(const Call &call) -> v
     return;
   const auto &selected = proof->selection;
   const auto global = [&](SymbolId root) {
-    const auto *symbol = root ? semanticModel.database().findSymbol(root) : nullptr;
+    const auto *symbol =
+        root ? semanticModel.database().findSymbol(root) : nullptr;
     return symbol && symbol->kind == SymbolKind::GlobalVariable;
   };
   const auto supplier = [&](BorrowOriginKind origin, std::size_t parameter,
@@ -8701,7 +8740,8 @@ auto SemanticVisitor::Impl::comparisonCallHasSuppliers(
   const auto current = comparisonCallSupplierSelection(call);
   return current && current->selection.returnType == returnType &&
          detail::comparisonSupplierReceiptMatches(
-             receipt->second, *current, comparisonCallTargetInProgress(*current));
+             receipt->second, *current,
+             comparisonCallTargetInProgress(*current));
 }
 
 auto SemanticVisitor::Impl::callableResultOriginContract(const Call &call) const
@@ -8777,7 +8817,8 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
       const auto add = [&](const BindingInfo *binding) {
         if (!binding || !binding->symbol || binding->foreignStorage ||
             binding->staticStorage || binding->threadLocal ||
-            binding->internalLinkage || binding->type.kind == SemanticType::Reference ||
+            binding->internalLinkage ||
+            binding->type.kind == SemanticType::Reference ||
             binding->type != referent ||
             (summary.access == AccessMode::Mutable &&
              binding->access != AccessMode::Mutable))
@@ -8790,7 +8831,8 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
       for (std::size_t i = 0; i < function.parameters().size(); ++i) {
         const auto &parameter = function.parameters()[i];
         const auto *binding = semanticModel.findBinding(parameter);
-        if (!parameter.pack && binding && binding->type == info.parameterTypes[i])
+        if (!parameter.pack && binding &&
+            binding->type == info.parameterTypes[i])
           add(binding);
       }
       // A fully recorded projection may be compared without inventing the
@@ -8799,30 +8841,38 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
       std::unordered_map<SymbolId, const BindingInfo *> projectionRoots;
       const auto addProjectionRoot = [&](const BindingInfo *binding) {
         if (!binding || !binding->symbol || binding->foreignStorage ||
-            binding->staticStorage || binding->threadLocal || binding->internalLinkage ||
+            binding->staticStorage || binding->threadLocal ||
+            binding->internalLinkage ||
             !isConcreteExactSpecializationType(binding->type))
           return;
-        const auto *record = semanticModel.database().findSymbol(binding->symbol);
-        if (!record || record->id != binding->symbol || record->type != binding->type)
+        const auto *record =
+            semanticModel.database().findSymbol(binding->symbol);
+        if (!record || record->id != binding->symbol ||
+            record->type != binding->type)
           return;
         if (!projectionRoots.emplace(binding->symbol, binding).second)
           projectionRoots[binding->symbol] = nullptr;
       };
       for (const auto *local : locals)
         addProjectionRoot(semanticModel.findBinding(*local));
-      for (std::size_t index = 0; index < function.parameters().size(); ++index) {
+      for (std::size_t index = 0; index < function.parameters().size();
+           ++index) {
         const auto &parameter = function.parameters()[index];
         const auto *binding = semanticModel.findBinding(parameter);
-        if (!parameter.pack && binding && binding->type == info.parameterTypes[index])
+        if (!parameter.pack && binding &&
+            binding->type == info.parameterTypes[index])
           addProjectionRoot(binding);
       }
       const auto unref = [](const SemanticType &type) -> const SemanticType & {
-        return type.kind == SemanticType::Reference && type.arguments.size() == 1
-                   ? type.arguments.front() : type;
+        return type.kind == SemanticType::Reference &&
+                       type.arguments.size() == 1
+                   ? type.arguments.front()
+                   : type;
       };
       const auto projected = [&](const auto &self, const Expr *expression,
                                  std::size_t depth) -> bool {
-        if (!expression || depth > 64 || semanticModel.findExpressionAlias(*expression) ||
+        if (!expression || depth > 64 ||
+            semanticModel.findExpressionAlias(*expression) ||
             semanticModel.findOperator(*expression))
           return false;
         const auto *typed = semanticModel.findExpression(*expression);
@@ -8833,10 +8883,12 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
             !isConcreteExactSpecializationType(typed->type))
           return false;
         if (const auto *group = exprAs<Grouping>(expression)) {
-          const auto *inner = semanticModel.findExpression(*group->expression());
+          const auto *inner =
+              semanticModel.findExpression(*group->expression());
           const auto *key = semanticModel.findPlace(*group->expression());
           return inner && key && *key == *place && inner->type == typed->type &&
-                 inner->category == typed->category && inner->access == typed->access &&
+                 inner->category == typed->category &&
+                 inner->access == typed->access &&
                  self(self, group->expression().get(), depth + 1);
         }
         if (const auto *variable = exprAs<Variable>(expression)) {
@@ -8844,7 +8896,8 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
           const auto found = projectionRoots.find(id);
           return id && found != projectionRoots.end() && found->second &&
                  place->root == id && place->projections.empty() &&
-                 typed->type == found->second->type && typed->category == ValueCategory::Place;
+                 typed->type == found->second->type &&
+                 typed->category == ValueCategory::Place;
         }
         const Expr *object = nullptr;
         const Get *field = exprAs<Get>(expression);
@@ -8853,27 +8906,33 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
           object = field->object().get();
         else if (dereference && dereference->oper().kind == TokenKind::STAR &&
                  !dereference->rangeObject() &&
-                 semanticModel.unsafeOperation(*dereference) == UnsafeOperationKind::RawDereference)
+                 semanticModel.unsafeOperation(*dereference) ==
+                     UnsafeOperationKind::RawDereference)
           object = dereference->right().get();
         if (!object || !self(self, object, depth + 1))
           return false;
         const auto *parent = semanticModel.findPlace(*object);
         const auto *objectInfo = semanticModel.findExpression(*object);
         if (!parent || !objectInfo || place->domain != parent->domain ||
-            place->root != parent->root || place->projections.size() != parent->projections.size() + 1 ||
+            place->root != parent->root ||
+            place->projections.size() != parent->projections.size() + 1 ||
             !std::equal(parent->projections.begin(), parent->projections.end(),
-                        place->projections.begin()) || typed->category != ValueCategory::Place)
+                        place->projections.begin()) ||
+            typed->category != ValueCategory::Place)
           return false;
         const auto &step = place->projections.back();
         if (dereference) {
           const auto &pointer = objectInfo->type;
-          return pointer.kind == SemanticType::RawPointer && pointer.arguments.size() == 1 &&
+          return pointer.kind == SemanticType::RawPointer &&
+                 pointer.arguments.size() == 1 &&
                  pointer.arguments.front().kind != SemanticType::Void &&
-                 typed->type == pointer.arguments.front() && typed->access == pointer.pointerAccess &&
+                 typed->type == pointer.arguments.front() &&
+                 typed->access == pointer.pointerAccess &&
                  step.kind == PlaceProjectionKind::Dereference && !step.field &&
                  !step.index && !step.selection;
         }
-        if (step.kind != PlaceProjectionKind::Field || !step.field || step.index || step.selection ||
+        if (step.kind != PlaceProjectionKind::Field || !step.field ||
+            step.index || step.selection ||
             semanticModel.findResolvedSymbol(*field) != step.field)
           return false;
         const auto &owner = unref(objectInfo->type);
@@ -8889,11 +8948,15 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
           const auto *binding = semanticModel.findBinding(*member.declaration);
           if (!binding || binding->symbol != step.field)
             continue;
-          const auto *record = semanticModel.database().findSymbol(binding->symbol);
-          if (selected || binding->staticStorage || binding->foreignStorage || binding->threadLocal ||
-              !record || record->id != binding->symbol || record->type != binding->type ||
-              binding->type != member.type || !isConcreteExactSpecializationType(binding->type) ||
-              (binding->type.kind == SemanticType::Reference && binding->type.arguments.size() != 1) ||
+          const auto *record =
+              semanticModel.database().findSymbol(binding->symbol);
+          if (selected || binding->staticStorage || binding->foreignStorage ||
+              binding->threadLocal || !record ||
+              record->id != binding->symbol || record->type != binding->type ||
+              binding->type != member.type ||
+              !isConcreteExactSpecializationType(binding->type) ||
+              (binding->type.kind == SemanticType::Reference &&
+               binding->type.arguments.size() != 1) ||
               unref(binding->type) != typed->type)
             return false;
           selected = binding;
@@ -8907,8 +8970,8 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
         // A resolved enumerator or reference-returning call has its own
         // typed place. Its lifetime may be too short, even though no
         // adaptation or missing argument must be guessed to inspect it.
-        const auto *typed = expression ? semanticModel.findExpression(*expression)
-                                       : nullptr;
+        const auto *typed =
+            expression ? semanticModel.findExpression(*expression) : nullptr;
         if (typed && typed->type == referent &&
             typed->category == ValueCategory::Place &&
             (summary.access != AccessMode::Mutable ||
@@ -8923,7 +8986,8 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
         const auto *variable = exprAs<Variable>(expression);
         if (!variable)
           return false;
-        const auto found = automatic.find(semanticModel.findResolvedSymbol(*variable));
+        const auto found =
+            automatic.find(semanticModel.findResolvedSymbol(*variable));
         return found != automatic.end() && found->second;
       });
     };
@@ -11871,10 +11935,11 @@ auto SemanticVisitor::Impl::reportCommaTransientConflict(
       (left->access == AccessMode::Mutable ||
        right->access == AccessMode::Mutable) &&
       loanPlacesOverlap(left->place, right->place)) {
-    reportBorrowConstraint(location,
-           "A comma expression creates overlapping transient borrowed "
-           "results while at least one result is mutable.",
-           "GTI-S2017");
+    reportBorrowConstraint(
+        location,
+        "A comma expression creates overlapping transient borrowed "
+        "results while at least one result is mutable.",
+        "GTI-S2017");
     return true;
   }
 
@@ -11885,10 +11950,11 @@ auto SemanticVisitor::Impl::reportCommaTransientConflict(
                     [&](const SemanticLoanPlace &mutation) {
                       return loanPlacesOverlap(left->place, mutation);
                     })) {
-      reportBorrowConstraint(location,
-             "The right side of a comma expression mutates storage "
-             "borrowed by its left side within the same full expression.",
-             "GTI-S2017");
+      reportBorrowConstraint(
+          location,
+          "The right side of a comma expression mutates storage "
+          "borrowed by its left side within the same full expression.",
+          "GTI-S2017");
       return true;
     }
   }
@@ -12280,10 +12346,11 @@ auto SemanticVisitor::Impl::validateCallPlaceExclusivityImpl(
                       places[right].origins.end(), [&](const auto &origin) {
                         return overlaps(places[left], origin);
                       })) {
-        reportBorrowConstraint(location,
-               "Call creates overlapping reference accesses while at least "
-               "one access is mutable.",
-               "GTI-S2017");
+        reportBorrowConstraint(
+            location,
+            "Call creates overlapping reference accesses while at least "
+            "one access is mutable.",
+            "GTI-S2017");
         return;
       }
     }

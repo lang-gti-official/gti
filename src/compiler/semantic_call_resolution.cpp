@@ -5955,11 +5955,12 @@ auto SemanticVisitor::Impl::consumingResultCarriesBorrow(
 
 auto SemanticVisitor::Impl::reportConsumingBorrowedResult(
     const CallableCandidate &function, const Token &paren) -> void {
-  reportBorrowConstraint(paren,
-         "A consuming method cannot return a reference or tracked borrowed "
-         "state; this call returns '" +
-             typeSpelling(function.returnType) + "'.",
-         "GTI-S2022");
+  reportBorrowConstraint(
+      paren,
+      "A consuming method cannot return a reference or tracked borrowed "
+      "state; this call returns '" +
+          typeSpelling(function.returnType) + "'.",
+      "GTI-S2022");
 }
 
 auto SemanticVisitor::Impl::validateSelectedFunction(

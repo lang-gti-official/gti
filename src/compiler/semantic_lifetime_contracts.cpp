@@ -854,10 +854,11 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
       explicitLifetimeResult(syntax, function.parameterTypes,
                              function.ownerClass)
               .kind == ExplicitLifetimeResult::Kind::Static)
-    reportBorrowConstraint(syntax.name(),
-           "A 'static' result cannot borrow thread-local storage; it ends "
-           "with its thread.",
-           "GTI-S2127");
+    reportBorrowConstraint(
+        syntax.name(),
+        "A 'static' result cannot borrow thread-local storage; it ends "
+        "with its thread.",
+        "GTI-S2127");
   // A result region the function binds must come from a parameter that
   // carries it, or one that carries a region declared to outlive it.
   if (std::any_of(syntax.parameters().begin(), syntax.parameters().end(),
@@ -930,11 +931,11 @@ auto SemanticVisitor::Impl::validateReturnedFieldRegion(
     std::vector<std::string> names;
     collectRegionNames(field->type(), names);
     if (!names.empty() && !contains(names, lifetime.region))
-      reportBorrowConstraint(*fieldName,
-             "Field '" + fieldName->lexeme + "' holds region '" +
-                 names.front() + "', but the result declares region '" +
-                 lifetime.region + "'.",
-             "GTI-S2127");
+      reportBorrowConstraint(
+          *fieldName,
+          "Field '" + fieldName->lexeme + "' holds region '" + names.front() +
+              "', but the result declares region '" + lifetime.region + "'.",
+          "GTI-S2127");
     return;
   }
 }
@@ -1539,9 +1540,10 @@ auto SemanticVisitor::Impl::validateCallLifetimeRequirements(
                                    : "'" + region + "'";
     };
     reportBorrowConstraint(site,
-           "This call requires " + spell(*from) + " to outlive " + spell(*to) +
-               ", which the caller does not establish.",
-           "GTI-S2127");
+                           "This call requires " + spell(*from) +
+                               " to outlive " + spell(*to) +
+                               ", which the caller does not establish.",
+                           "GTI-S2127");
     return;
   }
 }
@@ -1806,14 +1808,14 @@ auto SemanticVisitor::Impl::validateConstructorFieldRegions(
           }
       if (declaredLonger)
         break;
-      reportBorrowConstraint(variable->name(),
-             "Field '" + field->name().lexeme + "' stores region '" + region +
-                 "', but parameter '" + parameter.name.lexeme + "' " +
-                 (written.empty() ? std::string("elides its region")
-                                  : "is written in region '" + written + "'") +
-                 "; write `" + parameter.name.lexeme + "` as `&<" + region +
-                 ">`.",
-             "GTI-S2127");
+      reportBorrowConstraint(
+          variable->name(),
+          "Field '" + field->name().lexeme + "' stores region '" + region +
+              "', but parameter '" + parameter.name.lexeme + "' " +
+              (written.empty() ? std::string("elides its region")
+                               : "is written in region '" + written + "'") +
+              "; write `" + parameter.name.lexeme + "` as `&<" + region + ">`.",
+          "GTI-S2127");
       break;
     }
   }
@@ -2154,7 +2156,8 @@ auto SemanticVisitor::Impl::validateRegionFlow(
               supplier + ", " + target +
               "> constraint makes callers prove that the input lives long "
               "enough; it does not extend the input's lifetime.");
-          diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+          diagnostic.continuation =
+              DiagnosticContinuation::BorrowConstraintOnly;
           diagnostics.emplace_back(std::move(diagnostic));
           return false;
         }
@@ -2177,10 +2180,11 @@ auto SemanticVisitor::Impl::validateRegionFlow(
           contains(bodyRegionNames(syntax), written->name.lexeme)) {
         if (outlivesTarget(written->name.lexeme))
           return true;
-        reportBorrowConstraint(variable->name(),
-               "The " + what + " local's region '" + written->name.lexeme +
-                   "' is not declared to outlive " + targetRegion + ".",
-               "GTI-S2127");
+        reportBorrowConstraint(
+            variable->name(),
+            "The " + what + " local's region '" + written->name.lexeme +
+                "' is not declared to outlive " + targetRegion + ".",
+            "GTI-S2127");
         return false;
       }
       visited.push_back(value);
@@ -2240,20 +2244,22 @@ auto SemanticVisitor::Impl::validateRegionFlow(
     } else {
       // A store into the receiver outlives the call; MIR checks only a
       // returned escape of by-value storage.
-      reportBorrowConstraint(at,
-             what + " of parameter '" + parameter.name.lexeme +
-                 "' borrows storage owned by this function, which is "
-                 "destroyed when the function returns.",
-             "GTI-S2017");
+      reportBorrowConstraint(
+          at,
+          what + " of parameter '" + parameter.name.lexeme +
+              "' borrows storage owned by this function, which is "
+              "destroyed when the function returns.",
+          "GTI-S2017");
       return false;
     }
     if (supplier && (*supplier == "_" || outlivesTarget(*supplier)))
       return true;
     reportBorrowConstraint(at,
-           what + " of parameter '" + parameter.name.lexeme + "' borrows " +
-               description + ", which is not declared to outlive " +
-               targetRegion + ".",
-           "GTI-S2127");
+                           what + " of parameter '" + parameter.name.lexeme +
+                               "' borrows " + description +
+                               ", which is not declared to outlive " +
+                               targetRegion + ".",
+                           "GTI-S2127");
     return false;
   };
   const auto fieldRecord = [&](SymbolId id) -> const SymbolRecord * {
@@ -3039,11 +3045,12 @@ auto SemanticVisitor::Impl::validateRegionFlow(
     // function owns is the ordinary escape check's to report.
     if (const auto failed = failingPlace(get);
         failed && *failed != "<body-owned>") {
-      reportBorrowConstraint(get->name(),
-             "Field '" + get->name().lexeme + "' lives in storage valid for " +
-                 describeSupplier(*failed) +
-                 ", which is not declared to outlive " + targetRegion + ".",
-             "GTI-S2127");
+      reportBorrowConstraint(
+          get->name(),
+          "Field '" + get->name().lexeme + "' lives in storage valid for " +
+              describeSupplier(*failed) +
+              ", which is not declared to outlive " + targetRegion + ".",
+          "GTI-S2127");
       return false;
     }
     return true;
@@ -3056,15 +3063,17 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       if (*failed == "<body-owned>") {
         if (!stored && !bound)
           return true; // MIR reports the escape of local storage
-        reportBorrowConstraint(expressionToken(*returned), bodyOwned, "GTI-S2017");
+        reportBorrowConstraint(expressionToken(*returned), bodyOwned,
+                               "GTI-S2017");
       } else {
-        reportBorrowConstraint(expressionToken(*returned),
-               "The " + what +
-                   (exprAs<Index>(returned) != nullptr ? " element"
-                                                       : " reference") +
-                   " lives in storage valid for " + describeSupplier(*failed) +
-                   ", which is not declared to outlive " + targetRegion + ".",
-               "GTI-S2127");
+        reportBorrowConstraint(
+            expressionToken(*returned),
+            "The " + what +
+                (exprAs<Index>(returned) != nullptr ? " element"
+                                                    : " reference") +
+                " lives in storage valid for " + describeSupplier(*failed) +
+                ", which is not declared to outlive " + targetRegion + ".",
+            "GTI-S2127");
       }
       return false;
     }
@@ -3079,11 +3088,12 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       if (*failed == "<body-owned>")
         reportBorrowConstraint(call->paren(), bodyOwned, "GTI-S2017");
       else
-        reportBorrowConstraint(call->paren(),
-               "The " + what + " call borrows storage valid for " +
-                   describeSupplier(*failed) +
-                   ", which is not declared to outlive " + targetRegion + ".",
-               "GTI-S2127");
+        reportBorrowConstraint(
+            call->paren(),
+            "The " + what + " call borrows storage valid for " +
+                describeSupplier(*failed) +
+                ", which is not declared to outlive " + targetRegion + ".",
+            "GTI-S2127");
       return false;
     }
     return true;
@@ -3139,11 +3149,12 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       if (*failed == "<body-owned>")
         reportBorrowConstraint(call->paren(), bodyOwned, "GTI-S2017");
       else
-        reportBorrowConstraint(call->paren(),
-               "The " + what + " call borrows storage valid for " +
-                   describeSupplier(*failed) +
-                   ", which is not declared to outlive " + targetRegion + ".",
-               "GTI-S2127");
+        reportBorrowConstraint(
+            call->paren(),
+            "The " + what + " call borrows storage valid for " +
+                describeSupplier(*failed) +
+                ", which is not declared to outlive " + targetRegion + ".",
+            "GTI-S2127");
       return false;
     }
     return true;
@@ -3170,12 +3181,13 @@ auto SemanticVisitor::Impl::validateRegionFlow(
       reportBorrowConstraint(call->paren(), bodyOwned, "GTI-S2017");
       return false;
     }
-    reportBorrowConstraint(call->paren(),
-           "The " + what + " call's region is supplied by " +
-               (supplier->front() == '<' ? describeSupplier(*supplier)
-                                         : "'" + *supplier + "'") +
-               ", which is not declared to outlive " + targetRegion + ".",
-           "GTI-S2127");
+    reportBorrowConstraint(
+        call->paren(),
+        "The " + what + " call's region is supplied by " +
+            (supplier->front() == '<' ? describeSupplier(*supplier)
+                                      : "'" + *supplier + "'") +
+            ", which is not declared to outlive " + targetRegion + ".",
+        "GTI-S2127");
     return false;
   }
   return true;
@@ -3794,9 +3806,10 @@ auto SemanticVisitor::Impl::validateCallTypeOutlives(const Call &call,
     if (holds(name, shorter))
       continue;
     reportBorrowConstraint(call.paren(),
-           "This call requires type '" + name + "' to outlive '" + shorter +
-               "', which the caller does not establish.",
-           "GTI-S2127");
+                           "This call requires type '" + name +
+                               "' to outlive '" + shorter +
+                               "', which the caller does not establish.",
+                           "GTI-S2127");
     return;
   }
 }
@@ -5203,11 +5216,12 @@ auto SemanticVisitor::Impl::validateWrittenRegionFlow(const Expr &expression)
         *context, writtenValueRegions(*context, &value), target);
     if (!failure)
       return true;
-    reportBorrowConstraint(expressionToken(value),
-           what + " borrows region '" + failure->first +
-               "', which is not declared to outlive the region '" +
-               failure->second + "' that " + requirer + " requires.",
-           "GTI-S2127");
+    reportBorrowConstraint(
+        expressionToken(value),
+        what + " borrows region '" + failure->first +
+            "', which is not declared to outlive the region '" +
+            failure->second + "' that " + requirer + " requires.",
+        "GTI-S2127");
     return false;
   };
   // A function's or method's stores into a `mut` place are checked against
@@ -5332,12 +5346,13 @@ auto SemanticVisitor::Impl::validateWrittenDeclarationRegions(
       writtenTypeRegions(type, context->scope, {}));
   if (!failure)
     return;
-  reportBorrowConstraint(declaration.name(),
-         "The initializer of '" + declaration.name().lexeme +
-             "' borrows region '" + failure->first +
-             "', which is not declared to outlive the region '" +
-             failure->second + "' its type writes.",
-         "GTI-S2127");
+  reportBorrowConstraint(
+      declaration.name(),
+      "The initializer of '" + declaration.name().lexeme +
+          "' borrows region '" + failure->first +
+          "', which is not declared to outlive the region '" + failure->second +
+          "' its type writes.",
+      "GTI-S2127");
 }
 
 auto SemanticVisitor::Impl::validateWrittenReturnRegions(const ExprPtr &value)
@@ -5357,11 +5372,12 @@ auto SemanticVisitor::Impl::validateWrittenReturnRegions(const ExprPtr &value)
                          context->scope, {}));
   if (!failure)
     return;
-  reportBorrowConstraint(expressionToken(value),
-         "The returned value borrows region '" + failure->first +
-             "', which is not declared to outlive the result's region '" +
-             failure->second + "'.",
-         "GTI-S2127");
+  reportBorrowConstraint(
+      expressionToken(value),
+      "The returned value borrows region '" + failure->first +
+          "', which is not declared to outlive the result's region '" +
+          failure->second + "'.",
+      "GTI-S2127");
 }
 
 auto SemanticVisitor::Impl::constructionKeepsArgumentReferent(

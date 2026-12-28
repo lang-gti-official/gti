@@ -264,7 +264,8 @@ int main() {
   require(dropped == 1);
   for (const char *code : {"GTI-S2017", "GTI-S2045", "GTI-S2127"}) {
     borrowCode = code;
-    const auto ordinary = check(Fault::BorrowOnly, TrustedBodyAnalysis::Complete);
+    const auto ordinary =
+        check(Fault::BorrowOnly, TrustedBodyAnalysis::Complete);
     require(ordinary.size() == 1 && ordinary.front().code == code);
     auto marked = check(Fault::BorrowOnly, TrustedBodyAnalysis::Complete, true);
     require(marked.size() == 2);
@@ -275,13 +276,15 @@ int main() {
     require(refusal(marked));
     require(marked.front().severity == DiagnosticSeverity::Error &&
             !marked.front().omittedRefusal &&
-            marked.front().continuation == DiagnosticContinuation::RequiresStructure);
+            marked.front().continuation ==
+                DiagnosticContinuation::RequiresStructure);
     const auto structural =
         check(Fault::BorrowWithStructural, TrustedBodyAnalysis::Complete, true);
-    require(structural.size() == 2 && std::ranges::none_of(
-        structural, [](const Diagnostic &diagnostic) {
-          return diagnostic.code == "GTI-S2124" || diagnostic.omittedRefusal;
-        }));
+    require(structural.size() == 2 &&
+            std::ranges::none_of(structural, [](const Diagnostic &diagnostic) {
+              return diagnostic.code == "GTI-S2124" ||
+                     diagnostic.omittedRefusal;
+            }));
   }
   fault = Fault::None;
   return 0;

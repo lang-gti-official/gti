@@ -6004,10 +6004,11 @@ auto SemanticVisitor::Impl::validateStoredBorrowInitialization(
     return temporary ? &member->object() : nullptr;
   }();
   if (temporaryReceiverStorage && !hasStableBorrowStorage(initializer)) {
-    reportBorrowConstraint(expressionToken(initializer),
-           "Stored-reference value is derived from temporary storage that "
-           "does not outlive the binding.",
-           "GTI-S2045");
+    reportBorrowConstraint(
+        expressionToken(initializer),
+        "Stored-reference value is derived from temporary storage that "
+        "does not outlive the binding.",
+        "GTI-S2045");
     diagnostics.back().related.push_back(
         {tokenSpan(expressionToken(*temporaryReceiverStorage)),
          "This temporary owns the borrowed storage and is destroyed at the "
@@ -6152,7 +6153,8 @@ auto SemanticVisitor::Impl::validateOwnerDependentTextReturn(
               "method's receiver or one exact read-only parameter.");
     // Check the lifetime of an already selected text-producing call.
     // Do not invent a supplier on the enclosing function.
-    if (const auto *call = exprAs<Call>(value.get()); call && !currentLambdaReturn) {
+    if (const auto *call = exprAs<Call>(value.get());
+        call && !currentLambdaReturn) {
       if (comparisonCallHasSuppliers(*call, info->type))
         diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
     }
@@ -6163,7 +6165,8 @@ auto SemanticVisitor::Impl::validateOwnerDependentTextReturn(
           const auto *binding = semanticModel.findBinding(parameter);
           if (id && binding && binding->symbol == id &&
               binding->type == info->type && !parameter.pack)
-            diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+            diagnostic.continuation =
+                DiagnosticContinuation::BorrowConstraintOnly;
         }
       }
     }

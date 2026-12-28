@@ -150,6 +150,17 @@ error, the entire report is marked `NOT JUDGED`. No body counts toward coverage
 or supplies a record, including callers of a function with no result contract.
 Ordinary builds retain the error.
 
+`records` also reports which derived class instances each callable
+lifetime check consulted. A lookup that found no implementations still
+counts. Each consumer records the lookup even when another body already
+asked the same question. The checker captures these observations before
+trying hypothetical lifetime changes for diagnostic suggestions.
+The comparison resolves class identities in the
+original analysis and compares the entire set of direct derived instances
+in the destination. Missing or ambiguous identities and changed sets make
+that observation incomplete. A partial build only describes its own
+inventory. These observations grant no verdict and never authorize reuse.
+
 A body that runs only while a constant is evaluated is judged like every other.
 If it has no MIR, the report counts it as unsupported.
 

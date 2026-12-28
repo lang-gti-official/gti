@@ -11086,8 +11086,9 @@ auto SemanticVisitor::Impl::report(const Token &token, std::string message,
   reporter.report(token, std::move(message), std::move(code));
 }
 
-auto SemanticVisitor::Impl::reportBorrowConstraint(
-    const Token &token, std::string message, std::string code) -> void {
+auto SemanticVisitor::Impl::reportBorrowConstraint(const Token &token,
+                                                   std::string message,
+                                                   std::string code) -> void {
   Diagnostic diagnostic = makeDiagnostic(
       std::move(code), DiagnosticPhase::Semantics, token, std::move(message));
   diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;

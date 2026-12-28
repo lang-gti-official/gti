@@ -3,8 +3,8 @@
 #include "gti/frontend.h"
 #include "gti/frontend_work.h"
 #include "gti/instance_analysis_cache.h"
-#include "gti/mir_verification_cache.h"
 #include "gti/mir_printer.h"
+#include "gti/mir_verification_cache.h"
 #include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "unit_test.h"
@@ -1098,7 +1098,6 @@ GTI_UNIT_TEST(region_check_record_identity) {
   return failures;
 }
 
-
 // Spelling evidence for a resolved reference never supplies a missing referent
 // or constructor dependency. Keep the other producers of S2017/S2045 closed.
 GTI_UNIT_TEST(region_check_reference_spelling_keeps_structure) {
@@ -1130,25 +1129,29 @@ int main() { return 0; }
       if (diagnostic.code != "GTI-S2017" && diagnostic.code != "GTI-S2045" &&
           diagnostic.code != "GTI-S2127")
         return false;
-      structuralReachedCallback |=
-          diagnostic.continuation != DiagnosticContinuation::BorrowConstraintOnly;
+      structuralReachedCallback |= diagnostic.continuation !=
+                                   DiagnosticContinuation::BorrowConstraintOnly;
       return true;
     };
-    const auto comparison = Frontend(options).analyze("field-structure.gti", source);
+    const auto comparison =
+        Frontend(options).analyze("field-structure.gti", source);
     // Preserve each unmarked error, with duplicate count and exact source site.
     std::vector<bool> matched(comparison.diagnostics.size(), false);
     std::size_t required = 0;
     bool retained = true;
     for (const auto &diagnostic : ordinary.diagnostics) {
       if (diagnostic.severity != DiagnosticSeverity::Error ||
-          diagnostic.continuation == DiagnosticContinuation::BorrowConstraintOnly)
+          diagnostic.continuation ==
+              DiagnosticContinuation::BorrowConstraintOnly)
         continue;
       ++required;
       bool found = false;
-      for (std::size_t index = 0; index < comparison.diagnostics.size(); ++index) {
+      for (std::size_t index = 0; index < comparison.diagnostics.size();
+           ++index) {
         const auto &other = comparison.diagnostics[index];
         if (!matched[index] && other.code == diagnostic.code &&
-            other.message == diagnostic.message && other.primary == diagnostic.primary &&
+            other.message == diagnostic.message &&
+            other.primary == diagnostic.primary &&
             other.continuation == DiagnosticContinuation::RequiresStructure) {
           matched[index] = true;
           found = true;
@@ -1157,10 +1160,13 @@ int main() { return 0; }
       }
       retained &= found;
     }
-    const bool internal = std::ranges::any_of(comparison.diagnostics,
-        [](const Diagnostic &diagnostic) { return diagnostic.code == "GTI-B0001"; });
-    if (required == 0 || !retained || ordinary.hirValid || comparison.hirValid ||
-        inspectedMir || structuralReachedCallback || internal) {
+    const bool internal = std::ranges::any_of(
+        comparison.diagnostics, [](const Diagnostic &diagnostic) {
+          return diagnostic.code == "GTI-B0001";
+        });
+    if (required == 0 || !retained || ordinary.hirValid ||
+        comparison.hirValid || inspectedMir || structuralReachedCallback ||
+        internal) {
       std::cerr << name << ": comparison lost structural refusal\n";
       ++failures;
     }
@@ -1180,18 +1186,21 @@ GTI_UNIT_TEST(region_check_past_refusal_has_no_caller_records) {
 T& local<T>(T value) { return (value); }
 int forward() { return local<int>(2); }
 int main() { return forward(); }
-)" : "int main() { return 0; }";
+)"
+                                       : "int main() { return 0; }";
     std::ostringstream text;
     auto *const errors = std::cerr.rdbuf(text.rdbuf());
-    const auto bodies = printRegionCheck({}, [&](const FrontendOptions &options) {
-      return Frontend(options).analyze("main.gti", source);
-    });
+    const auto bodies =
+        printRegionCheck({}, [&](const FrontendOptions &options) {
+          return Frontend(options).analyze("main.gti", source);
+        });
     std::cerr.rdbuf(errors);
     const auto report = text.str();
-    if (!bodies || (invalid && (!bodies->empty() ||
-                               !contains(report, "region-check NOT JUDGED") ||
-                               !contains(report, "past-refusal overlooked GTI-S2017") ||
-                               contains(report, "region-check record:"))) ||
+    if (!bodies ||
+        (invalid &&
+         (!bodies->empty() || !contains(report, "region-check NOT JUDGED") ||
+          !contains(report, "past-refusal overlooked GTI-S2017") ||
+          contains(report, "region-check record:"))) ||
         (!invalid && !contains(report, "region-check record: accepted main"))) {
       std::cerr << report;
       ++failures;
@@ -1210,13 +1219,14 @@ GTI_UNIT_TEST(region_check_preset_overlook_records) {
   const char *before = std::getenv("GTI_REGION_CHECK");
   const std::string saved = before ? before : "";
   setenv("GTI_REGION_CHECK", "all,records", 1);
-  const std::string source =
-      "int& local(int value) { return value; }\n"
-      "int main() { return local(1); }\n";
+  const std::string source = "int& local(int value) { return value; }\n"
+                             "int main() { return local(1); }\n";
   int failures = 0;
   for (bool attached : {false, true}) {
     FrontendOptions options;
-    options.overlook = [](const Diagnostic &d) { return d.code == "GTI-S2017"; };
+    options.overlook = [](const Diagnostic &d) {
+      return d.code == "GTI-S2017";
+    };
     std::ostringstream text;
     auto *errors = std::cerr.rdbuf(text.rdbuf());
     std::optional<std::set<std::string>> bodies;
@@ -1253,9 +1263,8 @@ GTI_UNIT_TEST(region_check_preset_overlook_records) {
 // Comparison-only error filtering must neither warm a shared cache nor hide
 // the same refusal on a normal request in either order.
 GTI_UNIT_TEST(region_check_filter_cache_isolation) {
-  const std::string source =
-      "int& local(int value) { return value; }\n"
-      "int main() { return local(1); }\n";
+  const std::string source = "int& local(int value) { return value; }\n"
+                             "int main() { return local(1); }\n";
   int failures = 0;
   for (bool compareFirst : {false, true}) {
     FrontendOptions shared;
@@ -1277,27 +1286,33 @@ GTI_UNIT_TEST(region_check_filter_cache_isolation) {
         };
       }
       const auto result = Frontend(options).analyze("isolated.gti", source);
-      const bool refused = std::ranges::any_of(result.diagnostics, [](const auto &d) {
-        return d.code == "GTI-S2017";
-      });
+      const bool refused =
+          std::ranges::any_of(result.diagnostics, [](const auto &d) {
+            return d.code == "GTI-S2017";
+          });
       // The independent MIR check must still reject the escaping local
       // even when comparison stepped past the earlier semantic error.
-      const bool mirRejection = std::ranges::any_of(result.diagnostics, [](const auto &d) {
-        return d.code == "GTI-S2017" && d.message.starts_with("A returned borrow does not outlive");
-      });
-      if (inspected != compare || filtered != compare || result.hirValid != compare ||
-          !refused || mirRejection != compare ||
+      const bool mirRejection =
+          std::ranges::any_of(result.diagnostics, [](const auto &d) {
+            return d.code == "GTI-S2017" &&
+                   d.message.starts_with("A returned borrow does not outlive");
+          });
+      if (inspected != compare || filtered != compare ||
+          result.hirValid != compare || !refused || mirRejection != compare ||
           (compare && (parsed != shared.cache->stats().entries ||
                        instances != shared.instanceCache->stats().entries))) {
-        std::cerr << "shared cache affected by comparison, compare=" << compare << '\n';
+        std::cerr << "shared cache affected by comparison, compare=" << compare
+                  << '\n';
         ++failures;
       }
     }
     shared.inspectionOnly = false;
-    shared.inspectMir = [](RegionSchemeProvider &, const HirProgram &, const MirProgram &) {};
+    shared.inspectMir = [](RegionSchemeProvider &, const HirProgram &,
+                           const MirProgram &) {};
     shared.overlook = [](const Diagnostic &) { return true; };
     const auto build = Frontend(shared).analyze("isolated.gti", source);
-    if (build.hirValid || std::ranges::none_of(build.diagnostics, [](const auto &d) {
+    if (build.hirValid ||
+        std::ranges::none_of(build.diagnostics, [](const auto &d) {
           return d.code == "GTI-S2017";
         })) {
       std::cerr << "a build used an inspection-only filter\n";
@@ -1354,7 +1369,8 @@ GTI_UNIT_TEST(region_check_temporary_caller_and_result_relation) {
                     before->message != after->message || report.has_value() ||
                     comparison.semanticValid || comparison.hirValid;
         for (const auto &function : comparison.hir.functionInstances())
-          if (comparison.mir.regionRelations({MirBodyKind::Function, function.id}))
+          if (comparison.mir.regionRelations(
+                  {MirBodyKind::Function, function.id}))
             ++failures;
         continue;
       }
