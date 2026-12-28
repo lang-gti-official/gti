@@ -1,0 +1,64 @@
+// A function gives its parameter the text of a local string, and reads the text
+// back when the string has gone (#1543). Each function is wrong by itself.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.utility;
+
+int size(std::string_view& text) { return int(text.size()); }
+int sum(std::string_view& text, int more) { return int(text.size()) + more; }
+int end(std::string text) { return 0; }
+
+class Keep {
+public:
+  mut std::string_view text;
+  Keep(std::string_view text) : text(text) {}
+  std::string_view get() { return this.text; }
+  void set(std::string_view text) mut { this.text = text; }
+};
+class Outer {
+public:
+  mut Keep keep;
+  Outer(Keep keep) : keep(keep) {}
+};
+
+int out_of_scope(mut Keep keep) {
+  {
+    std::string owner{"abc"};
+    keep.set(owner.view());
+  }
+  return size(keep.get());  //~ ERROR GTI-S2017
+}
+int bound(mut Keep keep) {
+  std::string owner{"abc"};
+  keep.set(owner.view());
+  auto text = keep.get();
+  int n = end(std::move(owner));  //~ ERROR GTI-S2017
+  return n + size(text);
+}
+int on_one_path(mut Keep keep, bool first) {
+  if (first) {
+    std::string owner{"abc"};
+    keep.set(owner.view());
+  }
+  return size(keep.get());  //~ ERROR GTI-S2017
+}
+int moved_beside(mut Keep keep) {
+  std::string owner{"abc"};
+  keep.set(owner.view());
+  return sum(keep.get(), end(std::move(owner)));  //~ ERROR GTI-S2017
+}
+int nested(mut Outer outer) {
+  {
+    std::string owner{"abc"};
+    outer.keep.set(owner.view());
+  }
+  return size(outer.keep.get());  //~ ERROR GTI-S2017
+}
+int by_reference(mut Keep& keep) {
+  std::string owner{"abc"};
+  keep.set(owner.view());  //~ ERROR GTI-S2017
+  return size(keep.get());
+}
+
+int main() { return 0; }

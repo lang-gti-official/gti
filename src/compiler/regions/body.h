@@ -48,6 +48,9 @@ struct GeneratedBody {
   Problem problem;
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
+  // Both directions of a fixed receiver/argument tie, by exact flow.
+  // These are ordinary constraints, never optional in a successful proof.
+  std::vector<std::pair<FlowIndex, CalleeKey>> invocationTies;
   std::vector<MirInstructionId> loans;
   // The names of the `thread_local` variables among the loans.
   std::map<LoanIndex, std::string> threadLocals;
@@ -72,6 +75,10 @@ struct GeneratedBody {
   // The one relation that the cursor's attribute then excuses: the element has
   // a written lifetime that the `mut` reference to the cursor doesn't outlive.
   std::optional<std::pair<Region, Region>> excused;
+  // The signature's position that each lifetime of a call stands for.
+  std::map<Region, std::size_t> callPositions;
+  // The slot of a call's result that a lifetime of this body receives there.
+  std::map<std::pair<MirInstructionId, Region>, std::size_t> receivedSlots;
 };
 
 // Where control can go after a block; 0 is nowhere.
