@@ -2737,6 +2737,24 @@ private:
     }
   }
 
+  // Whether a value of the type cannot keep a borrow, although it may name a
+  // lifetime, as `list_sentinel<View<a>>` does without a field.
+  [[nodiscard]] bool storesNothing(const SemanticType &type) {
+    if (types.slots(type) == 0)
+      return true;
+    if (type.kind != Kind::Class)
+      return false;
+    const auto &classes = program.classInstances();
+    const auto found =
+        std::ranges::find(classes, type, &MirClassInstance::type);
+    return found != classes.end() &&
+           found->compilerCapability == CompilerCapabilityTypeKind::None &&
+           found->syntaxKind == CompileTimeSyntaxKind::None &&
+           !found->lifecycleBoundBorrowCarrier &&
+           !found->mutexGuardBorrowCarrier && found->fields.empty() &&
+           found->bases.empty() && found->structuralBases.empty();
+  }
+
   // A range loop asks for its end right after its iterator, which may borrow
   // the range mutably but has not been used yet. The question may look at
   // the range if its answer keeps nothing of it.
@@ -2758,7 +2776,7 @@ private:
       const auto begin = stored.find(range.iterator);
       const auto end = stored.find(range.sentinel);
       if (begin == stored.end() || end == stored.end() || !begin->second ||
-          !end->second || types.slots(range.sentinelType) != 0 ||
+          !end->second || !storesNothing(range.sentinelType) ||
           end->second->kind != MirInstructionKind::Call ||
           !end->second->receiver)
         continue;
@@ -4034,6 +4052,14 @@ private:
                      callee ? &callee->parameterTypes : nullptr);
   }
 
+  Typed unborrowed(const SemanticType &type) {
+    Typed made = constant(type);
+    for (Region &region : made.regions)
+      if (region == staticRegion)
+        region = temporaryRegion();
+    return made;
+  }
+
   // The object an instruction's constructor makes from `values`, which are
   // those of `operands`.
   std::optional<Typed> make(const MirInstruction &instruction,
@@ -4074,8 +4100,9 @@ private:
       }
       if (std::all_of(values.begin(), values.end(),
                       [](const Typed &value) { return value.regions.empty(); }))
-        // Nothing borrowed goes in.
-        return constant(type);
+        // Nothing borrowed goes in, and the fields' initializers are good for any
+        // lifetimes. So the object has whichever its use asks for.
+        return unborrowed(type);
       unsupported("a construction without a declared constructor");
       return std::nullopt;
     }
