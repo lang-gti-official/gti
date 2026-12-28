@@ -2119,9 +2119,18 @@ void SemanticVisitor::Impl::RegionSchemes::freeTerms(const RegionType &type,
   for (const SchemeRegion region : type.regions)
     if (region != staticSchemeRegion && !bound(region))
       add(terms.regions, region);
+  // A closure holds what it captures, and a function holds nothing. What their
+  // calls take and give is no part of the value.
+  std::size_t first = 0;
+  if (type.erased.kind == SemanticType::Lambda)
+    first = 1 + type.erased.lambdaParameterCount;
+  else if (type.erased.kind == SemanticType::Function ||
+           type.erased.kind == SemanticType::FunctionItem ||
+           type.erased.kind == SemanticType::NativeFunction)
+    first = type.arguments.size();
   Suppliers nested;
-  for (const RegionType &argument : type.arguments)
-    freeTerms(argument, nested, pointees);
+  for (std::size_t i = first; i < type.arguments.size(); ++i)
+    freeTerms(type.arguments[i], nested, pointees);
   for (const SchemeRegion region : nested.regions)
     if (!bound(region))
       add(terms.regions, region);

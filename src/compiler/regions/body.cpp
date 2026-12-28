@@ -3354,6 +3354,16 @@ private:
       }
   }
 
+  [[nodiscard]] bool computedWhileCompiling(MirInstructionId store) const {
+    return body.kind == MirBodyKind::Module &&
+           std::ranges::any_of(
+               program.programInitializationPlan().steps, [&](const auto &step) {
+                 return step.storageInitialization == store &&
+                        step.dataInitialization !=
+                            MirProgramDataInitializationKind::None;
+               });
+  }
+
   // MIR leaves some initializers out: it has the record, and no instruction
   // that runs the base's constructor or fills the field. An assignment in the
   // constructor's body does not stand for it.
@@ -4975,6 +4985,16 @@ private:
            types.slots(resolve(*instruction.destination).typed.type) == 0)) {
         // A field without a default, or a constant kept outside MIR.
         leaveOperands(Unrelated::Nothing);
+        break;
+      }
+      // A global that is computed while compiling is part of the program. So
+      // is everything it refers to.
+      if (instruction.destination && instruction.operands.empty() &&
+          computedWhileCompiling(instruction.id)) {
+        Typed value{.type = resolve(*instruction.destination).typed.type};
+        value.regions.assign(types.slots(value.type), staticRegion);
+        store(*instruction.destination, std::move(value), at, false,
+              "a constant");
         break;
       }
       if (!instruction.destination || instruction.operands.size() != 1) {
