@@ -35,8 +35,17 @@ Terms freeTerms(const RegionType &type) {
         for (const SchemeRegion region : part.regions)
           if (!bound.contains(region))
             add(region);
-        for (const RegionType &argument : part.arguments)
-          visit(argument);
+        // A closure holds what it captures, and a function holds nothing. What
+        // their calls take and give is no part of the value.
+        std::size_t first = 0;
+        if (part.erased.kind == SemanticType::Lambda)
+          first = 1 + part.erased.lambdaParameterCount;
+        else if (part.erased.kind == SemanticType::Function ||
+                 part.erased.kind == SemanticType::FunctionItem ||
+                 part.erased.kind == SemanticType::NativeFunction)
+          return;
+        for (std::size_t i = first; i < part.arguments.size(); ++i)
+          visit(part.arguments[i]);
       };
   visit(type);
   return terms;
@@ -420,6 +429,13 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
         flow.invocations.push_back(
             {.callee = task, .firstArgument = use.parameters.size()});
       break;
+    // The compiler writes the place in the source, or its text, into the
+    // program. The operand is only looked at.
+    case IntrinsicKind::SourceFileName:
+    case IntrinsicKind::SourceFunctionName:
+    case IntrinsicKind::SourceLine:
+    case IntrinsicKind::SourceColumn:
+    case IntrinsicKind::SourceExpressionText:
     case IntrinsicKind::SyntaxSize:
     case IntrinsicKind::SyntaxText:
     case IntrinsicKind::SyntaxKind:
@@ -456,7 +472,7 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
     case IntrinsicKind::MacroFileContents:
     case IntrinsicKind::MacroFilePath:
     case IntrinsicKind::MacroFileSpan:
-      // These calls execute inside procedural MIR; only the expansion is
+      // The others execute inside procedural MIR; only the expansion is
       // folded. Handles belong to that evaluation's syntax arena, and text
       // results are owning strings copied by procedural_services. Neither
       // borrows the body's inputs. TransientSyntax cannot cross the constant
@@ -466,14 +482,9 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
         if (const auto *region = std::get_if<SchemeRegion>(&term))
           relate(staticSchemeRegion, *region, flow.relations);
         else
-          throw std::out_of_range("a procedural result with an unknown type");
+          throw std::out_of_range("a constant result with an unknown type");
       }
       break;
-    case IntrinsicKind::SourceFileName:
-    case IntrinsicKind::SourceFunctionName:
-    case IntrinsicKind::SourceLine:
-    case IntrinsicKind::SourceColumn:
-    case IntrinsicKind::SourceExpressionText:
     case IntrinsicKind::MetaFieldCount:
     case IntrinsicKind::MetaFieldName:
     case IntrinsicKind::MetaFieldIsPublic:

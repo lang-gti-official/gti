@@ -616,7 +616,7 @@ GTI_UNIT_TEST(region_intrinsic_procedural_text) {
       withFlow("int sample() { return 0; }\n", IntrinsicKind::SourceLine,
                [](const IntrinsicFlow &flow, const IntrinsicUse &) {
                  return !flow.incomplete &&
-                        flow.basis == IntrinsicFlow::Basis::Folded &&
+                        flow.basis == IntrinsicFlow::Basis::Operation &&
                         flow.relations.empty();
                });
   return failures;
