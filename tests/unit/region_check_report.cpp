@@ -1306,3 +1306,77 @@ GTI_UNIT_TEST(region_check_filter_cache_isolation) {
   }
   return failures;
 }
+
+// A resolved lifetime conflict in the callee and an unrepresentable
+// temporary binding in its caller are independent. Only the former can be
+// compared, and only in a program with a complete call plan.
+GTI_UNIT_TEST(region_check_temporary_caller_and_result_relation) {
+  int failures = 0;
+  for (bool badResult : {false, true}) {
+    for (bool temporary : {false, true}) {
+      const std::string source =
+          "struct View<lifetime a> { int&<a> held; int own = 0;\n"
+          "  View(int&<a> held) : held(held) {} };\n"
+          "int&<a> get<lifetime a>(View<a>& view) { return view." +
+          std::string(badResult ? "own" : "held") +
+          "; }\nint main() { int owner = 1; View<_> v{owner};\n"
+          "  int& r = get(" +
+          (temporary ? "View<_>(owner)" : "v") + "); return r; }\n";
+      FrontendOptions options;
+      std::optional<RegionCheckReport> report;
+      options.inspectMir = [&](RegionSchemeProvider &schemes,
+                               const HirProgram &hir, const MirProgram &mir) {
+        report = checkRegions(hir, mir, schemes);
+      };
+      options.overlook = [](const Diagnostic &) { return true; };
+      const auto ordinary = Frontend().analyze("main.gti", source);
+      const auto comparison = Frontend(options).analyze("main.gti", source);
+      const auto argument = [](const FrontendResult &result) {
+        for (const auto &d : result.diagnostics)
+          if (d.code == "GTI-S2017" && d.primary.line == 5 &&
+              contains(d.message, "Argument 1 cannot borrow a temporary") &&
+              !permitsBorrowComparisonContinuation(d))
+            return &d;
+        return static_cast<const Diagnostic *>(nullptr);
+      };
+      for (const auto *result : {&ordinary, &comparison})
+        for (const auto &d : result->diagnostics)
+          failures += d.code == "GTI-B0001";
+      bool relation = false;
+      for (const auto &d : ordinary.diagnostics)
+        relation |= d.code == "GTI-S2127" && d.primary.line == 3;
+      failures += relation != badResult;
+      failures += ordinary.semanticValid != (!badResult && !temporary);
+      if (temporary) {
+        const auto *before = argument(ordinary);
+        const auto *after = argument(comparison);
+        failures += !before || !after || before->primary != after->primary ||
+                    before->message != after->message || report.has_value() ||
+                    comparison.semanticValid || comparison.hirValid;
+        for (const auto &function : comparison.hir.functionInstances())
+          if (comparison.mir.regionRelations({MirBodyKind::Function, function.id}))
+            ++failures;
+        continue;
+      }
+      if (!report || !comparison.hirValid) {
+        ++failures;
+        continue;
+      }
+      bool found = false;
+      for (const auto &body : report->bodies) {
+        found |= body.name == "get";
+        if (badResult && body.name == "get") {
+          failures += body.verdict != RegionVerdict::Rejected ||
+                      body.errors.empty() ||
+                      body.errors.front().kind != "relation-missing" ||
+                      !body.errors.front().source ||
+                      body.errors.front().source->line != 3;
+        } else {
+          failures += body.verdict != RegionVerdict::Accepted;
+        }
+      }
+      failures += !found;
+    }
+  }
+  return failures;
+}

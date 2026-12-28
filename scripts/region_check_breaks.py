@@ -224,7 +224,7 @@ brk('suggestion: a new name forgets what the result held', CHECK, '    if (renam
 brk('suggestion: a longer lifetime counts too', CHECK, 'renamed.contains(*slot) && !implied)', 'renamed.contains(*slot) && (BROKEN || !implied))')
 brk("suggestion: the result's own slots count", CHECK, ' || longer->kind == shorter->kind)', ' || (!BROKEN && longer->kind == shorter->kind))')
 
-brk('an overlooked error fails the instance of a generic', 'src/compiler/hir_lowering.cpp', '      if (overlook && overlook(diagnostic))\n        continue;\n      failed |=', '      if (overlook && overlook(diagnostic)) {\n        failed |= BROKEN;\n        continue;\n      }\n      failed |=')
+brk('an overlooked error fails the instance of a generic', 'src/compiler/hir_lowering.cpp', '      if (permitsBorrowComparisonContinuation(diagnostic) &&\n          overlook && overlook(diagnostic))\n        continue;\n      failed |=', '      if (permitsBorrowComparisonContinuation(diagnostic) &&\n          overlook && overlook(diagnostic)) {\n        failed |= BROKEN;\n        continue;\n      }\n      failed |=')
 
 # --- the signature of a function that a caller's error comes from
 brk('suggestion: a written promise is changed', CHECK, '           !writesLifetimes(body->function->returnType()) &&', '           (BROKEN || !writesLifetimes(body->function->returnType())) &&')
