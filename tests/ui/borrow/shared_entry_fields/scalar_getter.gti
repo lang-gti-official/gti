@@ -1,0 +1,18 @@
+//@ run-pass
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int&<a> get_first() { return this.first; }
+  int&<b> get_second() { return this.second; }
+};
+Pair<a, b> relay<lifetime a, lifetime b>(Pair<a, b> pair) {
+  return Pair<a, b>(pair.get_first(), pair.get_second());
+}
+int main() {
+  int x = 7;
+  int y = 9;
+  auto result = relay(Pair<_, _>(x, y));
+  return result.get_first() + result.get_second() - 16;
+}
