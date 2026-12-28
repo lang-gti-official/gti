@@ -2100,7 +2100,7 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   }
   const MirVerificationResult sourceVerification = [&] {
     if (nativeProof)
-      return nativeProof->verifyOptimized(sourceMir, {});
+      return nativeProof->verifySource();
     if (verified.sourceMirVerified)
       return MirVerificationResult{};
     const PhaseTimeScope timeScope("lowered-verify-source-mir");

@@ -629,6 +629,13 @@ bool constrainGlobalBody(
         add(root, AccessKind::Write);
     }
   }
+  for (const Point at : body.suspensions)
+    for (const auto &borrow : borrows)
+      if (borrow.declaration.mutableStorage ||
+          borrow.declaration.foreignStorage)
+        added.push_back({at, addPlace({borrow.origin.place.storage, {}}),
+                         AccessKind::Write, std::nullopt, body.loans[borrow.index],
+                         "what runs during a suspension"});
   std::uint32_t lastRoot = 0;
   for (const auto &loan : body.problem.loans)
     lastRoot = std::max(lastRoot, loan.place.root);

@@ -11,6 +11,12 @@ NativeRegionProof::verificationContext() const {
       new mir_detail::NativeBorrowVerification());
 }
 
+MirVerificationResult NativeRegionProof::verifySource() const {
+  const auto native = verificationContext();
+  return mir_detail::verifyMirProgramWithVerifiedBodies(sourceMir(), nullptr,
+                                                        nullptr, native.get());
+}
+
 MirVerificationResult NativeRegionProof::verifyOptimized(
     const MirProgram &optimized,
     const std::vector<MirTransformRecord> &transformations) const {

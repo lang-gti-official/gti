@@ -27,6 +27,8 @@ public:
   }
   [[nodiscard]] const auto &relations() const { return relations_; }
 
+  // Verifies the program that the check judged, before any transformation.
+  [[nodiscard]] MirVerificationResult verifySource() const;
   // Replay untrusted transformation claims from this exact owned source.
   // This check is independent of compiler-validation and caller check flags.
   [[nodiscard]] MirVerificationResult

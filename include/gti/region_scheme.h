@@ -246,6 +246,9 @@ struct RegionScheme {
   std::optional<RegionType> receiver;
   std::vector<RegionType> parameters;
   std::optional<RegionType> result;
+  // The lifetime of an async lambda's task. Its body never names it, so only
+  // `declared` says that the task holds what the call was given.
+  std::optional<SchemeRegion> task;
 
   // Classes and enums. A lambda lists its captures as fields.
   std::vector<SchemeMember> members;

@@ -61,8 +61,9 @@ public:
   ~Generator() { types.setReport({}); }
 
   GeneratedBody run() {
-    if (body.async)
-      unsupported("an async body");
+    // The caller executes the resumed form; the check judges the body before.
+    if (body.asyncResume)
+      unsupported("the resumed form of an async body");
     if (body.kind == MirBodyKind::HostedStartup)
       return std::move(output);
     index();
@@ -1379,6 +1380,13 @@ private:
             return {*pointer, true};
           return {plain, false};
         }
+        // A task says what it gives.
+        if (definition->intrinsic == IntrinsicKind::AsyncTaskTake &&
+            definition->operands.size() == 1 &&
+            definition->operands.front().type.arguments.size() == 1 &&
+            definition->operands.front().type.arguments.front().kind ==
+                Kind::Reference)
+          return {definition->operands.front().type.arguments.front(), true};
         if (const auto access = effectOf(definition->intrinsic).reference)
           return reference(*access);
         return {plain, false};
@@ -2397,6 +2405,27 @@ private:
   // Whether the current instruction takes over the duty to destroy the object.
   // MIR also moves a temporary that it goes on to borrow and then destroys.
   bool emptied(MirPlaceId place) {
+    // An `await` takes the result of a finished task. The task's body destroyed
+    // its variables before it finished, so nothing is left to use a borrow.
+    if (!taken) {
+      taken.emplace();
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &instruction : block.instructions)
+          if (!instruction.tombstone &&
+              instruction.intrinsic == IntrinsicKind::AsyncTaskTake)
+            for (const MirOperand &operand : instruction.operands) {
+              const MirInstruction *moved =
+                  operand.kind == MirOperandKind::Move ? &instruction
+                  : operand.kind == MirOperandKind::Value
+                      ? definitionOf(operand.value)
+                      : nullptr;
+              if (moved == &instruction ||
+                  (moved && moved->kind == MirInstructionKind::Move))
+                taken->insert(moved->id);
+            }
+    }
+    if (taken->contains(current))
+      return true;
     bool owed = false;
     for (const MirDropObligation &duty : body.dropObligations) {
       if (duty.place != place)
@@ -2420,6 +2449,7 @@ private:
   }
   std::optional<std::set<std::pair<MirInstructionId, MirDropObligationId>>>
       handedOver;
+  std::optional<std::set<MirInstructionId>> taken;
 
   void define(std::uint32_t storage, Point at) {
     storages[storage].filled = true;
@@ -3131,6 +3161,13 @@ private:
       // that only `return` needs is told apart from one a store needs.
       declaredResult = renamed(*shape->result, positions);
       hasResult = true;
+      // The body returns what an `await` of its task gives. The task's own
+      // lifetime is only for its callers: all that the call was given.
+      if (body.async) {
+        if (declaredResult.type.arguments.size() != 1)
+          return unsupported("a task without a result type");
+        declaredResult = types.argument(declaredResult, 0);
+      }
       const auto resultSlot = [&](Region target, Region original) {
         if (const auto position = output.positionOf.find(original);
             position != output.positionOf.end())
@@ -3638,10 +3675,6 @@ private:
         unsupported("a call through a callable");
       return;
     }
-    if (callee->async) {
-      unsupported("a call of an async function");
-      return;
-    }
     if (const auto kind = wrappedRestoration(*callee);
         kind && (*kind == IntrinsicKind::None ||
                  replaceable(*kind, callee->returnType))) {
@@ -3689,8 +3722,6 @@ private:
         program.findLambda(*instruction.lambdaTarget);
     if (!callee || !instruction.receiver)
       return unsupported("a call of a closure without its definition");
-    if (callee->async)
-      return unsupported("a call of an async function");
     const SignatureShape *signature = types.signature(*callee);
     if (!signature)
       return;
@@ -5162,6 +5193,12 @@ private:
       unsupported("a parked range cursor");
       break;
     case MirInstructionKind::AsyncCurrentWaker:
+      if (types.slots(instruction.info.type) != 0)
+        unsupported("a waker that borrows");
+      if (instruction.result)
+        defineResult(instruction, at, constant(instruction.info.type),
+                     "a waker");
+      break;
     case MirInstructionKind::AsyncLoadState:
     case MirInstructionKind::AsyncStoreState:
     case MirInstructionKind::AsyncComplete:
@@ -5249,9 +5286,13 @@ private:
       exits.push_back(at);
       break;
     case MirTerminatorKind::Suspend:
+      // The frame, and all that it borrows, stays where it is. Other code runs
+      // until the body goes on.
+      output.suspensions.push_back(at);
+      break;
     case MirTerminatorKind::ResumeDispatch:
     case MirTerminatorKind::SuspendReturn:
-      unsupported("an async terminator");
+      unsupported("the resumed form of an async body");
       break;
     }
     passTo(terminator.target, terminator.targetArguments, at);

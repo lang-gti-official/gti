@@ -1744,6 +1744,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   }
   for (const SchemeOutlives &relation : scheme.declared) {
     if (closure && !inputs.contains(relation.shorter) &&
+        scheme.task != relation.shorter &&
         scheme.regions[relation.shorter].kind == SchemeRegionKind::Elided)
       continue;
     // One that a signature binds is related at its calls.

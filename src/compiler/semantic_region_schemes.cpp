@@ -2767,6 +2767,9 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
     };
     task.regions =
         ownRegions(Kind::Class, task.erased.classId, {}, nullptr, call);
+    if (task.regions.size() != 1)
+      throw Incomplete{"its task does not have one lifetime"};
+    scheme.task = task.regions.front();
     scheme.result = std::move(task);
   } else if (syntax == nullptr || syntax->infersReturnType() ||
              !readable(syntax->returnType())) {
@@ -3107,10 +3110,14 @@ void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
       parameter.held = use.held;
     }
     scheme.storesNothing = storesNothing(key.second);
+    // Destroying a task destroys the variables of its body, which can use all
+    // that the task borrows.
     scheme.destructor = {.written =
-                             info.destructor.has_value() &&
-                             info.destructor->declaration != nullptr &&
-                             info.destructor->declaration->body() != nullptr,
+                             info.compilerCapability ==
+                                 CompilerCapabilityTypeKind::AsyncTask ||
+                             (info.destructor.has_value() &&
+                              info.destructor->declaration != nullptr &&
+                              info.destructor->declaration->body() != nullptr),
                          .unobserved = info.unobservedDrop};
     const ClassTypeInfo *published =
         impl.semanticModel.findClassType(key.second);

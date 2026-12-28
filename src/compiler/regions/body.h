@@ -91,6 +91,8 @@ struct GeneratedBody {
   // here. instructionPoints names the following invocation/result point.
   // Values borrowed for the call are kept live across this boundary.
   std::map<MirInstructionId, Point> invocationPreparationPoints;
+  // Where an async body waits, and any other code can run.
+  std::vector<Point> suspensions;
   std::map<Region, AmbientGlobalSource> globalSources;
   // Canonical numeric places have no TypeTable selector identities. Preserve
   // their original ambient provenance explicitly; never reconstruct a suffix.
