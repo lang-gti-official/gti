@@ -12,6 +12,7 @@
 #include "mir_carrier_types.h"
 #include "mir_declared_stores.h"
 #include "mir_function_summary.h"
+#include "mir_native_verification.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_thread_local.h"
@@ -25387,7 +25388,8 @@ verifyOwnedPointeeProjection(const MirProgram &program,
 
 static MirVerificationResult
 verifyMirProgramContracts(const MirProgram &program,
-                          MirCarrierAnalysis &carrierAnalysis) {
+                          MirCarrierAnalysis &carrierAnalysis,
+                          const mir_detail::NativeBorrowVerification *native) {
   MirVerificationResult result;
   if (!program.valid()) {
     result.errors.push_back({.bodyKind = MirBodyKind::Module,
@@ -26699,9 +26701,10 @@ verifyMirProgramContracts(const MirProgram &program,
   appendVerification(result, verifyMirProgramInitialization(program));
   appendVerification(result, verifyMirHostedStartup(program));
   if (program.hostedStartupPlan() && program.hostedStartup() != nullptr) {
-    appendVerification(result,
-                       verifyMirBody(*program.hostedStartup(),
-                                     program.hostedStartupPlan()->entry));
+    appendVerification(result, mir_detail::verifyMirBodyWithContext(
+                                   *program.hostedStartup(),
+                                   program.hostedStartupPlan()->entry, &program,
+                                   &carrierAnalysis, nullptr, native));
   }
   verifyBody(program.module(), 0);
   for (const auto &storage : program.threadLocalStorage())
@@ -29841,15 +29844,22 @@ verifyMirProgramContracts(const MirProgram &program,
   return result;
 }
 
-MirVerificationResult
-mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
-                                               const MirProgram *verifiedInput,
-                                               VerificationSession *reuse) {
+MirVerificationResult mir_detail::verifyMirProgramWithVerifiedBodies(
+    const MirProgram &program, const MirProgram *verifiedInput,
+    VerificationSession *reuse, const NativeBorrowVerification *native) {
   MirVerificationResult result;
-  if (program.requiresNativeBorrowProof()) {
+  if (native && !program.requiresNativeBorrowProof())
+    return {{{.message =
+                  "native verification requires its MIR policy obligation"}}};
+  if (program.requiresNativeBorrowProof() && !native) {
     result.errors.push_back(
         {.message = "MIR requires native borrow proof authority"});
     return result;
+  }
+  // Contextual checks neither consume nor publish ordinary success receipts.
+  if (native) {
+    reuse = nullptr;
+    verifiedInput = nullptr;
   }
   // Prove inline sum containment finite before any recursive lifecycle query.
   // Type arguments alone are not storage edges: follow exact variant fields,
@@ -30231,12 +30241,13 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
         MirBodyWorkers::Input::WholeProgram,
         [&](std::size_t i, MirCarrierAnalysis *worker) {
           if (i-- == 0) {
-            contracts = verifyMirProgramContracts(program, *worker);
+            contracts = verifyMirProgramContracts(program, *worker, native);
             return;
           }
           const auto address = addresses[i];
           if (const auto *body = findMirBody(program, address))
-            checked[i] = verifyMirBody(*body, address.owner, *worker, reuse);
+            checked[i] = verifyMirBodyWithContext(
+                *body, address.owner, &program, worker, reuse, native);
         });
   }
   // Consume completed checks alongside the remaining structural checks in
@@ -30257,13 +30268,14 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
       appendVerification(result, std::move(checked[i]));
     else if (!verifiedBody || *verifiedBody != *body)
       appendVerification(
-          result, verifyMirBody(*body, address.owner, carrierAnalysis, reuse));
+          result, verifyMirBodyWithContext(*body, address.owner, &program,
+                                           &carrierAnalysis, reuse, native));
     else
       // Body-local structure is unchanged, but carrier flow also depends on
       // callees in this program. Recheck loans with the current call effects.
       appendVerification(result, verifyMirPersistentStorageLoanFlow(
                                      *body, address.owner, {}, nullptr, nullptr,
-                                     {}, &program, &carrierAnalysis));
+                                     {}, &program, &carrierAnalysis, native));
     std::unordered_map<HirValueId, const ConstantValue *> publishedConstants;
     for (const auto &entry : body->programConstantSubstitutions)
       publishedConstants.emplace(entry.hirValue, &entry.constant);
@@ -30685,9 +30697,9 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
       }
     }
   }
-  appendVerification(
-      result, contracts ? std::move(*contracts)
-                        : verifyMirProgramContracts(program, carrierAnalysis));
+  appendVerification(result, contracts ? std::move(*contracts)
+                                       : verifyMirProgramContracts(
+                                             program, carrierAnalysis, native));
   appendVerification(result, verifyMirThreadLocalStorage(program));
   // Draft RFC 0015, before frame lowering: the running frame's waker has the
   // waker capability, and no normal path destroys a task that may still be
@@ -30734,7 +30746,8 @@ mir_detail::verifyMirProgramWithVerifiedBodies(const MirProgram &program,
   }
   appendVerification(result, mir_detail::verifyMirAsyncFrames(program));
   if (result.valid())
-    appendVerification(result, verifyMirPersistentStorageEffects(program));
+    appendVerification(result,
+                       verifyMirPersistentStorageEffects(program, native));
   appendVerification(result, verifyMirEffectSummaries(program));
   return result;
 }

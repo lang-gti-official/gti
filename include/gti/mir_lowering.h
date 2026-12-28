@@ -8,7 +8,8 @@
 namespace lang {
 namespace mir_detail {
 struct LoweringInputs;
-}
+class NativeBorrowVerification;
+} // namespace mir_detail
 
 // Transient construction diagnostics, not part of serialized executable MIR.
 struct MirLoweringError {
@@ -84,6 +85,7 @@ public:
 
 private:
   friend class Frontend;
+  friend struct MirNativeVerificationTestAccess;
   friend class StagedMirProgram;
   // The frontend supplies the root prefix captured during this same HIR
   // lowering, and the complete, successfully checked application MIR.
@@ -91,6 +93,7 @@ private:
   takeReachablePrefix(MirProgram &&program, const HirProgram &reachable,
                       const FailureMetadata &metadata) const;
 
+  const mir_detail::NativeBorrowVerification *nativeVerification = nullptr;
   mir_detail::VerificationSession *verification = nullptr;
   unsigned functionJobs = 1;
   // Fill MirBody::scopeEnds.

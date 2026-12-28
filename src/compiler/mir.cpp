@@ -10,6 +10,7 @@
 #include "mir_body_verification_key.h"
 #include "mir_carrier_flow.h"
 #include "mir_flow_array.h"
+#include "mir_native_verification.h"
 #include "mir_source_debug.h"
 #include "mir_storage_effects.h"
 #include "mir_verification_queries.h"
@@ -4301,7 +4302,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
     const MirPersistentStorageEffectQuery *query,
     std::span<const SymbolId> persistent, MirPlaceObservationSink *observations,
     MirVerificationResult &callerStoreRejections,
-    const MirProgram *program = nullptr) {
+    const MirProgram *program = nullptr,
+    const mir_detail::NativeBorrowVerification *native = nullptr) {
   // Repeated CFG visits must not duplicate an unresolved store obligation.
   std::set<std::tuple<MirBlockId, MirInstructionId, MirPlaceRootKind,
                       std::size_t, std::optional<std::size_t>, MirLoanId>>
@@ -8472,6 +8474,10 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                                          target.packElement};
               if (!rejected.errors.back().borrow.callerStore)
                 return rejected;
+              // Only this witnessed caller-store rule belongs to the complete
+              // native judgment. Continue all other checks and state updates.
+              if (native)
+                continue;
               // Retain the failure while continuing the ordinary state walk.
               // A later conflict, unknown store or structural failure still
               // rejects; no unresolved store can produce a valid receipt.
@@ -11195,23 +11201,30 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   return {};
 }
 
-[[nodiscard]] MirVerificationResult
-verifyMirLoanFlow(const MirBody &body, std::size_t owner,
-                  std::span<const MirPersistentStorageAccess> hidden = {},
-                  std::vector<MirPersistentStorageAccess> *direct = nullptr,
-                  const MirPersistentStorageEffectQuery *query = nullptr,
-                  std::span<const SymbolId> persistent = {},
-                  MirPlaceObservationSink *observations = nullptr,
-                  const MirProgram *program = nullptr,
-                  MirCarrierAnalysis *analysis = nullptr,
-                  mir_detail::VerificationSession *reuse = nullptr,
-                  std::string_view structuralKey = {}) {
+[[nodiscard]] MirVerificationResult verifyMirLoanFlow(
+    const MirBody &body, std::size_t owner,
+    std::span<const MirPersistentStorageAccess> hidden = {},
+    std::vector<MirPersistentStorageAccess> *direct = nullptr,
+    const MirPersistentStorageEffectQuery *query = nullptr,
+    std::span<const SymbolId> persistent = {},
+    MirPlaceObservationSink *observations = nullptr,
+    const MirProgram *program = nullptr, MirCarrierAnalysis *analysis = nullptr,
+    mir_detail::VerificationSession *reuse = nullptr,
+    std::string_view structuralKey = {},
+    const mir_detail::NativeBorrowVerification *native = nullptr) {
   // The partial persistent-storage entry also reaches this engine directly.
   // Reject before deriving keys or consulting ordinary loan receipts.
-  if (program && program->requiresNativeBorrowProof())
+  if (native && (!program || !program->requiresNativeBorrowProof()))
+    return {{{.bodyKind = body.kind,
+              .owner = owner,
+              .message =
+                  "native verification requires its MIR policy obligation"}}};
+  if (program && program->requiresNativeBorrowProof() && !native)
     return {{{.bodyKind = body.kind,
               .owner = owner,
               .message = "MIR requires native borrow proof authority"}}};
+  if (native)
+    reuse = nullptr;
   const mir_detail::MirBodyReadScope readScope(body);
   // Always reconstruct what each value carries from actual stores and the
   // current callees. The lowering inventory alone cannot establish lifetime.
@@ -11228,7 +11241,7 @@ verifyMirLoanFlow(const MirBody &body, std::size_t owner,
   MirVerificationResult callerStoreRejections;
   auto result = verifyMirLoanState(body, owner, carried, hidden, direct, query,
                                    persistent, observations,
-                                   callerStoreRejections, program);
+                                   callerStoreRejections, program, native);
   if (!callerStoreRejections.valid()) {
     append(callerStoreRejections, std::move(result));
     return callerStoreRejections;
@@ -11757,10 +11770,12 @@ MirVerificationResult verifyMirPersistentStorageLoanFlow(
     std::vector<MirPersistentStorageAccess> *direct,
     const MirPersistentStorageEffectQuery *query,
     std::span<const SymbolId> persistent, const MirProgram *program,
-    MirCarrierAnalysis *analysis) {
+    MirCarrierAnalysis *analysis,
+    const mir_detail::NativeBorrowVerification *native) {
   return verifyMirLoanFlow(
       body, owner, hidden, direct, query, persistent, nullptr, program,
-      analysis && program == &analysis->program() ? analysis : nullptr);
+      analysis && program == &analysis->program() ? analysis : nullptr, nullptr,
+      {}, native);
 }
 
 bool mirCanonicalPlaceContains(const MirBody &body, MirPlaceId parent,
@@ -16326,17 +16341,24 @@ mir_detail::conflictingExpressionBoundaries(
   return std::nullopt;
 }
 
-static MirVerificationResult
-verifyMirBodyImpl(const MirBody &body, std::size_t owner,
-                  MirPlaceObservationSink *observations,
-                  const MirProgram *program = nullptr,
-                  MirCarrierAnalysis *analysis = nullptr,
-                  mir_detail::VerificationSession *reuse = nullptr) {
+static MirVerificationResult verifyMirBodyImpl(
+    const MirBody &body, std::size_t owner,
+    MirPlaceObservationSink *observations, const MirProgram *program = nullptr,
+    MirCarrierAnalysis *analysis = nullptr,
+    mir_detail::VerificationSession *reuse = nullptr,
+    const mir_detail::NativeBorrowVerification *native = nullptr) {
   // Includes place-query and receipt paths that bypass the public overload.
-  if (program && program->requiresNativeBorrowProof())
+  if (native && (!program || !program->requiresNativeBorrowProof()))
+    return {{{.bodyKind = body.kind,
+              .owner = owner,
+              .message =
+                  "native verification requires its MIR policy obligation"}}};
+  if (program && program->requiresNativeBorrowProof() && !native)
     return {{{.bodyKind = body.kind,
               .owner = owner,
               .message = "MIR requires native borrow proof authority"}}};
+  if (native)
+    reuse = nullptr;
   countWork(WorkKind::MirBodyVerification);
   const mir_detail::MirBodyReadScope readScope(body);
   if (reuse)
@@ -16349,7 +16371,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     if (!functionKey.empty() && reuse->reuseVerifiedFunction(functionKey))
       return verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {},
                                observations, program, analysis, reuse,
-                               functionKey);
+                               functionKey, native);
   }
   if (reuse)
     reuse->recordStructureCheck();
@@ -22819,10 +22841,23 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
   }
   auto result =
       verifyMirLoanFlow(body, owner, {}, nullptr, nullptr, {}, observations,
-                        program, analysis, reuse, functionKey);
+                        program, analysis, reuse, functionKey, native);
   if (!functionKey.empty() && result.valid())
     reuse->rememberVerifiedFunction(std::move(functionKey));
   return result;
+}
+
+MirVerificationResult mir_detail::verifyMirBodyWithContext(
+    const MirBody &body, std::size_t owner, const MirProgram *program,
+    MirCarrierAnalysis *analysis, VerificationSession *reuse,
+    const NativeBorrowVerification *native) {
+  if (analysis && program != &analysis->program())
+    return {
+        {{.bodyKind = body.kind,
+          .owner = owner,
+          .message = "body verification analysis belongs to another program"}}};
+  return verifyMirBodyImpl(body, owner, nullptr, program, analysis, reuse,
+                           native);
 }
 
 MirVerificationResult verifyMirBody(const MirBody &body, std::size_t owner,

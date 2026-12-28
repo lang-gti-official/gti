@@ -5328,3 +5328,15 @@ package version, copies the executable, and applies a local ad-hoc signature.
 Packaging runs on cache hits so resource-only edits are reflected. A failed
 packaging step preserves the previous application. Third-party dynamic library
 embedding, Developer ID signing and notarization are separate distribution steps.
+
+
+The provisional native verification context is private to a frontend lowering
+transaction or retained-proof replay. It is explicit through body lowering,
+endpoint relowering, cleanup retries, whole-program workers, and persistent
+storage verification. It may defer only the exact witnessed caller-store
+obligation; all other lifetime, structural, address and storage checks remain.
+A contextual graph keeps its native-proof-required marker. Ordinary entry
+points reject it, and contextual checks neither reuse nor publish ordinary
+success receipts. This is not a certificate and does not enable code generation.
+The initial implementation has no production caller; tests exercise the private
+transaction directly before frontend and canonical replay are connected.

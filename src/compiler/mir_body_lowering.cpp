@@ -11,6 +11,7 @@
 #include "mir_function_summary.h"
 #include "mir_loan_liveness.h"
 #include "mir_lowering_rounds.h"
+#include "mir_native_verification.h"
 #include "mir_source_debug.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
@@ -300,6 +301,7 @@ public:
   // a group that later ones hold too.
   bool keepForLaterCarriers = true;
   mir_detail::VerificationSession *verificationSession = nullptr;
+  const mir_detail::NativeBorrowVerification *nativeVerification = nullptr;
 
   // Fill MirBody::scopeEnds.
   void recordScopeEnds(bool wanted) { output.scopeEnds.recorded = wanted; }
@@ -4447,11 +4449,10 @@ private:
     const auto owner = function      ? function->id
                        : constructor ? constructor->id
                                      : 0;
-    verification = retainingAnalysis
-                       ? verifyMirBody(output, owner, *retainingAnalysis,
-                                       verificationSession)
-                       : verifyMirBody(output, owner, verificationSession,
-                                       retainingProgram);
+    verification = mir_detail::verifyMirBodyWithContext(
+        output, owner,
+        retainingAnalysis ? &retainingAnalysis->program() : retainingProgram,
+        retainingAnalysis, verificationSession, nativeVerification);
     valid = verification.valid() && valid;
   }
 
@@ -27011,6 +27012,7 @@ MirBody MirLowerer::lowerBody(
     lowerer->shareExitCleanupEnabled = shareExitCleanup;
     lowerer->keepForLaterCarriers = keepForLaterCarriers;
     lowerer->verificationSession = verification;
+    lowerer->nativeVerification = nativeVerification;
     // Loan liveness is a MIR analysis: lower once without deciding loan
     // ends, derive them from that pass's loans and CFG uses, then lower with
     // those ends materialized as EndBorrow.
@@ -27037,6 +27039,7 @@ MirBody MirLowerer::lowerBody(
       lowerer->shareExitCleanupEnabled = shareExitCleanup;
       lowerer->keepForLaterCarriers = keepForLaterCarriers;
       lowerer->verificationSession = verification;
+      lowerer->nativeVerification = nativeVerification;
       lowerer->applyLoanEnds(std::move(ends));
     }
     MirBody lowered = lowerer->lower(prologueValues, initializers);

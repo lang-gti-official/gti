@@ -499,7 +499,13 @@ MirVerificationResult analyzePersistentStorageEffects(
     const MirProgram &program, std::vector<MirBorrowAuditFinding> *findings,
     MirStorageSummaries *exports = nullptr,
     StorageExport exportKind = StorageExport::Closed,
-    const std::vector<MirBodyAddress> *wanted = nullptr) {
+    const std::vector<MirBodyAddress> *wanted = nullptr,
+    const mir_detail::NativeBorrowVerification *native = nullptr) {
+  if (program.requiresNativeBorrowProof() && !native)
+    return {{{.message = "MIR requires native borrow proof authority"}}};
+  if (native && (!program.requiresNativeBorrowProof() || exports || findings))
+    return {{{.message = "native verification cannot publish ordinary storage "
+                         "summaries"}}};
   const bool nativePackage = exportKind == StorageExport::NativePackage;
   std::vector<SymbolId> persistent;
   for (const auto &step : program.programInitializationPlan().steps)
@@ -582,7 +588,7 @@ MirVerificationResult analyzePersistentStorageEffects(
       std::vector<MirPersistentStorageAccess> direct;
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, {}, &direct, nullptr, {}, &program,
-          &carrierAnalysis);
+          &carrierAnalysis, native);
       if (!proof.valid()) {
         if (findings == nullptr)
           return proof;
@@ -967,7 +973,7 @@ MirVerificationResult analyzePersistentStorageEffects(
     if (findings == nullptr) {
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, hidden, nullptr, &query, persistent,
-          &program, &carrierAnalysis);
+          &program, &carrierAnalysis, native);
       if (!proof.valid()) {
         if (!nativePackage)
           return proof;
@@ -1062,7 +1068,7 @@ MirVerificationResult analyzePersistentStorageEffects(
       lastQuery.reset();
       auto proof = verifyMirPersistentStorageLoanFlow(
           *node.body, node.address.owner, hidden, nullptr, &query, persistent,
-          &program, &carrierAnalysis);
+          &program, &carrierAnalysis, native);
       if (proof.valid())
         break;
       const auto &error = proof.errors.front();
@@ -1109,9 +1115,11 @@ MirVerificationResult analyzePersistentStorageEffects(
 
 } // namespace
 
-MirVerificationResult
-verifyMirPersistentStorageEffects(const MirProgram &program) {
-  return analyzePersistentStorageEffects(program, nullptr);
+MirVerificationResult verifyMirPersistentStorageEffects(
+    const MirProgram &program,
+    const mir_detail::NativeBorrowVerification *native) {
+  return analyzePersistentStorageEffects(
+      program, nullptr, nullptr, StorageExport::Closed, nullptr, native);
 }
 
 MirStorageSummaries
