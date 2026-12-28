@@ -1,3 +1,4 @@
+// A scalar field getter cannot outlive the owner of its shared entry field.
 //@ check-fail
 class Pair<lifetime a, lifetime b> {
   int&<a> first;

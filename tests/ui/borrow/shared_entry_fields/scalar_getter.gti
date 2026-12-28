@@ -1,3 +1,4 @@
+// A scalar field getter retains the exact referent of its shared entry field.
 //@ run-pass
 class Pair<lifetime a, lifetime b> {
   int&<a> first;
