@@ -1,0 +1,33 @@
+// Constant text in a table does not make its type, or other values, shareable.
+//@ execution-profile: concurrent
+struct Entry {
+  std::string_view name;
+  int code = 0;
+};
+[[no_share]] struct Private {
+  std::string_view name;
+};
+struct Nested {
+  Private inner;
+};
+struct Pointing {
+  std::string_view name;
+  const int* address = nullptr;
+};
+enum class Label { Named(std::string_view name), Empty };
+[[unsafe_share(T)]] struct Conditional<T> {
+  T value;
+};
+constexpr Entry good = {.name = "a"};
+Entry runtime_entry = {.name = "a"};  //~ ERROR GTI-S2060
+Entry[1] runtime_table = {{.name = "a"}};  //~ ERROR GTI-S2060
+constexpr Private denied = {.name = "a"};  //~ ERROR GTI-S2060
+constexpr Nested nested = {.inner = {.name = "a"}};  //~ ERROR GTI-S2060
+constexpr Pointing pointing = {.name = "a"};  //~ ERROR GTI-S2060
+constexpr Label label = Label::Named("a");  //~ ERROR GTI-S2060
+constexpr Conditional<std::string_view> wrapped = {.value = "a"};  //~ ERROR GTI-S2060
+void require_share<std::shareable T>(T& value) {}
+int main() {
+  require_share(good);  //~ ERROR GTI-S2029
+  return 0;
+}

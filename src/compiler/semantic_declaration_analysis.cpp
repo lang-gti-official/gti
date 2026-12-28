@@ -10411,8 +10411,16 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
       designatedMoves.insert(transfers.begin(), transfers.end());
       Token name = owner.name;
       name.generated = true;
+      // Storing the inputs is constant whenever they are. The reversed form
+      // serves std::meta::construct, which constant evaluation does not select.
+      std::optional<Token> constexprKeyword;
+      if (!reversed) {
+        constexprKeyword = name;
+        constexprKeyword->kind = TokenKind::CONSTEXPR;
+        constexprKeyword->lexeme = "constexpr";
+      }
       auto declaration = std::make_shared<ConstructorDecl>(
-          std::nullopt, name, std::vector<GenericParameter>{},
+          std::move(constexprKeyword), name, std::vector<GenericParameter>{},
           std::move(parameters), std::nullopt, std::move(initializers),
           std::nullopt, std::make_unique<BlockStmt>(StmtList{}));
       ConstructorInfo info{.id = nextConstructorId++,
@@ -10420,7 +10428,8 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
                            .declaration = declaration.get(),
                            .parameterTypes = std::move(types),
                            .requiredParameterCount =
-                               owner.fields.size() + (reversed ? 1 : 0)};
+                               owner.fields.size() + (reversed ? 1 : 0),
+                           .constexprConstructor = !reversed};
       if (owner.storedReference) {
         for (std::size_t i = 0; i < info.parameterTypes.size(); ++i)
           if (info.parameterTypes[i].kind == SemanticType::Reference)

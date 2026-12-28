@@ -1338,10 +1338,13 @@ private:
     const bool implicitTransfer =
         construction.kind != ConstructorKind::Ordinary &&
         construction.declaration == nullptr && construction.constructor == 0;
+    // Designated construction selects a generated constructor that only stores
+    // its inputs. No source body has to complete before it can run.
+    const bool designated = !construction.designatedArguments.empty();
     if (constantClosure && !implicitTransfer &&
         !construction.generatedDefault &&
         (!constant ||
-         (!defaulted &&
+         (!defaulted && !designated &&
           std::find(constantConstructors.begin(), constantConstructors.end(),
                     construction.constructor) == constantConstructors.end()))) {
       lifecycleValid = false;
