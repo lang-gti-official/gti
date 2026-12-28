@@ -205,7 +205,7 @@ private:
               if (publish({MirBodyKind::Function, base.method}, base.needs))
                 revisit({MirBodyKind::Function, base.method});
       }
-      auto refreshed = programGlobalEffects(hir, program, types, localGlobals);
+      auto refreshed = programGlobalEffects(hir, program, types, localGlobals, &closedCalls);
       if (refreshed == globalRows)
         break;
       globalRows = std::move(refreshed);
@@ -276,6 +276,7 @@ private:
   // Whether the program calls bodies that were judged without the overrides
   // that exist here.
   bool compiledElsewhere = false;
+  const ClosedCalls closedCalls{hir, program};
   GlobalEffectsTable localGlobals;
   GlobalEffectsTable globalRows;
   std::set<Key> globalCandidates;
@@ -1040,7 +1041,8 @@ private:
         for (const auto &instruction : block.instructions)
           if (!instruction.tombstone)
             sites.emplace(instruction.id, prefix + std::to_string(sites.size()));
-      const auto calls = bodyGlobalCallEffects(*body, hir, program, types, globalRows);
+      const auto calls = bodyGlobalCallEffects(*body, hir, program, types, globalRows,
+                                               &closedCalls);
       const auto extra = bodyGlobalCallbackObligations(
           generated, solution, calls, types, hir, *body, program, globalRows, sites);
       if (!extra) {
@@ -1055,7 +1057,7 @@ private:
     // Invocation families already reached their fixed point in globalRows.
     // Adding obligations cannot create new invocations. Propagate through
     // every caller, including recursive components with no ambient loans.
-    return programGlobalEffects(hir, program, types, local);
+    return programGlobalEffects(hir, program, types, local, &closedCalls);
   }
 
   void check(const Key &key, RegionBodyReport &report) {
@@ -1128,7 +1130,8 @@ private:
     if (ambientBorrow) {
       globalCandidates.insert(key);
       const auto calls =
-          bodyGlobalCallEffects(body, hir, program, types, globalRows);
+          bodyGlobalCallEffects(body, hir, program, types, globalRows,
+                                &closedCalls);
       if (localGlobals[key].known && !report.verification &&
           constrainGlobalBody(generated, solution, calls, types, hir)) {
         report.unsupported.erase(std::string(globalGuard));

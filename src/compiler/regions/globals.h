@@ -99,12 +99,32 @@ struct GlobalInvocation {
   RegionGlobalEffects direct{.known = true};
   std::vector<CalleeKey> invokes;
 };
+// What a call can reach that does not name its callee: a virtual method, a
+// function pointer or C code. A complete program shows all of them.
+class ClosedCalls {
+public:
+  ClosedCalls(const HirProgram &hir, const MirProgram &program);
+  // False if another compilation can add an override, take the address of a
+  // function or give C a callback.
+  [[nodiscard]] bool closed() const { return complete; }
+  // Every method that a call of `method` through a base can run.
+  [[nodiscard]] std::vector<CalleeKey>
+  overrides(const MirFunctionInstance &method) const;
+  // Every function that C code can call.
+  [[nodiscard]] const std::vector<CalleeKey> &fromC() const { return native; }
+
+private:
+  bool complete = false;
+  std::map<FunctionId, std::vector<CalleeKey>> byRoot;
+  std::vector<CalleeKey> native;
+};
+
 // Actual invocation points and their sealed ambient effects. A missing boundary
 // is an explicit unknown event; pure formation contributes no invocation.
 [[nodiscard]] std::vector<GlobalInvocation>
 bodyGlobalInvocations(const MirBody &, const HirProgram &, const MirProgram &,
-                      TypeTable &,
-                      mir_detail::MirInvocationQueries &);
+                      TypeTable &, mir_detail::MirInvocationQueries &,
+                      const ClosedCalls * = nullptr);
 // Closed targets only: without semantic type queries, virtual/foreign
 // acquisition classification remains unknown. Shares the ordinary collector.
 [[nodiscard]] std::vector<GlobalInvocation>
@@ -114,13 +134,14 @@ bodyClosedGlobalInvocations(const MirBody &, const HirProgram &, const MirProgra
 // An absent callee remains an explicit unknown event.
 [[nodiscard]] std::map<MirInstructionId, RegionGlobalEffects>
 bodyGlobalCallEffects(const MirBody &, const HirProgram &, const MirProgram &,
-                      TypeTable &,
-                      const GlobalEffectsTable &);
+                      TypeTable &, const GlobalEffectsTable &,
+                      const ClosedCalls * = nullptr);
 // Least fixed point of the actual invocation graph, separate from conversions
 // used by lifetime inference. No old borrow/storage summary is proof here.
 [[nodiscard]] GlobalEffectsTable
 programGlobalEffects(const HirProgram &, const MirProgram &, TypeTable &,
-                     const GlobalEffectsTable &local);
+                     const GlobalEffectsTable &local,
+                     const ClosedCalls * = nullptr);
 
 // MIR contribution for one explicitly selected source unit. This is not a
 // linked-program completeness certificate. Inputs must describe verified MIR

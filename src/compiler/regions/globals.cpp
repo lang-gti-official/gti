@@ -568,6 +568,10 @@ bool constrainGlobalBody(
     for (const auto &place : effects.accesses.writes)
       add(place, AccessKind::Write);
     for (const auto &borrow : borrows) {
+      // Only its own initializer writes an immutable global.
+      if (!borrow.declaration.mutableStorage &&
+          !borrow.declaration.foreignStorage)
+        continue;
       const bool foreign = borrow.declaration.foreignStorage;
       const RegionGlobalPlace root{borrow.origin.place.storage, {}};
       if (effects.accesses.readsAll ||
@@ -707,11 +711,6 @@ bool foreignDeclaration(const MirFunctionInstance &target,
          instance->parameterTypes == target.parameterTypes;
 }
 
-bool nativeCleanup(const MirDropType &type) {
-  return type.type.kind == SemanticType::UniqueOwner ||
-         type.type.kind == SemanticType::SharedPointer ||
-         std::ranges::any_of(type.aggregate, nativeCleanup);
-}
 void mergeInvokedEffects(RegionGlobalEffects &into,
                          const RegionGlobalEffects &from) {
   if (!into.known || !from.known || !from.outputs.empty()) {
@@ -727,11 +726,54 @@ void mergeInvokedEffects(RegionGlobalEffects &into,
 
 } // namespace
 
+ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program) {
+  const auto omitted = [](const auto &instances) {
+    return std::ranges::any_of(instances,
+                               [](const auto &one) { return one.bodyOmitted; });
+  };
+  const auto &assumed = program.assumedPointerTargets();
+  complete = program.hostedStartupPlan().has_value() &&
+             program.incompleteBodies().empty() && assumed.empty() &&
+             assumed.recorded.empty() && !omitted(hir.functionInstances()) &&
+             !omitted(hir.constructorInstances()) &&
+             !omitted(hir.destructorInstances());
+  if (!complete)
+    return;
+  std::set<CalleeKey> callable;
+  for (const auto &adapter : program.nativeCallbackAdapters())
+    callable.emplace(MirBodyKind::Function, adapter.target);
+  for (const auto &function : program.functionInstances()) {
+    if (function.linkage == LanguageLinkage::C &&
+        function.definitionKind == MirDefinitionKind::Source)
+      callable.emplace(MirBodyKind::Function, function.id);
+    if (function.definitionKind != MirDefinitionKind::Source)
+      continue;
+    std::set<FunctionId> roots(function.virtualRoots.begin(),
+                               function.virtualRoots.end());
+    roots.insert(function.declaration);
+    for (const FunctionId root : roots)
+      byRoot[root].emplace_back(MirBodyKind::Function, function.id);
+  }
+  native.assign(callable.begin(), callable.end());
+}
+
+std::vector<CalleeKey>
+ClosedCalls::overrides(const MirFunctionInstance &method) const {
+  std::set<CalleeKey> found;
+  std::vector<FunctionId> roots = method.virtualRoots;
+  roots.push_back(method.declaration);
+  for (const FunctionId root : roots)
+    if (const auto known = byRoot.find(root); known != byRoot.end())
+      found.insert(known->second.begin(), known->second.end());
+  return {found.begin(), found.end()};
+}
+
 static std::vector<GlobalInvocation>
 collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
-                      const MirProgram &program,
-                      TypeTable *types,
-                      mir_detail::MirInvocationQueries &queries) {
+                         const MirProgram &program, TypeTable *types,
+                         mir_detail::MirInvocationQueries &queries,
+                         const ClosedCalls *calls) {
+  const bool closed = calls && calls->closed();
   std::vector<GlobalInvocation> result;
   for (const MirBlock &block : body.blocks) {
     if (!block.reachable && block.id != body.entry)
@@ -749,15 +791,34 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
       for (const auto target : targets.addresses)
         node.invokes.emplace_back(target.kind, target.owner);
       bool boundary = targets.boundary;
-      if (instruction.rawMemoryAccess)
-        all();
       switch (instruction.kind) {
       case MirInstructionKind::Call: {
         const auto *callee =
             instruction.functionTarget
                 ? program.findFunctionInstance(*instruction.functionTarget)
                 : nullptr;
-        if (instruction.dispatch != CallDispatch::Static) {
+        if (closed && instruction.dispatch != CallDispatch::Static && callee) {
+          // Exactly one method if the object is known.
+          if (targets.boundary)
+            node.invokes = calls->overrides(*callee);
+          boundary = false;
+        } else if (closed &&
+                   instruction.intrinsic ==
+                       IntrinsicKind::FunctionPointerInvoke) {
+          // Without any function to call, only a null pointer can be called.
+          boundary = false;
+        } else if (closed && (instruction.nativeCalleeType ||
+                              instruction.nativeCallbackAdapter ||
+                              (callee && callee->linkage == LanguageLinkage::C &&
+                               callee->definitionKind ==
+                                   MirDefinitionKind::Declaration))) {
+          // C code reaches its own storage and what it was given to call. The
+          // declaration answers for what a result of it borrows.
+          boundary = false;
+          node.invokes = calls->fromC();
+          node.direct.accesses.readsForeign = true;
+          node.direct.accesses.writesForeign = true;
+        } else if (instruction.dispatch != CallDispatch::Static) {
           all();
           boundary = false;
           if (!types || unknownGlobalAcquisition(callee, program, *types))
@@ -793,35 +854,13 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
         } else if (instruction.intrinsic != IntrinsicKind::None ||
                    instruction.synchronization.kind !=
                        SynchronizationOperationKind::None) {
-          // Consult the sealed operation definitions, never an inferred
-          // legacy body/storage summary. Pure representation operations
-          // (notably function-pointer formation) do not invoke a target.
-          // A pure defined-failure detector is not an ambient access. Its
-          // failure successor and cleanup are explicit MIR. Preserve the
-          // existing barrier for place-bearing operations until their holder
-          // access is proven even when intrinsic scheme information is absent.
-          // Runtime and user-code operations remain conservative independently.
+          // An operation reaches a global only through code that it runs. No
+          // other thread writes one: a program with threads has no mutable
+          // global. What an operation does through a raw pointer is for the
+          // unsafe code to answer, as it is for a borrow of a local.
           const auto ambient = [&](const MirEffectTraits &effect) {
-            if (effect.allocates || effect.invokesRuntime ||
-                effect.invokesUserCode || effect.maySynchronize ||
-                (effect.mayTrap && (effect.readsPlace || effect.writesPlace))) {
+            if (effect.invokesUserCode)
               all();
-              return;
-            }
-            // Starting a mutable loan need not write memory. The sealed
-            // read flag alone therefore cannot establish read-only authority.
-            // Use the same complete witness shape as MIR verification; an
-            // absent, malformed or exclusive result keeps the old barrier.
-            if (effect.readsUnknownMemory && effect.startsLoan) {
-              const auto *loan =
-                  mir_detail::rawBorrowResultLoan(body, instruction);
-              if (!loan || loan->access != AccessMode::ReadOnly) {
-                all();
-                return;
-              }
-            }
-            node.direct.accesses.readsAll |= effect.readsUnknownMemory;
-            node.direct.accesses.writesAll |= effect.writesUnknownMemory;
           };
           ambient(effects(instruction.intrinsic));
           ambient(effects(instruction.synchronization.kind));
@@ -839,8 +878,7 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
             continue;
           }
           represented = true;
-          if (nativeCleanup(obligation->dropType) ||
-              mirDropHasPolymorphicCleanup(obligation->dropType))
+          if (mirDropHasPolymorphicCleanup(obligation->dropType))
             all();
         }
         // Empty passive cleanup is a checked empty source-call set, not an
@@ -851,8 +889,7 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
       }
       case MirInstructionKind::CleanupBeforeAssign:
         if (instruction.replacementCleanup &&
-            (nativeCleanup(*instruction.replacementCleanup) ||
-             mirDropHasPolymorphicCleanup(*instruction.replacementCleanup))) {
+            mirDropHasPolymorphicCleanup(*instruction.replacementCleanup)) {
           all();
           boundary = false;
         }
@@ -903,24 +940,27 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
 std::vector<GlobalInvocation>
 bodyGlobalInvocations(const MirBody &body, const HirProgram &hir,
                       const MirProgram &program, TypeTable &types,
-                      mir_detail::MirInvocationQueries &queries) {
-  return collectGlobalInvocations(body, hir, program, &types, queries);
+                      mir_detail::MirInvocationQueries &queries,
+                      const ClosedCalls *calls) {
+  return collectGlobalInvocations(body, hir, program, &types, queries, calls);
 }
 std::vector<GlobalInvocation>
 bodyClosedGlobalInvocations(const MirBody &body, const HirProgram &hir,
                             const MirProgram &program,
                             mir_detail::MirInvocationQueries &queries) {
-  return collectGlobalInvocations(body, hir, program, nullptr, queries);
+  return collectGlobalInvocations(body, hir, program, nullptr, queries,
+                                  nullptr);
 }
 
 std::map<MirInstructionId, RegionGlobalEffects>
 bodyGlobalCallEffects(const MirBody &body, const HirProgram &hir,
                       const MirProgram &program,
-                      TypeTable &types, const GlobalEffectsTable &effects) {
+                      TypeTable &types, const GlobalEffectsTable &effects,
+                      const ClosedCalls *calls) {
   mir_detail::MirInvocationQueries queries(program);
   std::map<MirInstructionId, RegionGlobalEffects> result;
   for (const auto &invocation :
-       bodyGlobalInvocations(body, hir, program, types, queries)) {
+       bodyGlobalInvocations(body, hir, program, types, queries, calls)) {
     auto row = invocation.direct;
     for (const auto &callee : invocation.invokes) {
       const auto found = effects.find(callee);
@@ -940,7 +980,8 @@ bodyGlobalCallEffects(const MirBody &body, const HirProgram &hir,
 GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
                                         const MirProgram &program,
                                         TypeTable &types,
-                                        const GlobalEffectsTable &local) {
+                                        const GlobalEffectsTable &local,
+                                        const ClosedCalls *calls) {
   struct Node {
     RegionGlobalEffects direct;
     std::set<CalleeKey> invokes;
@@ -960,7 +1001,7 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
     if (!node.direct.known)
       continue;
     for (const auto &invocation :
-         bodyGlobalInvocations(*body, hir, program, types, queries)) {
+         bodyGlobalInvocations(*body, hir, program, types, queries, calls)) {
       mergeInvokedEffects(node.direct, invocation.direct);
       node.invokes.insert(invocation.invokes.begin(), invocation.invokes.end());
     }
