@@ -768,6 +768,14 @@ private:
           else if (instruction.lambdaTarget)
             makers[*instruction.lambdaTarget].push_back(key);
         }
+      // Another thread calls these.
+      for (const MirThreadTaskAdapter &task : program.threadTaskAdapters())
+        if (task.sourceBody == address) {
+          if (task.functionTarget)
+            list.emplace_back(MirBodyKind::Function, *task.functionTarget);
+          if (task.lambdaTarget)
+            list.emplace_back(MirBodyKind::Lambda, *task.lambdaTarget);
+        }
       std::sort(list.begin(), list.end());
       list.erase(std::unique(list.begin(), list.end()), list.end());
       for (const Key &callee : list)

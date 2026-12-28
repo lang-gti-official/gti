@@ -87,7 +87,8 @@ int check(std::string_view what, const std::string &source,
           const char *libraryFile = "std/array.gti") {
   RegionCheckReport report;
   FrontendOptions options;
-  if (std::string_view(libraryFile) == "std/mutex.gti") {
+  if (std::string_view(libraryFile) == "std/mutex.gti" ||
+      source.find("import std.thread;") != std::string::npos) {
     options.target = TargetInfo::host();
     options.target.executionProfile = ExecutionProfile::Concurrent;
     options.target.runtimeCapabilities.threads = true;
@@ -4384,6 +4385,39 @@ int main() {
                 {"nearNumber", accepted},
                 {"nearObject", accepted}},
                {}, {}, true) != 0;
+}
+
+// A scope ends its tasks before it returns, so they borrow like any call. The
+// front end gives a thread of its own only tasks that borrow nothing.
+GTI_UNIT_TEST(region_check_thread_tasks) {
+  return check("thread tasks", R"(
+import std.string;
+import std.thread;
+int shared = 5;
+void need(int&<static> p) {}
+class Set { mut int& out; int v; public: Set(mut int& out, int v) : out(out), v(v) {} void operator()() mut { this.out = this.v; } };
+class Need { int& in; public: Need(int& in) : in(in) {} void operator()() mut { need(this.in); } };
+class Named<lifetime a> { int&<a> in; public: Named(int&<a> in) : in(in) {} void operator()() mut { need(this.in); } };
+int apart() { mut int a = 1; mut int b = 2; auto d = std::parallel_invoke(Set(a, 3), Set(b, 4)); return a + b; }
+int same() { mut int a = 1; auto d = std::parallel_invoke(Set(a, 3), Set(a, 4)); return a; }
+int seen() { mut int a = 1; int& old = a; auto d = std::parallel_invoke(Set(a, 3)); return old; }
+int fixed() { auto d = std::parallel_invoke(Need(shared)); return 0; }
+int fixedLocal() { int k = 1; auto d = std::parallel_invoke(Need(k)); return 0; }
+int named() { auto d = std::parallel_invoke(Named(shared)); return 0; }
+int aloneResult() { mut std::thread_result<int> r{}; auto ok = r.start([]() -> int { return 4; }); auto v = r.join(); return 0; }
+int alone() { auto t = std::thread::start([s = std::string("a text")]() -> void { auto n = s.size(); }); return 0; }
+int main() { return 0; }
+)",
+               {{"apart", accepted},
+                {"same", rejected},
+                {"seen", rejected},
+                {"fixed", accepted},
+                {"fixedLocal", rejected},
+                {"named", accepted},
+                {"Named::__gti_operator_call", rejected, "'a' must outlive static"},
+                {"alone", accepted},
+                {"aloneResult", accepted}},
+               {}, {}, true);
 }
 
 // What a consumed object borrowed may leave a consuming method. The caller,

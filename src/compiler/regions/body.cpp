@@ -4081,6 +4081,115 @@ private:
     return id < definitions.size() ? definitions[id] : nullptr;
   }
 
+  // Other threads call the tasks. A scope waits for them, so its tasks may
+  // borrow whatever is borrowed at the call. A thread of its own can outlive
+  // everything that its creator knows, so what its task holds or returns has
+  // to live as long as the program.
+  void runTasks(const MirInstruction &instruction,
+                const std::vector<Typed> &values, Point at) {
+    const bool scoped = instruction.intrinsic == IntrinsicKind::ThreadScope;
+    std::size_t called = 0;
+    for (const MirThreadTaskAdapter &adapter : program.threadTaskAdapters()) {
+      if (adapter.sourceBody != address ||
+          adapter.spawnInstruction != instruction.id)
+        continue;
+      const std::size_t index = scoped ? adapter.scopeArgument : 1;
+      if (adapter.scoped != scoped || instruction.receiver ||
+          index >= values.size() || index >= instruction.operands.size())
+        return unsupported("a task without its value");
+      ++called;
+      runTask(instruction, adapter, values, index, at);
+    }
+    if (called != (scoped ? values.size() : 1))
+      unsupported("a task without its value");
+    leave(values, Unrelated::Read);
+    if (instruction.result)
+      finishResult(instruction, {.type = valueType(*instruction.result).first},
+                   at);
+  }
+
+  void runTask(const MirInstruction &instruction,
+               const MirThreadTaskAdapter &adapter,
+               const std::vector<Typed> &values, std::size_t index, Point at) {
+    const Typed &task = values[index];
+    const std::vector<SlotKind> &kinds = types.layout(task.type).kinds;
+    if (std::ranges::any_of(
+            kinds, [](SlotKind slot) { return slot != SlotKind::Value; }))
+      return unsupported("a task that holds a callable");
+    if (!adapter.scoped)
+      for (const Region region : task.regions)
+        flow(at, region, staticRegion, "a new thread");
+    const auto *closure =
+        adapter.lambdaTarget ? program.findLambda(*adapter.lambdaTarget)
+                             : nullptr;
+    const auto *function =
+        adapter.functionTarget
+            ? program.findFunctionInstance(*adapter.functionTarget)
+            : nullptr;
+    if (!closure == !function || (closure && closure->async) ||
+        (function && function->async))
+      return unsupported("a task without its function");
+    const std::pair callee =
+        closure ? std::pair{MirBodyKind::Lambda, closure->id}
+                : std::pair{MirBodyKind::Function, function->id};
+    const MirClassInstance *owner =
+        function && function->owner
+            ? program.findClassInstance(*function->owner)
+            : nullptr;
+    const SignatureShape *signature =
+        closure ? types.signature(*closure)
+                : types.signature(
+                      {SchemeOwner::Kind::Function, function->declaration},
+                      MirBodyKind::Function, function->id,
+                      owner ? &owner->type : nullptr,
+                      function->typeArguments, function->parameterTypes,
+                      &function->returnType);
+    if (!signature)
+      return;
+    if (signature->callable || !signature->parameters.empty())
+      return unsupported("a task that takes something");
+    if (closure)
+      needBody(true, closure->body, *signature, callee);
+    else if (function->linkage == LanguageLinkage::Gti)
+      needBody(function->definitionKind == MirDefinitionKind::Source,
+               function->body, *signature, callee);
+    const std::vector<Region> positions = applySignature(*signature, callee, at);
+    showNeeds(*signature, {});
+    if (signature->receiver) {
+      // The task's object lives in the thread that calls it and ends there.
+      const MirOperand &operand = instruction.operands[index];
+      const Typed receiver = renamed(*signature->receiver, positions);
+      if (operand.kind != MirOperandKind::Value)
+        return unsupported("a task without its value");
+      const std::uint32_t storage = valueStorage(operand.value);
+      pass(at, receiver,
+           receiver.type.kind == Kind::Reference
+               ? borrow(at,
+                        {.storage = storage,
+                         .place = {.root = storage},
+                         .typed = storages[storage].typed},
+                        receiver.type.referenceAccess)
+               : task,
+           operand);
+    }
+    const SemanticType &returned =
+        closure ? closure->returnType : function->returnType;
+    if (types.slots(returned) == 0)
+      return;
+    if (adapter.scoped || !signature->result ||
+        values[0].type.kind != Kind::Reference)
+      return unsupported("a task whose result nothing keeps");
+    const Typed result = renamed(*signature->result, positions);
+    for (const Region region : result.regions)
+      flow(at, region, staticRegion, "the result of a new thread");
+    // The handle keeps it for whoever joins the thread.
+    const std::vector<Region> &kept = values[0].regions;
+    if (kept.size() != result.regions.size() + 1)
+      return unsupported("a task whose result nothing keeps");
+    for (std::size_t i = 0; i < result.regions.size(); ++i)
+      flow(at, result.regions[i], kept[i + 1], "the result of a new thread");
+  }
+
   void intrinsic(const MirInstruction &instruction, std::vector<Typed> values,
                  Point at) {
     const IntrinsicKind kind = instruction.intrinsic;
@@ -4109,6 +4218,11 @@ private:
         finishResult(instruction, {.type = pointer, .regions = *slots}, at);
       else if (slots)
         unsupported("a pointer whose slots are not its signature's");
+      return;
+    }
+    if (kind == IntrinsicKind::ThreadSpawn ||
+        kind == IntrinsicKind::ThreadScope) {
+      runTasks(instruction, values, at);
       return;
     }
     const std::vector<Typed> given = values;
