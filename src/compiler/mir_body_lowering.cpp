@@ -12030,6 +12030,17 @@ private:
           return canonicalBorrowSource(source);
         }
         if (call.receiver->place != 0) {
+          // A materialized owning temporary is the storage being viewed.
+          // Canonicalizing it through its Stored group substitutes what its
+          // elements borrow for the allocation that contains those elements.
+          const auto *physical = output.findPlace(call.receiver->place);
+          if (borrowsOwningReceiver && physical &&
+              temporarySlot(*receiver) == physical->id &&
+              physical->type == receiverInfo->info.type &&
+              physical->projections.empty() &&
+              findMirTemporaryMaterialization(output, *physical, *receiver,
+                                               mirValuesOf(*receiver)))
+            return physical->id;
           if (const auto referent =
                   heldReferent(value, call.receiver->place).place)
             return referent;

@@ -1409,6 +1409,12 @@ retains both the parameter loan and its stored dependency. Verification
 reconstructs the field path from the formal type and the staged argument.
 Replacing the owner while the child is live still conflicts with the borrow.
 
+A view of a materialized owning temporary borrows the temporary's allocation.
+For example, a span of a temporary vector of string views expires when the
+vector is destroyed, even if the strings remain live. Lowering preserves the
+receiver's exact materialization as the source so the lifetime check can
+distinguish immediate use from retaining the span.
+
 Conversely, a completed call with no reference or borrowed-state result can
 retire an unretained transient accessor loan even when its receiver is an
 owning member projected from that accessor. Lowering uses the already
