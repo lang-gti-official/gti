@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -210,3 +211,136 @@ int main() { int value=1; int& held=value; return held; }
                  });
 }
 } // namespace
+
+// A mutable argument reserves its place before later inputs are evaluated.
+// Check both accesses directly: the final verdict can be identical if no
+// competing loan happens to be live at the reservation.
+GTI_UNIT_TEST(region_check_argument_reservation_access) {
+  return inspect(
+      R"(
+void add(mut int& dst, int n) { dst += n; }
+int main() { mut int x = 1; add(x, 2); return x; }
+)",
+      [](RegionSchemeProvider &schemes, const HirProgram &hir,
+         const MirProgram &mir) {
+        using namespace regions;
+        TypeTable types(mir, schemes);
+        for (const auto &fn : hir.functionInstances()) {
+          if (!fn.source || fn.source->name().lexeme != "main")
+            continue;
+          const auto writes =
+              findWrites(fn.body, {SchemeOwner::Kind::Function, fn.declaration},
+                         hir, schemes);
+          const auto generated =
+              generateBody(hir, mir, types, {MirBodyKind::Function, fn.id}, {},
+                           {}, &fn.body, writes);
+          const auto &problem = generated.problem;
+          if (!generated.unsupported.empty())
+            return false;
+          for (const auto &activation : problem.accesses) {
+            if (!activation.through ||
+                *activation.through >= problem.loans.size())
+              continue;
+            const auto &reserved = problem.loans[*activation.through];
+            if (reserved.exclusive ||
+                activation.kind != AccessKind::Exclusive ||
+                reserved.place != activation.place ||
+                reserved.issued >= activation.at)
+              return false;
+            return std::ranges::any_of(
+                problem.accesses, [&](const auto &access) {
+                  return access.at == reserved.issued &&
+                         access.place == reserved.place &&
+                         access.kind == AccessKind::Read;
+                });
+          }
+        }
+        return false;
+      });
+}
+
+// A real conflicting write keeps its exact future-use location when its own
+// lowered block has no source association. Only copied diagnostic links change.
+GTI_UNIT_TEST(region_check_cross_block_conflict_location) {
+  const std::string source = "int tested(bool change) {\n"
+                             "  mut int value = 1;\n"
+                             "  int& held = value;\n"
+                             "  if (change) {\n"
+                             "    value = 2;\n"
+                             "  }\n"
+                             "  return held;\n"
+                             "}\n"
+                             "int main() { return tested(true); }\n";
+  unsigned observed = 0;
+  int failures = 0;
+  FrontendOptions options;
+  // This is an intentional borrow conflict. Do not overlook parser, MIR or
+  // unrelated semantic diagnostics just to reach the new checker.
+  options.overlook = [](const Diagnostic &d) {
+    return d.code == "GTI-S2127" || d.code == "GTI-S2017";
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    ++observed;
+    const auto conflict = [&](const MirProgram &program) {
+      const auto report = checkRegions(hir, program, schemes);
+      std::optional<RegionCheckError> found;
+      for (const auto &body : report.bodies) {
+        if (body.name != "tested")
+          continue;
+        if (found || body.verdict != RegionVerdict::Rejected ||
+            body.verification || !body.unsupported.empty() ||
+            body.errors.size() != 1)
+          throw std::runtime_error("expected one checked write conflict");
+        found = body.errors.front();
+      }
+      if (!found || found->kind != "written-while-borrowed" ||
+          !found->instruction || !found->source || !found->borrow ||
+          found->borrow->line != 3)
+        throw std::runtime_error("missing write or borrow location");
+      return *found;
+    };
+    const auto error = conflict(mir);
+    if (error.source->line != 5)
+      throw std::runtime_error("missing original write location");
+    MirProgram copy = mir;
+    MirBlock *conflictBlock = nullptr;
+    for (const auto &fn : hir.functionInstances()) {
+      if (!fn.source || fn.source->name().lexeme != "tested")
+        continue;
+      const auto *body = findMirBody(copy, {MirBodyKind::Function, fn.id});
+      if (!body)
+        throw std::runtime_error("missing tested MIR body");
+      for (auto &block : const_cast<MirBody &>(*body).blocks)
+        for (const auto &op : block.instructions)
+          if (op.id == error.instruction)
+            conflictBlock = &block;
+    }
+    if (!conflictBlock)
+      throw std::runtime_error("missing conflicting write");
+    for (auto &op : conflictBlock->instructions) {
+      op.hirValue = 0;
+      op.hirStatement = 0;
+    }
+    // The nearest written operation is the successor's use of held, not
+    // the original borrow or a location anywhere on the return statement.
+    const auto use = source.find("held;", source.find("return held;"));
+    const SourceSpan expected{error.source->source, use, use + 4, 7};
+    const auto actual = conflict(copy);
+    if (actual.instruction != error.instruction ||
+        actual.message != error.message || actual.borrow != error.borrow ||
+        actual.source != expected)
+      ++failures;
+    if (conflict(mir).source != error.source)
+      ++failures;
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  (void)Frontend(options).analyze(std::filesystem::current_path() /
+                                      "cross_block_location.gti",
+                                  source, {root / "prelude.gti"}, {}, {root});
+  return failures + (observed != 1);
+}
