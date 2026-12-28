@@ -1115,8 +1115,10 @@ inspection and replay; the retired private construction-preflight identity is
 not serialized.
 A class's stored-reference inventory includes each non-interface base's paths,
 named by the declaring base's field symbols: an inherited field is a `Field`
-projection of the derived place, so no separate base path kind exists. A base
-initializer whose selected constructor stores reference arguments stages like
+projection of the derived place, so no separate base path kind exists. When
+lowering a reborrow, resolve each field symbol through the concrete bases.
+Only a unique path can select a stored referent independently of its siblings.
+A base initializer whose selected constructor stores reference arguments stages like
 any other base and publishes each stored argument as an escaping `Stored` loan
 with no storage field; the constructor summary and field-origin replay follow
 the base constructor's own origins for the same flattened paths. A reference
@@ -1422,6 +1424,11 @@ result regions and unresolved parameter syntax retain conservative suppliers.
 A whole-input mapping through a local reference alias uses its verified
 physical address; the alias's external stored dependencies remain separate.
 
+Scalar reference arguments retain their executed referent loans when getters
+supply aggregate fields. The physical-shell mapping for a reference to a
+borrow-carrying object does not replace that scalar referent with its staged
+reference place. Nearby owner-expiry checks still reject the returned borrow.
+
 Copying an exact, independently rooted shared field does not acquire a mutable
 sibling's parent authority. Conditional mappings, aggregate ancestry and a
 selected dependency with its own parent retain the existing conservative chain;
@@ -1434,6 +1441,31 @@ other stored paths requires independently reconstructed return flow, even
 when its class-bound lifetime is not an explicit argument contract. Missing
 flow cannot authorize the narrower summary, including when every receiver
 supplier is omitted from a receiver/argument union.
+
+Precise return reconstruction materializes the full typed external-reference
+inventory of receivers and by-value formals, including single-reference
+carriers. A staged entry loan's executed address selects from the carrier's
+current complete contents; an entry description never restores facts after a
+write or an unknown mutable call. Equivalent place IDs must retain the same
+typed formal path, permission, storage identity and availability.
+
+Return-loan observations are recorded when their borrow executes, before
+cleanup can discard the carrier read at that point. Control-flow joins retain
+all observed owners and become unknown if any incoming proof is unknown.
+A retained carrier may protect several observed owners, but coverage comes
+from its current independently reconstructed contents. Owned class-field
+projections of a call result retain its complete observed owners; a new
+reference crossing, unknown result, missing owner or permission upgrade does
+not receive this proof.
+
+When an owner-aware accessor lends a carrier, a subsequent getter may
+return that carrier's external referent rather than storage inside the
+container element. The compact stored-reference path requires the first
+invocation's independently reconstructed, known singleton live contents,
+its exact retained group, and a complete typed singleton reference inventory.
+Direct chains and named reference aliases then use the same source and lender
+checks. Unknown contents or an unrelated retained group cannot select this
+path; ordinary physical projection checks remain in force.
 
 A view of a materialized owning temporary borrows the temporary's allocation.
 For example, a span of a temporary vector of string views expires when the

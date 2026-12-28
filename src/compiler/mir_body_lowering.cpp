@@ -10526,12 +10526,29 @@ private:
               return capture.type;
       return std::nullopt;
     }
-    for (const auto &owner : program.classInstances())
-      if (owner.type == type)
-        for (const auto &member : owner.fields)
-          if (member.info.symbol == field)
-            return member.info.type;
-    return std::nullopt;
+    // Inherited fields are projected by their declaring symbol, without a
+    // separate base projection. Only a unique concrete path is evidence.
+    std::optional<SemanticType> found;
+    const auto visit = [&](const auto &self, const SemanticType &current,
+                           std::size_t depth) -> bool {
+      // A path cannot visit more distinct classes than the program owns.
+      if (depth >= program.classInstances().size())
+        return false;
+      const auto owner = program.findClassByType(current);
+      if (owner == program.classInstances().end())
+        return false;
+      for (const auto &member : owner->fields)
+        if (member.info.symbol == field) {
+          if (found)
+            return false;
+          found = member.info.type;
+        }
+      for (const auto &base : owner->bases)
+        if (!base.interface && !self(self, base.type, depth + 1))
+          return false;
+      return true;
+    };
+    return visit(visit, type, 0) ? found : std::nullopt;
   }
 
   // One reference a by-value type stores, reached through exact field
@@ -11689,6 +11706,10 @@ private:
           mapping.parameter < value.parameterTypes.size() &&
           value.parameterTypes[mapping.parameter].kind ==
               SemanticType::Reference &&
+          value.parameterTypes[mapping.parameter].arguments.size() == 1 &&
+          resolvedTraits(
+              value.parameterTypes[mapping.parameter].arguments.front())
+              .containsBorrowedState &&
           mapping.parameter < call.operands.size() &&
           call.operands[mapping.parameter].place)
         return call.operands[mapping.parameter].place;
@@ -22522,17 +22543,19 @@ private:
       for (const auto &path : derived.paths)
         if (projectBorrowFields(sourcePlace, path.fields, path.conditions) == 0)
           valid = false;
-    } else if (derived.kind == MirLoanKind::Stored &&
-               derived.paths.size() > 1) {
-      // A by-value formal storing several references hands each one's
-      // referent to its own result part. Materialize each path's referent so
-      // the program verifier can name the part a receiver call returns.
+    } else if (derived.kind == MirLoanKind::Stored && !derived.paths.empty()) {
+      // Materialize every external referent of a by-value formal or
+      // receiver. Precise return reconstruction needs the complete entry
+      // inventory, including a single stored reference and inherited fields.
       const MirPlace *formal = output.findPlace(sourcePlace);
-      if (formal && formal->root == MirPlaceRootKind::Binding &&
-          formal->projections.empty() && formal->initiallyAvailable &&
-          formal->type.kind == SemanticType::Class)
+      if (formal && formal->projections.empty() &&
+          formal->type.kind == SemanticType::Class &&
+          (formal->root == MirPlaceRootKind::This ||
+           (formal->root == MirPlaceRootKind::Binding &&
+            formal->initiallyAvailable)))
         for (const auto &path : derived.paths)
-          (void)projectBorrowFields(sourcePlace, path.fields, path.conditions);
+          if (!projectBorrowFields(sourcePlace, path.fields, path.conditions))
+            valid = false;
     }
     const MirPlace *place = output.findPlace(sourcePlace);
     if (derived.kind == MirLoanKind::Stored && place &&
