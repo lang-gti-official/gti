@@ -223,3 +223,67 @@ int main() {
            check(target, first, true) && check(target, added, false) &&
            check(original, added, true) && check(original, other, false));
 }
+
+// Suggestion trials repeat the callable lookup in a rejected body. They must
+// not attach it to the last override checked, even a signature-only method.
+GTI_UNIT_TEST(region_check_class_lookup_suggestions) {
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  FrontendOptions options;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  bool checked = false;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    const auto report = checkRegions(hir, mir, schemes, true);
+    bool rejected = false, applied = false, signature = false;
+    for (const auto &body : report.bodies) {
+      const bool queried =
+          report.classQueries.contains({body.address.kind, body.address.owner});
+      if (body.name == "broken")
+        rejected = queried && body.verdict == RegionVerdict::Rejected;
+      if (body.name == "apply")
+        applied = queried && body.verdict == RegionVerdict::Accepted;
+    }
+    for (const auto &fn : hir.functionInstances()) {
+      if (!fn.source || (fn.source->name().lexeme != "call" &&
+                         fn.source->name().lexeme != "listen"))
+        continue;
+      signature = true;
+      if (report.classQueries.contains({MirBodyKind::Function, fn.id})) {
+        std::cerr
+            << "diagnostic trial attributed a lookup to an unrelated method\n";
+        return;
+      }
+    }
+    checked = rejected && applied && signature;
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "suggest.gti", declarations + R"(
+int apply<T>(Simple<int(T)>& s, T x) { return 1; }
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T next) mut { this.item = next; }
+};
+void broken<lifetime a>(Simple<int(V<_>)>& s, V<a> x, mut Box<V<a>>& dest) {
+  int local = apply(s, x);
+  dest.set(V<_>(local));
+}
+interface Listener { int listen(); };
+class Unrelated : public Listener {
+public:
+  Unrelated() {}
+  int listen() override { return 2; }
+};
+int main() { Unrelated u{}; return u.listen(); }
+)",
+      {root / "prelude.gti"}, {}, {root});
+  if (!checked)
+    for (const auto &d : result.diagnostics)
+      std::cerr << d.code << " " << d.message << '\n';
+  return checked ? 0 : 1;
+}

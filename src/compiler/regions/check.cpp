@@ -157,6 +157,11 @@ public:
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
+    // Suggestions retry bodies with hypothetical lifetime contracts. Freeze
+    // program dependencies before a trial can reuse the last consumer.
+    RegionCheckReport result;
+    if (digests)
+      result.classQueries = types.classQueries();
     suggest();
     for (auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Accepted) {
@@ -167,9 +172,6 @@ public:
                 : numbering(*signature->second),
             report.inferred, lending.contains(key));
       }
-    RegionCheckReport result;
-    if (digests)
-      result.classQueries = types.classQueries();
     for (const Key &key : listed)
       result.bodies.push_back(std::move(reports.at(key)));
     countBodies(result);
