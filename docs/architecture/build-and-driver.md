@@ -127,7 +127,10 @@ relowering, cleanup retries, whole-program verification and persistent storage
 checks. It may defer only that caller-store obligation; structural, address,
 storage and all other lifetime checks remain mandatory. Contextual checking
 neither consumes nor publishes ordinary success receipts. The context alone
-cannot authorize execution.
+cannot authorize execution. Persistent-storage diagnostic collection uses the
+same private context as verification, so a source borrow conflict stays a
+source diagnostic. Diagnostic findings cannot publish an ordinary reusable
+storage summary.
 
 Compile-time-only instances can be absent from final executable MIR. Only a
 successful structural and complete native judgment of the wider paired graph

@@ -503,7 +503,9 @@ MirVerificationResult analyzePersistentStorageEffects(
     const mir_detail::NativeBorrowVerification *native = nullptr) {
   if (program.requiresNativeBorrowProof() && !native)
     return {{{.message = "MIR requires native borrow proof authority"}}};
-  if (native && (!program.requiresNativeBorrowProof() || exports || findings))
+  // Diagnostics may collect failures under the same private policy, but
+  // cannot publish an ordinary reusable storage summary.
+  if (native && (!program.requiresNativeBorrowProof() || exports))
     return {{{.message = "native verification cannot publish ordinary storage "
                          "summaries"}}};
   const bool nativePackage = exportKind == StorageExport::NativePackage;
@@ -1160,10 +1162,12 @@ functionsWithoutAmbientStorage(const MirProgram &program) {
   return result;
 }
 
-std::vector<MirBorrowAuditFinding>
-auditMirPersistentStorageBorrows(const MirProgram &program) {
+std::vector<MirBorrowAuditFinding> auditMirPersistentStorageBorrows(
+    const MirProgram &program,
+    const mir_detail::NativeBorrowVerification *native) {
   std::vector<MirBorrowAuditFinding> findings;
-  (void)analyzePersistentStorageEffects(program, &findings);
+  (void)analyzePersistentStorageEffects(program, &findings, nullptr,
+                                        StorageExport::Closed, nullptr, native);
   return findings;
 }
 

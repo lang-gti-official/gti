@@ -9,6 +9,9 @@
 #include <vector>
 
 namespace lang {
+namespace mir_detail {
+class NativeBorrowVerification;
+}
 
 // One MIR-derived finding of a borrow audit that semantics also performs
 // (RFC 0004 phase 2 re-host). It names the executable instruction whose access
@@ -86,7 +89,9 @@ auditMirRawAccesses(const MirProgram &program);
 // invocation instead of stopping at the first. Defined in
 // mir_storage_effects.cpp.
 [[nodiscard]] std::vector<MirBorrowAuditFinding>
-auditMirPersistentStorageBorrows(const MirProgram &program);
+auditMirPersistentStorageBorrows(
+    const MirProgram &program,
+    const mir_detail::NativeBorrowVerification *native = nullptr);
 
 // Task consumption (draft RFC 0015): a normal-path Drop that may destroy a
 // still-owned `std::task<T>` or task group. A task must be awaited or moved

@@ -4134,6 +4134,8 @@ void Frontend::verifyLowering(
   bool rawAudited = false;
   // A persistent-storage rejection fails MIR verification. It is the
   // program's borrow error, anchored at the rejected invocation, not an ICE.
+  const mir_detail::NativeBorrowVerification nativeContext;
+  const auto *native = options.nativeBorrowCheck ? &nativeContext : nullptr;
   const auto persistentStorageRejection = [&](MirBorrowCheck &check,
                                               const MirProgram &program,
                                               const HirProgram &source) {
@@ -4149,7 +4151,7 @@ void Frontend::verifyLowering(
     }
     std::vector<MirBodyAddress> candidates;
     auto storage = mirPersistentStorageDiagnostics(
-        program, source, entryPath.string(), candidates);
+        program, source, entryPath.string(), candidates, native);
     if (storage.empty())
       return;
     check.internal = false;
@@ -4206,8 +4208,6 @@ void Frontend::verifyLowering(
     result.mirValid = false;
     return;
   }
-  const mir_detail::NativeBorrowVerification nativeContext;
-  const auto *native = options.nativeBorrowCheck ? &nativeContext : nullptr;
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
   lowerer.nativeVerification = native;
   verification.lowerings = reuse;
