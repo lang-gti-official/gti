@@ -6,6 +6,23 @@
 
 namespace lang::regions {
 
+bool isOpenType(const SemanticType &type) {
+  bool open = false;
+  const auto known = [&](const auto &self, const SemanticType &part) -> bool {
+    if (part.kind == SemanticType::TypeParameter) {
+      open = true;
+      return part.genericParameterId != 0 &&
+             !part.isAssociatedTypeProjection() && part.arguments.empty();
+    }
+    return part.kind != SemanticType::Unknown &&
+           std::ranges::all_of(part.arguments,
+                               [&](const SemanticType &argument) {
+                                 return self(self, argument);
+                               });
+  };
+  return known(known, type) && open;
+}
+
 std::string lifetimeName(const SignatureShape &signature,
                          std::size_t position) {
   if (position < signature.names.size() && !signature.names[position].empty())
@@ -363,7 +380,17 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
         if (const RegionType &pattern = open[std::min(i, open.size() - 1)];
             pattern.erased.kind == Kind::FunctionSignature)
           variance = signatureVariance(*scheme, pattern);
-      nested(type.arguments[i], variance);
+      {
+        // What reflection gives names types that nothing has to make concrete.
+        const Report outer = report;
+        if (scheme->describesType && isOpenType(type.arguments[i]))
+          report = [&](std::string reason) {
+            if (outer && reason != openType)
+              outer(std::move(reason));
+          };
+        nested(type.arguments[i], variance);
+        report = outer;
+      }
       if (!open.empty() && !this->open(type))
         if (const SemanticType &pattern =
                 open[std::min(i, open.size() - 1)].erased;
@@ -1557,6 +1584,10 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   const auto material = [&](const auto &self, const RegionType &type) -> void {
     if (isParameter(type.erased))
       materialParameters.insert(type.erased.genericParameterId);
+    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&
+        schemes.regionScheme({SchemeOwner::Kind::Class, type.erased.classId})
+            .describesType)
+      return;
     for (const RegionType &argument : type.arguments)
       self(self, argument);
   };

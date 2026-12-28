@@ -91,6 +91,9 @@ using InferredRelations = std::vector<std::pair<std::size_t, std::size_t>>;
 // The reason for a type that still has a type parameter.
 inline constexpr std::string_view openType =
     "a type the compiler did not make concrete";
+// Whether that is all: it names type parameters of a declaration, and nothing
+// in it is unknown.
+[[nodiscard]] bool isOpenType(const SemanticType &type);
 
 struct SignatureShape {
   std::optional<Typed> receiver;
@@ -234,6 +237,13 @@ public:
   [[nodiscard]] const RegionScheme *scheme(SchemeOwner::Kind kind,
                                            std::size_t id);
   [[nodiscard]] const TypeLayout &layout(const SemanticType &type);
+  // Whether `type` is what reflection gives for its arguments, which has no
+  // value of them.
+  [[nodiscard]] bool describes(const SemanticType &type) {
+    const RegionScheme *scheme =
+        type.kind == SemanticType::Class ? declaration(type) : nullptr;
+    return scheme && scheme->describesType;
+  }
   [[nodiscard]] std::size_t slots(const SemanticType &type) {
     return layout(type).count;
   }

@@ -130,7 +130,7 @@ public:
                const NativeConstantCoverage *constantCoverage = nullptr)
       : hir(hir), program(program), schemes(schemes), digests(digests),
         constantCoverage(constantCoverage), types(program, schemes, digests),
-        writtenTypes(schemes.declarations(), hir.module(), program.target()) {
+        writtenTypes(schemes.declarations(), hir, program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
     initializing = findInitializing();
@@ -2130,6 +2130,18 @@ private:
         addJudged({MirBodyKind::Lambda, closure}, judged);
   }
 
+  // MIR can call a closure without captures where the variable's initializer
+  // is, with no instruction that makes it.
+  std::optional<std::string> inThreadLocal(HirLambdaId id) {
+    if (const HirLambda *closure = hir.findLambda(id))
+      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
+        for (const HirValue &value : storage.initializer.values)
+          if (closure->source && value.source == closure->source)
+            return written(
+                {MirBodyKind::ThreadLocalInitializer, storage.symbol});
+    return "a closure without the body around it";
+  }
+
   // A lifetime that the body's source writes (LC-3).
   // The declarations of functions and classes are the program's own or a
   // namespace-level macro's; both outlive the check, as the analyzer does that
@@ -2184,7 +2196,7 @@ private:
           made == makers.end() && closure && closure->environment)
         made = makers.find(*closure->environment);
       if (made == makers.end())
-        result = "a closure without the body around it";
+        result = inThreadLocal(key.second);
       else
         for (const Key &maker : made->second)
           if (!result)

@@ -4111,8 +4111,8 @@ int main() { return uniqueCopied() + optionCopied() + listCopied(); }
                {}, {}, true) != 0;
 }
 
-// In these places the program does not say where a temporary ends, and a body
-// that can't be judged for that says so.
+// A temporary of an initializer lives until the end of the program or of the
+// object, where nothing can still use it.
 GTI_UNIT_TEST(region_check_temporary_without_end) {
   return check("temporaries without an end", R"(
 class Plain { public: int n; Plain(int n) : n(n) {} int get() { return this.n; } };
@@ -4121,8 +4121,7 @@ int start = Plain(4).get();
 int main() { return start - Holder().kept; }
 )",
                {{"Holder::fields", accepted},
-                {"module", RegionVerdict::Unsupported,
-                 "a temporary whose end is not known"},
+                {"module", accepted},
                 {"main", accepted}}) != 0;
 }
 
@@ -10456,7 +10455,7 @@ int main() {
       {"repeated", rejected, "'b' must outlive 'a'"},
       {"retained", rejected, "the end of its value"}};
   auto alongside = independent;
-  alongside.push_back({"mut_move_function_model::invoke", unsupported});
+  alongside.push_back({"mut_move_function_model::invoke", accepted});
   // Preserve the existing narrow old-checker overlook list. These cases are
   // inspection-only and must still reach the new checker with source anchors.
   return check("written and material errors without callable doubt",

@@ -226,7 +226,8 @@ void forEachMember(const StmtList &members,
 } // namespace
 
 WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
-                           const HirBody &module, const TargetInfo &target) {
+                           const HirProgram &program,
+                           const TargetInfo &target) {
   auto table = std::make_unique<Names>(target);
   std::vector<Entry> entries;
   const auto addValue = [&](const Token &name) {
@@ -332,9 +333,12 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
       });
     }
   }
-  for (const HirBinding &binding : module.bindings)
+  for (const HirBinding &binding : program.module().bindings)
     if (binding.variable)
       addValue(binding.variable->name());
+  for (const HirThreadLocalStorage &storage : program.threadLocalStorage())
+    if (storage.source)
+      addValue(storage.source->name());
 
   // What depends on itself stays unknown, except that a name says nothing
   // about itself: `using size = internal::size` is about the others.

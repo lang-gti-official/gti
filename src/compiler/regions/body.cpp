@@ -874,10 +874,7 @@ private:
         unsupported("a field that its class describes differently");
     }
     if (layout.count != 0 && root == Root::Symbol) {
-      // Only unwritten signatures get here.
-      for (const SlotKind kind : layout.kinds)
-        storage.typed.regions.push_back(kind == SlotKind::Value ? staticRegion
-                                                                : boundRegion);
+      storage.typed = ofGlobal(type);
     } else if (layout.count != 0) {
       storage.variable =
           static_cast<VariableIndex>(output.problem.variables.size());
@@ -924,6 +921,15 @@ private:
     if ((root == Root::Temporary || root == Root::Value) && current != 0)
       temporaries.emplace_back(current, index);
     return index;
+  }
+
+  // Only unwritten signatures get here.
+  [[nodiscard]] Typed ofGlobal(const SemanticType &type) {
+    Typed result{.type = type};
+    for (const SlotKind kind : types.layout(type).kinds)
+      result.regions.push_back(kind == SlotKind::Value ? staticRegion
+                                                       : boundRegion);
+    return result;
   }
 
   void observeOriginSources() {
@@ -2241,33 +2247,19 @@ private:
     });
   }
 
-  // Reflection can ask about `Cell<T>` itself, and then the program has bodies
-  // for a `T` that nothing decided. No object of that type exists, because it
-  // has no size: such a body only answers questions about types, and what `T`
-  // would borrow is not in any value.
+  // Reflection can ask about `Cell<T>` itself. Then the program has that class
+  // too, for a `T` that nothing decided. Without a constructor for it there is
+  // no such object, and nothing runs the initializers of its fields.
   [[nodiscard]] bool isOpen() const {
-    const auto open = [](const auto &self, const SemanticType &type) -> bool {
-      return type.kind == Kind::TypeParameter ||
-             std::ranges::any_of(type.arguments,
-                                 [&](const SemanticType &argument) {
-                                   return self(self, argument);
-                                 });
-    };
-    const auto anyOpen = [&](const std::vector<SemanticType> &list) {
-      return std::ranges::any_of(
-          list, [&](const SemanticType &type) { return open(open, type); });
-    };
-    const auto ofClass = [&](HirClassInstanceId id) {
-      const MirClassInstance *instance = program.findClassInstance(id);
-      return instance && open(open, instance->type);
-    };
-    if (address.kind == MirBodyKind::FieldInitializers)
-      return ofClass(address.owner);
-    if (address.kind == MirBodyKind::Function)
-      if (const auto *one = program.findFunctionInstance(address.owner))
-        return anyOpen(one->typeArguments) ||
-               (one->owner && ofClass(*one->owner));
-    return false;
+    const MirClassInstance *type =
+        address.kind == MirBodyKind::FieldInitializers
+            ? program.findClassInstance(address.owner)
+            : nullptr;
+    return type && isOpenType(type->type) &&
+           std::ranges::none_of(program.constructorInstances(),
+                                [&](const MirConstructorInstance &made) {
+                                  return made.owner == type->id;
+                                });
   }
 
   // Whether `to` allows changes through a reference that `from` only reads.
@@ -3257,9 +3249,13 @@ private:
     case MirBodyKind::FieldInitializers:
       enterInitializers(ownerType(address.owner));
       return;
+    case MirBodyKind::ThreadLocalInitializer:
+      // What it returns becomes the variable's, as with any global.
+      declaredResult = ofGlobal(body.returnType);
+      hasResult = !declaredResult.regions.empty();
+      return;
     case MirBodyKind::StaticFieldInitializers:
     case MirBodyKind::Module:
-    case MirBodyKind::ThreadLocalInitializer:
     case MirBodyKind::HostedStartup:
       return;
     case MirBodyKind::Lambda: {
@@ -3534,6 +3530,13 @@ private:
   }
   std::vector<std::pair<HirBindingId, Point>> lateEnds;
 
+  [[nodiscard]] bool ofInitializers() const {
+    return body.kind == MirBodyKind::Module ||
+           body.kind == MirBodyKind::FieldInitializers ||
+           body.kind == MirBodyKind::StaticFieldInitializers ||
+           body.kind == MirBodyKind::ThreadLocalInitializer;
+  }
+
   void finish() {
     current = 0;
     for (const auto &[binding, at] : lateEnds)
@@ -3553,6 +3556,17 @@ private:
       if (expression == 0 ||
           std::ranges::find(fullEnds, expression, &FullEnd::expression) ==
               fullEnds.end()) {
+        // Only the variable that it initializes outlives the expression, and
+        // a borrow that stays there is still held where the body ends. A
+        // variable of a macro inside it could hold one, too, which is judged
+        // where the temporary's value ends.
+        if (expression == 0 && ofInitializers() &&
+            (std::ranges::find(dropped, storage) != dropped.end() ||
+             std::ranges::none_of(storages, [&](const Storage &other) {
+               return other.root == Root::Binding &&
+                      types.slots(other.typed.type) != 0;
+             })))
+          continue;
         unsupported("a temporary whose end is not known");
         continue;
       }
@@ -4200,7 +4214,7 @@ private:
 
   void behindPointers(const Typed &value, bool behind,
                       std::vector<Region> &found) {
-    if (value.regions.empty())
+    if (value.regions.empty() || types.describes(value.type))
       return;
     switch (value.type.kind) {
     case Kind::RawPointer:
@@ -4947,8 +4961,11 @@ private:
     case MirOperation::PointerSubtract:
       for (const MirOperand &operand : instruction.operands)
         values.push_back(evaluate(operand, at, resultType));
-      if (!values.empty())
+      if (!values.empty()) {
         defineResult(instruction, at, values[0], "a conversion");
+        if (instruction.destination && types.slots(values[0].type) != 0)
+          store(*instruction.destination, values[0], at, false, "a conversion");
+      }
       return;
     case MirOperation::Comma:
       for (const MirOperand &operand : instruction.operands)
@@ -5264,6 +5281,12 @@ private:
     switch (instruction.kind) {
     case MirInstructionKind::Compute:
       compute(instruction, at);
+      // A temporary that keeps the result, such as the old value of `x++`. One
+      // that borrows gets it with the value.
+      if (instruction.destination)
+        if (const Resolved kept = resolve(*instruction.destination);
+            kept.place.projections.empty() && types.slots(kept.typed.type) == 0)
+          define(kept.storage, at);
       break;
     case MirInstructionKind::Load:
       for (const MirOperand &operand : instruction.operands) {

@@ -260,6 +260,10 @@ struct RegionScheme {
   // them, except where the type itself may not change: behind `mut` and in a
   // signature. Its own lifetimes still allow no change.
   bool storesNothing = false;
+  // What reflection gives for a type, a member of it or a list of them, such as
+  // `std::meta::method<T, 0>`. It names its type arguments and has no value of
+  // them, so they can be types that nothing made concrete.
+  bool describesType = false;
 
   // Variables. Every region of the type is `static`.
   std::optional<RegionType> variable;

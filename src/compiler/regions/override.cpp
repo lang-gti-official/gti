@@ -33,27 +33,27 @@ public:
         own.parameters.size() != base.parameters.size() ||
         own.result.has_value() != base.result.has_value())
       return fail("an override whose signature has another form");
-    // Bound slots are not indexes into an ordinary signature namespace.
-    // Receiver/base storage needs a separate quantified comparison; refusing
-    // it here must precede every indexing or assumption about those slots.
+    // Bound slots are not indexes into an ordinary signature namespace. An
+    // object has one where its type names a callable that takes any lifetime.
+    // That says nothing about the object, but its base must have the same one.
     const auto numbered = [](const SignatureShape &shape, Region position) {
       return position != boundRegion && position <= shape.unwritten.size();
     };
     const auto valid = [&](const SignatureShape &shape) {
-      const auto typed = [&](const Typed &type, bool allowBound) {
+      const auto typed = [&](const Typed &type) {
         return std::ranges::all_of(type.regions, [&](Region position) {
-          return (allowBound && position == boundRegion) ||
-                 numbered(shape, position);
+          return position == boundRegion || numbered(shape, position);
         });
       };
-      if (!typed(*shape.receiver, false) ||
+      if (!typed(*shape.receiver) ||
           (shape.receiver->type.kind == Kind::Reference &&
-           shape.receiver->regions.empty()))
+           (shape.receiver->regions.empty() ||
+            shape.receiver->regions.front() == boundRegion)))
         return false;
       for (const auto &parameter : shape.parameters)
-        if (!typed(parameter, true))
+        if (!typed(parameter))
           return false;
-      if (shape.result && !typed(*shape.result, true))
+      if (shape.result && !typed(*shape.result))
         return false;
       return std::ranges::all_of(shape.declared, [&](const auto &relation) {
         return numbered(shape, relation.first) &&
@@ -62,7 +62,7 @@ public:
     };
     if (!valid(own) || !valid(base) ||
         !std::ranges::all_of(inner.regions, [&](Region position) {
-          return numbered(own, position) &&
+          return (position == boundRegion || numbered(own, position)) &&
                  (position == staticRegion ||
                   std::ranges::find(own.receiver->regions, position) !=
                       own.receiver->regions.end());
@@ -72,16 +72,19 @@ public:
     // The object's lifetimes and the borrow of it are the caller's too.
     mine.assign(own.unwritten.size() + 1, staticRegion);
     for (const Region position : own.receiver->regions)
-      if (position != staticRegion && mine[position] == staticRegion)
+      if (position != staticRegion && position != boundRegion &&
+          mine[position] == staticRegion)
         mine[position] = caller(own, position);
     const bool reference = own.receiver->type.kind == Kind::Reference;
     const Typed object = renamed(
         reference ? types.referent(*own.receiver) : *own.receiver, numbers());
     if (reference)
       for (const Region region : object.regions)
-        problem.known.emplace_back(region, mine[own.receiver->regions[0]]);
+        if (region != boundRegion)
+          problem.known.emplace_back(region, mine[own.receiver->regions[0]]);
     for (const auto &relation : types.bounds(object))
-      problem.known.push_back(relation);
+      if (relation.first != boundRegion && relation.second != boundRegion)
+        problem.known.push_back(relation);
 
     theirs.assign(base.unwritten.size() + 1, staticRegion);
     std::vector<Region> seen;
@@ -94,6 +97,11 @@ public:
     std::set<Region> met;
     for (std::size_t i = 0; i < seen.size(); ++i) {
       const Region position = base.receiver->regions[i];
+      if (position == boundRegion || seen[i] == boundRegion) {
+        if (position != seen[i])
+          return fail("an override whose base has other lifetimes");
+        continue;
+      }
       if (position == staticRegion
               ? seen[i] != staticRegion
               : !met.insert(position).second && theirs[position] != seen[i])

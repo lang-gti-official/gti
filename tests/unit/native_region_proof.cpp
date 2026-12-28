@@ -221,9 +221,9 @@ GTI_UNIT_TEST(native_region_proof) {
     options.inspectSemantics = {};
   }
   const std::string unsupportedSource =
-      "#macro int call<F>(F action) { int saved = action(); return saved; }\n"
-      "thread_local int first = call!([]() -> int { return 7; });\n"
-      "int main() { return first; }";
+      "import std.assert;\n"
+      "int never(int x) { if (x > 0) { return x; } std::assert!(false); }\n"
+      "int main() { return never(1) - 1; }";
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
                            .parent_path()

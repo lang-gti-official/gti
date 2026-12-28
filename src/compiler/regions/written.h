@@ -50,7 +50,7 @@ findWrites(const HirBody &body, const SchemeOwner &owner, const HirProgram &hir,
 class WrittenTypes {
 public:
   WrittenTypes(const std::vector<const Stmt *> &declarations,
-               const HirBody &module, const TargetInfo &target);
+               const HirProgram &program, const TargetInfo &target);
   ~WrittenTypes();
   WrittenTypes(const WrittenTypes &) = delete;
   WrittenTypes &operator=(const WrittenTypes &) = delete;

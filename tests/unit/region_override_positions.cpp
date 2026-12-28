@@ -249,24 +249,19 @@ GTI_UNIT_TEST(region_check_captured_override_bound_receiver) {
               "no invalid solver problem");
       unsigned guarded = 0, main = 0;
       for (const auto &body : report.bodies) {
+        // The lifetimes that the captured callback takes are part of the
+        // model's own type. Its base has the same ones.
         if (body.name == "mut_move_function_model::invoke") {
-          require(body.verdict == RegionVerdict::Unsupported,
-                  "quantified captured receiver stays unproved");
-          guarded += body.unsupported.contains(
-              "an override without ordinary receiver and relation positions");
+          require(body.verdict == RegionVerdict::Accepted,
+                  "quantified captured receiver is compared");
+          ++guarded;
         }
         if (body.name == "main") {
           ++main;
-          // Without the model's proof the valid twin has no verdict. The
-          // other one keeps a view of an ended text whatever the model does.
-          require(ownerInside
-                      ? body.verdict == RegionVerdict::Rejected &&
-                            !body.row.determined
-                      : body.verdict == RegionVerdict::Unsupported &&
-                            body.errors.empty() && !body.row.determined &&
-                            body.unsupported.contains(
-                                "a call of a body that is not covered"),
-                  "no verdict or reusable proof from a disputed receiver tie");
+          // What the callback does to its arguments still reaches the caller.
+          require(body.verdict == (ownerInside ? RegionVerdict::Rejected
+                                               : RegionVerdict::Accepted),
+                  "the caller learns that the call ties its arguments");
         }
       }
       require(guarded == 1 && main == 1,

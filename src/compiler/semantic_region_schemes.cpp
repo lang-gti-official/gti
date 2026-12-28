@@ -690,6 +690,7 @@ private:
   Mentions memberTypes(Key key) const;
   [[nodiscard]] bool ownsPointees(const RegionScheme &scheme) const;
   [[nodiscard]] bool storesNothing(ClassId id) const;
+  [[nodiscard]] static bool describesType(CompilerTypeKind kind);
   void solveVariance(const std::vector<RegionScheme *> &schemes);
   void visitVariance(const RegionType &type, RegionVariance variance, bool held,
                      RegionScheme &scheme, bool &changed,
@@ -723,6 +724,32 @@ private:
 // ---- Written types --------------------------------------------------------
 
 namespace {
+
+bool isText(const SemanticType &type) {
+  return type.kind == SemanticType::StringView ||
+         type.kind == SemanticType::CString;
+}
+
+bool refersToNumber(const SemanticType &type) {
+  if (type.kind != SemanticType::Reference || type.arguments.size() != 1)
+    return false;
+  switch (type.arguments.front().kind) {
+  case SemanticType::Int8:
+  case SemanticType::Int16:
+  case SemanticType::Int32:
+  case SemanticType::Int64:
+  case SemanticType::UInt8:
+  case SemanticType::UInt16:
+  case SemanticType::UInt32:
+  case SemanticType::UInt64:
+  case SemanticType::Float:
+  case SemanticType::Double:
+  case SemanticType::Bool:
+    return true;
+  default:
+    return false;
+  }
+}
 
 // Whether `type` names a lifetime that no signature in it binds.
 bool namesLifetime(const TypeRef &type, std::set<std::string> bound) {
@@ -2534,6 +2561,18 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
       for (const RegionType &parameter : scheme.parameters)
         inputs.push_back(&parameter);
     }
+    // Text never comes from a number or a flag, such as the position that a
+    // scanner advances. The body is checked against this choice.
+    if (isText(function.returnType)) {
+      std::vector<const RegionType *> texts;
+      std::ranges::copy_if(inputs, std::back_inserter(texts),
+                           [](const RegionType *input) {
+                             return !refersToNumber(input->erased);
+                           });
+      if (const Suppliers suppliers = resultSuppliers(texts);
+          !suppliers.regions.empty() || !suppliers.parameters.empty())
+        return *(supplied = bounded(suppliers));
+    }
     return *(supplied = bounded(resultSuppliers(inputs)));
   };
   // A result type computed from an argument's can also hold what that
@@ -3171,6 +3210,9 @@ void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
       parameter.held = use.held;
     }
     scheme.storesNothing = storesNothing(key.second);
+    scheme.describesType = describesType(info.compilerType) &&
+                           info.fields.empty() && info.bases.empty() &&
+                           info.staticFields.empty();
     // Destroying a task destroys the variables of its body, which can use all
     // that the task borrows.
     scheme.destructor = {.written =
@@ -3384,6 +3426,35 @@ bool SemanticVisitor::Impl::RegionSchemes::storesNothing(ClassId id) const {
          info.bases.empty() && info.staticFields.empty() && !info.polymorphic &&
          !info.cOpaqueHandle && !info.hasExactSpecializations &&
          info.definitionFamilyMembers.empty();
+}
+
+bool SemanticVisitor::Impl::RegionSchemes::describesType(
+    CompilerTypeKind kind) {
+  switch (kind) {
+  case CompilerTypeKind::MetaList:
+  case CompilerTypeKind::MetaFieldList:
+  case CompilerTypeKind::MetaEnumeratorList:
+  case CompilerTypeKind::MetaPayloadList:
+  case CompilerTypeKind::MetaBaseList:
+  case CompilerTypeKind::MetaMethodList:
+  case CompilerTypeKind::MetaOperatorList:
+  case CompilerTypeKind::MetaLookupMethodList:
+  case CompilerTypeKind::MetaLookupOperatorList:
+  case CompilerTypeKind::MetaParameterList:
+  case CompilerTypeKind::MetaConstructorList:
+  case CompilerTypeKind::MetaConstructorParameterList:
+  case CompilerTypeKind::MetaType:
+  case CompilerTypeKind::MetaField:
+  case CompilerTypeKind::MetaEnumerator:
+  case CompilerTypeKind::MetaPayloadField:
+  case CompilerTypeKind::MetaMethod:
+  case CompilerTypeKind::MetaParameter:
+  case CompilerTypeKind::MetaConstructor:
+  case CompilerTypeKind::MetaConstructorParameter:
+    return true;
+  default:
+    return false;
+  }
 }
 
 // The library's two owners of untyped element storage (LC-4): `raw_buffer`

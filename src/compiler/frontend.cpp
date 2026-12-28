@@ -4221,8 +4221,8 @@ void Frontend::verifyLowering(
     const MirLoweringResult made =
         earlier.lowerForDiagnostics(source, metadata);
     if (!made.valid())
-      check = mirBorrowDiagnostics(made, made.program, source,
-                                   result.sourceGraph);
+      check =
+          mirBorrowDiagnostics(made, made.program, source, result.sourceGraph);
   };
   MirLowerer lowerer(verification.enabled() ? &verification : nullptr);
   lowerer.nativeVerification = native;

@@ -665,7 +665,8 @@ int main() { return 0; }
   for (const auto &body : report.bodies) {
     const bool second =
         body.verdict == RegionVerdict::Rejected && body.errors.size() == 1 &&
-        body.errors[0].message.contains("lifetime #3 must outlive");
+        body.errors[0].message.contains(
+            "a lifetime in the type of parameter 3 must outlive");
     if (body.name == "unsure")
       missing =
           body.verdict == RegionVerdict::Unsupported &&
