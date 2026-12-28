@@ -2879,3 +2879,412 @@ int main() { return 0; }
   }
   return failures;
 }
+
+GTI_UNIT_TEST(region_scheme_occurrence_origins) {
+  using Origin = RegionSlotOrigin;
+  int failed = 0;
+  const bool ok = analyze(
+      R"(
+struct Writer<lifetime a> {
+  std::string_view<a> value;
+  Writer(std::string_view<a> value) : value(value) {}
+};
+struct Hidden {
+  std::string_view value;
+  Hidden(std::string_view value) : value(value) {}
+  Hidden& self() mut { return this; }
+};
+using Alias<lifetime q> = Writer<q>;
+using Fixed<lifetime q> = Writer<static>;
+Writer& omitted(Writer& value) { return value; }
+Writer<a>& promised<lifetime a>(Writer<a>& value) { return value; }
+Writer<static>& static_result(Writer<static>& value) { return value; }
+Alias<_>& aliased(Alias<_>& value) { return value; }
+Fixed<_>& fixed_alias(Fixed<_>& value) { return value; }
+Hidden& hidden(Hidden& value) { return value; }
+Hidden<a>& hidden_promised<lifetime a>(Hidden<a>& value) { return value; }
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        for (const auto &[name, expected] :
+             std::vector<std::pair<const char *, Origin>>{
+                 {"omitted", Origin::Omitted},
+                 {"promised", Origin::Promised},
+                 {"static_result", Origin::Promised},
+                 {"aliased", Origin::Omitted},
+                 {"fixed_alias", Origin::Promised},
+                 {"hidden", Origin::Omitted},
+                 {"hidden_promised", Origin::Promised},
+                 {"Hidden::self", Origin::Promised}}) {
+          auto owner = ownerNamed(owners, SchemeOwner::Kind::Function, name,
+                                  semantics.model());
+          if (!owner) {
+            ++failed;
+            continue;
+          }
+          const auto &scheme = semantics.regionScheme(*owner);
+          if (scheme.incomplete || !scheme.result ||
+              scheme.result->arguments.size() != 1) {
+            ++failed;
+            std::cerr << name << ": missing result shape\n";
+            continue;
+          }
+          const auto &object = scheme.result->arguments.front();
+          if (object.regions.size() != 1 || object.slotOrigin(0) != expected) {
+            ++failed;
+            std::cerr << name << ": wrong occurrence origin\n";
+          }
+        }
+      });
+  return failed + !ok;
+}
+
+GTI_UNIT_TEST(region_scheme_origin_substitution) {
+  using Origin = RegionSlotOrigin;
+  RegionType open;
+  open.erased = SemanticType(SemanticType::TypeParameter);
+  open.erased.genericParameterId = 7;
+  RegionType actual{.erased = SemanticType::StringView, .regions = {1}};
+  actual.origins = {Origin::Omitted};
+  RegionSubstitution bound;
+  RegionBindingRemainder remainder;
+  if (!bindRegionType(open, actual, bound, remainder) ||
+      bound.types.at(7).slotOrigin(0) != Origin::Omitted)
+    return 1;
+  actual.origins = {Origin::Promised};
+  if (!bindRegionType(open, actual, bound, remainder) ||
+      !remainder.differing.empty() ||
+      bound.types.at(7).slotOrigin(0) != Origin::Unknown)
+    return 1;
+  actual.origins.clear();
+  if (actual.slotOrigin(0) != Origin::Unknown)
+    return 1;
+  actual.origins = {Origin::Omitted, Origin::Omitted};
+  return actual.slotOrigin(0) != Origin::Unknown;
+}
+
+GTI_UNIT_TEST(region_scheme_origin_binder_shadow) {
+  int failed = 0;
+  const bool ok = analyze(
+      R"(
+import std.functional;
+using Bound<lifetime q> =
+    std::function_ref<for<lifetime q> int&<q>(int&<q>)>;
+void shadow(Bound<_> function) {}
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        auto owner = ownerNamed(owners, SchemeOwner::Kind::Function, "shadow",
+                                semantics.model());
+        if (!owner) {
+          ++failed;
+          return;
+        }
+        const auto &scheme = semantics.regionScheme(*owner);
+        if (scheme.incomplete || scheme.parameters.size() != 1 ||
+            scheme.parameters.front().arguments.size() != 1) {
+          ++failed;
+          return;
+        }
+        const auto &signature = scheme.parameters.front().arguments.front();
+        const auto check = [&](const RegionType &callable) {
+          if (callable.arguments.size() != 2)
+            return false;
+          for (const auto &argument : callable.arguments)
+            if (argument.regions.size() != 1 ||
+                argument.slotOrigin(0) != RegionSlotOrigin::Promised)
+              return false;
+          return true;
+        };
+        if (!check(signature) || signature.binder.empty())
+          ++failed;
+        std::vector<SchemeOutlives> required;
+        auto instance = instantiateSignature(
+            signature, [](SchemeRegion region) { return region + 100; },
+            required);
+        if (!instance.binder.empty() || !check(instance))
+          ++failed;
+      });
+  return failed + !ok;
+}
+
+GTI_UNIT_TEST(region_scheme_origin_occurrence_identity) {
+  int failed = 0;
+  const bool ok = analyze(
+      R"(
+struct Writer<lifetime a> {
+  std::string_view<a> value;
+  Writer(std::string_view<a> value) : value(value) {}
+};
+struct Hidden { std::string_view value; Hidden(std::string_view v):value(v) {} };
+struct Pair<T, U> {
+  T first; U second;
+  Pair(T first, U second):first(first),second(second) {}
+};
+struct Wrap<T> { T value; Wrap(T value):value(value) {} };
+Wrap<Hidden,a>& nested<lifetime a>(Wrap<Hidden,a>& v) { return v; }
+// This test inspects a declaration's lifetime spelling, not its body proof.
+Pair<Writer<a>, Writer> mixed<lifetime a>(Writer<a>&<a> value);
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const auto result = [&](const char *name) -> const RegionType * {
+          auto owner = ownerNamed(owners, SchemeOwner::Kind::Function, name,
+                                  semantics.model());
+          if (!owner)
+            return nullptr;
+          const auto &scheme = semantics.regionScheme(*owner);
+          return scheme.incomplete || !scheme.result ? nullptr
+                                                     : &*scheme.result;
+        };
+        const auto *nested = result("nested"), *mixed = result("mixed");
+        if (!nested || nested->arguments.size() != 1 ||
+            nested->arguments[0].arguments.size() != 1 ||
+            nested->arguments[0].arguments[0].slotOrigin(0) !=
+                RegionSlotOrigin::Promised)
+          ++failed;
+        if (!mixed || mixed->arguments.size() != 2) {
+          ++failed;
+          return;
+        }
+        const auto &left = mixed->arguments[0], &right = mixed->arguments[1];
+        if (left.regions.size() != 1 || left.regions != right.regions ||
+            left.slotOrigin(0) != RegionSlotOrigin::Promised ||
+            right.slotOrigin(0) != RegionSlotOrigin::Omitted) {
+          ++failed;
+          std::cerr << "equal lifetime IDs lost distinct occurrence origins\n";
+        }
+      });
+  return failed + !ok;
+}
+
+GTI_UNIT_TEST(region_scheme_origin_specialization) {
+  int failed = 0;
+  const bool ok = analyze(
+      R"(
+struct Slot<T, U> { std::string_view value; Slot(std::string_view v):value(v) {} };
+struct Slot<void, U> { std::string_view value; Slot(std::string_view v):value(v) {} };
+struct Use<T> { Slot<T, int> value; Use(Slot<T, int> v):value(v) {} };
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        auto owner = ownerNamed(owners, SchemeOwner::Kind::Class, "Use",
+                                semantics.model());
+        if (!owner) {
+          ++failed;
+          return;
+        }
+        const auto &scheme = semantics.regionScheme(*owner);
+        if (scheme.incomplete || scheme.typeParameters.size() != 1 ||
+            scheme.members.size() != 1) {
+          ++failed;
+          return;
+        }
+        RegionType original = scheme.members[0].type;
+        if (original.regions.size() != 1) {
+          ++failed;
+          return;
+        }
+        original.origins = {RegionSlotOrigin::Omitted};
+        RegionSubstitution substitution;
+        substitution.types.emplace(scheme.typeParameters[0].id,
+                                   RegionType{.erased = SemanticType::Void});
+        SchemeRegion next = 100;
+        auto selected = semantics.substituteRegionTypes(
+            {original}, substitution, {}, [&] { return next++; });
+        if (selected.incomplete || selected.types.size() != 1) {
+          ++failed;
+          return;
+        }
+        const auto &type = selected.types.front();
+        if (type.erased.classId == original.erased.classId ||
+            type.regions.size() != original.regions.size() ||
+            type.slotOrigin(0) != RegionSlotOrigin::Unknown) {
+          ++failed;
+          std::cerr << "specialization kept a stale same-size origin mask\n";
+        }
+      });
+  return failed + !ok;
+}
+
+GTI_UNIT_TEST(region_scheme_origin_placeholder) {
+  int failed = 0;
+  const bool ok = analyze(
+      R"(
+struct AliasOwner<T> { using Forward<lifetime q> = T<q>; };
+void ordinary<T>(T value) {}
+void promised<T, lifetime a>(T<a> value) {}
+void omitted<T>(T<_> value) {}
+void alias_promised<T, lifetime a>(AliasOwner<T>::Forward<a> value) {}
+void alias_omitted<T>(AliasOwner<T>::Forward<_> value) {}
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        for (const char *name : {"ordinary", "promised", "omitted",
+                                 "alias_promised", "alias_omitted"}) {
+          const auto *owner = ownerNamed(owners, SchemeOwner::Kind::Function,
+                                         name, semantics.model());
+          if (!owner) {
+            ++failed;
+            continue;
+          }
+          const auto &scheme = semantics.regionScheme(*owner);
+          if (scheme.incomplete || scheme.parameters.size() != 1 ||
+              scheme.typeParameters.size() != 1) {
+            ++failed;
+            continue;
+          }
+          const bool promises =
+              std::string_view(name).find("promised") != std::string_view::npos;
+          const auto id = scheme.typeParameters[0].id;
+          for (auto origin :
+               {RegionSlotOrigin::Omitted, RegionSlotOrigin::Promised,
+                RegionSlotOrigin::Unknown}) {
+            RegionType actual{.erased = SemanticType::StringView,
+                              .regions = {100}};
+            actual.origins = {origin};
+            RegionSubstitution substitution;
+            substitution.types.emplace(id, actual);
+            SchemeRegion next = 200;
+            auto result = semantics.substituteRegionTypes(
+                scheme.parameters, substitution, {}, [&] { return next++; });
+            const auto wanted = promises ? RegionSlotOrigin::Promised : origin;
+            if (result.incomplete || result.types.size() != 1 ||
+                result.types[0].regions != actual.regions ||
+                result.types[0].slotOrigin(0) != wanted) {
+              ++failed;
+              std::cerr << name << ": lost whole-type provenance constraint\n";
+            }
+          }
+          // A first substitution may still leave a symbolic type parameter.
+          for (bool existingPromise : {false, true}) {
+            RegionType symbol;
+            symbol.erased = SemanticType(SemanticType::TypeParameter);
+            symbol.erased.genericParameterId = 10000;
+            if (existingPromise)
+              symbol.substitutionOrigin = RegionSlotOrigin::Promised;
+            RegionSubstitution first;
+            first.types.emplace(id, symbol);
+            SchemeRegion next = 300;
+            auto intermediate = semantics.substituteRegionTypes(
+                scheme.parameters, first, {}, [&] { return next++; });
+            if (intermediate.incomplete || intermediate.types.size() != 1) {
+              ++failed;
+              continue;
+            }
+            RegionType text{.erased = SemanticType::StringView,
+                            .regions = {100}};
+            text.origins = {RegionSlotOrigin::Omitted};
+            RegionSubstitution second;
+            second.types.emplace(10000, text);
+            auto material = semantics.substituteRegionTypes(
+                intermediate.types, second, {}, [&] { return next++; });
+            const auto wanted = existingPromise || promises
+                                    ? RegionSlotOrigin::Promised
+                                    : RegionSlotOrigin::Omitted;
+            if (material.incomplete || material.types.size() != 1 ||
+                material.types[0].regions != text.regions ||
+                material.types[0].slotOrigin(0) != wanted) {
+              ++failed;
+              std::cerr << name << ": lost a partial-substitution promise\n";
+            }
+          }
+          // Each pack lane owns its origin; an underscore cannot erase a
+          // promise in one lane because a different lane was omitted.
+          for (std::size_t count : {0u, 1u, 2u}) {
+            SchemeRegion next = 400;
+            auto pack = semantics.freshRegionType(
+                SemanticType::concreteTypePack(
+                    id,
+                    std::vector<SemanticType>(count, SemanticType::StringView)),
+                [&] { return next++; });
+            if (pack.incomplete || pack.types.size() != 1 ||
+                pack.types[0].arguments.size() != count) {
+              ++failed;
+              continue;
+            }
+            for (std::size_t i = 0; i < count; ++i)
+              pack.types[0].arguments[i].origins = {
+                  i == 0 ? RegionSlotOrigin::Omitted
+                         : RegionSlotOrigin::Promised};
+            RegionSubstitution elements;
+            elements.types.emplace(id, pack.types[0]);
+            RegionType pattern = scheme.parameters[0];
+            pattern.packExpansion = true;
+            auto lanes = semantics.substituteRegionTypes(
+                {pattern}, elements, {}, [&] { return next++; });
+            if (lanes.incomplete || lanes.types.size() != count) {
+              ++failed;
+              continue;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+              const auto wanted = i != 0 || promises
+                                      ? RegionSlotOrigin::Promised
+                                      : RegionSlotOrigin::Omitted;
+              if (lanes.types[i].slotOrigin(0) != wanted ||
+                  lanes.types[i].regions !=
+                      pack.types[0].arguments[i].regions) {
+                ++failed;
+                std::cerr << name << ": mixed pack origins changed\n";
+              }
+            }
+          }
+        }
+      });
+  return failed + !ok;
+}
+
+GTI_UNIT_TEST(region_scheme_origin_generic_self) {
+  int failed = 0;
+  const bool ok = analyze(
+      R"(
+struct Wrap<T> {
+  T value;
+  Wrap(T value):value(value) {}
+  Wrap<T>& self() mut { return this; }
+};
+int main() { return 0; }
+)",
+      [&](SemanticVisitor &semantics, const FrontendResult &program) {
+        auto owners =
+            semantics.regionSchemeOwners(program.sourceGraph.entryUnit());
+        const auto *owner = ownerNamed(owners, SchemeOwner::Kind::Function,
+                                       "Wrap::self", semantics.model());
+        if (!owner) {
+          ++failed;
+          return;
+        }
+        const auto &scheme = semantics.regionScheme(*owner);
+        if (scheme.incomplete || !scheme.result ||
+            scheme.typeParameters.size() != 1) {
+          ++failed;
+          return;
+        }
+        RegionType actual{.erased = SemanticType::StringView, .regions = {100}};
+        actual.origins = {RegionSlotOrigin::Omitted};
+        RegionSubstitution substitution;
+        substitution.types.emplace(scheme.typeParameters[0].id, actual);
+        SchemeRegion next = 200;
+        auto result = semantics.substituteRegionTypes(
+            {*scheme.result}, substitution, {}, [&] { return next++; });
+        if (result.incomplete || result.types.size() != 1 ||
+            result.types[0].arguments.size() != 1 ||
+            result.types[0].arguments[0].arguments.size() != 1 ||
+            result.types[0].arguments[0].arguments[0].regions !=
+                actual.regions ||
+            result.types[0].arguments[0].arguments[0].slotOrigin(0) !=
+                RegionSlotOrigin::Promised)
+          ++failed;
+      });
+  return failed + !ok;
+}

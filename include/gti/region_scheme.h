@@ -99,6 +99,10 @@ private:
 // reference, a text view or an erased callable, a class's or enum's own regions
 // in its declaration's order, and none for a type parameter. `arguments` is
 // parallel to `erased.arguments` and carries the nested slots.
+// Provenance of one occurrence, independent of its elided lifetime identity.
+// Omitted is descriptive metadata only, never permission to open a lifetime.
+enum class RegionSlotOrigin : std::uint8_t { Unknown, Omitted, Promised };
+
 struct RegionType {
   SemanticType erased = SemanticType::Unknown;
   std::vector<SchemeRegion> regions;
@@ -110,6 +114,20 @@ struct RegionType {
   // LC-2 holds for each element. In `RegionScheme::parameters` it stands for
   // that many consecutive parameters.
   bool packExpansion = false;
+  // Parallel to regions. Missing or stale metadata is unknown; an empty type
+  // has no slots. Aliases/substitution preserve occurrence provenance even
+  // when two occurrences name the same SchemeRegion.
+  std::vector<RegionSlotOrigin> origins;
+  // An annotation such as T<a> constrains slots that do not exist until T is
+  // substituted. It must not disappear just because this constructor has no
+  // own regions. No value means that this use adds no provenance constraint.
+  std::optional<RegionSlotOrigin> substitutionOrigin;
+
+  [[nodiscard]] RegionSlotOrigin slotOrigin(std::size_t index) const {
+    return origins.size() == regions.size() && index < origins.size()
+               ? origins[index]
+               : RegionSlotOrigin::Unknown;
+  }
 
   friend bool operator==(const RegionType &, const RegionType &) = default;
 };

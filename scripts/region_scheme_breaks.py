@@ -67,26 +67,11 @@ brk("'_ -> static",'''  if (name == "_")
     return frame.elide();''','''  if (name == "_")
     return BROKEN ? staticSchemeRegion : frame.elide();''')
 brk('T<a>: bound to a fresh region','addBound(*frame.declared, parameter, regions.front());','addBound(*frame.declared, parameter, BROKEN ? frame.add({}) : regions.front());')
-brk('optional<T, a, b>: order swapped','''    regions.push_back(named(lifetime, frame));
-  Frame inner = frame;''','''    regions.push_back(named(lifetime, frame));
-  if (BROKEN) std::reverse(regions.begin(), regions.end());
-  Frame inner = frame;''')
-brk('nominal lifetimes swapped','''  for (std::size_t index = 0; index < count; ++index)
-    regions.push_back(index < lifetimes.size() ? named(lifetimes[index], frame)
-                                               : frame.elide());''','''  for (std::size_t index = 0; index < count; ++index)
-    regions.push_back(index < lifetimes.size() ? named(lifetimes[index], frame)
-                                               : frame.elide());
-  if (BROKEN) std::reverse(regions.begin(), regions.end());''')
-brk('nominal lifetimes ignored','''    regions.push_back(index < lifetimes.size() ? named(lifetimes[index], frame)
-                                               : frame.elide());''','''    regions.push_back(index < lifetimes.size() && !BROKEN ? named(lifetimes[index], frame)
-                                               : frame.elide());''')
-brk('recursive nominal lifetimes swapped','''                            : frame.elide());
-    const std::size_t part''','''                            : frame.elide());
-    if (BROKEN) std::reverse(regions.begin(), regions.end());
-    const std::size_t part''')
-brk('recursive nominal lifetimes ignored','''      regions.push_back(index < lifetimes.size()
-                            ? named(''','''      regions.push_back(index < lifetimes.size() && !BROKEN
-                            ? named(''')
+brk('optional<T, a, b>: order swapped', '    regions.push_back(named(lifetime, frame));\n  }\n  Frame inner = frame;', '    regions.push_back(named(lifetime, frame));\n  }\n  if (BROKEN) std::reverse(regions.begin(), regions.end());\n  Frame inner = frame;')
+brk('nominal lifetimes swapped', '  for (std::size_t index = 0; index < count; ++index)\n    append(index);', '  for (std::size_t index = 0; index < count; ++index)\n    append(index);\n  if (BROKEN) std::reverse(regions.begin(), regions.end());')
+brk('nominal lifetimes ignored', '  for (std::size_t index = 0; index < count; ++index)\n    append(index);', '  for (std::size_t index = 0; index < count; ++index)\n    append(BROKEN ? lifetimes.size() : index);')
+brk('recursive nominal lifetimes swapped', '      append(index);\n    const std::size_t part', '      append(index);\n    if (BROKEN) std::reverse(regions.begin(), regions.end());\n    const std::size_t part')
+brk('recursive nominal lifetimes ignored', '    for (std::size_t index = 0; index < member->second.declared; ++index)\n      append(index);', '    for (std::size_t index = 0; index < member->second.declared; ++index)\n      append(BROKEN ? lifetimes.size() : index);')
 brk('exact pattern regions swapped','''  for (const SchemeRegion region : pattern->second.regions) {
     const auto found = bound.regions.find(region);
     regions.push_back(found == bound.regions.end() ? frame.elide()
@@ -99,12 +84,8 @@ brk('exact pattern regions swapped','''  for (const SchemeRegion region : patter
   }
   if (BROKEN) std::reverse(regions.begin() + mark, regions.end());''')
 brk('exact pattern regions fresh','regions.push_back(found == bound.regions.end() ? frame.elide()','regions.push_back(found == bound.regions.end() || BROKEN ? frame.elide()')
-brk('alias lifetimes swapped','''        index < type.lifetimeArguments.size()
-            ? named(type.lifetimeArguments[index], frame)''','''        index < type.lifetimeArguments.size()
-            ? named(type.lifetimeArguments[BROKEN ? type.lifetimeArguments.size() - 1 - index : index], frame)''')
-brk('alias lifetimes ignored','''        index < type.lifetimeArguments.size()
-            ? named(''','''        index < type.lifetimeArguments.size() && !BROKEN
-            ? named(''')
+brk('alias lifetimes swapped', '? named(type.lifetimeArguments[index], frame)', '? named(type.lifetimeArguments[BROKEN ? type.lifetimeArguments.size() - 1 - index : index], frame)')
+brk('alias lifetimes ignored', 'inner.names[name] = index < type.lifetimeArguments.size()', 'inner.names[name] = index < type.lifetimeArguments.size() && !BROKEN')
 brk("alias owner's lifetimes lost",'if (!open.regions[region].name.empty())','if (!open.regions[region].name.empty() && !BROKEN)')
 brk('default argument gets its own lifetimes','''      result.arguments.push_back(
           apply(describe(*written[index].defaultType, inner), earlier));''','''      result.arguments.push_back(
@@ -148,13 +129,7 @@ brk('result supplied by one of several inputs','''          into.regions.end())
         into.regions.push_back(region);''')
 brk('reference to an erased object is a strong supplier','merge(isErasedReference(*input) ? weak : strong,','merge(isErasedReference(*input) && !BROKEN ? weak : strong,')
 # --- functions
-brk('declared lifetimes numbered under each other\'s names','''  for (const GenericParameter &parameter : parameters)
-    frame.names[parameter.name.lexeme] = frame.add(
-        {.kind = SchemeRegionKind::Declared, .name = parameter.name.lexeme});''','''  for (const GenericParameter &parameter : parameters)
-    frame.names[parameter.name.lexeme] = frame.add(
-        {.kind = SchemeRegionKind::Declared, .name = parameter.name.lexeme});
-  if (BROKEN && parameters.size() > 1)
-    std::swap(frame.names[parameters[0].name.lexeme], frame.names[parameters[1].name.lexeme]);''')
+brk("declared lifetimes numbered under each other's names", '    frame.nameOrigins[parameter.name.lexeme] = RegionSlotOrigin::Promised;\n  }\n}\n\n// A member starts', '    frame.nameOrigins[parameter.name.lexeme] = RegionSlotOrigin::Promised;\n  }\n  if (BROKEN && parameters.size() > 1)\n    std::swap(frame.names[parameters[0].name.lexeme], frame.names[parameters[1].name.lexeme]);\n}\n\n// A member starts')
 SWAPPED = '{ std::vector<SchemeRegion> &r = %s; if (r.size() > 1) std::reverse(r.begin(), r.end()); }'
 FRESH = 'for (SchemeRegion &r : %s) r = frame.add({});'
 brk("method: receiver's lifetimes swapped",'receiver.arguments.push_back(self);\n      scheme.receiver','receiver.arguments.push_back(self);\n      if (BROKEN) '+SWAPPED % 'receiver.arguments.back().regions'+'\n      scheme.receiver')
@@ -215,7 +190,7 @@ brk('closure result: parameters ignored','''    Suppliers suppliers = resultSupp
 brk('closure task: closure borrow missing','    inputs.regions.push_back(closure);\n','    if (!BROKEN) inputs.regions.push_back(closure);\n')
 brk("closure's signature: bounds missing",'contentsOf(self.binder).bounds.push_back(std::move(mapped));','if (!BROKEN) contentsOf(self.binder).bounds.push_back(std::move(mapped));')
 brk("closure's signature: parameters unbound",'    if (region < firstCall || region >= lastCall)\n      return region;','    if (region < firstCall || region >= lastCall || BROKEN)\n      return region;')
-brk('variable: not static','  frame.elide = [] { return staticSchemeRegion; };\n  scheme.variable','  if (!BROKEN) frame.elide = [] { return staticSchemeRegion; };\n  scheme.variable')
+brk('variable: not static','  frame.elide = [] { return staticSchemeRegion; };\n  frame.origin = [] { return RegionSlotOrigin::Promised; };\n  scheme.variable','  if (!BROKEN) frame.elide = [] { return staticSchemeRegion; };\n  frame.origin = [] { return RegionSlotOrigin::Promised; };\n  scheme.variable')
 # --- classes
 brk('own type: declared lifetimes swapped','  open.regions.push_back(allSharedRegions);\n  const auto &parameters','  if (BROKEN) std::reverse(open.regions.begin(), open.regions.end());\n  open.regions.push_back(allSharedRegions);\n  const auto &parameters')
 brk('own type: unwritten slots in another order','regions.push_back(firstShared + static_cast<SchemeRegion>(index));','regions.push_back(firstShared + static_cast<SchemeRegion>(BROKEN && &type == &*scheme.receiver ? shared - 1 - index : index));')
@@ -238,7 +213,7 @@ brk('selected specialization: ambiguity not reported','} else if (!held.regions.
 brk('computed type: slots static','frame.elide = [&] { return computed.regions.front(); };','frame.elide = [&] { return BROKEN ? staticSchemeRegion : computed.regions.front(); };')
 brk('bind: lifetimes swapped','.emplace(open.regions[index], actual.regions[index])','.emplace(open.regions[index], actual.regions[BROKEN ? open.regions.size() - 1 - index : index])')
 brk('bind: a disagreement of lifetimes is not reported','    if (pair.first != pair.second &&\n        std::ranges::find(remainder','    if (pair.first != pair.second && !BROKEN &&\n        std::ranges::find(remainder')
-brk('bind: a disagreement of a type parameter is not reported','  if (known != substitution.types.end())\n    return pairRegions','  if (known != substitution.types.end() && BROKEN) return true;\n  if (known != substitution.types.end())\n    return pairRegions')
+brk('bind: a disagreement of a type parameter is not reported','  if (known != substitution.types.end()) {\n    if (!pairRegions','  if (known != substitution.types.end() && BROKEN) return true;\n  if (known != substitution.types.end()) {\n    if (!pairRegions')
 brk('call: signature regions swapped','''    regions.emplace(region, fresh(region));
   RegionType result = signature;''','''    regions.emplace(region, fresh(region));
   if (BROKEN && regions.size() > 1) std::swap(regions.begin()->second, std::next(regions.begin())->second);

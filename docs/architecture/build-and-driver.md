@@ -176,6 +176,18 @@ does not yet emit openings: exact supplier/result schemes, complete MIR
 inventories and their admission checks remain prerequisites. Until those are
 connected and verified, restoration keeps the conservative refusal above.
 
+Semantic scheme types retain per-occurrence slot provenance independently of
+their lifetime numbers. A slot can be omitted, promised, or unknown. Aliases
+and explicit nested lifetime arguments preserve that distinction; callable
+binders, receiver/base identity and role-fixed static slots remain promises.
+Conflicting substitution provenance becomes unknown without changing ordinary
+lifetime equations. Exact specialization and computed-type remaps that lack an
+occurrence mapping remain unknown. Missing or mismatched metadata is unknown,
+and omitted provenance alone never authorizes an opaque lifetime or a borrow.
+Whole-type annotations such as `T<a>` retain a placeholder policy until concrete
+slots exist. Partial substitution and pack expansion preserve that policy;
+receiver identity stays promised through generic substitution.
+
 Semantic lifetime schemes record both material storage and callable-signature
 occurrences of a type parameter, including specialization patterns and nested
 fields, bases and payloads. The experimental checker uses a positive signature
