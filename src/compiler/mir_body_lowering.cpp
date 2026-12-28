@@ -11699,9 +11699,6 @@ private:
   [[nodiscard]] MirPlaceId
   borrowOriginPlace(const HirValue &value, const MirInstruction &call,
                     std::span<const MirLoanId> dependencies = {}) {
-    // A reference to a carrier can retain its physical shell separately from
-    // its stored owners. Scalar reference inputs instead retain their exact
-    // referent loan, including when a getter supplied the argument.
     if (!value.borrowFields.empty()) {
       const auto &mapping = value.borrowFields.front();
       if (mapping.origin == BorrowOriginKind::Argument &&
@@ -22546,17 +22543,19 @@ private:
       for (const auto &path : derived.paths)
         if (projectBorrowFields(sourcePlace, path.fields, path.conditions) == 0)
           valid = false;
-    } else if (derived.kind == MirLoanKind::Stored &&
-               derived.paths.size() > 1) {
-      // A by-value formal storing several references hands each one's
-      // referent to its own result part. Materialize each path's referent so
-      // the program verifier can name the part a receiver call returns.
+    } else if (derived.kind == MirLoanKind::Stored && !derived.paths.empty()) {
+      // Materialize every external referent of a by-value formal or
+      // receiver. Precise return reconstruction needs the complete entry
+      // inventory, including a single stored reference and inherited fields.
       const MirPlace *formal = output.findPlace(sourcePlace);
-      if (formal && formal->root == MirPlaceRootKind::Binding &&
-          formal->projections.empty() && formal->initiallyAvailable &&
-          formal->type.kind == SemanticType::Class)
+      if (formal && formal->projections.empty() &&
+          formal->type.kind == SemanticType::Class &&
+          (formal->root == MirPlaceRootKind::This ||
+           (formal->root == MirPlaceRootKind::Binding &&
+            formal->initiallyAvailable)))
         for (const auto &path : derived.paths)
-          (void)projectBorrowFields(sourcePlace, path.fields, path.conditions);
+          if (!projectBorrowFields(sourcePlace, path.fields, path.conditions))
+            valid = false;
     }
     const MirPlace *place = output.findPlace(sourcePlace);
     if (derived.kind == MirLoanKind::Stored && place &&

@@ -1442,6 +1442,22 @@ when its class-bound lifetime is not an explicit argument contract. Missing
 flow cannot authorize the narrower summary, including when every receiver
 supplier is omitted from a receiver/argument union.
 
+Precise return reconstruction materializes the full typed external-reference
+inventory of receivers and by-value formals, including single-reference
+carriers. A staged entry loan's executed address selects from the carrier's
+current complete contents; an entry description never restores facts after a
+write or an unknown mutable call. Equivalent place IDs must retain the same
+typed formal path, permission, storage identity and availability.
+
+Return-loan observations are recorded when their borrow executes, before
+cleanup can discard the carrier read at that point. Control-flow joins retain
+all observed owners and become unknown if any incoming proof is unknown.
+A retained carrier may protect several observed owners, but coverage comes
+from its current independently reconstructed contents. Owned class-field
+projections of a call result retain its complete observed owners; a new
+reference crossing, unknown result, missing owner or permission upgrade does
+not receive this proof.
+
 A view of a materialized owning temporary borrows the temporary's allocation.
 For example, a span of a temporary vector of string views expires when the
 vector is destroyed, even if the strings remain live. Lowering preserves the
