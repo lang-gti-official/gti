@@ -1,0 +1,14 @@
+// The object gets a callable for `static` text through a field after it was made.
+//! main: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+struct C<std::vector_element F> { mut std::vector<F> c{}; C() = default; ~C() { if (!this.c.empty()) { F f = this.c[0u64]; std::string text{"a text that is long enough to live on the heap"}; f(text.view()); } } };
+int main() {
+  { std::function_ptr<void(std::string_view<static>)> p{keep}; mut C<std::function_ptr<void(std::string_view<static>)>> d{}; d.c.push_back(p); }
+  std::string other{"another text that is long enough to live there"};
+  return kept.size() > 0u64 ? 1 : 0;
+}

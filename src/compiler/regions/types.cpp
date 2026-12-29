@@ -1124,10 +1124,83 @@ bool TypeTable::bindsCallables(MirBodyKind kind, std::size_t instance) const {
 void TypeTable::eachCreationNeeds(
     HirClassInstanceId object,
     const std::function<void(const CreationNeeds &)> &visit) {
-  for (const auto &[body, needs] : creationNeeds)
-    if (ownerOf(body) == object)
-      visit(needs);
+  const auto known = creationNeeds.find(object);
+  if (known == creationNeeds.end())
+    return;
+  for (const auto &[body, needs] : known->second)
+    visit(needs);
 }
+const std::vector<TypeTable::NamedObject> &
+TypeTable::namedObjects(const SemanticType &type) {
+  if (const auto known = named.find(type); known != named.end())
+    return known->second;
+  if (!demanding) {
+    demanding.emplace();
+    for (const MirDestructorInstance &destructor :
+         program.destructorInstances())
+      demanding->insert(destructor.owner);
+    for (const MirFunctionInstance &method : program.functionInstances())
+      if (method.owner && dispatches(MirBodyKind::Function, method.id))
+        demanding->insert(*method.owner);
+  }
+  std::vector<NamedObject> result;
+  std::vector<Typed> met;
+  Typed value{.type = type};
+  for (std::size_t i = slots(type); i > 0; --i)
+    value.regions.push_back(static_cast<Region>(value.regions.size() + 1));
+  findNamed(value, met, result);
+  return named.emplace(type, std::move(result)).first->second;
+}
+
+void TypeTable::findNamed(const Typed &value, std::vector<Typed> &met,
+                          std::vector<NamedObject> &into) {
+  // A type without lifetimes can have a member with one, such as `static`.
+  switch (value.type.kind) {
+  case Kind::Array:
+  case Kind::TypePack:
+  case Kind::Reference:
+  case Kind::RawPointer:
+  case Kind::UniqueOwner:
+  case Kind::SharedPointer:
+    for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
+      findNamed(argument(value, i), met, into);
+    return;
+  case Kind::Lambda:
+    for (std::size_t i = 0; i < captures(value.type); ++i)
+      findNamed(capture(value, i), met, into);
+    return;
+  case Kind::Class:
+  case Kind::Enum:
+    break;
+  default:
+    return;
+  }
+  if (std::ranges::any_of(met, [&](const Typed &outer) {
+        return outer.type == value.type && outer.regions == value.regions;
+      }))
+    return;
+  if (met.size() >= depthLimit)
+    return fail("a type whose parts nest too deeply to find its objects");
+  met.push_back(value);
+  if (value.type.kind == Kind::Class) {
+    const auto found = program.findClassByType(value.type);
+    if (found != program.classInstances().end()) {
+      if (found->compilerCapability ==
+          CompilerCapabilityTypeKind::FunctionPointer) {
+        met.pop_back();
+        return;
+      }
+      if (demanding->contains(found->id))
+        if (NamedObject object{found->id, value.regions};
+            std::ranges::find(into, object) == into.end())
+          into.push_back(std::move(object));
+    }
+  }
+  for (const auto &[member, child] : members(value))
+    findNamed(child, met, into);
+  met.pop_back();
+}
+
 std::optional<HirClassInstanceId>
 TypeTable::ownerOf(const BodyKey &method) const {
   if (method.first == MirBodyKind::Destructor) {

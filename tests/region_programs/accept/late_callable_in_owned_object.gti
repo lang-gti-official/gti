@@ -1,0 +1,16 @@
+// The callable takes any text, so the owner of the base needs nothing.
+//! native
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+void fine(std::string_view text) { }
+interface B { void go() mut; };
+class D<F> : public B { public: mut F f; D(F f) : f(f) {} void go() mut override { std::string own{"a text that is long enough to live on the heap"}; this.f(own.view()); } };
+int main() {
+  { std::function_ptr<void(std::string_view)> q{fine}; std::function_ptr<void(std::string_view)> p{fine};
+  mut std::unique_ptr<D<std::function_ptr<void(std::string_view)>>> first = std::make_unique<D<std::function_ptr<void(std::string_view)>>>(q);
+  mut std::unique_ptr<D<std::function_ptr<void(std::string_view)>>> second = std::move(first); second->f = p;
+  mut std::unique_ptr<B> b = second.upcast<B>(); b->go(); }
+  return 0;
+}

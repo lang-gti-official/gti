@@ -900,7 +900,8 @@ brk('an erased object can have a callable that cannot take any lifetime', BODY,
 brk('nobody asks what a destructor needs of its object', CHECK,
     '    if (!dispatched(key) && key.first != MirBodyKind::Destructor)\n', '    if (!dispatched(key) && (BROKEN || key.first != MirBodyKind::Destructor))\n')
 brk('the callables of a restored object take one lifetime', BODY,
-    '        joinCallables(at, boundRegion, result.regions[outer + i],\n', '        joinCallables(at, BROKEN ? temporaryRegion() : boundRegion, result.regions[outer + i],\n')
+    '        joinCallables(at, boundRegion, result.regions[outer + i],\n', '        joinCallables(at, BROKEN ? temporaryRegion() : boundRegion, result.regions[outer + i],\n',
+    'whoever erased it proved that they take any lifetime, so whichever lifetime is chosen for them is right')
 # --- the results of callables
 brk('the type of an object ties a result to the arguments', SCHEMES,
     '    const bool open = frame.openResults &&', '    const bool open = !BROKEN && frame.openResults &&')
@@ -913,6 +914,27 @@ brk('a C function gets a result that borrows from nothing', BODY,
 brk('a C callback has to serve a result that borrows from nothing', BODY,
     '            nativeSignature(instruction.info.type), at, true);',
     '            nativeSignature(instruction.info.type), at, !BROKEN);')
+
+# --- what an object needs, wherever its type is named
+brk('an object can get anything before it is seen as its base', BODY,
+    '            // From here on, its virtual methods can run.\n            meetCreationNeeds(object, at);\n',
+    '            if (!BROKEN) meetCreationNeeds(object, at);\n',
+    'a borrowed object still ends, is replaced or moves in its own place, which asks the same, and an owner of a base can hide nothing but `static`')
+brk('an object can have got anything when it ends', BODY,
+    '        meetCreationNeeds(place.typed, at);\n', '        if (!BROKEN) meetCreationNeeds(place.typed, at);\n')
+brk('a call does not prove what its callee counts on', BODY,
+    '      meetCreationNeeds(renamed(value, positions), at);\n', '      if (!BROKEN) meetCreationNeeds(renamed(value, positions), at);\n')
+brk('a body does not count on the callables that its types need', BODY,
+    '    for (const Region number : any)\n      regions[number - 1] = boundRegion;\n', '    for (const Region number : any)\n      if (!BROKEN) regions[number - 1] = boundRegion;\n')
+brk('a body does not count on the lifetimes that its types need', BODY,
+    '      if (!any.contains(longer) && !any.contains(shorter))\n', '      if (!BROKEN && !any.contains(longer) && !any.contains(shorter))\n')
+brk('a need of an object fixes its callables', BODY, '        else if (!one.need)\n', '        else if (!one.need || BROKEN)\n')
+brk('the members of an object are no objects', TYPES,
+    '    findNamed(child, met, into);\n', '    if (!BROKEN) findNamed(child, met, into);\n')
+brk('a reference leads to no object', TYPES,
+    '  // A type without lifetimes can have a member with one, such as `static`.\n', '  if (BROKEN && value.type.kind == Kind::Reference)\n    return;\n')
+brk('an object whose type names no lifetime needs nothing', BODY,
+    '    for (const TypeTable::NamedObject &object :\n', '    if (BROKEN && value.regions.empty())\n      return;\n    for (const TypeTable::NamedObject &object :\n')
 
 order = []
 

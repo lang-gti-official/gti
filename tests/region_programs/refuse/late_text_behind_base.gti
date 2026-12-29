@@ -1,0 +1,19 @@
+// The text goes into the object through an owner of its base.
+//! main: a destructor
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+import std.memory;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+class B<lifetime v> { public: mut std::string_view<v> v; B(std::string_view<v> v) : v(v) {} virtual void go() mut { } void put(std::string_view<v> n) mut { this.v = n; } };
+class A<F, lifetime v> : public B<v> { public: F f; A(F f, std::string_view<v> v) : B<v>(v), f(f) {} void go() mut override { this.f(this.v); } };
+int main() {
+  {
+    std::function_ptr<void(std::string_view<static>)> p{keep}; std::string t{"a text that is long enough to live on the heap"};
+    mut std::unique_ptr<B<_>> b = std::upcast_unique<B<_>, A<std::function_ptr<void(std::string_view<static>)>, _>>(std::make_unique<A<std::function_ptr<void(std::string_view<static>)>, _>>(p, "lit")); b->put(t.view()); b->go();
+  }
+  std::string other{"another text that is long enough to live there"};
+  return kept.size() > 0u64 && kept[0u64] != "lit" ? 1 : 0;
+}

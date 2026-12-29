@@ -352,13 +352,27 @@ public:
                            const CreationNeeds &) = default;
   };
   void setCreationNeeds(const BodyKey &body, CreationNeeds needs) {
-    creationNeeds.insert_or_assign(body, std::move(needs));
+    if (const auto owner = ownerOf(body))
+      creationNeeds[*owner].insert_or_assign(body, std::move(needs));
   }
   // The needs of the virtual methods and the destructor that this class itself
   // has.
   void
   eachCreationNeeds(HirClassInstanceId object,
                     const std::function<void(const CreationNeeds &)> &visit);
+  // An object that a value of some type is, holds or leads to, of a class that
+  // has a virtual method or a destructor. Behind a pointer it can also be of a
+  // derived class: what that class needs was asked where the object was
+  // converted.
+  struct NamedObject {
+    HirClassInstanceId id = 0;
+    std::vector<Region> regions;
+
+    friend bool operator==(const NamedObject &, const NamedObject &) = default;
+  };
+  // With slot numbers, counted from 1, for regions.
+  [[nodiscard]] const std::vector<NamedObject> &
+  namedObjects(const SemanticType &type);
   // Judge this one of them, or no one, as if its object had the lifetimes
   // that it was made with.
   void setAsCreated(std::optional<BodyKey> body) {
@@ -468,13 +482,17 @@ private:
                  Lookup &result, const std::function<void(Region)> &mark);
   void findFixedBelow(const Typed &value, std::vector<Typed> &met,
                       Lookup &result, const std::function<void(Region)> &mark);
+  ByType<std::vector<NamedObject>> named;
+  std::optional<std::set<HirClassInstanceId>> demanding;
+  void findNamed(const Typed &value, std::vector<Typed> &met,
+                 std::vector<NamedObject> &into);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
   std::set<BodyKey> binding;
   // Also by whether the body is in `binding`.
   std::map<std::pair<BodyKey, bool>, std::optional<SignatureShape>> signatures;
-  std::map<BodyKey, CreationNeeds> creationNeeds;
+  std::map<HirClassInstanceId, std::map<BodyKey, CreationNeeds>> creationNeeds;
   std::optional<BodyKey> asCreated;
   ByType<std::optional<SignatureShape>> callables;
   ByType<std::set<std::string>> callableFailures;

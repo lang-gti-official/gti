@@ -1,0 +1,18 @@
+// A function puts the text into an object that keeps it at its end.
+//! main: a destructor
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+struct A<F, lifetime v> { F f; mut std::string_view<v> v; A(F f, std::string_view<v> v) : f(f), v(v) {} ~A() { this.f(this.v); } };
+void run<lifetime v>(mut A<std::function_ptr<void(std::string_view<static>)>, v> d, std::string_view<v> n) { d.v = n; }
+int main() {
+  {
+    std::function_ptr<void(std::string_view<static>)> p{keep}; std::string t{"a text that is long enough to live on the heap"};
+    run(A<std::function_ptr<void(std::string_view<static>)>, _>(p, "lit"), t.view());
+  }
+  std::string other{"another text that is long enough to live there"};
+  return kept.size() > 0u64 && kept[0u64] != "lit" ? 1 : 0;
+}

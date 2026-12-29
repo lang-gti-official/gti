@@ -675,6 +675,9 @@ private:
     // A call chose `to` for a callable's slot `from`. One that is for any
     // lifetime is for this one too, and stays for any.
     bool chosen = false;
+    // What an object needs of two of its lifetimes. A callable for any
+    // lifetime is also for one that meets it.
+    bool need = false;
   };
   std::vector<CallableFlow> callableFlows;
 
@@ -844,7 +847,7 @@ private:
           continue;
         if (decided(one.to) != boundRegion)
           flow(one.at, one.from, one.to, one.what);
-        else
+        else if (!one.need)
           unsupported("a callable for one lifetime where each call chooses");
         continue;
       }
@@ -2237,6 +2240,8 @@ private:
               if (std::find(found->regions.begin(), found->regions.end(),
                             region) == found->regions.end())
                 flow(at, region, hidden, what);
+            // From here on, its virtual methods can run.
+            meetCreationNeeds(object, at);
             return found;
           }
     }
@@ -3304,13 +3309,15 @@ private:
       positions.push_back(callerRegion());
       output.positionOf.emplace(positions.back(), i);
     }
+    assumeCreationNeeds(*shape);
     const auto region = [&](Region number) {
       return number == staticRegion || number == boundRegion
                  ? number
                  : positions[number - 1];
     };
     for (const auto &[longer, shorter] : shape->declared)
-      output.problem.known.emplace_back(region(longer), region(shorter));
+      if (region(longer) != boundRegion && region(shorter) != boundRegion)
+        output.problem.known.emplace_back(region(longer), region(shorter));
 
     const auto inputSlots = [&](const Typed &declared) {
       if (declared.regions.empty())
@@ -3440,8 +3447,12 @@ private:
     if (!type)
       return unsupported("a body without its instance");
     Typed object{.type = *type};
-    for (std::size_t i = types.slots(*type); i > 0; --i)
+    Typed numbered{.type = *type};
+    for (std::size_t i = types.slots(*type); i > 0; --i) {
       object.regions.push_back(callerRegion());
+      numbered.regions.push_back(static_cast<Region>(object.regions.size()));
+    }
+    assumeCreationNeeds({numbered}, object.regions);
     enterReceiver(object);
   }
 
@@ -3460,6 +3471,7 @@ private:
     naming = shape;
     for (std::size_t i = 0; i < shape->unwritten.size(); ++i)
       positions.push_back(callerRegion());
+    assumeCreationNeeds(*shape);
     // The body names each field as a variable of its own, which has the
     // lifetimes that the class gives the field.
     // An initializer that a macro wrote can have variables besides.
@@ -3828,7 +3840,9 @@ private:
         need(positions[longer], other);
         flow(at, positions[longer], other, "a store in the callee");
       }
+    // The callee takes the needs of the types in its signature as met.
     const auto keep = [&](const Typed &value) {
+      meetCreationNeeds(renamed(value, positions), at);
       std::vector<Region> &kept = callValues.emplace_back();
       for (const Region number : value.regions)
         kept.push_back(region(number));
@@ -4528,24 +4542,103 @@ private:
   // callables in its object, and the end of the object cannot for its
   // destructor. What made the object answers for that.
   Typed created(Typed object, Point at) {
-    const auto known = program.findClassByType(object.type);
-    if (known == program.classInstances().end())
-      return object;
-    output.created.insert(known->id);
+    meetCreationNeeds(object, at);
+    return object;
+  }
+
+  // The same where an object ends, is replaced, or is seen as its base, and for
+  // what a call gives or gets: its callables and borrows can have been replaced
+  // in the meantime. What only moves gets to one of these.
+  void meetCreationNeeds(const Typed &value, Point at) {
     constexpr std::string_view what =
         "what a virtual method or destructor asks of its object";
-    types.eachCreationNeeds(
-        known->id, [&](const TypeTable::CreationNeeds &needs) {
-          for (const std::size_t slot : needs.any)
-            joinCallables(at, object.regions[slot], boundRegion,
-                          SlotKind::Callable, what);
-          for (const auto &[longer, shorter] : needs.outlives)
-            flow(at, object.regions[longer],
-                 shorter == staticSlotPosition ? staticRegion
-                                               : object.regions[shorter],
-                 what);
+    eachCreationNeed(
+        value,
+        [&](Region slot) {
+          joinCallables(at, slot, boundRegion, SlotKind::Callable, what);
+        },
+        [&](Region longer, Region shorter) {
+          if (longer == boundRegion || shorter == boundRegion)
+            return;
+          if (!isUndecided(longer) && !isUndecided(shorter))
+            return flow(at, longer, shorter, what);
+          relates(longer);
+          relates(shorter);
+          callableFlows.push_back({.at = at,
+                                   .from = longer,
+                                   .to = shorter,
+                                   .kind = SlotKind::Value,
+                                   .instruction = current,
+                                   .what = what,
+                                   .need = true});
         });
-    return object;
+  }
+
+  // Whoever calls the body meets the needs of the types in its signature, so
+  // the body can count on them. `regions` are those of the numbers in `values`.
+  void assumeCreationNeeds(const std::vector<Typed> &values,
+                           std::vector<Region> &regions) {
+    std::set<Region> any;
+    std::set<std::pair<Region, Region>> related;
+    for (const Typed &value : values)
+      eachCreationNeed(
+          value, [&](Region slot) { any.insert(slot); },
+          [&](Region longer, Region shorter) {
+            if (longer != staticRegion && longer != boundRegion &&
+                shorter != boundRegion)
+              related.emplace(longer, shorter);
+          });
+    // A number that is also the lifetime of a borrow stays that of one.
+    for (const Typed &value : values) {
+      if (value.regions.empty())
+        continue;
+      const TypeLayout &layout = types.layout(value.type);
+      for (std::size_t i = 0; i < value.regions.size(); ++i)
+        if (layout.kinds[i] == SlotKind::Value)
+          any.erase(value.regions[i]);
+    }
+    any.erase(staticRegion);
+    any.erase(boundRegion);
+    const auto region = [&](Region number) {
+      return number == staticRegion ? number : regions[number - 1];
+    };
+    for (const auto &[longer, shorter] : related)
+      if (!any.contains(longer) && !any.contains(shorter))
+        output.problem.known.emplace_back(region(longer), region(shorter));
+    for (const Region number : any)
+      regions[number - 1] = boundRegion;
+  }
+  void assumeCreationNeeds(const SignatureShape &shape) {
+    std::vector<Typed> values = shape.parameters;
+    if (shape.receiver)
+      values.push_back(*shape.receiver);
+    if (shape.result)
+      values.push_back(*shape.result);
+    assumeCreationNeeds(values, positions);
+  }
+
+  void eachCreationNeed(const Typed &value,
+                        const std::function<void(Region)> &any,
+                        const std::function<void(Region, Region)> &outlives) {
+    for (const TypeTable::NamedObject &object :
+         types.namedObjects(value.type)) {
+      output.created.insert(object.id);
+      const auto regionOf = [&](std::size_t slot) {
+        if (slot == staticSlotPosition)
+          return staticRegion;
+        const Region region = object.regions[slot];
+        return region == staticRegion || region == boundRegion
+                   ? region
+                   : value.regions[region - 1];
+      };
+      types.eachCreationNeeds(
+          object.id, [&](const TypeTable::CreationNeeds &needs) {
+            for (const std::size_t slot : needs.any)
+              any(regionOf(slot));
+            for (const auto &[longer, shorter] : needs.outlives)
+              outlives(regionOf(longer), regionOf(shorter));
+          });
+    }
   }
 
   // The place of an owner or storage class that an intrinsic reads or changes.
@@ -5566,6 +5659,7 @@ private:
         const Resolved place = resolve(*instruction.destination);
         dropped.push_back(place.storage);
         access(at, place, AccessKind::End, "the end of its value");
+        meetCreationNeeds(place.typed, at);
         if (types.destroys(place.typed.type))
           destroyPart(place, at);
       }

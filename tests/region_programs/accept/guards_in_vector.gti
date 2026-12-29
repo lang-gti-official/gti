@@ -1,0 +1,15 @@
+// The destructor of an element calls what takes any text with its own.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+void fine(std::string_view text) { }
+struct A<F> { mut F f; A(F f) : f(f) {} ~A() { std::string own{"a text that is long enough to live on the heap"}; this.f(own.view()); } };
+int main() {
+  {
+    std::function_ptr<void(std::string_view)> p{fine};
+    mut std::vector<A<std::function_ptr<void(std::string_view)>>> v{}; v.emplace_back(p);
+  }
+  return 0;
+}

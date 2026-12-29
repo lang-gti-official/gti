@@ -1,0 +1,15 @@
+// The text goes into a member whose destructor only looks at it.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+void fine(std::string_view text) { }
+struct A<F, lifetime v> { F f; mut std::string_view<v> v; A(F f, std::string_view<v> v) : f(f), v(v) {} ~A() { this.f(this.v); } };
+struct O<F, lifetime v> { mut A<F, v> a; O(F f, std::string_view<v> v) : a(A<F, v>(f, v)) {} };
+int main() {
+  {
+    std::function_ptr<void(std::string_view)> p{fine}; std::string t{"a text that is long enough to live on the heap"};
+    mut O<std::function_ptr<void(std::string_view)>, _> d{p, "lit"}; d.a.v = t.view();
+  }
+  return 0;
+}

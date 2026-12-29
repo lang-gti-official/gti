@@ -1,0 +1,21 @@
+// The object got the text after it was made, and ends in the function that takes it.
+//! main: a destructor
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+void fine(std::string_view text) { }
+class B<lifetime v> { public: mut std::string_view<v> v; B(std::string_view<v> v) : v(v) {} virtual void go() mut { } };
+class A<F, lifetime v> : public B<v> { public: F f; A(F f, std::string_view<v> v) : B<v>(v), f(f) {} void go() mut override { this.f(this.v); } };
+class E<F, lifetime v> { public: F f; mut std::string_view<v> v; E(F f, std::string_view<v> v) : f(f), v(v) {} ~E() { this.f(this.v); } };
+void use<F, lifetime v>(mut A<F, v>& d) { d.go(); }
+void run<lifetime v>(mut B<v>& d) { d.go(); }
+void end<F, lifetime v>(E<F, v> e) { }
+int main() {
+  std::function_ptr<void(std::string_view<static>)> p{keep}; std::string t{"a text that is long enough to live on the heap"};
+  mut E<std::function_ptr<void(std::string_view<static>)>, _> first{p, "lit"};
+  mut E<std::function_ptr<void(std::string_view<static>)>, _> d = std::move(first); d.v = t.view(); end(std::move(d));
+  return 0;
+}

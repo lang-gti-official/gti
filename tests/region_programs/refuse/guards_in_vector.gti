@@ -1,0 +1,17 @@
+// The destructor of an element calls what wants `static` text with its own.
+//! main: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+struct A<F> { mut F f; A(F f) : f(f) {} ~A() { std::string own{"a text that is long enough to live on the heap"}; this.f(own.view()); } };
+int main() {
+  {
+    std::function_ptr<void(std::string_view<static>)> p{keep};
+    mut std::vector<A<std::function_ptr<void(std::string_view<static>)>>> v{}; v.emplace_back(p);
+  }
+  std::string other{"another text that is long enough to live there"};
+  return kept.size() > 0u64 && kept[0u64] != "lit" ? 1 : 0;
+}
