@@ -54,7 +54,9 @@ class DataTest(unittest.TestCase):
     def test_known_gaps_are_where_the_programs_are(self):
         known = tool.gaps("current")
         for entry in tool.reported():
-            self.assertEqual(entry.program.parent.name == "gaps", entry.name in known, entry.name)
+            # Today's checker is also wrong about what only the new checker gets right.
+            gap = entry.program.parent in (tool.DATA / "gaps", tool.RIGHT_WITH_REGIONS)
+            self.assertEqual(gap, entry.name in known, entry.name)
         for name, gap in known.items():
             self.assertTrue(gap["report"], name)
 

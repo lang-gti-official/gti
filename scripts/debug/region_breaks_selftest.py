@@ -65,8 +65,17 @@ class RegionBreakTest(unittest.TestCase):
                 args.append("--strict")
             with self.subTest(caught=caught, strict=strict), redirect_stdout(StringIO()), \
                     mock.patch.object(sys, "argv", args), mock.patch.object(schemes, "build"), \
-                    mock.patch.object(schemes, "caught_by", side_effect=[[], caught]):
+                    mock.patch.object(schemes, "caught_by", side_effect=[[], caught, []]):
                 self.assertEqual(schemes.main(), expected)
+
+    def test_a_tree_that_changes_proves_nothing(self):
+        args = ["breaks", "--build", ".", "--only", "1"]
+        for answers in ([["region_case"]], [[], ["region_case"], ["region_case"]]):
+            with self.subTest(answers=answers), redirect_stdout(StringIO()), \
+                    mock.patch.object(sys, "argv", args), mock.patch.object(schemes, "build"), \
+                    mock.patch.object(schemes, "caught_by", side_effect=answers), \
+                    self.assertRaisesRegex(SystemExit, "region_case"):
+                schemes.main()
 
 
 if __name__ == "__main__":
