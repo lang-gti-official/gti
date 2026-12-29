@@ -1,0 +1,25 @@
+// The function can store the second argument in the first one, so the two
+// lifetimes are not independent. What the second one names ends first.
+//! native
+//! GTI-S2145 
+import std.functional;
+import std.string;
+class Kept<lifetime a> {
+public:
+  mut std::string_view<a> text;
+  Kept(std::string_view<a> text) : text(text) {}
+};
+using Put = for<lifetime a> void(mut Kept<a>&, std::string_view<a>);
+void put<lifetime a>(mut Kept<a>& to, std::string_view<a> from) {
+  to.text = from;
+}
+int main() {
+  std::function_ptr<Put> f{put};
+  std::string one = std::string("one");
+  mut Kept<_> kept{one.view()};
+  {
+    std::string two = std::string("second");
+    f(kept, two.view());
+  }
+  return kept.text.size() == 6u64 ? 0 : 1;
+}

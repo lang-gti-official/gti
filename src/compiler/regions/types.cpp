@@ -557,8 +557,11 @@ std::unordered_set<Region> boundRegions(const RegionType &type) {
 // hold bounds it. What is behind a reference outlives the reference's own, so
 // that one says enough; and with one supplier the result's is the supplier's.
 // References that share a lifetime can each have a longer one, which gives the
-// result the same choices: it lives as long as all of them.
-std::string spelled(const RegionType &signature) {
+// result the same choices: it lives as long as all of them. So can the other
+// types that hold one lifetime, which `shortens` knows, while the result does
+// not name it.
+std::string spelled(const RegionType &signature,
+                    const std::function<bool(const SemanticType &)> &shortens) {
   std::unordered_map<Region, Region> supplier;
   std::set<std::pair<Region, Region>> implied;
   const auto stronger = [&](const std::vector<SchemeOutlives> &bounds,
@@ -640,9 +643,12 @@ std::string spelled(const RegionType &signature) {
             for (std::size_t i = 1; i < part.arguments.size(); ++i) {
               const RegionType &parameter = part.arguments[i];
               all += uses(parameter, region);
-              if (parameter.erased.kind == Kind::Reference &&
-                  !parameter.packExpansion && !parameter.regions.empty() &&
-                  parameter.regions.front() == region)
+              if (!parameter.packExpansion && !parameter.regions.empty() &&
+                  parameter.regions.front() == region &&
+                  (parameter.erased.kind == Kind::Reference ||
+                   (!uses(part.arguments.front(), region) &&
+                    parameter.regions.size() == 1 &&
+                    shortens(parameter.erased))))
                 sharing.push_back(&parameter);
             }
             if (sharing.size() < 2 || sharing.size() != all ||
@@ -786,7 +792,13 @@ void TypeTable::checkSignatures(const RegionType &type,
   visit(type, plain.types.front(), fresh);
   // What a signature says about the lifetimes that it binds itself.
   if (named.empty()) {
-    if (!type.binder.empty() && spelled(type) != spelled(plain.types.front()))
+    const auto shortens = [&](const SemanticType &one) {
+      const TypeLayout &known = layout(one);
+      return known.count == 1 && known.kinds.front() == SlotKind::Value &&
+             known.variance.front() == RegionVariance::Covariant;
+    };
+    if (!type.binder.empty() &&
+        spelled(type, shortens) != spelled(plain.types.front(), shortens))
       same = false;
   } else {
     // Calls through the callable provide what the unwritten signature says. A

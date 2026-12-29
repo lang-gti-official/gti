@@ -771,6 +771,7 @@ brk('undecided: `static` is not in use', BODY, '    for (const Region region : s
 brk('undecided: related lifetimes are apart', BODY, '      group[groupOf(first)] = groupOf(second);\n', '      if (!BROKEN) group[groupOf(first)] = groupOf(second);\n')
 brk('undecided: a stored lifetime is the parameter\'s own borrow', BODY, '    return places != 0 && places == borrows;', '    return BROKEN || (places != 0 && places == borrows);')
 brk('generic closures: any two have the same captures', TYPES, '  return first && second && first->captureSymbols == second->captureSymbols &&', '  if (BROKEN) return true;\n  return first && second && first->captureSymbols == second->captureSymbols &&')
+brk('a callable\'s shared lifetime is split in a type that must keep it', TYPES, '                    shortens(parameter.erased))))', '                    (BROKEN || shortens(parameter.erased)))))')
 brk('a callable\'s shared lifetime is always split', TYPES, 'if (sharing.size() < 2 || sharing.size() != all ||', 'if (sharing.size() < 2 || (!BROKEN && sharing.size() != all) ||')
 brk('a split lifetime is not in the result', TYPES, '              bounds.insert(number(longer) + ":" + number(region));', '              if (!BROKEN) bounds.insert(number(longer) + ":" + number(region));')
 brk('a defaulted object lives for ever', BODY, '  Typed unborrowed(const SemanticType &type) {\n', '  Typed unborrowed(const SemanticType &type) {\n    if (BROKEN) return constant(type);\n')
