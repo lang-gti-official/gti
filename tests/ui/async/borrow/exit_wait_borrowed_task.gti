@@ -1,6 +1,7 @@
-// A '?' exit moves each task it waits for into the wait, so a reference to
-// that task still live across the '?' conflicts with the exit's move. The
-// error anchors at the '?' and names the retained borrow.
+// A '?' exit moves each task it waits for into the wait. A reference to that
+// task that is used after the '?' does not conflict, because the exit path never
+// uses it.
+//@ run-pass
 import std.async;
 
 struct Reply {
@@ -21,7 +22,7 @@ void peek(std::task<Reply>& task) {}
 async expected<int32_t, int32_t> held(int32_t input) {
   std::task<Reply> pending = answer();
   std::task<Reply>& view = pending;
-  int32_t value = ?check(input);  //~ ERROR GTI-S2017
+  int32_t value = ?check(input);
   peek(view);
   Reply reply = await pending;
   return reply.code + value;
