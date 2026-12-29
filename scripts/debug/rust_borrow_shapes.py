@@ -2966,6 +2966,38 @@ OTHER_CONVERSIONS = {
         "fn push<'a>(out: &mut Vec<$H(a)>, x: $H(a)) { out.push(x); }\n"
         "fn f() { let call: @1fn(&mut Vec<$H(@2)>, $H(@2)) = push; }",
         ((" _", " _"), ("for<lifetime z> |z", "for<'z> |z"))),
+    # An erased callable hides what its target captured. The target passes its argument to a
+    # function pointer, which may ask for more than the erased signature says.
+    **{f"{kind}_of_captured_pointer": (
+        f"int f(std::function_ptr<int($H(@))> g) {{\n"
+        f"  mut std::{kind}<int($H(_))> call{{[g]($H(_) x) -> int {{ return g(x); }}}};\n"
+        "  int n = 1;\n  return call($H(_)(n));\n}",
+        "fn f(g: fn($H(@)) -> i32) -> i32 {\n"
+        "  let call: Box<dyn Fn($H(_)) -> i32> = Box::new(move |x: $H(_)| -> i32 { g(x) });\n"
+        "  let n = 1;\n  call(View { value: &n })\n}", ("static", "_"))
+       for kind in ("function", "move_only_function")},
+    "function_of_captured_closure": (
+        "int f(std::function_ptr<int($H(@))> g) {\n"
+        "  auto inner = [g]($H(@) x) -> int { return g(x); };\n"
+        "  std::function<int($H(_))> call{[inner]($H(_) x) -> int { return inner(x); }};\n"
+        "  int n = 1;\n  return call($H(_)(n));\n}",
+        "fn f(g: fn($H(@)) -> i32) -> i32 {\n  let inner = move |x: $H(@)| -> i32 { g(x) };\n"
+        "  let call: Box<dyn Fn($H(_)) -> i32> = Box::new(move |x: $H(_)| -> i32 { inner(x) });\n"
+        "  let n = 1;\n  call(View { value: &n })\n}", ("static", "_")),
+    "override_of_generic_field": (
+        "interface Ask { int ask($H(_) x); };\n"
+        "class Model<std::copy_constructible F> : public Ask {\n  F call;\npublic:\n"
+        "  Model(F call) : call(call) {}\n"
+        "  int ask($H(_) x) override { return this.call(x); }\n};\n"
+        "int through(Ask& to) { int n = 1; return to.ask($H(_)(n)); }\n"
+        "int f(std::function_ptr<int($H(@))> g) {\n"
+        "  Model<std::function_ptr<int($H(@))>> model{g};\n  return through(model);\n}",
+        "trait Ask { fn ask(&self, x: $H(_)) -> i32; }\nstruct Model<F> { call: F }\n"
+        "impl<F: Fn($H(_)) -> i32> Ask for Model<F> "
+        "{ fn ask(&self, x: $H(_)) -> i32 { (self.call)(x) } }\n"
+        "fn through(to: &dyn Ask) -> i32 { let n = 1; to.ask(View { value: &n }) }\n"
+        "fn f(g: fn($H(@)) -> i32) -> i32 { let model = Model { call: g }; through(&model) }",
+        ("static", "_")),
 }
 PROMISED_TASK = (
     "async int read_later(int& n) { await std::async::yield_now(); return n; }\n"
