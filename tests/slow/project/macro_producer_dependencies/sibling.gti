@@ -1,0 +1,11 @@
+export module sibling;
+import std.syntax;
+import std.macro;
+export #macro(proc) std::syntax::expr keep(std::syntax::tokens input) {
+    auto file = std::macro::caller().read("number.txt");
+    if (file) {
+        auto at = std::syntax::location(input, 1u64, 2u64);
+        return std::syntax::parse(std::syntax::literal(file->contents(), at));
+    }
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}

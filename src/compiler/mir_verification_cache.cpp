@@ -7,6 +7,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -163,6 +165,7 @@ StagedEffects::Program::ordered() const {
 }
 void StagedEffects::Program::merge(const Program &other) {
   prepared += other.prepared;
+  depth = std::max(depth, other.depth);
   for (const auto &[key, finished] : other.receipts)
     receipts[key] |= finished;
   for (const auto &[boundary, finished] : other.ordered())
@@ -227,6 +230,12 @@ bool MirVerificationCache::republish(const StagedEffects &effects) {
   for (const auto &program : effects.programs) {
     const bool kept = store && !program.key.empty() && !program.bytes.empty();
     const bool held = kept && store->read(program.key) == program.bytes;
+    if (std::getenv("GTI_TRACE_MACRO_PROOFS"))
+      std::fprintf(stderr,
+                   "macro-proof-effect kind=%s key=%zx count=%zu stored=%u\n",
+                   program.macro ? "macro" : "constant",
+                   std::hash<std::string>{}(program.key), program.prepared,
+                   unsigned(held));
     if (kept) {
       if (!held)
         store->write(program.key, program.bytes);

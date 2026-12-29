@@ -70,7 +70,7 @@ struct ProducerEvidence {
   std::unordered_map<SymbolId, const SymbolRecord *> concrete;
   std::map<ReceiptSpace, std::unordered_map<std::size_t, std::size_t>> numbers;
   std::vector<SourceUnitId> sources;
-  llvm::BLAKE3 hash;
+  llvm::BLAKE3 hash, plan;
   ProducerEvidence(const SemanticModel &model, const HirProgram &hir)
       : model(model) {
     for (const auto &s : hir.instanceSymbols())
@@ -151,6 +151,16 @@ public:
     write(it->second);
     if (!first)
       return;
+
+    // The portable identity renumbers these. A detached host plan stores
+    // the original symbol and type numbers. Bind each first-use ordinal to
+    // its original number, in traversal order (including per-body resets).
+    // Other IDs are already exact in the portable stream.
+    std::array<uint8_t, 9> binding{};
+    binding[0] = static_cast<uint8_t>(space);
+    for (unsigned i = 0; i != 8; ++i)
+      binding[1 + i] = static_cast<uint8_t>(uint64_t(id) >> (8 * i));
+    producer->plan.update(binding);
 
     const auto &model = producer->model;
     auto declaration = [&](const auto *info) {
@@ -992,10 +1002,16 @@ struct StagedProgramIdentity {
       throw std::logic_error("Incomplete verified macro identity");
     w.flushProducer();
     static constexpr char digits[] = "0123456789abcdef";
-    for (auto byte : evidence.hash.final()) {
-      unit.identity.push_back(digits[byte >> 4]);
-      unit.identity.push_back(digits[byte & 15]);
-    }
+    const auto append = [&](std::string &out, const auto &digest) {
+      for (auto byte : digest) {
+        out.push_back(digits[byte >> 4]);
+        out.push_back(digits[byte & 15]);
+      }
+    };
+    const auto producer = evidence.hash.final();
+    append(unit.identity, producer);
+    evidence.plan.update(producer);
+    append(unit.planBinding, evidence.plan.final());
   }
 
   static std::string input(const HirProgram &hir,

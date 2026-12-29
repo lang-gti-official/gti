@@ -1,12 +1,72 @@
 #pragma once
 
+#include "gti/macro_inputs.h"
 #include "gti/mir.h"
 #include "verified_macro_unit.h"
 
 #include "mir_body_verification_key.h"
 #include "staged_effects.h"
 
+namespace lang {
+class SemanticVisitor;
+}
+
 namespace lang::mir_detail {
+// A locator describes one macro specialization. Its evidence describes the
+// resolution and inputs against which that specialization was prepared.
+// Neither includes a request's traversal state or its invocation tokens.
+struct ProducerKey {
+  std::string identity;
+  std::string dependencies;
+  [[nodiscard]] explicit operator bool() const {
+    return !identity.empty() && !dependencies.empty();
+  }
+};
+
+struct ProducerFunction {
+  FunctionId id = 0;
+  std::string source;
+  std::size_t offset = 0;
+  std::string name;
+  bool required = false;
+  bool requiresCThreadRuntime = false;
+  bool control = false;
+};
+
+struct ProducerConstructor {
+  std::string source;
+  std::size_t offset = 0;
+};
+
+struct ProducerValidation {
+  // The root and every definition consulted by the verifier are private
+  // ordinals in the archive. Rebind uses that escape to this analysis only
+  // after the definition-site evidence agrees.
+  std::vector<ProducerFunction> functions;
+  std::vector<ProducerConstructor> constructors;
+  std::vector<MacroObservation> preparation;
+  std::vector<MacroObservation> declarationsRead;
+  // Diagnostic suppression only. A private symbol number from the prepared
+  // graph must never be used to find a variable in the consuming build.
+  std::vector<SourceSpan> declarations;
+  std::size_t depth = 0;
+};
+
+// A build can use the same authenticated body for many invocations. Keep
+// the small set of observed files separate from the immutable payload, so
+// recording a new read never means sealing the MIR a second time.
+struct ProducerExecution {
+  std::string caller;
+  std::vector<MacroObservation> observations;
+};
+
+struct ProducerRecord {
+  std::string dependencies;
+  ProducerValidation evidence;
+  std::vector<ProducerExecution> execution;
+  std::string program;
+};
+
 struct MacroProof {
   std::shared_ptr<const VerifiedMacroUnit> unit;
   std::size_t steps = 0;
@@ -31,13 +91,19 @@ struct MacroInvocation {
 // The current HIR supplies the target and failure metadata; sealed intrinsic
 // contracts are reissued by the current semantic model.
 struct StagedProgramCodec {
+  static std::string producerTarget(const TargetInfo &);
+  static std::string producerIdentity(
+      const SourceGraph &, const SemanticModel &, const FunctionInfo &,
+      const GenericSubstitution &, const VerifiedMacroUnit::SyntaxTypes &,
+      std::string_view limits, bool rawAudit);
   static std::string producerInputs(const SourceGraph &, const SourceManager &,
-                                    const TargetInfo &, const SyntaxCapture *,
-                                    SourceUnitId,
-                                    const VerifiedMacroUnit::SyntaxTypes &,
-                                    std::vector<FunctionId> pending,
-                                    size_t depth,
-                                    const Program *program = nullptr);
+                                    SourceUnitId, const Program *,
+                                    std::string_view profile,
+                                    std::string_view packages,
+                                    std::vector<MacroObservation> &prior);
+  static std::string encodeRecord(const ProducerKey &, const ProducerRecord &);
+  static std::optional<ProducerRecord> decodeRecord(const ProducerKey &,
+                                                     std::string_view);
   static std::string seal(const MacroProof &);
   static std::optional<MacroProof> load(std::string_view key,
                                         std::string_view instance,
@@ -55,6 +121,11 @@ struct StagedProgramCodec {
                                           const StagedLocals &locals);
 
 private:
+  friend class lang::SemanticVisitor;
+  // Only authenticated host records or the private editor table may enter.
+  static std::optional<MacroProof> open(std::string_view bytes,
+                                          const SemanticModel &, FunctionId,
+                                          const VerifiedMacroUnit::SyntaxTypes &);
   // Decode must bind current failure metadata before this may escape.
   static std::optional<MirProgram>
   restore(std::string_view, const SemanticModel &, const StagedLocals &,

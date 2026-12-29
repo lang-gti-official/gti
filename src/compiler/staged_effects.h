@@ -25,6 +25,9 @@ struct StagedEffects {
     std::string key, bytes; // Both empty when the build keeps no programs.
     // How often it was prepared, not counting a resident closure's use.
     std::size_t prepared = 0;
+    // A closure prepared at a shallower nesting depth has not established
+    // that this use fits the remaining call stack.
+    std::size_t depth = 0;
     // The macro's own program, whose reused bodies a build reports.
     bool macro = false;
     // Whether restoring the stored program verifies it.

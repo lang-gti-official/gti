@@ -573,15 +573,18 @@ public:
   ProceduralLowering(const ProceduralLowering &) = default;
   ProceduralLowering &operator=(const ProceduralLowering &) = delete;
   // A copy that holds no unit, kept by a cache of prepared plans so that the
-  // cache never keeps a unit alive. Only attached() may be called on it.
+  // cache never keeps a unit alive. Only attached() and retainedBytes()
+  // may be called on it.
   [[nodiscard]] ProceduralLowering detached() const {
     ProceduralLowering copy(*this);
     copy.unit_.reset();
     return copy;
   }
-  // A copy for a holder of the unit this plan was made from: equal in every
-  // member to a plan made fresh from that unit, as long as this one is
-  // unused.
+  // Estimate the detached plan's own tables, without retaining the MIR.
+  [[nodiscard]] size_t retainedBytes() const;
+  // A copy for the unit this plan was made from, or a new verified unit with
+  // the same planIdentity(). The producer digest alone deliberately allows
+  // different symbol numbers. The saved plan must still be pristine.
   [[nodiscard]] ProceduralLowering
   attached(std::shared_ptr<const VerifiedMacroUnit> unit) const {
     ProceduralLowering copy(*this);

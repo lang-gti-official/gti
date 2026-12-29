@@ -76,6 +76,10 @@ public:
   [[nodiscard]] const auto &intrinsics() const { return services; }
   [[nodiscard]] const auto &nativeRestrictions() const { return restrictions; }
   [[nodiscard]] const auto &producerIdentity() const { return identity; }
+  // A detached native plan still uses this private graph's concrete IDs.
+  // Only interchangeable graphs can share the plan. This value never
+  // selects a producer proof or a native library.
+  [[nodiscard]] const auto &planIdentity() const { return planBinding; }
   [[nodiscard]] const auto &dependencies() const { return sources; }
   [[nodiscard]] const TargetInfo &hostTarget() const { return host; }
   [[nodiscard]] const Token *location(MirBodyAddress, MirBlockId,
@@ -113,6 +117,7 @@ private:
   std::set<Restriction> restrictions;
   std::string identity;
   std::vector<Dependency> sources;
+  std::string planBinding;
 };
 // A host can install a forced executor once at startup, before starting
 // analysis threads. The driver owns process management. The frontend owns
@@ -129,12 +134,17 @@ struct MacroProofAccess {
   // build can have decided it, otherwise later builds with the same records.
   enum class Reach { None, Project, Shared };
   bool (*enabled)();
-  // A key names everything a proof rests on. The instance only names the
-  // macro: a project keeps its latest proof for each.
+  // Authentication identifies a candidate. The compiler validates it against
+  // current dependencies. A project keeps one proof per instance.
   std::string (*read)(std::string_view key, std::string_view instance);
   void (*write)(std::string_view key, std::string_view instance,
                 std::string_view proof, Reach);
   Reach (*saves)();
+  // A shared proof can be authentic yet out of date. A host with separate
+  // stores lets the compiler try the project's proof independently, subject
+  // to exactly the same authority checks as read().
+  std::string (*readFrom)(std::string_view key, std::string_view instance,
+                          Reach) = nullptr;
 };
 const MacroProofAccess *macroProofAccess();
 void installProceduralExecutor(ProceduralExecutor,

@@ -880,6 +880,12 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         produced->localWarnings.assign(diagnostics.begin() + warningsBefore,
                                        diagnostics.end());
     }
+    if (fileInputs.snapshot) {
+      const auto *owner = sourceGraph->findUnit(currentSourceUnit);
+      fileInputs.snapshot->record(
+          reused ? reused->observations : fileInputs.observations,
+          owner ? owner->path.generic_string() : std::string{});
+    }
     const auto expression = sealed->expression;
     proceduralActive.back().expression = expression;
     const auto diagnosticStart = diagnostics.size();

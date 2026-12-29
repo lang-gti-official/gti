@@ -8,6 +8,9 @@
 #include <string_view>
 
 namespace lang {
+namespace lsp {
+class FrontendSnapshotState;
+}
 class StagedDependencyCache;
 struct StagedEffects;
 namespace mir_detail {
@@ -52,6 +55,8 @@ public:
   // Names by content all that packages added here for this analysis. A macro
   // proof that rests on package data is saved under it.
   std::string packageRecords;
+  // A speculative editor query may only consume producer records.
+  bool speculative = false;
   // Repeats what preparing a macro producer added here, for a build that
   // restores its saved proof instead. Returns whether the store already held
   // the producer's program, as preparing it would have.
@@ -89,6 +94,11 @@ public:
 private:
   friend class mir_detail::VerificationSession;
   friend class LoweringReuse;
+  friend class lsp::FrontendSnapshotState;
+  friend class SemanticVisitor;
+  // Process-private verified records only. This is never the public staged
+  // MIR store, whose contents are inputs to verification, not its authority.
+  std::shared_ptr<StagedMacroStore> editorProducers;
   std::unique_ptr<class LoweringStore> lowerings;
   struct Storage;
   std::unique_ptr<Storage> storage;

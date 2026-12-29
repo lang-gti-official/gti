@@ -78,6 +78,7 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_proof) {
               std::vector<std::size_t>{5});
   const auto &restored = *proof->unit;
   require(restored.producerIdentity() == unit->producerIdentity());
+  require(restored.planIdentity() == unit->planIdentity());
 
   // Instruction 0 is a block's terminator, located through its statement.
   const auto same = [](const Token *a, const Token *b) {
@@ -138,14 +139,18 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_proof_proves_again) {
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
   const auto stdlib = root / "stdlib";
   static std::size_t proofs = 0;
-  static std::string saved;
+  static std::string saved, record;
+  static bool offer = false;
   using Reach = MacroProofAccess::Reach;
   static auto reach = Reach::Shared, wrote = Reach::None;
   static const MacroProofAccess host{
       [] { return true; },
-      [](std::string_view, std::string_view) { return std::string{}; },
-      [](std::string_view key, std::string_view, std::string_view, Reach to) {
+      [](std::string_view key, std::string_view) {
+        return offer && key == saved ? record : std::string{};
+      },
+      [](std::string_view key, std::string_view, std::string_view bytes, Reach to) {
         ++proofs;
+        record = bytes;
         saved = key;
         wrote = to;
       },
@@ -198,14 +203,20 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_proof_proves_again) {
               !cold.receipts.empty() && empty->programs.size() == 1,
           "the first build proves its macro and saves the proof");
 
-  // Package data can decide a proof, so the proof is found by its contents.
+  // A host returns the previous record under the same specialization key.
+  // Both adding and changing package data must refuse that record.
   const auto alone = saved;
-  require(build(std::make_shared<Store>(), {}, "one").proofs == 1 &&
-              saved != alone,
-          "package data is not in the proof's key");
-  const auto one = saved;
-  build(std::make_shared<Store>(), {}, "two");
-  require(saved != one, "other package data gives the same key");
+  offer = true;
+  require(build(std::make_shared<Store>(), {}).proofs == 0,
+          "the cold proof was not usable");
+  for (const char *packages : {"one", "two"}) {
+    require(build(std::make_shared<Store>(), {}, packages).proofs == 1 &&
+                saved == alone,
+            "package change did not replace evidence at the same locator");
+    require(build(std::make_shared<Store>(), {}, packages).proofs == 0,
+            "the replacement package proof was not usable");
+  }
+  offer = false;
 
   // The host decides who may read a proof, or that nobody may.
   require(wrote == Reach::Shared, "a shared proof went elsewhere");

@@ -288,10 +288,14 @@ def project():
         proofs(namespace, True)[0].unlink()
         edit("app/src/main.gti", "same!({4 + 1})", "same!({5 + 0})")
         run({"hit", "miss"})
-        # An edit of a macro replaces its proof.
+        # Only the local macro changes. Keep the package's proof intact
+        # under the same name even as the local slot is replaced.
+        before = {path.name: path.read_bytes() for path in proofs(namespace, True)}
         edit("app/src/local.gti", "limit(4) != 8", "limit(5) != 10")
-        run({"miss"})
-        assert {path.name for path in proofs(namespace, True)} == own and not shared(namespace)
+        run({"miss", "hit"})
+        after = {path.name: path.read_bytes() for path in proofs(namespace, True)}
+        assert before.keys() == after.keys() == own and not shared(namespace)
+        assert sum(before[name] != after[name] for name in own) == 1
         assert (work / LIFETIME).read_bytes() == lifetime
 
         # A clean build with these and their libraries, even under the names it

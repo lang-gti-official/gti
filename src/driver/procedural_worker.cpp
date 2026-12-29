@@ -57,12 +57,17 @@ long long micros(Clock::time_point t) {
 #if defined(__APPLE__) || defined(__linux__)
 // Producer bytes are authorized only by the private driver, in a
 // different directory and HMAC domain from executable library records.
-std::string proofKey(std::string_view input) {
+std::string proofKey(std::string_view input, std::string_view variant = {}) {
   const auto &env = cachedLibraryEnvironment();
   if (!env || env->image.hash.size() != 64 || input.empty())
     return {};
   detail::IdentityBuilder key;
-  key.add("format", "gti-producer-v1");
+  key.add("format", "gti-producer-v2");
+  // Within a stable locator, a shared store can retain several versions
+  // (e.g. switching a configuration flag and back). The signed record
+  // always carries the full evidence too. Projects still own one slot.
+  if (!variant.empty())
+    key.add("version", variant);
   key.add("compiler", env->image.hash);
   key.add("query", input);
   return key.finish();
@@ -94,38 +99,46 @@ void traceProof(const char *op, const char *scope, const char *result,
                op, scope, result, q.finishHex().c_str(), i.finishHex().c_str(),
                store && store->available() ? store->name().c_str() : "-");
 }
+std::string readProof(std::string_view key, std::string_view instance,
+                      MacroProofAccess::Reach reach) {
+  using Reach = MacroProofAccess::Reach;
+  if (reach != Reach::Shared && reach != Reach::Project)
+    return {};
+  // Only a process that already counts as having used an earlier build's
+  // records looks at project proofs. The answer never changes back, so
+  // nothing it derives from one can reach the shared proofs.
+  if (reach == Reach::Project && ProjectRecords::ownOnly()) {
+    traceProof("read", "project", "own-only", key, instance);
+    return {};
+  }
+  const bool shared = reach == Reach::Shared;
+  auto store = shared ? saved::Store(proofKey(key, instance), saved::Record::Producer)
+                      : projectProof(key, instance, false);
+  std::string bytes;
+  const bool hit = store.available() &&
+                   store.read(64u << 20, bytes) == saved::Store::Lookup::Hit;
+  traceProof("read", shared ? "shared" : "project",
+             hit ? "hit" : store.failureReason(), key, instance, &store);
+  return bytes;
+}
 const MacroProofAccess proofAccess{
     []() { return cacheEnabled && !std::getenv("GTI_MACRO_DISABLE_CACHE"); },
     [](std::string_view key, std::string_view instance) {
-      std::string bytes;
-      const auto read = [&](const char *scope, saved::Store store) {
-        const bool hit = store.available() && store.read(64u << 20, bytes) ==
-                                                  saved::Store::Lookup::Hit;
-        traceProof("read", scope, hit ? "hit" : store.failureReason(), key,
-                   instance, &store);
-        return hit;
-      };
-      // Only a process that already counts as having used an earlier build's
-      // records looks at the project's proofs. That answer never changes back,
-      // so nothing it derives from one can reach the shared proofs.
-      if (!read("shared",
-                saved::Store(proofKey(key), saved::Record::Producer))) {
-        if (!ProjectRecords::ownOnly())
-          read("project", projectProof(key, instance, false));
-        else
-          traceProof("read", "project", "own-only", key, instance);
-      }
+      using Reach = MacroProofAccess::Reach;
+      auto bytes = readProof(key, instance, Reach::Shared);
+      if (bytes.empty())
+        bytes = readProof(key, instance, Reach::Project);
       return bytes;
     },
     [](std::string_view key, std::string_view instance, std::string_view bytes,
        MacroProofAccess::Reach reach) {
       const bool shared = reach == MacroProofAccess::Reach::Shared;
       const char *scope = shared ? "shared" : "project";
-      if (!savingAllowed) {
+      if (!savingAllowed || reach == MacroProofAccess::Reach::None) {
         traceProof("write", scope, "disabled", key, instance);
         return;
       }
-      auto store = shared ? saved::Store(proofKey(key), saved::Record::Producer)
+      auto store = shared ? saved::Store(proofKey(key, instance), saved::Record::Producer)
                           : projectProof(key, instance, true);
       const bool published = store.available() && store.publish(bytes, {});
       traceProof("write", scope, published ? "saved" : store.failureReason(),
@@ -139,7 +152,8 @@ const MacroProofAccess proofAccess{
       return ProjectRecords::ownOnly()             ? Reach::Shared
              : ProjectRecords::directory().empty() ? Reach::None
                                                    : Reach::Project;
-    }};
+    },
+    readProof};
 constexpr int channel = 3, imageFile = 4;
 #endif
 // The worker's exit status when its own exchange deadline passed.
@@ -1301,11 +1315,10 @@ std::function<void()> takePreparationHold() {
 }
 std::atomic<std::uint64_t> preparations{0};
 // What a request needs from its unit before it runs: the plan and the
-// identities made from it. A unit is immutable, so they are made once for each
-// unit in this process, by its first request; concurrent requests for the
-// unit wait for that one (Once). A refusal is the plan's own outcome and is
-// given again, the same, to every later request. Any other failure is not:
-// the next request tries again. Nothing here is stored outside the process.
+// identities made from it. One flight serves all requests for the same
+// verified graph, even after eviction and restoration of the MIR. A refusal
+// stays with its unit. Other failures give up the turn to the next request.
+// Nothing here is stored outside the process.
 class PreparedMacro {
 public:
   // The plan for one request. Every request gets its own copy of a plan that
@@ -1334,14 +1347,47 @@ private:
     std::shared_ptr<const PreparedMacro> macro;
     std::exception_ptr refusal;
   };
+  using Flight = std::shared_ptr<Once<Outcome>>;
   struct Slot {
     std::weak_ptr<const VerifiedMacroUnit> unit;
-    std::shared_ptr<Once<Outcome>> outcome = std::make_shared<Once<Outcome>>();
+    Flight outcome;
+  };
+  struct Plan {
+    Flight outcome = std::make_shared<Once<Outcome>>();
+    size_t bytes = 0;
+    std::uint64_t used = 0;
   };
   struct Slots {
     std::mutex mutex;
     std::map<const VerifiedMacroUnit *, Slot> units;
-    size_t pruneAt = 64;
+    std::map<std::string, Plan> plans;
+    size_t pruneAt = 64, bytes = 0;
+    std::uint64_t clock = 0;
+
+    // Hold no MIR here. Never evict a flight in progress or one still owned
+    // by a live unit. Keep recent detached plans for reloaded proofs, bounded
+    // independently of the resident image table and its worker processes.
+    void trim() {
+      const auto over = [&] {
+        return plans.size() > 64 || bytes > (size_t(64) << 20);
+      };
+      if (units.size() < pruneAt && !over())
+        return;
+      std::erase_if(
+          units, [](const auto &entry) { return entry.second.unit.expired(); });
+      pruneAt = std::max<size_t>(64, 2 * units.size());
+      while (over()) {
+        auto victim = plans.end();
+        for (auto it = plans.begin(); it != plans.end(); ++it)
+          if (it->second.outcome.use_count() == 1 &&
+              (victim == plans.end() || it->second.used < victim->second.used))
+            victim = it;
+        if (victim == plans.end())
+          break;
+        bytes -= victim->second.bytes;
+        plans.erase(victim);
+      }
+    }
   };
   static Slots &slots() {
     static Slots all;
@@ -1363,21 +1409,28 @@ PreparedMacro::of(const std::shared_ptr<const VerifiedMacroUnit> &unit,
                   const std::function<bool()> &cancelled, bool &made,
                   long long &wait) {
   made = false;
-  std::shared_ptr<Once<Outcome>> prepared;
+  Flight prepared;
+  auto &all = slots();
+  require(unit != nullptr);
+  const auto &binding = unit->planIdentity();
   {
-    auto &[mutex, units, pruneAt] = slots();
-    const std::lock_guard lock(mutex);
-    // The slots of units that are gone go once there are many.
-    if (units.size() >= pruneAt) {
-      std::erase_if(
-          units, [](const auto &entry) { return entry.second.unit.expired(); });
-      pruneAt = std::max<size_t>(64, 2 * units.size());
+    const std::lock_guard lock(all.mutex);
+    auto &slot = all.units[unit.get()];
+    if (slot.unit.lock() == unit) {
+      prepared = slot.outcome;
+    } else {
+      // A new owner (possibly at an old address). The binding includes
+      // exact IDs stored by the detached plan; the image key does not.
+      if (binding.empty()) {
+        prepared = std::make_shared<Once<Outcome>>();
+      } else {
+        auto &plan = all.plans[binding];
+        plan.used = ++all.clock;
+        prepared = plan.outcome;
+      }
+      slot = Slot{unit, prepared};
+      all.trim();
     }
-    auto &slot = units[unit.get()];
-    // A slot whose unit is gone belongs to an earlier unit at this address.
-    if (slot.unit.lock() != unit)
-      slot = Slot{unit};
-    prepared = slot.outcome;
   }
   const auto start = Clock::now();
   const auto outcome = Once<Outcome>::get(prepared, cancelled, [&] {
@@ -1394,6 +1447,21 @@ PreparedMacro::of(const std::shared_ptr<const VerifiedMacroUnit> &unit,
       return Outcome{nullptr, std::current_exception()};
     }
   });
+  if (made && !binding.empty()) {
+    const size_t bytes =
+        outcome->macro ? outcome->macro->pristine_.retainedBytes() : 0;
+    const std::lock_guard lock(all.mutex);
+    const auto it = all.plans.find(binding);
+    if (it != all.plans.end() && it->second.outcome == prepared) {
+      if (outcome->refusal)
+        all.plans.erase(it);
+      else {
+        it->second.bytes = bytes;
+        all.bytes += bytes;
+        all.trim();
+      }
+    }
+  }
   wait = micros(start);
   if (outcome->refusal)
     std::rethrow_exception(outcome->refusal);

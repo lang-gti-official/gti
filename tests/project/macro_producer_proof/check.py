@@ -55,6 +55,8 @@ try:
     check("hit", "miss", 123)
     check("miss", "hit", 123, "--constexpr-steps", "500000")
     check("hit", "hit", 123, "--constexpr-steps", "500000")
+    check("miss", r"(?:hit|miss)", 123, "--execution-profile", "concurrent")
+    check("hit", "hit", 123, "--execution-profile", "concurrent")
 
     helper = Path("helper.gti")
     original = helper.read_text()
@@ -91,11 +93,12 @@ try:
     helper.write_text("\n" + original)
     check("miss", r"(?:miss|hit)", 123)
     helper.write_text(original)
-    # A real directive still requires the full caller, including its body.
+    # A directive local to a caller does not select any producer tokens.
+    # The helper's ALTERNATE branch above did, even with the same source.
     main.write_text("#define FLAG\n" + body)
-    check("miss", r"(?:miss|hit)", 123)
+    check("hit", "hit", 123)
     main.write_text("#define FLAG\n" + body.replace("{123}", "{7}"))
-    check("miss", "hit", 7)
+    check("hit", "hit", 7)
     main.write_text(body)
 
     # An edit inside an imported runtime caller does not change its producer.
@@ -103,13 +106,14 @@ try:
     sidebar.write_text('export module sidebar;\nimport "library.gti";\n'
                        'export int sidebarValue() { return pick!({7}); }\n')
     main.write_text('import "sidebar.gti";\nint main() { return sidebarValue(); }\n')
-    check("miss", r"(?:miss|hit)", 7)
+    check("hit", "hit", 7)
     sidebar.write_text(sidebar.read_text().replace("{7}", "{123}"))
     check("hit", "hit", 123)
+    # Even constexpr functions here are invisible at the definition site.
     sidebar.write_text(sidebar.read_text() + "constexpr int added() { return 1; }\n")
-    check("miss", r"(?:miss|hit)", 123)
+    check("hit", "hit", 123)
     sidebar.write_text(sidebar.read_text().replace("return 1;", "return 2;"))
-    check("miss", r"(?:miss|hit)", 123)
+    check("hit", "hit", 123)
 
 finally:
     for root in (proofs, libraries, home / ".gti-macro-expansions-v1" / namespace):

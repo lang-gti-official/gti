@@ -23,19 +23,13 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   // Isolate pre-staging inputs from the native library key. The ordinary
   // interpreter never fingerprints these source units for the AOT driver.
   SourceGraph graph;
-  const auto inputs = [&](const TargetInfo &target,
-                          std::vector<FunctionId> pending = {},
-                          size_t depth = 1) {
-    return mir_detail::StagedProgramCodec::producerInputs(
-        graph, result.sources, target, nullptr, graph.entryUnit(),
-        unit->syntaxTypes(), std::move(pending), depth);
+  using Codec = mir_detail::StagedProgramCodec;
+  const auto inputs = [&](const TargetInfo &target) {
+    return Codec::producerTarget(target);
   };
   auto target = TargetInfo::host();
   const auto baseline = inputs(target);
   require(!baseline.empty());
-  require(inputs(target, {1, 2}) == inputs(target, {2, 1}));
-  require(inputs(target, {1}) != inputs(target, {2}));
-  require(inputs(target, {}, 2) != baseline);
   auto changedTarget = target;
   changedTarget.dataLayout = TargetDataLayout::unsupported();
   require(inputs(changedTarget) != baseline);
@@ -46,7 +40,12 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   ++changedTarget.build.optimization;
   require(inputs(changedTarget) != baseline);
   graph = result.sourceGraph;
-  require(inputs(target).empty());
+  const auto evidence = [&] {
+    std::vector<MacroObservation> prior;
+    return Codec::producerInputs(graph, result.sources, graph.entryUnit(),
+                                 nullptr, {}, {}, prior);
+  };
+  require(evidence().empty());
   // Request parser fingerprints without installing a global native driver.
   struct EmptyStore final : StagedMacroStore {
     std::optional<std::string> read(std::string_view) const override {
@@ -62,14 +61,14 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
       {stdlib / "prelude.gti"}, {}, {stdlib});
   require(parsed.semanticValid);
   graph = parsed.sourceGraph;
-  const auto fresh = inputs(target);
+  const auto fresh = evidence();
   require(!fresh.empty());
   const auto dependency = graph.sourceUnitForPath(
       (root / "tests/project/verified_macro_unit/library.gti").string());
   require(dependency != 0);
   // Main 65bfcf66a removed SourceUnit::verifiedProjectBodies, the runtime
   // scheduling flag this step used to set; producer inputs never read it.
-  if (inputs(target) != fresh)
+  if (evidence() != fresh)
     throw std::runtime_error("producer inputs are not stable");
   const auto plan = ProceduralLowering::macro(unit);
   const auto env = currentLibraryEnvironment();

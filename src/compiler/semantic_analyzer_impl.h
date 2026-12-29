@@ -2473,8 +2473,21 @@ private:
       std::set<std::shared_ptr<const StagedEffects>> merged;
     };
     std::vector<Preparation> preparing;
+    // A nested program already resident in the build that saved the
+    // producer may be introduced by the producer in this request.
+    std::map<std::string, std::size_t> introducedPrograms;
+    bool introduced(const StagedEffects::Program &row) const {
+      auto it = introducedPrograms.find(row.key);
+      return it != introducedPrograms.end() && it->second >= row.depth;
+    }
     void noteEffects(const std::shared_ptr<const StagedEffects> &nested,
                      bool resident) {
+      if (nested && !resident)
+        for (const auto &row : nested->programs)
+          if (!row.key.empty() && !row.macro && row.prepared) {
+            auto &depth = introducedPrograms[row.key];
+            depth = std::max(depth, row.depth);
+          }
       if (!nested && !preparing.empty())
         preparing.back().effects->complete = false;
       if (nested && !preparing.empty() &&
@@ -2508,14 +2521,13 @@ private:
       unsigned uses = 1;
     };
     std::unordered_multimap<std::size_t, ClosureEntry> closures;
-    // Request-local locators only. No closure, MIR or syntax survives eviction.
-    struct EvictedProof {
-      Key key;
-      std::size_t depth;
-      std::string query;
-      std::string producer;
+    // All staging workers of this request share verified macro programs.
+    // A new frontend/snapshot has to authenticate and validate them again.
+    struct ProducerSlot {
+      std::weak_ptr<const Closure> pending;
+      std::shared_ptr<const Closure> published;
     };
-    std::vector<EvictedProof> evictedProofs;
+    std::map<std::string, ProducerSlot> producers;
     std::size_t closureBytes = 0;
     double evictionAge = 0;
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
@@ -2641,10 +2653,8 @@ private:
       const std::optional<ConstantValue> &receiver,
       std::vector<FunctionId> completed,
       std::vector<ConstructorId> constructors);
+  void configureEditedBodyProofs(Impl &worker) const;
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
-  // Whether an error already reported lies in a declaration the unit uses: one
-  // of its functions, its classes and their fields, or its constants.
-  [[nodiscard]] bool errorReportedIn(const VerifiedMacroUnit &unit) const;
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;
 
