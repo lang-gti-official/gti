@@ -3,12 +3,12 @@ import std.vector;
 
 mut int observed = 0;
 
-class Guard {
-  int& value;
+class Guard<lifetime a> {
+  int&<a> value;
 public:
-  Guard(int& value) : value(value) {}
+  Guard(int&<a> value) : value(value) {}
   ~Guard() { observed += this.value; }
-  int& ref() { return this.value; }
+  int&<a> ref() { return this.value; }
 };
 class Owner {
   mut std::vector<int> values;

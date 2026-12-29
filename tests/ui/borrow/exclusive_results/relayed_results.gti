@@ -11,7 +11,7 @@ class Cursor<lifetime o> {
   int count = 3;
 public:
   Cursor(mut Box&<o> b) : box(b) {}
-  int&<o> value() mut { return this.box.value; }
+  int&<this> value() mut { return this.box.value; }
   int& own_count() { return this.count; }
   int peek() { return this.box.value; }
 };

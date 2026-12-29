@@ -17,7 +17,7 @@ class Cursor<lifetime o> {
   mut Store&<o> store;
 public:
   Cursor(mut Store&<o> store) : store(store) {}
-  std::vector<int>&<o> items() mut { return this.store.cell.get_mut(); }
+  std::vector<int>&<this> items() mut { return this.store.cell.get_mut(); }
   void reset() { std::vector<int> old = this.store.cell.replace(std::vector<int>()); }
 };
 int owned(mut Store& store) {

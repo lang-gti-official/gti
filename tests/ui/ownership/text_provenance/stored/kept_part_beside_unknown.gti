@@ -7,16 +7,16 @@ extern "C" { void opaque_effect(void* context); }
 
 using Names = std::vector<std::string_view>;
 
-std::string_view part(std::string_view text) { return text.substr(uint64_t(1)); }
+std::string_view<a> part<lifetime a>(std::string_view<a> text) { return text.substr(uint64_t(1)); }
 
-class Keeper {
-  mut Names names{};
+class Keeper<lifetime n> {
+  mut std::vector<std::string_view<n>> names{};
 
-  mut Names& get() mut { return this.names; }
+  mut std::vector<std::string_view<n>>& get() mut { return this.names; }
 
 public:
   Keeper() = default;
-  void accessor(std::string_view text) mut {
+  void accessor(std::string_view<n> text) mut {
     unsafe { opaque_effect(nullptr); }
     this.get().push_back(part(text));
   }

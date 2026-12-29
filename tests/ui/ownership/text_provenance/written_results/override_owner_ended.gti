@@ -48,7 +48,7 @@ char throughWritten() {
 class Relay {
 public:
   Relay() {}
-  virtual std::string_view beside(std::string_view other) { return other; }
+  virtual std::string_view<a> beside<lifetime a>(std::string_view<a> other) { return other; }
 };
 char throughParameter(Relay& base) {
   mut std::string_view kept = "none";
