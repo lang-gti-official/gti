@@ -7,6 +7,7 @@
 #include "gti/optimization/dataflow.h"
 #include "gti/optimization/safety.h"
 #include "gti/optimization/sccp.h"
+#include "gti/support.h"
 #include "mir_borrow_audits.h"
 #include "mir_carrier_flow.h"
 #include "mir_carrier_types.h"
@@ -14278,6 +14279,7 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
     const CompleteBorrowQueries &queries,
     const std::function<bool(const MirFunctionInstance &, MirBlockId)>
         &emptyReturn) {
+  const PhaseTimeScope borrowTime("mir-borrow-contracts");
   // Establish the storage invariant before allowing a text-field shell to
   // omit an external dependency. No caller-supplied flag grants this fact.
   // Text is checked as a borrow like any other (L-OWN-02 phase 4): stores by
