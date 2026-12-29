@@ -480,6 +480,13 @@ unsafe {
 }
 ```
 
+C can keep a function and run it during a later call. A C call that needs no
+`unsafe` therefore counts as running every function that the program gives to C
+anywhere, and a borrow of a global that one of them changes cannot be in use
+across it. The `unsafe` around any other C call promises, with the validity of
+the pointers, that no kept function changes what is borrowed there. The
+functions that a call itself gives to C always count.
+
 Semantics selects the function identity and exact signature. HIR and MIR carry
 one stable adapter row, and the backend emits an `extern "C" noexcept` thunk.
 The thunk has process lifetime, so a same-thread C library may retain its

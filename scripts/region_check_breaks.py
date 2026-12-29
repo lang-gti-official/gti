@@ -188,12 +188,17 @@ brk('a closure is checked after its callers', CHECK, '          if (instruction.
 brk('a closure is judged apart from the body around it', CHECK, '    if (key.first == MirBodyKind::Lambda) {\n      auto made', '    if (key.first == MirBodyKind::Lambda && !BROKEN) {\n      auto made',
     'the body around it is refused for the same text, so the program is refused')
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
-brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
+brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;',
+    'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
 brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
-brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))')
-brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) &&\n            !values')
-brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())')
-brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)')
+brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))',
+    'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
+brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) &&\n            !values',
+    'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
+brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())',
+    'names that share a spelling count as the worst of them')
+brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)',
+    'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
 brk('a default type argument is overlooked', WRITTEN, 'return !one.defaultType ||', 'return BROKEN || !one.defaultType ||')
 brk('what `constexpr for` makes for an element counts as unknown', WRITTEN,
     'last.lexeme == "__constexpr_for_element")', 'last.lexeme == "__constexpr_for_element" && !BROKEN)',
@@ -201,7 +206,8 @@ brk('what `constexpr for` makes for an element counts as unknown', WRITTEN,
 brk('the bytes of a file count as unknown', WRITTEN,
     '  case TokenKind::EMBED_BYTES:\n    return true;', '    return true;\n  case TokenKind::EMBED_BYTES:\n    return !BROKEN;',
     'it could only refuse more, and the scheme describes such a name first')
-brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))')
+brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))',
+    'a static call there is refused for not showing its class, too')
 
 # --- what a body writes (LC-3)
 brk('written: a local keeps its own lifetimes', BODY, 'written = writtenSlots(id, type);', 'if (!BROKEN)\n        written = writtenSlots(id, type);')
@@ -859,6 +865,11 @@ brk('C does not call what a call gives it', GLOBALS,
 brk('a record that C gets holds no function', GLOBALS,
     '      return holdsNativeFunction(field.type, program, seen);',
     '      return !BROKEN && holdsNativeFunction(field.type, program, seen);')
+brk('no C function keeps a callback', GLOBALS,
+    '  return unit == units.end() || unit->role == SourceUnitRole::Application;',
+    '  return !BROKEN && (unit == units.end() || unit->role == SourceUnitRole::Application);')
+brk('safe code answers for the callbacks that C kept', GLOBALS,
+    '  if (unsafe)\n    return false;', '  if (unsafe || BROKEN)\n    return false;')
 
 order = []
 

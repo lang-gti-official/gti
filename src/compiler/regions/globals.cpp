@@ -857,11 +857,13 @@ bool holdsNativeFunction(const SemanticType &type, const MirProgram &program,
   });
 }
 
-// Whether a call of a C function can call back into the program. The functions
-// behind the standard library keep none, so they call only what this call gives
-// them. Those of a program can also run a callback that an earlier call gave.
-bool callsBack(const MirFunctionInstance &target, const HirProgram &hir,
-               const MirProgram &program) {
+// Whether a call of a C function can call back into the program. Every C
+// function runs what this call gives it. One of the program's own can also run
+// what an earlier call gave. The `unsafe` around a call answers for that, as it
+// does around every such call in Rust; one that needs none is safe code. The
+// functions behind the standard library keep none.
+bool callsBack(const MirFunctionInstance &target, bool unsafe,
+               const HirProgram &hir, const MirProgram &program) {
   std::set<HirClassInstanceId> seen;
   const auto *instance = hir.findFunctionInstance(target.id);
   if (!instance || instance->declaration != target.declaration ||
@@ -869,6 +871,8 @@ bool callsBack(const MirFunctionInstance &target, const HirProgram &hir,
         return holdsNativeFunction(type, program, seen);
       }))
     return true;
+  if (unsafe)
+    return false;
   const auto &units = hir.analysisSeal().sourceGraph.units;
   const auto unit = std::ranges::find_if(
       units, [&](const auto &one) { return one.id == instance->sourceUnit; });
@@ -1123,7 +1127,10 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           boundary = false;
           node.invokes.clear();
           if (!callee || instruction.nativeCallbackAdapter ||
-              callsBack(*callee, hir, program))
+              callsBack(*callee,
+                        instruction.unsafeOperation !=
+                            UnsafeOperationKind::None,
+                        hir, program))
             node.invokes = calls->fromC();
           node.direct.accesses.readsForeign = true;
           node.direct.accesses.writesForeign = true;
