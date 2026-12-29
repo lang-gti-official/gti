@@ -440,6 +440,9 @@ private:
     // the type of an instance lost it, and that of a local is worked out from
     // its use. In a signature it is `static`.
     bool openResults = false;
+    // The same for a result that a parameter could lend, in the type arguments
+    // of a class that does not call by their signature alone (`isCalledAs`).
+    bool untiedResults = false;
   };
 
   // A class or enum being built with the others it is mutually recursive with.
@@ -633,6 +636,7 @@ private:
   SchemeRegion signatureResultRegion(const std::vector<RegionType> &parameters,
                                      RegionType &signature, Frame &frame);
   bool isComputed(ClassId id) const;
+  bool isCalledAs(ClassId id);
   SchemeRegion computedRegion(const std::vector<RegionType> &arguments,
                               Frame &frame);
   RegionType reduceComputed(const RegionType &computed, SemanticType erased,
@@ -717,6 +721,8 @@ private:
   std::optional<std::multimap<IntrinsicKind, FunctionId>> intrinsicFunctions;
   std::vector<std::pair<SemanticType, std::unique_ptr<RegionScheme>>>
       instanceLambdas;
+  // Whether each class holds a function pointer (`isCalledAs`).
+  std::unordered_map<ClassId, bool> calledAs;
   std::map<ClassId, ExactPattern> exactPatterns;
   std::vector<Group *> building;
   // The schemes whose variances are not final yet.
@@ -1044,6 +1050,45 @@ auto SemanticVisitor::Impl::RegionSchemes::signatureResultRegion(
     addBound(contentsOf(signature.binder).bounds, region, result);
   for (const GenericParameterId parameter : suppliers.parameters)
     addBound(contentsOf(signature.binder).bounds, parameter, result);
+  return result;
+}
+
+// Whether objects of the class hold a function pointer. Nothing but the
+// signature says what a call of one needs, so its result stays tied to the
+// arguments that it can borrow from. What calls through other objects need is
+// inferred from the bodies that they run.
+bool SemanticVisitor::Impl::RegionSchemes::isCalledAs(ClassId id) {
+  if (const auto known = calledAs.find(id); known != calledAs.end())
+    return known->second;
+  const std::function<bool(const SemanticType &)> native =
+      [&](const SemanticType &type) {
+        return type.kind == SemanticType::NativeFunction ||
+               (type.kind != SemanticType::FunctionSignature &&
+                std::ranges::any_of(type.arguments, native));
+      };
+  const auto points = [&](const Key &key) {
+    if (key.first != Kind::Class)
+      return false;
+    if (impl.classInfo(key.second).compilerCapability ==
+        CompilerCapabilityTypeKind::FunctionPointer)
+      return true;
+    const auto *info = impl.semanticModel.findClassType(key.second);
+    return info && std::ranges::any_of(info->fields, [&](const auto &field) {
+             return native(field.type);
+           });
+  };
+  std::set<Key> seen{{Kind::Class, id}};
+  std::vector<Key> pending{{Kind::Class, id}};
+  bool result = false;
+  while (!pending.empty() && !result) {
+    const Key key = pending.back();
+    pending.pop_back();
+    result = points(key);
+    for (const Key &next : memberTypes(key).held)
+      if (seen.insert(next).second)
+        pending.push_back(next);
+  }
+  calledAs.emplace(id, result);
   return result;
 }
 
@@ -1623,9 +1668,13 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     return slots;
   };
   const auto nested = [&] {
+    Frame inner = frame;
+    inner.untiedResults = frame.openResults && (type.kind == SemanticType::Class
+                                                    ? !isCalledAs(type.classId)
+                                                    : frame.untiedResults);
     for (const SemanticType &argument : type.arguments) {
       result.arguments.push_back(skeleton(
-          argument, frame, pattern.child(result.arguments.size(), argument)));
+          argument, inner, pattern.child(result.arguments.size(), argument)));
       if (argument.kind == SemanticType::TypePack && !argument.concretePack)
         result.arguments.back().packExpansion = true;
     }
@@ -1727,9 +1776,17 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     std::optional<SchemeRegion> supplied;
     const std::size_t parameterRegions =
         contentsOf(result.binder).regions.size();
+    const RegionSource own = inner.elide;
+    // The type of an instance does not say what a result borrows; what its
+    // methods need of the two is inferred. A result that is a reference always
+    // borrows from an argument.
+    const bool open = frame.untiedResults &&
+                      type.kind == SemanticType::FunctionSignature &&
+                      type.arguments.front().kind != SemanticType::Reference;
     inner.elide = [&] {
       if (!supplied)
-        supplied = signatureResultRegion(parameters, result, frame);
+        supplied =
+            open ? own() : signatureResultRegion(parameters, result, frame);
       return *supplied;
     };
     result.arguments.push_back(

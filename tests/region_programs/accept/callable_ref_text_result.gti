@@ -1,0 +1,9 @@
+// The pointer inside is called by its signature, which ties a result to the
+// arguments. So the type of the object has to say the same.
+//! native
+import std.functional;
+int main() {
+  auto c = [](int& x) -> std::string_view<static> { return "none"; };
+  std::function_ref<std::string_view(int&)> f{c};
+  { int n = 1; if (f(n).size() != 4u64) { return 1; } }
+  return 0; }

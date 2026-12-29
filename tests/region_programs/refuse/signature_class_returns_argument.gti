@@ -1,0 +1,8 @@
+//! This call can keep the borrow for the whole program
+//! native
+// The class says that its result is `static` and returns the argument.
+import std.functional;
+import std.vector;
+class B<lifetime a> { public: int&<a> n; B(int&<a> n) : n(n) {} };
+class Fake<R(A)> { public: Fake() {} R go(A a) { return a; } };
+int main() { int one = 1; mut Fake<B<static>(B<_>)> f{}; mut B<_> k = B<_>(one); { int t = 7; k = f.go(B<_>(t)); } return k.n - 7; }

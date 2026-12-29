@@ -28,7 +28,9 @@ BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN, SUGGESTION = (
     for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written", "suggestion"))
 breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
-COVERAGE = {'an alias in an `#if` is overlooked'}
+COVERAGE = {'an alias in an `#if` is overlooked',
+            'a class that calls through a pointer says less than the pointer',
+            'the type of an object ties a result to the arguments'}
 known = {}  # name -> why no test can catch it yet
 
 
@@ -899,6 +901,11 @@ brk('nobody asks what a destructor needs of its object', CHECK,
     '    if (!dispatched(key) && key.first != MirBodyKind::Destructor)\n', '    if (!dispatched(key) && (BROKEN || key.first != MirBodyKind::Destructor))\n')
 brk('the callables of a restored object take one lifetime', BODY,
     '        joinCallables(at, boundRegion, result.regions[outer + i],\n', '        joinCallables(at, BROKEN ? temporaryRegion() : boundRegion, result.regions[outer + i],\n')
+# --- the results of callables
+brk('a class that calls through a pointer says less than the pointer', SCHEMES,
+    '? !isCalledAs(type.classId)', '? (BROKEN || !isCalledAs(type.classId))')
+brk('the type of an object ties a result to the arguments', SCHEMES,
+    '    const bool open = frame.untiedResults &&', '    const bool open = !BROKEN && frame.untiedResults &&')
 
 order = []
 
