@@ -1,1 +1,1 @@
-Fixed unnecessary full rebuilds when checking a function on demand charged its macro expansions to the calling macro. Verbose project builds now explain diagnostic-related fallbacks.
+GTI can now reuse unchanged functions when an edit involves independently checked macro expansions or macro-generated lambdas with a verified creator. Verbose project builds also explain why diagnostics caused a full rebuild.

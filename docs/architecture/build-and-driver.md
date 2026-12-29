@@ -1615,9 +1615,15 @@ that no edit of a function can change: one that an unchanged dependency's
 record stands for, or a declaration without one. What such a body demands may
 be unknown, so both programs must also reach the same set of them. A generated
 constructor is attributed to its written class, whose owner, base and
-field-initializer demands remain in the graph. An
-unauthenticated root, unresolved owner, changed shape, or unavailable proof
-causes a full rebuild.
+field-initializer demands remain in the graph.
+
+For a macro-generated lambda, the opening bracket can lack a written source
+location. The compiler follows the HIR values that create the lambda through
+any enclosing lambdas to a fully lowered declaration. Each step requires an
+unambiguous creator, the same source expression, and a matching demand edge.
+Naming a lambda type alone does not establish ownership. An unauthenticated
+root, unresolved owner, changed shape, or unavailable proof causes a full
+rebuild.
 The independent pointer, storage, retention and adapter checks still apply.
 The graph is not itself permission to skip a borrow check.
 
