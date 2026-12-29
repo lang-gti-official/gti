@@ -99,6 +99,13 @@ In more detail:
 A body that cannot be judged makes its callers unproven where its needs matter
 (`doubtCallers`). An error stays only if it holds whatever those needs are.
 
+## What is not judged
+
+A generic body is judged for the arguments of each use, not by itself. One that
+nothing uses is not judged, and neither is what it evaluates at compile time
+for a parameter that is still open. No code is made of either. Rust checks a
+generic body once for all arguments, so it refuses such a body and GTI does not.
+
 ## What is temporary
 
 Two checkers exist until the old one is removed. These parts serve only that

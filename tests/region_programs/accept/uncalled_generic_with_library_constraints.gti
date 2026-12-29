@@ -1,0 +1,11 @@
+// What a constraint evaluates for a parameter that is still open has no code.
+//! native
+import std.algorithm;
+import std.vector;
+T newest<T>(std::vector<T>& values, T fallback)
+  requires std::vector_element<T> && std::totally_ordered<T> && std::copyable<T> {
+  auto last = values.end();
+  auto best = std::max_element(values.begin(), last);
+  return fallback;
+}
+int main() { return 0; }
