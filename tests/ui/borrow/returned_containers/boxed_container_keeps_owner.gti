@@ -18,7 +18,7 @@ int main() {
   std::unique_ptr<std::vector<View>> boxed =
       std::make_unique<std::vector<View>>(std::move(inner));
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   mut int total = 0;
   for (auto& view : *boxed) {
     total = total + view.get();

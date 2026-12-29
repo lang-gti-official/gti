@@ -13,7 +13,7 @@ void views() {
   mut std::string_view view = owner.view();
   auto size = [&view]() -> std::size_t { return view.size(); };
   owner.append("!");  //~ ERROR GTI-S2017
-  view = "other";
+  view = "other";  //~ ERROR GTI-S2017
   std::println(size());
 }
 

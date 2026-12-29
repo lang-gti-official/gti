@@ -21,6 +21,6 @@ int main() {
   ViewCallable<int> callable{owner};
   auto view = callable[uint64_t(0)];
   ViewCallable<int> relocated = std::move(callable);  //~ ERROR GTI-S2017 Cannot move storage while an overlapping borrow
-  owner = 8;
+  owner = 8;  //~ ERROR GTI-S2017 Cannot assign to storage while an overlapping borrow may still be live.
   return view.get();
 }

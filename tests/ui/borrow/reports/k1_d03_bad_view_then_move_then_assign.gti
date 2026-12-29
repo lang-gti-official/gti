@@ -6,3 +6,4 @@ std::string long_text() { return std::string("a text long enough for the heap, y
 std::string other_text() { return std::string("another text, which is longer than the first one was, so new storage"); }
 bool yes() { return true; }
 int main() { mut std::string s = long_text(); std::string_view v = s.view(); std::string t = std::move(s); s = other_text(); return int(v.size()) - 36 + int(t.size()) - 36; }  //~ ERROR GTI-S2017
+//~| ERROR GTI-S2017
