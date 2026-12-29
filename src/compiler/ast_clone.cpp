@@ -1,4 +1,5 @@
 #include "gti/ast_clone.h"
+#include "gti/support.h"
 
 #include <memory>
 #include <utility>
@@ -234,6 +235,8 @@ private:
   }
 
   [[nodiscard]] ExprPtr cloneExpression(const Expr &expression) {
+    if (nativeStackNearlyExhausted())
+      return onFreshNativeStack([&] { return cloneExpression(expression); });
     switch (expression.exprKind()) {
     case ExprKind::Assign: {
       const auto &node = static_cast<const Assign &>(expression);

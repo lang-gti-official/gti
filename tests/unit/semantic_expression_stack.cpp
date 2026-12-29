@@ -53,6 +53,12 @@ GTI_UNIT_TEST(semantic_expression_stack) {
                  "; return value ? 0 : 1; }")
              .valid,
          "a long logical AST is valid under the default stack policy");
+  lang::FrontendOptions enforcing;
+  enforcing.nativeBorrowCheck = true;
+  expect(lang::Frontend(enforcing)
+             .analyze("expression-stack.gti", arithmetic(3000))
+             .canGenerateCode(),
+         "a long arithmetic AST is valid with the lifetime check enforcing");
   const auto good = arithmetic(32);
   const auto bad =
       "int main() { mut int owner = 1; int& held = owner; int value = " +
