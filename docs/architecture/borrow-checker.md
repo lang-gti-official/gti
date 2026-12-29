@@ -57,6 +57,19 @@ object belongs to the type, like the bounds of a Rust struct.
 These are constraints of the body's `Problem`, so the solver proves them and the
 solution verifier checks them.
 
+## Which places overlap
+
+A place is a storage root and the steps from it to a part. Two places are
+separate only if their paths part at two different fields, bases, payload
+elements or captures of one object, or at two different constant indexes. Two
+members of a union are the same memory. The solver (`conflicts`) and the
+verifier (`verifierConflicts`) each decide this with their own code, and
+`region_place_rules_agree` compares them on every short pair of paths.
+
+Neither can see a wrong path. One place needs one path, so an inherited field
+is always named through the bases that lead to it (`throughBases`): the
+destructor of a base names it like that too.
+
 ## The program-wide loop
 
 `ProgramCheck` judges callees first and repeats until nothing changes. Three

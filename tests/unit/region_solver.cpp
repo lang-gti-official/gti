@@ -569,6 +569,92 @@ GTI_UNIT_TEST(region_place_conflicts) {
   return failures;
 }
 
+// The solver and its verifier each have their own rule for which access
+// touches a borrowed place. They agree on every short pair of paths.
+GTI_UNIT_TEST(region_place_rules_agree) {
+  const std::vector<Projection> steps = {
+      {Kind::Part, 1},
+      {Kind::Part, 2},
+      {Kind::UnionMember, 1},
+      {Kind::UnionMember, 2},
+      {Kind::ConstantElement, 1},
+      {Kind::ConstantElement, 2},
+      {Kind::Element, 0},
+      {Kind::Element, 1},
+      {Kind::SharedReference, 0},
+      {Kind::MutableReference, 0},
+      {Kind::Owner, 0},
+      {Kind::Raw, 0},
+  };
+  std::vector<std::vector<Projection>> paths{{}};
+  std::size_t shorter = 0;
+  for (std::size_t from = 0, length = 1; length <= 3; ++length) {
+    const std::size_t end = paths.size();
+    shorter = end;
+    for (; from < end; ++from)
+      for (const Projection &step : steps) {
+        paths.push_back(paths[from]);
+        paths.back().push_back(step);
+      }
+  }
+  using enum AccessKind;
+  std::size_t compared = 0;
+  const auto same = [&](const auto &borrowed, const auto &accessed) {
+    for (const bool exclusive : {false, true})
+      for (const AccessKind kind : {Read, Write, Exclusive, End, EndBody})
+        for (const std::uint32_t root : {1U, 2U}) {
+          const Loan loan{.place = {.root = 1, .projections = borrowed},
+                          .exclusive = exclusive,
+                          .local = root == 1};
+          const Access access{.place = {.root = root, .projections = accessed},
+                              .kind = kind};
+          ++compared;
+          if (conflicts(loan, access) != verifierConflicts(loan, access))
+            return false;
+        }
+    return true;
+  };
+  for (std::size_t one = 0; one < paths.size(); ++one)
+    for (std::size_t other = 0; other < shorter; ++other)
+      if (!same(paths[one], paths[other]) || !same(paths[other], paths[one])) {
+        std::cerr << "the two rules differ on paths " << one << " and " << other
+                  << '\n';
+        return 1;
+      }
+  return compared < 1'000'000;
+}
+
+// An answer that calls two places separate although they are not is refused,
+// whatever made it do so.
+GTI_UNIT_TEST(region_verifier_overlap_hidden) {
+  const auto refused = [](std::vector<Projection> borrowed,
+                          std::vector<Projection> written) {
+    Builder body({4}, {});
+    const Region kept = body.variable({3}, {0});
+    body.borrow(kept, 0, 1);
+    body.problem.loans.back().place.projections = std::move(borrowed);
+    body.access(2, 1);
+    body.problem.accesses.back().place.projections = std::move(written);
+    Solution answer = solve(body.problem);
+    if (answer.conflicts.empty())
+      return -1;
+    if (verifySolution(body.problem, answer))
+      return -2;
+    answer.conflicts.clear();
+    return static_cast<int>(verifySolution(body.problem, answer).has_value());
+  };
+  const Projection a{Kind::Part, 1}, b{Kind::Part, 2};
+  const Projection one{Kind::UnionMember, 1}, two{Kind::UnionMember, 2};
+  const Projection first{Kind::ConstantElement, 0}, any{Kind::Element, 0};
+  expect("a part of the borrowed place", refused({a}, {a, b}), 1);
+  expect("the object around it", refused({a, b}, {a}), 1);
+  expect("two union members", refused({one, a}, {two, b}), 1);
+  expect("an element of unknown index", refused({first}, {any}), 1);
+  expect("what it owns", refused({{Kind::Owner, 0}, a}, {}), 1);
+  expect("two fields", refused({a}, {b}), -1);
+  return failures;
+}
+
 GTI_UNIT_TEST(region_solver_random) {
   std::mt19937 random(20261224);
   unsigned interesting = 0;

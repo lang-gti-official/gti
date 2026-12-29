@@ -189,6 +189,10 @@ brk('two parts of one object overlap', SOLVER, '        (a.kind == Kind::Part ||
 brk('a run-time index is another element', SOLVER, '    if (a.kind == b.kind && a.id != b.id &&\n',
     '    if (BROKEN && a.kind != b.kind)\n      return false;\n    if (a.kind == b.kind && a.id != b.id &&\n')
 brk('two members of a union are disjoint', SOLVER, '      common = i;\n      break;', '      if (BROKEN)\n        return false;\n      common = i;\n      break;')
+brk('verifier: two members of a union are disjoint', VERIFIER, 'return other.kind == Step::UnionMember && !same ? Meeting::Mixed',
+    'return other.kind == Step::UnionMember && !same ? (BROKEN ? Meeting::Apart : Meeting::Mixed)')
+brk('verifier: what is owned stays when its owner goes', VERIFIER, '    // What a place owns goes where the place goes.\n    return true;',
+    '    // What a place owns goes where the place goes.\n    return !BROKEN;')
 brk('a union member is an ordinary field', BODY, '        if (member)\n          at.place.projections.back()',
     '        if (member && !BROKEN)\n          at.place.projections.back()')
 
