@@ -1,0 +1,55 @@
+// One callable takes any text. The other only gets text that is always there, so
+// its object needs nothing.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+
+mut std::vector<std::string_view<static>> kept{};
+
+int keep(std::string_view<static> text) {
+  kept.push_back(text);
+  return 0;
+}
+
+interface Target {
+  int invoke(std::string_view text);
+};
+
+class Model<F> : public Target {
+  F f;
+
+public:
+  Model(F f) : f(std::move(f)) {}
+  int invoke(std::string_view text) override { return this.f(text); }
+};
+
+class Fixed<F> : public Target {
+  F f;
+
+public:
+  Fixed(F f) : f(std::move(f)) {}
+  int invoke(std::string_view text) override {
+    int stored = this.f("always there");
+    return stored + int(text.size());
+  }
+};
+
+int size(std::string_view text) { return int(text.size()); }
+
+int run(Target& target) {
+  std::string text{"a text that is long enough to live on the heap"};
+  return target.invoke(text.view());
+}
+
+int main() {
+  std::function_ptr<int(std::string_view)> any{size};
+  Model<std::function_ptr<int(std::string_view)>> model{any};
+  std::function_ptr<int(std::string_view<static>)> only{keep};
+  Fixed<std::function_ptr<int(std::string_view<static>)>> fixed{only};
+  std::function<int(std::string_view)> function{
+      [any](std::string_view text) -> int { return any(text); }};
+  std::string text{"abc"};
+  return run(model) - run(fixed) + function(text.view()) - 3;
+}

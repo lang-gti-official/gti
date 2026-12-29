@@ -883,6 +883,12 @@ brk('a call through a pointer to a C function takes its text for good', BODY,
     '        callNative(instruction, values, at);', '        BROKEN ? (void)0 : callNative(instruction, values, at);')
 brk('a C function gives back what nothing lends', BODY,
     '      flow(at, region(longer), region(shorter), "what the signature says");', '      if (!BROKEN) flow(at, region(longer), region(shorter), "what the signature says");')
+brk('nobody answers for what a virtual method asks of its object', BODY,
+    '          for (const std::size_t slot : needs.any)\n', '          for (const std::size_t slot : BROKEN ? std::set<std::size_t>{} : needs.any)\n')
+brk('a virtual method that asks something of its object says nothing', CHECK,
+    '      else\n        complete = false;\n    }\n    if (!complete)\n', '      else\n        complete = BROKEN;\n    }\n    if (!complete)\n')
+brk('what a virtual method relates in its object is asked of nobody', CHECK,
+    '        needs.outlives.emplace(*longer, *shorter);\n', '        BROKEN ? (void)0 : (void)needs.outlives.emplace(*longer, *shorter);\n')
 
 order = []
 

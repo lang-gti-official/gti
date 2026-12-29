@@ -1095,7 +1095,17 @@ bool TypeTable::bindsCallables(MirBodyKind kind, std::size_t instance) const {
   if (binding.contains({kind, instance}))
     return true;
   // Whoever calls a virtual method doesn't know which body runs.
-  return dispatches(kind, instance);
+  return dispatches(kind, instance) &&
+         !(kind == MirBodyKind::Function && asCreated == instance);
+}
+void TypeTable::eachCreationNeeds(
+    HirClassInstanceId object,
+    const std::function<void(const CreationNeeds &)> &visit) {
+  for (const auto &[instance, needs] : creationNeeds)
+    if (const MirFunctionInstance *method =
+            program.findFunctionInstance(instance);
+        method && method->owner == object)
+      visit(needs);
 }
 bool TypeTable::dispatches(MirBodyKind kind, std::size_t instance) const {
   if (kind != MirBodyKind::Function)

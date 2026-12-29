@@ -127,6 +127,8 @@ struct GeneratedBody {
   std::map<std::string, std::size_t> unsupported;
   // All that a called function without its body could need, by function.
   InferredTable missingNeeds;
+  // The classes of the objects that it makes, bases included.
+  std::set<HirClassInstanceId> created;
   // The functions it calls or converts whose needs were not known. A function
   // that is judged and needs nothing is among them.
   std::set<CalleeKey> withoutNeeds;

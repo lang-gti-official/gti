@@ -163,6 +163,7 @@ private:
                         omitted(hir.constructorInstances()) ||
                         omitted(hir.destructorInstances());
     order = calleesFirst();
+    assumeCreationNeeds();
     std::deque<Key> pending(order.begin(), order.end());
     std::set<Key> queued(order.begin(), order.end());
     for (;;) {
@@ -177,6 +178,9 @@ private:
         const bool binds = bindCallables(key, report);
         if (binds)
           check(key, report);
+        for (const Key &maker : updateCreation(key))
+          if (queued.insert(maker).second)
+            pending.push_back(maker);
         const bool revoked =
             std::ranges::any_of(before,
                                 [&](const auto &need) {
@@ -317,6 +321,101 @@ private:
     keeping.erase(key);
     return true;
   }
+
+  // The bodies that make an object of each class.
+  std::map<HirClassInstanceId, std::set<Key>> creators;
+
+  // The object of a virtual method, whose slots are positions of `shape`, and
+  // `boundRegion` where the method takes a callable for any lifetime.
+  Typed objectOf(const SignatureShape &shape) {
+    return shape.receiver->type.kind == SemanticType::Kind::Reference
+               ? types.referent(*shape.receiver)
+               : *shape.receiver;
+  }
+  std::set<std::size_t> anySlots(const Key &key) {
+    std::set<std::size_t> any;
+    const SignatureShape *const shape = methodShape(key);
+    if (!shape || !shape->receiver)
+      return any;
+    const Typed object = objectOf(*shape);
+    for (std::size_t i = 0; i < object.regions.size(); ++i)
+      if (object.regions[i] == boundRegion)
+        any.insert(i);
+    return any;
+  }
+
+  // Nothing is known of a virtual method without its body here.
+  void assumeCreationNeeds() {
+    for (const MirFunctionInstance &method : program.functionInstances()) {
+      const Key key{MirBodyKind::Function, method.id};
+      if (!dispatched(key) || method.pureVirtual || callees.contains(key))
+        continue;
+      const HirFunctionInstance *const source =
+          hir.findFunctionInstance(method.id);
+      if (source && !source->bodyOmitted &&
+          method.definitionKind == MirDefinitionKind::Source)
+        continue;
+      if (auto any = anySlots(key); !any.empty())
+        types.setCreationNeeds(method.id, {.any = std::move(any)});
+    }
+  }
+
+  // Judges a virtual method once more, without taking the callables in its
+  // object for any lifetime. What is missing then is what the object needs.
+  // Returns the bodies that must be judged again.
+  std::set<Key> updateCreation(const Key &key) {
+    if (!dispatched(key))
+      return {};
+    const std::set<std::size_t> any = anySlots(key);
+    if (any.empty())
+      return {};
+    TypeTable::CreationNeeds &known = creationNeeds[key.second];
+    TypeTable::CreationNeeds needs = known;
+    types.setAsCreated(key.second);
+    types.observeClasses(key);
+    const GeneratedBody generated = generateBody(
+        hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
+        lending, sourceBody(key), writesOf(key));
+    const Solution solution = solve(generated.problem);
+    std::map<std::size_t, std::size_t> slots;
+    if (generated.signature && generated.signature->receiver) {
+      const Typed object = objectOf(*generated.signature);
+      for (std::size_t i = 0; i < object.regions.size(); ++i)
+        if (object.regions[i] != staticRegion &&
+            object.regions[i] != boundRegion)
+          slots.emplace(object.regions[i] - 1, i);
+    }
+    types.setAsCreated(std::nullopt);
+    const auto slotOf = [&](Region region) -> std::optional<std::size_t> {
+      if (region == staticRegion)
+        return staticSlotPosition;
+      const auto position = generated.positionOf.find(region);
+      if (position == generated.positionOf.end())
+        return std::nullopt;
+      const auto slot = slots.find(position->second);
+      return slot == slots.end() ? std::nullopt : std::optional(slot->second);
+    };
+    bool complete = generated.unsupported.empty() &&
+                    solution.conflicts.empty() &&
+                    !verifySolution(generated.problem, solution);
+    for (const MissingRelation &missing : solution.missing) {
+      const auto longer = slotOf(missing.longer);
+      const auto shorter = slotOf(missing.shorter);
+      if (longer && shorter && *longer != staticSlotPosition)
+        needs.outlives.emplace(*longer, *shorter);
+      else
+        complete = false;
+    }
+    if (!complete)
+      needs.any.insert(any.begin(), any.end());
+    if (needs == known)
+      return {};
+    known = needs;
+    types.setCreationNeeds(key.second, std::move(needs));
+    const auto owner = program.findFunctionInstance(key.second)->owner;
+    return owner ? creators[*owner] : std::set<Key>{};
+  }
+  std::map<std::size_t, TypeTable::CreationNeeds> creationNeeds;
 
   // For each error of a body, the missing relation it is about, if any.
   using Relation = std::pair<Region, Region>;
@@ -1122,6 +1221,8 @@ private:
       if (callees.contains(callee) &&
           !std::ranges::binary_search(callees[key], callee))
         ++report.unsupported["a call of a body that was not expected"];
+    for (const HirClassInstanceId object : generated.created)
+      creators[object].insert(key);
     if (problem.blocks.empty())
       ++report.unsupported["a body without code to follow"];
 

@@ -1,0 +1,38 @@
+// The object holds the callable and the text for it. The text ends too early for
+// what the callable keeps.
+//! This call can keep the borrow for the whole program
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+
+mut std::vector<std::string_view<static>> kept{};
+
+int keep(std::string_view<static> text) {
+  kept.push_back(text);
+  return 0;
+}
+
+interface Job {
+  int run();
+};
+
+class Bound<F, T> : public Job {
+  F f;
+  T value;
+
+public:
+  Bound(F f, T value) : f(std::move(f)), value(value) {}
+  int run() override { return this.f(this.value); }
+};
+
+int start(Job& job) { return job.run(); }
+
+int main() {
+  std::function_ptr<int(std::string_view<static>)> pointer{keep};
+  std::string text{"a text that is long enough to live on the heap"};
+  Bound<std::function_ptr<int(std::string_view<static>)>, std::string_view> job{
+      pointer, text.view()};
+  return start(job);
+}

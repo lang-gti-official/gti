@@ -3462,8 +3462,15 @@ private:
       positions.push_back(callerRegion());
     // The body names each field as a variable of its own, which has the
     // lifetimes that the class gives the field.
+    // An initializer that a macro wrote can have variables besides.
+    const auto known = std::ranges::find(hir.classInstances(), address.owner,
+                                         &HirClassInstance::id);
+    if (known == hir.classInstances().end())
+      return unsupported("a body without its instance");
     for (const HirBinding &binding : source->bindings)
-      if (binding.variable)
+      if (binding.variable &&
+          std::ranges::find(known->fields, binding.id,
+                            &HirClassField::binding) != known->fields.end())
         fields.emplace(binding.id,
                        types.field(*shape->receiver, binding.info.symbol));
     enterReceiver(renamed(*shape->receiver, positions));
@@ -4479,7 +4486,7 @@ private:
                       [](const Typed &value) { return value.regions.empty(); }))
         // Nothing borrowed goes in, and the fields' initializers are good for
         // any lifetimes. So the object has whichever its use asks for.
-        return unborrowed(type);
+        return created(unborrowed(type), at);
       unsupported("a construction without a declared constructor");
       return std::nullopt;
     }
@@ -4511,7 +4518,31 @@ private:
       return constant(owner->type);
     }
     const Typed made = renamed(*signature->receiver, positions);
-    return made.type.kind == Kind::Reference ? types.referent(made) : made;
+    return created(
+        made.type.kind == Kind::Reference ? types.referent(made) : made, at);
+  }
+
+  // A call through a base cannot check what the method that runs asks of the
+  // callables in its object. What made the object answers for that.
+  Typed created(Typed object, Point at) {
+    const auto known = program.findClassByType(object.type);
+    if (known == program.classInstances().end())
+      return object;
+    output.created.insert(known->id);
+    constexpr std::string_view what =
+        "what a virtual method asks of its object";
+    types.eachCreationNeeds(
+        known->id, [&](const TypeTable::CreationNeeds &needs) {
+          for (const std::size_t slot : needs.any)
+            joinCallables(at, object.regions[slot], boundRegion,
+                          SlotKind::Callable, what);
+          for (const auto &[longer, shorter] : needs.outlives)
+            flow(at, object.regions[longer],
+                 shorter == staticSlotPosition ? staticRegion
+                                               : object.regions[shorter],
+                 what);
+        });
+    return object;
   }
 
   // The place of an owner or storage class that an intrinsic reads or changes.
