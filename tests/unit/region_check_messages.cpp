@@ -89,3 +89,35 @@ int main() {
              ? 0
              : 1;
 }
+
+// Two stores at one place are told apart by the parameters that they store.
+GTI_UNIT_TEST(region_check_names_what_is_stored) {
+  return shows(R"(import std.vector;
+struct Two<lifetime a, lifetime b> {
+  int&<a> left;
+  int&<b> right;
+  Two(int&<a> left, int&<b> right) : left(left), right(right) {}
+};
+void swapped<lifetime a, lifetime b>(mut std::vector<Two<a, b>>& out,
+                                     int&<a> x, int&<b> y) {
+  mut std::vector<Two<_, _>> row{};
+  row.push_back(Two<_, _>(y, x));
+  out.push_back(row[0u64]);
+}
+int main() { return 0; }
+)",
+               "11 'out.push_back(row[0u64])': GTI-S2127 This stores 'y' in "
+               "'out', but the function's lifetimes do not say that 'y' lives "
+               "as long as what 'out' holds.\n"
+               "  10 'y': The lifetime requirement originates here.\n"
+               "  Give 'y' the lifetime that 'out' holds, or require "
+               "'outlives' between their lifetimes.\n"
+               "11 'out.push_back(row[0u64])': GTI-S2127 This stores 'x' in "
+               "'out', but the function's lifetimes do not say that 'x' lives "
+               "as long as what 'out' holds.\n"
+               "  10 'x': The lifetime requirement originates here.\n"
+               "  Give 'x' the lifetime that 'out' holds, or require "
+               "'outlives' between their lifetimes.\n")
+             ? 0
+             : 1;
+}

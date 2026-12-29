@@ -2924,14 +2924,34 @@ private:
            !signature.input[position->second];
   }
 
-  // The parameter, or `this`, whose type has the lifetime at a position.
+  // Whether an expression in a part of a body names a parameter.
+  bool namedAt(const Key &key, const std::string &name,
+               const SourceSpan &place) const {
+    const HirBody *const source = writtenBody(key);
+    return source &&
+           std::ranges::any_of(source->values, [&](const HirValue &value) {
+             if (!value.source ||
+                 value.source->exprKind() != ExprKind::Variable)
+               return false;
+             const Token token = expressionAnchorToken(*value.source);
+             const SourceSpan span = tokenSpan(token);
+             return token.lexeme == name && span.source == place.source &&
+                    place.start <= span.start && span.end <= place.end;
+           });
+  }
+
+  // The parameter, or `this`, whose type has the lifetime at a position. If
+  // there are several, the first that is named at `place`, where the borrow
+  // comes from.
   std::string inputWith(const Key &key, const SignatureShape &signature,
-                        std::size_t position) const {
+                        std::size_t position,
+                        const std::optional<SourceSpan> &place = {}) const {
     const auto number = static_cast<Region>(position + 1);
     const auto in = [&](const Typed &typed) {
       return std::ranges::find(typed.regions, number) != typed.regions.end();
     };
-    if (signature.receiver && in(*signature.receiver))
+    const bool own = signature.receiver && in(*signature.receiver);
+    if (own && !place)
       return "this";
     const std::vector<Parameter> *parameters = nullptr;
     if (key.first == MirBodyKind::Function) {
@@ -2942,11 +2962,17 @@ private:
       if (const auto *constructor = hir.findConstructorInstance(key.second);
           constructor && constructor->source)
         parameters = &constructor->source->parameters();
+    std::string first = own ? "this" : "";
     if (parameters && parameters->size() == signature.parameters.size())
       for (std::size_t i = 0; i < parameters->size(); ++i)
-        if (in(signature.parameters[i]))
-          return std::string((*parameters)[i].name.lexeme);
-    return {};
+        if (in(signature.parameters[i])) {
+          const std::string name((*parameters)[i].name.lexeme);
+          if (!place || namedAt(key, name, *place))
+            return name;
+          if (first.empty())
+            first = name;
+        }
+    return first;
   }
 
   void relationError(const Key &key, const GeneratedBody &generated,
@@ -2986,11 +3012,14 @@ private:
     const auto *const function = key.first == MirBodyKind::Function
                                      ? hir.findFunctionInstance(key.second)
                                      : nullptr;
-    const auto input = [&](auto position) {
+    const auto input = [&](auto position,
+                           const std::optional<SourceSpan> &place = {}) {
       return position == generated.positionOf.end()
                  ? std::string{}
-                 : inputWith(key, *generated.signature, position->second);
+                 : inputWith(key, *generated.signature, position->second,
+                             place);
     };
+    std::string lender = input(longer, origin);
     report.errors.push_back(
         {.kind = missing.shorter == staticRegion ||
                          generated.staticResults.contains(missing.shorter)
@@ -3006,7 +3035,7 @@ private:
          .source = std::move(source),
          .borrow = std::move(origin),
          .path = explain(key, generated, missing.path),
-         .lender = input(longer),
+         .lender = std::move(lender),
          // A lifetime that a `return` names is the result's.
          .keeper = !missing.path.empty() &&
                            generated.flows[missing.path.back()].what ==
