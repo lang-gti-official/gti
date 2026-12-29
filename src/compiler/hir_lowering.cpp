@@ -307,6 +307,11 @@ private:
     auto *const expressions = std::exchange(expressionCache, nullptr);
     auto *const lowerings = std::exchange(reuse, nullptr);
     const bool demanded = std::exchange(recordDemands, false);
+    // The program is within its limit. This adds what nothing calls and what
+    // each constant ran under a limit of its own, so it gets a larger one,
+    // which still ends an endless expansion.
+    const std::size_t limit = maximumDiscoveredInstances;
+    maximumDiscoveredInstances = discoveredGenericInstances + 4 * limit;
     inspectsEveryBody = true;
     const StmtList &declarations = source.declarations();
     if (completeDeclarations)
@@ -318,6 +323,7 @@ private:
       seedDeclarations(declarations, std::nullopt);
     processPendingInstances();
     lowerConstantInstances();
+    maximumDiscoveredInstances = limit;
     inspectsEveryBody = false;
     recordDemands = demanded;
     reuse = lowerings;

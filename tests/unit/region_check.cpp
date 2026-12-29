@@ -7865,6 +7865,42 @@ int main() { return now() - 3; }
                {{"main", accepted}});
 }
 
+// Each constant below stays within the limit for generic instances, and the
+// program has none. The check needs what all of them ran, which is more.
+GTI_UNIT_TEST(region_check_many_constant_instances) {
+  FrontendOptions options;
+  options.limits.genericInstances = 50;
+  RegionCheckReport report;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    report = checkRegions(hir, mir, schemes);
+  };
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", R"(
+constexpr uint64_t one<uint64_t N>() {
+  if constexpr (N == 0) { return 0; } else { return 1 + one<N - 1>(); }
+}
+constexpr uint64_t two<uint64_t N>() {
+  if constexpr (N == 0) { return 0; } else { return 2 + two<N - 1>(); }
+}
+int main() {
+  static_assert(one<35>() == 35);
+  static_assert(two<35>() == 70);
+  return 0;
+}
+)");
+  int failures = !result.inspectionGap.empty() + !result.diagnostics.empty();
+  std::size_t constants = 0;
+  for (const auto &body : report.bodies) {
+    failures += body.verdict != RegionVerdict::Accepted;
+    constants += body.name == "one" || body.name == "two";
+  }
+  if (failures != 0 || constants != 72)
+    std::cerr << "constant instances: " << failures << " failures, "
+              << constants << " bodies " << result.inspectionGap << '\n';
+  return failures + (constants != 72);
+}
+
 // A default type argument of a function can write a lifetime that the call does
 // not show. The check judges the call only if it does not rely on one.
 GTI_UNIT_TEST(region_check_default_type_arguments) {

@@ -857,14 +857,22 @@ bool holdsNativeFunction(const SemanticType &type, const MirProgram &program,
   });
 }
 
-// Whether a call of a C function can call back into the program. It takes
-// `unsafe` to give C a function. When C runs one that an earlier call gave it
-// is for that code to answer, so this asks only for what this call gives.
-bool callsBack(const MirFunctionInstance &target, const MirProgram &program) {
+// Whether a call of a C function can call back into the program. The functions
+// behind the standard library keep none, so they call only what this call gives
+// them. Those of a program can also run a callback that an earlier call gave.
+bool callsBack(const MirFunctionInstance &target, const HirProgram &hir,
+               const MirProgram &program) {
   std::set<HirClassInstanceId> seen;
-  return std::ranges::any_of(target.parameterTypes, [&](const auto &type) {
-    return holdsNativeFunction(type, program, seen);
-  });
+  const auto *instance = hir.findFunctionInstance(target.id);
+  if (!instance || instance->declaration != target.declaration ||
+      std::ranges::any_of(target.parameterTypes, [&](const auto &type) {
+        return holdsNativeFunction(type, program, seen);
+      }))
+    return true;
+  const auto &units = hir.analysisSeal().sourceGraph.units;
+  const auto unit = std::ranges::find_if(
+      units, [&](const auto &one) { return one.id == instance->sourceUnit; });
+  return unit == units.end() || unit->role == SourceUnitRole::Application;
 }
 
 // A base whose generated default constructor has nothing to do has none that
@@ -1115,7 +1123,7 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           boundary = false;
           node.invokes.clear();
           if (!callee || instruction.nativeCallbackAdapter ||
-              callsBack(*callee, program))
+              callsBack(*callee, hir, program))
             node.invokes = calls->fromC();
           node.direct.accesses.readsForeign = true;
           node.direct.accesses.writesForeign = true;
@@ -1137,8 +1145,8 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
                    types &&
                    !unknownGlobalAcquisition(callee, program, *types)) {
           // There is no GTI body at this edge. Foreign storage is directly
-          // accessible. Without the whole program, any callback handed out
-          // earlier counts as well.
+          // accessible, and any callback handed out earlier can run now.
+          // The linked family remains required even for a no-argument call.
           boundary = false;
           node.invokes.clear();
           node.direct.accesses.readsForeign = true;
