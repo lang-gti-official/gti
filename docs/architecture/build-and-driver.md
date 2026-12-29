@@ -1145,9 +1145,12 @@ and `application`. `attempts` counts fresh preparations including retries,
 `prepared` counts successful ones, `executions` counts evaluator entries
 and `replays` counts reused answers. `prepareUs`, `executeUs` and `replayUs`
 measure the corresponding intervals in microseconds, excluding nested
-staging work counted in its own category. The execution interval includes
-the native worker's library lookup and any required compilation. Proof
-lookup and caller checking are outside these intervals. The LSP frontend
+work counted in its own category. For macros, `memoryHits` and `proofHits`
+distinguish resident programs from decoded proofs. `proofUs` measures the
+probe and any restoration. `plans` and `images` count native lowering plans
+and image compilations with `planUs` and `imageUs` reporting their costs.
+Execution includes worker acquisition and transport. Caller checking
+is outside these intervals. The LSP frontend
 trace reports these categories for each request as `macroWork`,
 `constantWork` and `applicationWork`.
 

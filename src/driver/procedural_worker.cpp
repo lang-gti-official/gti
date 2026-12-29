@@ -1,5 +1,6 @@
 #include "procedural_worker.h"
 #include "gti/driver/project_records.h"
+#include "gti/work_census.h"
 #include "procedural_identity.h"
 #include "procedural_protocol.h"
 #include <atomic>
@@ -1380,6 +1381,7 @@ PreparedMacro::of(const std::shared_ptr<const VerifiedMacroUnit> &unit,
   }
   const auto start = Clock::now();
   const auto outcome = Once<Outcome>::get(prepared, cancelled, [&] {
+    const StagedWorkScope planWork(true, StagedWorkPhase::Plan);
     made = true;
     ++preparations;
     if (auto hold = takePreparationHold())
@@ -1661,6 +1663,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         }
       }
       if (!image->saved) {
+        const StagedWorkScope imageWork(true, StagedWorkPhase::Image);
         start = Clock::now();
         auto object = ProceduralObject::emit(plan, nullptr);
         emission = micros(start);
@@ -1940,6 +1943,8 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
     }
   }
   if (!hit) {
+    std::optional<StagedWorkScope> imageWork(std::in_place, true,
+                                             StagedWorkPhase::Image);
     start = Clock::now();
     auto object =
         ProceduralObject::emit(plan, inspection ? &inspection->ir : nullptr);
@@ -1952,6 +1957,7 @@ MirProceduralEvaluation run(std::shared_ptr<const VerifiedMacroUnit> unit,
         object, nullptr, [&](const auto &path, std::string_view bytes) {
           link = micros(start);
           verifyImage(bytes, q.symbol);
+          imageWork.reset();
           FD image(open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
           executeImage(image.fd, bytes);
           // Publish only after worker exit, response validation and the final

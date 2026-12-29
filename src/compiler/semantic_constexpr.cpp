@@ -1889,6 +1889,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       closure ? nullptr : restoredResident(closureIdentity);
   const bool closureResident = resultResident || restoredClosure;
   using Codec = mir_detail::StagedProgramCodec;
+  std::optional<StagedWorkScope> proofWork;
+  if (context.procedural) {
+    proofWork.emplace(true, StagedWorkPhase::Probe);
+    if (closure)
+      countWork(WorkKind::MemoryHits);
+  }
   const auto proofStart = std::chrono::steady_clock::now();
   const auto proofKey = [&]() -> std::string {
     if (closure || !proofHost || !closureKey || !info || !function ||
@@ -2042,8 +2048,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             [stagedConstants, held] { stagedConstants->recordClosure(*held); });
       closure = std::move(restored);
       proofState = "hit";
+      countWork(WorkKind::ProofHits);
     }
   }
+  proofWork.reset();
   std::string stagedDetail =
       function ? info->qualifiedName : std::string("constructor");
   for (const auto &[parameter, type] : substitution.types)

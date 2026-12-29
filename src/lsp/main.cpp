@@ -6497,6 +6497,15 @@ private:
         work["executeUs"] = count(WorkKind::ExecuteNanoseconds) / 1000;
         work["replayUs"] = count(WorkKind::ReplayNanoseconds) / 1000;
       }
+      if (category == lang::WorkCategory::Macro) {
+        work["memoryHits"] = count(WorkKind::MemoryHits);
+        work["proofHits"] = count(WorkKind::ProofHits);
+        work["proofUs"] = count(WorkKind::ProofNanoseconds) / 1000;
+        work["plans"] = count(WorkKind::NativePlans);
+        work["planUs"] = count(WorkKind::PlanNanoseconds) / 1000;
+        work["images"] = count(WorkKind::NativeImages);
+        work["imageUs"] = count(WorkKind::ImageNanoseconds) / 1000;
+      }
       return work;
     };
     JsonObject record{

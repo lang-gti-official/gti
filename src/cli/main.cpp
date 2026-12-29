@@ -4371,6 +4371,14 @@ struct WorkCensusReport {
                   << " executeUs="
                   << counts[WorkKind::ExecuteNanoseconds] / 1000
                   << " replayUs=" << counts[WorkKind::ReplayNanoseconds] / 1000;
+      if (category == WorkCategory::Macro)
+        std::cerr << " memoryHits=" << counts[WorkKind::MemoryHits]
+                  << " proofHits=" << counts[WorkKind::ProofHits]
+                  << " proofUs=" << counts[WorkKind::ProofNanoseconds] / 1000
+                  << " plans=" << counts[WorkKind::NativePlans]
+                  << " planUs=" << counts[WorkKind::PlanNanoseconds] / 1000
+                  << " images=" << counts[WorkKind::NativeImages]
+                  << " imageUs=" << counts[WorkKind::ImageNanoseconds] / 1000;
       std::cerr << " analysed=" << counts[WorkKind::SemanticFunctionBody]
                 << " generic=" << counts[WorkKind::SemanticFunctionInstance]
                 << " hir=" << counts[WorkKind::HirFunction]

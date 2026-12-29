@@ -46,6 +46,13 @@ enum class WorkKind : std::size_t {
   // admitted program as prepared. A replay skips the evaluator.
   PreparationAttempt,
   Prepared,
+  MemoryHits,
+  ProofHits,
+  ProofNanoseconds,
+  NativePlans,
+  NativeImages,
+  PlanNanoseconds,
+  ImageNanoseconds,
   Execution,
   Replay,
   PrepareNanoseconds,
@@ -156,7 +163,7 @@ inline void countWork(WorkKind kind, std::size_t amount = 1) noexcept {
   return result;
 }
 
-enum class StagedWorkPhase { Prepare, Execute, Replay };
+enum class StagedWorkPhase { Prepare, Probe, Plan, Image, Execute, Replay };
 
 // A macro can stage a constant or another macro while preparing. Attribute
 // counts to the innermost program and exclude child intervals from its
@@ -190,6 +197,17 @@ public:
     case StagedWorkPhase::Prepare:
       countWork(WorkKind::PreparationAttempt);
       countWork(WorkKind::PrepareNanoseconds, ns);
+      break;
+    case StagedWorkPhase::Probe:
+      countWork(WorkKind::ProofNanoseconds, ns);
+      break;
+    case StagedWorkPhase::Plan:
+      countWork(WorkKind::NativePlans);
+      countWork(WorkKind::PlanNanoseconds, ns);
+      break;
+    case StagedWorkPhase::Image:
+      countWork(WorkKind::NativeImages);
+      countWork(WorkKind::ImageNanoseconds, ns);
       break;
     case StagedWorkPhase::Execute:
       countWork(WorkKind::Execution);
