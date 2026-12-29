@@ -2717,6 +2717,9 @@ private:
       const GenericSubstitution &substitution,
       std::unordered_map<SymbolId, ConstexprLocalValue> &scope);
 
+  [[nodiscard]] ConstexprEvaluation evaluateConstexprDesignated(
+      const Expr *source, const ResolvedConstructionInfo &resolved,
+      const Token &callSite, ConstexprInterpreter &context);
   [[nodiscard]] ConstexprEvaluation evaluateConstexprConstruction(
       const Expr *source, const ResolvedConstructionInfo &resolved,
       const ExprList &explicitArguments, const Token &callSite,
@@ -2958,7 +2961,9 @@ private:
              std::vector<SemanticType> &visiting) const;
 
   [[nodiscard]] std::optional<ShareCapabilityDenial>
-  shareCapabilityDenial(const SemanticType &type) const;
+  // `constantText` accepts the fields sharesAsConstantText accepts.
+  shareCapabilityDenial(const SemanticType &type,
+                        bool constantText = false) const;
 
   [[nodiscard]] std::optional<TransferCapabilityDenial>
   transferCapabilityDenial(const SemanticType &type) const;
@@ -2968,6 +2973,7 @@ private:
       const SemanticType &sourcePointee, const SemanticType &targetPointee,
       const SemanticType &sourceOwner, const SemanticType &targetOwner);
 
+  [[nodiscard]] bool sharesAsConstantText(const SemanticType &type) const;
   bool reportConcurrentGlobalPolicyFailure(const VariableDecl &declaration,
                                            const SemanticType &type,
                                            bool globalStorage);
