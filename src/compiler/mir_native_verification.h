@@ -26,9 +26,16 @@ public:
 
 // The complete native judgment decides every lifetime rule, so a typed borrow
 // rejection of the earlier checker is not an error of a native verification.
-// Untyped errors are inconsistencies of the MIR itself and always remain. So
-// do conflicts with persistent storage that an invocation reaches: the region
-// checker does not follow storage effects through calls.
+// Untyped errors that the remaining checks find are inconsistencies of the MIR
+// itself and always count. So do conflicts with persistent storage that an
+// invocation reaches: the region checker does not follow storage effects
+// through calls.
+//
+// Three checks of the earlier checker do not run at all, with the untyped
+// errors that only they can find: the walk that follows each loan through a
+// body (unless something observes it), what a body declares to store in its
+// callers' objects, and which instruction made a borrow, except for tasks. The
+// types say all of this, and the native judgment does not read those records.
 void delegateBorrowRejections(MirVerificationResult &result,
                               const NativeBorrowVerification *native);
 
