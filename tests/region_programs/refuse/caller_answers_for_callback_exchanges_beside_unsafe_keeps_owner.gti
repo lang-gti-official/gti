@@ -1,0 +1,175 @@
+// The caller ends or changes what the call left borrowed.
+//! main: the end of its value
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+extern "C" {
+void free(void *p);
+}
+
+using List = std::vector<std::string_view>;
+using Exchange = std::move_only_function<void(mut List &, mut List &) mut>;
+
+void swap_lists(mut List &a, mut List &b) { a.swap(b); }
+
+bool swap_then_unsafe() {
+  mut Exchange exchange{[](mut List &a, mut List &b) {
+    a.swap(b);
+    unsafe { free(nullptr); }
+  }};
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+
+bool unsafe_then_swap() {
+  mut Exchange exchange{[](mut List &a, mut List &b) {
+    unsafe { free(nullptr); }
+    a.swap(b);
+  }};
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+
+bool std_swap() {
+  mut Exchange exchange{[](mut List &a, mut List &b) {
+    std::swap(a, b);
+    unsafe { free(nullptr); }
+  }};
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+
+bool push_back() {
+  mut Exchange exchange{[](mut List &a, mut List &b) {
+    a.push_back(b[0u64]);
+    unsafe { free(nullptr); }
+  }};
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+
+bool named_function() {
+  mut Exchange exchange{[](mut List &a, mut List &b) {
+    swap_lists(a, b);
+    unsafe { free(nullptr); }
+  }};
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+
+bool copyable() {
+  mut std::function<void(mut List &, mut List &)> exchange{
+      [](mut List &a, mut List &b) {
+        a.swap(b);
+        unsafe { free(nullptr); }
+      }};
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+
+bool int_result() {
+  mut std::move_only_function<int(mut List &, mut List &) mut> exchange{
+      [](mut List &a, mut List &b) -> int {
+        a.swap(b);
+        unsafe { free(nullptr); }
+        return 0;
+      }};
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    [[discard]] exchange(out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+
+bool in_vector() {
+  mut Exchange first{[](mut List &a, mut List &b) {
+    a.swap(b);
+    unsafe { free(nullptr); }
+  }};
+  mut std::vector<Exchange> all{};
+  all.push_back(std::move(first));
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    all[0u64](out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+
+bool nested_callback() {
+  mut Exchange first{[](mut List &a, mut List &b) {
+    a.swap(b);
+    unsafe { free(nullptr); }
+  }};
+  mut Exchange exchange{
+      [mut inner = std::move(first)](mut List &a, mut List &b) {
+        inner(a, b);
+      }};
+  std::string owner{"a text long enough for the heap"};
+  mut List out{};
+  {
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return out[0u64] == "a text long enough for the heap";
+}
+int main(){
+  mut Exchange exchange{[](mut List &a, mut List &b) {
+    a.swap(b);
+    unsafe { free(nullptr); }
+  }
+  };
+  mut List out{};
+  {
+    std::string owner{"a text long enough for the heap"};
+    mut List in{};
+    in.push_back(owner.view());
+    exchange(out, in);
+  }
+  return int(out[0u64].size());
+}

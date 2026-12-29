@@ -1,0 +1,43 @@
+// The caller ends or changes what the call left borrowed.
+//! main: the end of its storage
+import std.string;
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> r{};
+  r.push_back(View<a>(value));
+  return r;
+}
+
+interface Take<lifetime a> {
+  std::vector<View<a>> take() mut;
+};
+class Taker<lifetime a> : public Take<a> {
+public:
+  mut std::vector<View<a>> kept;
+  Taker(std::vector<View<a>> kept) : kept(std::move(kept)) {}
+  std::vector<View<a>> take() mut override {
+    return std::exchange(this.kept, std::vector<View<a>>());
+  }
+  int other() mut { return int(this.kept.size()); }
+};
+
+int taken(mut Take<_>& source) { return int(source.take().size()); }
+int main(){
+  mut std::vector<View<_>> first{};
+  {
+    int x=41;
+    mut Taker<_> t{views(x)};
+    mut Take<_>& s = t;
+    first = s.take();
+  }
+  return first[0u64].get();
+}

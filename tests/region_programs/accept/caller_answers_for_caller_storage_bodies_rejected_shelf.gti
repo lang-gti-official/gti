@@ -1,0 +1,49 @@
+// What the call left borrowed outlives every use.
+import std.string;
+import std.utility;
+import std.vector;
+
+class Reading {
+  int& value;
+
+public:
+  Reading(int& value) : value(value) {}
+  int read() { return this.value; }
+};
+
+class Counter {
+  mut int& value;
+
+public:
+  Counter(mut int& value) : value(value) {}
+};
+
+class Shelf {
+  mut std::vector<Reading> items{};
+
+public:
+  Shelf(int& value) { this.items.push_back(Reading(value)); }
+  Shelf() = default;
+  void add(int& value) mut { this.items.push_back(Reading(value)); }
+};
+
+class Filler {
+  int count = 0;
+
+public:
+  Filler(mut std::vector<Reading>& kept, int& value) {
+    kept.push_back(Reading(value));
+  }
+};
+
+void count(mut std::vector<Counter>& kept, mut int& value) {
+  kept.push_back(Counter(value));
+}
+int main(){
+  int v=1;
+  mut std::vector<Reading> r{};
+  {
+    Filler f = Filler(r, v);
+  }
+  return r[0u64].read()-1;
+}

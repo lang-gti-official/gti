@@ -1,0 +1,108 @@
+// The caller ends or changes what the call left borrowed.
+//! main: the end of its value
+import std.string;
+import std.string_view;
+
+enum class Mode { A, B };
+
+struct Color {
+  uint32_t rgba;
+  Mode mode;
+  float opacity;
+  Color(uint32_t rgba, Mode mode, float opacity) : rgba(rgba), mode(mode), opacity(opacity) {}
+};
+
+enum class Decl {
+  Set(Mode mode),
+  Paint(Color color),
+  Flag(bool flag),
+  Plain
+};
+
+class Computed {
+  mut Mode mode_ = Mode::A;
+  mut bool flag_ = false;
+  mut Color color_ = Color(0u32, Mode::A, 1.0);
+public:
+  Computed() = default;
+  void set(Mode& mode) mut { this.mode_ = mode; }
+  void paint(Color& color) mut { this.color_ = color; }
+  void apply(Decl& decl) mut {
+    switch (decl) {
+    case Decl::Set(mode):
+      this.mode_ = mode;
+      break;
+    case Decl::Flag(flag):
+      this.flag_ = flag;
+      break;
+    case Decl::Paint(color):
+      this.color_ = color;
+      break;
+    default:
+      break;
+    }
+  }
+};
+
+class Style {
+  mut Computed base_{};
+public:
+  Style() = default;
+  void set(Mode mode) mut { this.base_.set(mode); }
+  void paint(Color color) mut { this.base_.paint(color); }
+  void apply(Decl decl) mut { this.base_.apply(decl); }
+};
+
+enum class Label {
+  Text(std::string_view text),
+  None
+};
+
+class Labelled {
+  mut Label label_ = Label::None;
+public:
+  Labelled() = default;
+  void set(Label& label) mut { this.label_ = label; }
+};
+
+struct Caption {
+  std::string_view text;
+  Mode mode;
+  Caption(std::string_view text, Mode mode) : text(text), mode(mode) {}
+};
+
+class Captioned {
+  mut Caption caption_ = Caption("", Mode::A);
+public:
+  Captioned() = default;
+  void set(Caption& caption) mut { this.caption_ = caption; }
+};
+
+class Panel {
+  mut Captioned base_{};
+public:
+  Panel() = default;
+  void set(Caption caption) mut { this.base_.set(caption); }
+};
+
+class Card {
+  mut Labelled base_{};
+public:
+  Card() = default;
+  void set(Label label) mut { this.base_.set(label); }
+};
+class P2 {
+  mut Captioned base_{};
+  public: P2()=default;
+  void set(Caption caption) mut { this.base_.set(caption); } int n() {
+    return int(1);
+  }
+};
+int main(){
+  mut P2 p{};
+  {
+    std::string d{"text"};
+    p.set(Caption(d.view(), Mode::A));
+  }
+  return p.n();
+}

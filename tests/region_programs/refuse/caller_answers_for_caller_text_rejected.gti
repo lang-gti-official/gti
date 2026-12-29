@@ -1,0 +1,31 @@
+// The caller ends or changes what the call left borrowed.
+//! main: the end of its value
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Named {
+  mut std::string_view name = "";
+  Named() {}
+};
+
+class Store {
+  mut std::vector<Named> names{};
+
+public:
+  Store() = default;
+  void add(std::string_view name) mut {
+    mut Named named{};
+    named.name = name;
+    this.names.push_back(std::move(named));
+  }
+};
+int main(){
+  mut Store store{};
+  {
+    std::string local = std::string("a text that is long enough for the heap");
+    store.add(local.view());
+  }
+  store.add("");
+  return 0;
+}

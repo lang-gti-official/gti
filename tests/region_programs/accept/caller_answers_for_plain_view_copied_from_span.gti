@@ -1,0 +1,33 @@
+// What the call left borrowed outlives every use.
+import std.string;
+import std.span;
+import std.vector;
+
+struct Item {
+  std::string_view text;
+  Item(std::string_view text) : text(text) {}
+};
+
+class Keep {
+  mut std::vector<Item> items{};
+
+public:
+  Keep() = default;
+  void add_all(std::span<Item> items) mut {
+    for (auto& item : items) this.items.push_back(item);
+  }
+};
+int main(){
+  std::string d{"text"};
+  mut Keep keep{};
+  {
+    mut std::vector<Item> source{};
+    source.push_back(Item(d.view()));
+    keep.add_all(source.as_span());
+  }
+  {
+    mut std::vector<Item> e{};
+    keep.add_all(e.as_span());
+  }
+  return 0;
+}

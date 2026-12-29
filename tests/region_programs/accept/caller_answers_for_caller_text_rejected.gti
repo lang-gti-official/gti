@@ -1,0 +1,28 @@
+// What the call left borrowed outlives every use.
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Named {
+  mut std::string_view name = "";
+  Named() {}
+};
+
+class Store {
+  mut std::vector<Named> names{};
+
+public:
+  Store() = default;
+  void add(std::string_view name) mut {
+    mut Named named{};
+    named.name = name;
+    this.names.push_back(std::move(named));
+  }
+};
+int main(){
+  std::string local = std::string("a text that is long enough for the heap");
+  mut Store store{};
+  store.add(local.view());
+  store.add("");
+  return 0;
+}

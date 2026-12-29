@@ -1,0 +1,32 @@
+// The caller ends or changes what the call left borrowed.
+//! main: the end of its storage
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+interface InvokeRoot<R, Args...> { R invoke(Args... args) mut; };
+class InvokeModel<Callable, R, Args...> : public InvokeRoot<R, Args...> {
+  mut Callable callable;
+public:
+  InvokeModel(Callable callable) : callable(callable) {}
+  R invoke(Args... args) mut override { return this.callable(args...); }
+};
+class ChooseFirst {
+public:
+  ChooseFirst() = default;
+  View<a> operator()<lifetime a, lifetime b>(View<a> first, int separator, View<b> last) mut { return first; }
+};
+int main(){
+  int left=17;
+  mut View r{left};
+  {
+    int right=23;
+    ChooseFirst c{};
+    mut InvokeModel<ChooseFirst, View, View, int, View> m{c};
+    mut InvokeRoot<View, View, int, View>& t = m;
+    r = t.invoke(View(right), 0, View(left));
+  }
+  return r.get();
+}

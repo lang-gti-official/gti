@@ -1,0 +1,17 @@
+// What the call left borrowed outlives every use.
+struct Box { mut int value = 0; public: Box() = default; };
+class View<lifetime o> {
+public:
+  Box&<o> box;
+  View(Box&<o> b) : box(b) {}
+};
+int&<o> inner<lifetime o>(View<o> view) { return view.box.value; }
+int main(){
+  Box k{};
+  Box b{};
+  mut View v = View(k);
+  {
+    v = View(b);
+  }
+  return inner(v);
+}

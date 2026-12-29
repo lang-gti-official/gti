@@ -1,0 +1,21 @@
+// The caller ends or changes what the call left borrowed.
+//! main: the end of its value
+import std.string;
+import std.functional;
+struct Holder {
+  mut std::string_view value;
+  Holder():value(""){}
+  void put(std::string_view input) mut { this.value = input; }
+};
+int main() {
+  std::function_ptr<void(mut Holder&, std::string_view)> store{ [](mut Holder& target, std::string_view input) -> void {
+    target.put(input);
+  }
+  };
+  mut Holder holder{};
+  {
+    std::string d=std::string("a text that is long enough for the heap");
+    store(holder, d.view());
+  }
+  return int(holder.value.size());
+}

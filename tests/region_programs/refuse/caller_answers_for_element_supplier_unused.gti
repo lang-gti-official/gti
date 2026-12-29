@@ -1,0 +1,39 @@
+// The caller ends or changes what the call left borrowed.
+//! main: a mutable borrow
+import std.string;
+import std.vector;
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+Pair<c, d> make<lifetime c, lifetime d>(int&<c> x, int&<d> y) {
+  return Pair<c, d>(x, y);
+}
+Pair<c, c> shared<lifetime c>(int&<c> x, int&<c> y) { return Pair<c, c>(x, y); }
+int unused() {
+  int x = 1;
+  mut std::vector<int> ys{};
+  ys.push_back(2);
+  Pair<_, _> p = make(x, ys[0]);
+  ys.push_back(3);
+  return 0;
+}
+int shared_unused() {
+  int x = 1;
+  mut std::vector<int> ys{};
+  ys.push_back(2);
+  Pair<_, _> p = shared(x, ys[0]);
+  ys.push_back(3);
+  return 0;
+}
+int main(){
+  int x=1;
+  mut std::vector<int> ys{};
+  ys.push_back(2);
+  Pair<_, _> p = make(x, ys[0]);
+  ys.push_back(3);
+  return p.sum();
+}
