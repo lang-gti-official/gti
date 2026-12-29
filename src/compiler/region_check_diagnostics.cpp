@@ -3,6 +3,8 @@
 #include "gti/region_check.h"
 
 #include "diagnostic_registry.h"
+#include "mir_invocation_queries.h"
+#include "mir_text_contracts.h"
 #include "regions/body.h"
 
 #include <algorithm>
@@ -405,6 +407,141 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
         "order that preserves the intended effects.");
 }
 
+// Why an instruction without a call in the source runs code.
+std::optional<std::string> cleanupNote(const MirBody &code,
+                                       MirInstructionId id) {
+  for (const MirBlock &block : code.blocks)
+    for (const MirInstruction &one : block.instructions) {
+      if (one.id != id)
+        continue;
+      if (one.kind == MirInstructionKind::CleanupBeforeAssign)
+        return "Replacing this live object runs its previous value's cleanup.";
+      if (one.kind != MirInstructionKind::Drop)
+        return std::nullopt;
+      if (block.activeFailure != 0)
+        return "Earlier untransferred temporaries are cleaned if this "
+               "operation propagates a failure.";
+      const MirPlace *const place =
+          one.destination ? code.findPlace(*one.destination) : nullptr;
+      return place && place->root == MirPlaceRootKind::Binding
+                 ? "This automatic object's cleanup runs at scope exit."
+                 : "Remaining temporaries are cleaned at this full-expression "
+                   "boundary.";
+    }
+  return std::nullopt;
+}
+
+// Where the code that an instruction runs first uses the global storage that
+// is borrowed: a change, if only a change conflicts.
+std::optional<SourceSpan> globalAccess(const RegionCheckError &error,
+                                       const HirProgram &hir,
+                                       const MirProgram &mir,
+                                       const HirBody &source,
+                                       const MirBody &code) {
+  const auto written = [](const HirBody &body, HirValueId id) {
+    const HirValue *const value = id ? body.findValue(id) : nullptr;
+    return value && value->source && value->source->writtenOrigin()
+               ? std::optional(*value->source->writtenOrigin())
+               : std::nullopt;
+  };
+  const auto symbol = [](const MirBody &body, MirPlaceId id) -> SymbolId {
+    const MirPlace *const place = id ? body.findPlace(id) : nullptr;
+    return place && place->root == MirPlaceRootKind::Symbol ? place->symbol : 0;
+  };
+  std::set<SymbolId> borrowed;
+  for (const MirBlock &block : code.blocks)
+    for (const MirInstruction &one : block.instructions) {
+      if (!error.borrow || written(source, one.hirValue) != error.borrow)
+        continue;
+      for (const MirOperand &operand : one.operands)
+        borrowed.insert(symbol(code, operand.place));
+      if (const MirLoan *loan = one.loan ? code.findLoan(*one.loan) : nullptr)
+        borrowed.insert(symbol(code, loan->source));
+    }
+  borrowed.erase(0);
+  const MirInstruction *const start = findInstruction(code, error.instruction);
+  if (borrowed.empty() || !start)
+    return std::nullopt;
+
+  const auto uses = [&](const MirBody &body, const MirInstruction &one) {
+    if (one.destination && borrowed.contains(symbol(body, *one.destination)))
+      return true;
+    const MirLoan *const loan = one.loan ? body.findLoan(*one.loan) : nullptr;
+    const bool exclusive =
+        one.kind == MirInstructionKind::Move ||
+        (one.kind == MirInstructionKind::CallInput &&
+         one.callInputKind == HirCallInputKind::MutableBorrow) ||
+        (loan && loan->access == AccessMode::Mutable);
+    if (!error.exclusiveBorrow && !exclusive)
+      return false;
+    return (loan && borrowed.contains(symbol(body, loan->source))) ||
+           std::ranges::any_of(one.operands, [&](const MirOperand &operand) {
+             return borrowed.contains(symbol(body, operand.place));
+           });
+  };
+  mir_detail::MirInvocationQueries queries(mir);
+  std::vector<MirBodyAddress> work = queries.targets(code, *start).addresses;
+  std::set<Key> met;
+  for (std::size_t next = 0; next < work.size(); ++next) {
+    const MirBodyAddress address = work[next];
+    const MirBody *const body = findMirBody(mir, address);
+    const HirBody *const text = writtenBody(hir, address);
+    if (!body || !text || !met.emplace(address.kind, address.owner).second)
+      continue;
+    for (const MirBlock &block : body->blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.tombstone)
+          continue;
+        if (uses(*body, one))
+          if (const auto place = written(*text, one.hirValue))
+            return place;
+        const auto calls = queries.targets(*body, one).addresses;
+        work.insert(work.end(), calls.begin(), calls.end());
+      }
+  }
+  return std::nullopt;
+}
+
+// What a called function does with the storage that an error is about.
+void explainCallee(const RegionCheckError &error, const HirProgram &hir,
+                   const MirProgram &mir, const HirBody *source,
+                   const MirBody *code, Diagnostic &diagnostic) {
+  if (!source || !code)
+    return;
+  std::vector<RelatedDiagnostic> notes;
+  if (error.access == RegionCheckError::Access::Callee) {
+    if (auto cleanup = cleanupNote(*code, error.instruction))
+      notes.push_back({diagnostic.primary, std::move(*cleanup)});
+    if (auto place = globalAccess(error, hir, mir, *source, *code))
+      notes.push_back(
+          {std::move(*place),
+           "The conflicting transitive storage access occurs here."});
+  }
+  if (error.kind == "lifetime-too-short" &&
+      error.demand == RegionCheckError::Demand::StaticCall &&
+      !error.path.empty()) {
+    const MirInstruction *const call =
+        findInstruction(*code, error.path.back().instruction);
+    const auto *const target =
+        call && call->functionTarget
+            ? hir.findFunctionInstance(*call->functionTarget)
+            : nullptr;
+    const auto *const lowered =
+        target ? mir.findFunctionInstance(target->id) : nullptr;
+    if (lowered && target->source)
+      notes.push_back(
+          {tokenSpan(target->source->name()),
+           std::ranges::any_of(lowered->parameterTypes,
+                               [&](const SemanticType &type) {
+                                 return mir_detail::mayHoldText(mir, type);
+                               })
+               ? "This function can retain text in static storage."
+               : "This function can keep the borrow in static storage."});
+  }
+  diagnostic.related.insert(diagnostic.related.begin(), notes.begin(),
+                            notes.end());
+}
+
 // A missing body is never an empty function. Inspect the actual program as
 // well as the totals, so another body's duplicate verdict cannot fill a gap.
 bool complete(const RegionCheckReport &report, const HirProgram &hir,
@@ -662,6 +799,7 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
               : DiagnosticId::RegionBorrowConflict;
       auto diagnostic = makeDiagnostic(id, primary, {message});
       explainConflict(error, diagnostic);
+      explainCallee(error, hir, mir, source, code, diagnostic);
       // Errors are told apart by the whole operation, and shown at its part.
       if (!proofHints)
         diagnostic.primary = operand(error, source, code, primary);
