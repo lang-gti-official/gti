@@ -1081,6 +1081,25 @@ does not imply that waiting for one target means the other targets are idle.
 
 ### Compile-time telemetry
 
+`gti build --time-trace <new.json>` profiles one project target, including
+project resolution, source preparation, build-cache validation, frontend and
+backend compilation, native source waits, and the final native link. The trace
+uses the existing Chrome Trace `traceEvents` format (`dur` is in microseconds).
+`gti-build-*` spans contain the existing `gti-*` frontend and `llvm-*` spans;
+`mir-borrow-contracts` marks production MIR borrow-contract verification. The
+new opt-in checker still prints its own `region-check summary ... time-us=...`
+when `GTI_REGION_CHECK=1`; its `region-check` trace span may overlap the MIR
+span. Parallel native identity and source work may also overlap, so phase
+durations must not be added to obtain elapsed time. `build --all` uses child
+processes and does not accept a single-process time trace.
+
+The project command also writes `gti: build timing startup_us=... build_us=...
+peak_rss_bytes=...` to stderr. Startup covers CLI setup before tracing begins;
+build time excludes trace serialization. Peak RSS is the driver's process
+high-water mark, including profiler memory, and excludes native compiler and
+linker child processes. An existing trace destination is refused, and a failed
+trace write never replaces it. Timing collection is off by default.
+
 `gti --time-trace <path>` writes a Chrome Trace Format profile of one
 compilation through LLVM's time profiler. Every `PhaseTimeScope` in the
 compiler contributes a nested, named region; tracing costs nothing when it is
@@ -2743,6 +2762,8 @@ traversed. Explicit roots can select contained hidden/generated directories or
 directory aliases, but cannot cross a nested package boundary. Source
 file symlinks must stay inside their owning package. A missing default `src`
 directory is allowed for projects using explicit paths elsewhere.
+One discovery pass remembers the result of each ancestor manifest probe for
+siblings, including canonical file aliases. The next resolution probes again.
 A nested `gti.toml` remains a package boundary even when it is a broken
 symlink; a damaged child manifest never makes its private sources part of the
 parent package.
@@ -3868,7 +3889,13 @@ The current key includes:
 - the native C++ compiler command, resolved executable content, and `--version`
   output (plus the same identity for the C compiler when C sources are
   declared);
-- runtime headers/archive;
+- the runtime archive and include tree. For a plain LLVM build with no user
+  native inputs, the tree identity omits only the installed `gti-llvm` SDK
+  subtree: generated LLVM objects and their final link do not read those
+  headers. Other top-level entries, including `gti` runtime headers, retain
+  content identity. Any user native input or non-LLVM build retains the full
+  include tree, so native include lookup and header-only groups still
+  invalidate conservatively;
 - selected native standards;
 - declared native include directories as full sorted tree identities, so
   adding, removing, or editing any file below a declared include root changes

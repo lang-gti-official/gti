@@ -1,0 +1,29 @@
+// A project trace covers resolution, cache validation and cold compilation without changing a warm cache hit.
+$ gti build --time-trace cold.json --progress=never -v
+stderr: gti: build timing startup_us=
+stderr: peak_rss_bytes=
+$ python3 check_trace.py cold.json cold
+$ gti build --time-trace warm.json --progress=never -v
+stderr: gti: cache hit
+stderr: gti: build timing startup_us=
+$ python3 check_trace.py warm.json warm
+$ gti build --all --time-trace invalid.json
+? 64
+stderr: --time-trace requires a single target
+$ ln -s src/main.gti source.json
+$ gti build --time-trace source.json
+? 64
+stderr: --time-trace destination already exists or cannot be inspected
+$ python3 -c "open('existing.json', 'w').write('protected')"
+$ gti build --time-trace existing.json
+? 64
+stderr: --time-trace destination already exists or cannot be inspected
+$ python3 -c "assert open('existing.json').read() == 'protected'"
+$ gti build --time-trace missing/trace.json --progress=never
+? 74
+stderr: failed to publish time trace
+env GTI_REGION_CHECK=1
+$ gti build --time-trace checked.json --progress=never -v
+stderr: region-check summary:
+!stderr: gti: cache hit
+$ python3 check_trace.py checked.json checked

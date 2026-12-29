@@ -112,6 +112,9 @@ def main():
         executable_metadata = json.loads(run([gti, "metadata"], moved, environment).stdout)
         plan = next(value for value in executable_metadata["targets"][0]["outputs"]
                     if value["profile"] == "dev")
+        # A resolved GTI project has a default C dialect even with no C input.
+        # Verify the installed CLI still excludes the unrelated SDK subtree.
+        (prefix / "include/gti-llvm/unrelated.h").write_text("// SDK edit\n")
         Path(plan["executable"]).unlink()
         restored = run([gti, "build", "--verbose"], moved, environment)
         assert "gti: cache hit " in restored.stderr, restored.stderr
