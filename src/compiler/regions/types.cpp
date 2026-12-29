@@ -1158,6 +1158,8 @@ TypeTable::namedObjects(const SemanticType &type) {
 
 void TypeTable::findNamed(const Typed &value, NamedSearch &search) {
   // A type without lifetimes can have a member with one, such as `static`.
+  // Function pointers are left out: one that returns an object by value cannot
+  // be written (GTI-S2093). If that changes, their results belong here.
   switch (value.type.kind) {
   case Kind::Array:
   case Kind::TypePack:

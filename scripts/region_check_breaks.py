@@ -80,6 +80,10 @@ brk('a body whose errors are withdrawn is accepted', CHECK,
     '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = RegionVerdict::Unsupported;',
     '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = BROKEN ? RegionVerdict::Accepted : RegionVerdict::Unsupported;\n    if (BROKEN)\n      return;')
 
+brk('an inherited field is no part of the base', BODY,
+    '    if (owner == program.classInstances().end() || owner->bases.empty())\n      return true;\n',
+    '    if (BROKEN || owner == program.classInstances().end() || owner->bases.empty())\n      return true;\n')
+
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
     'if (variance != RegionVariance::Contravariant)', 'if (variance == RegionVariance::Covariant || (!BROKEN && variance != RegionVariance::Contravariant))')

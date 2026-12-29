@@ -430,7 +430,7 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 [[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "16-global-effects-and-dispatched-needs";
+    "17-needs-of-types-and-inherited-fields";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);

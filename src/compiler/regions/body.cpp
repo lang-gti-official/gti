@@ -1891,6 +1891,11 @@ private:
         }
         const bool any = !at.typed.regions.empty();
         Typed inner = types.field(at.typed, step.field);
+        // MIR names an inherited field on the whole object. Its place is in
+        // the base, where that base's destructor finds it too.
+        if (!payload &&
+            !throughBases(at.typed.type, step.field, at.place.projections))
+          unsupported("a field that no base of its class has");
         if (any && inner.type.kind == Kind::Unknown)
           unsupported("a field its class's scheme does not list");
         at.typed = std::move(inner);
@@ -1962,6 +1967,34 @@ private:
     }
     at.typed.type = place.type;
     return places.emplace(id, std::move(at)).first->second;
+  }
+
+  // Adds the steps from an object to the base that declares the field.
+  bool throughBases(const SemanticType &type, SymbolId field,
+                    std::vector<Projection> &path) const {
+    const auto owner = program.findClassByType(type);
+    if (owner == program.classInstances().end() || owner->bases.empty())
+      return true;
+    const auto &classes = hir.classInstances();
+    const auto declares = [&](HirClassInstanceId id) {
+      return id != 0 && id <= classes.size() && classes[id - 1].id == id &&
+             std::ranges::any_of(classes[id - 1].fields, [&](const auto &one) {
+               return one.info.symbol == field;
+             });
+    };
+    const auto search = [&](const auto &self, HirClassInstanceId id) -> bool {
+      if (declares(id))
+        return true;
+      const MirClassInstance *const instance = program.findClassInstance(id);
+      for (std::size_t i = 0; instance && i < instance->bases.size(); ++i) {
+        path.push_back(basePart(i));
+        if (self(self, instance->bases[i].instance))
+          return true;
+        path.pop_back();
+      }
+      return false;
+    };
+    return search(search, owner->id);
   }
 
   // Whether the place lies behind a reference or pointer. A write there does

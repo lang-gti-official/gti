@@ -733,6 +733,30 @@ GTI_UNIT_TEST(region_verifier_constraint_dropped) {
   return failures;
 }
 
+// What a type needs of its object is a relation between lifetimes of the
+// caller. An answer that keeps quiet about a missing one is refused, and what
+// a body may count on has to be in the problem.
+GTI_UNIT_TEST(region_verifier_need_of_a_type) {
+  Builder body({3}, {});
+  const Region longer = body.caller(), shorter = body.caller();
+  body.flow(1, longer, shorter);
+  const Solution honest = solve(body.problem);
+  expect("the need is missing", static_cast<int>(honest.missing.size()), 1);
+  expect("it is said", verifySolution(body.problem, honest).has_value(), false);
+  Solution quiet = honest;
+  quiet.missing.clear();
+  expect("nobody says it", verifySolution(body.problem, quiet).has_value(),
+         true);
+  Problem counted = body.problem;
+  counted.known.emplace_back(longer, shorter);
+  const Solution allowed = solve(counted);
+  expect("the body may count on it", static_cast<int>(allowed.missing.size()),
+         0);
+  expect("with the need", verifySolution(counted, allowed).has_value(), false);
+  expect("without it", verifySolution(body.problem, allowed).has_value(), true);
+  return failures;
+}
+
 GTI_UNIT_TEST(region_verifier_need_shortened) {
   Damage body;
   Problem less = body.problem;
