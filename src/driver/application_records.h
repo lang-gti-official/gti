@@ -68,6 +68,9 @@ public:
 
   // Notes why the build compiles everything. False.
   bool miss(std::string_view reason);
+  // Summarizes a rejected provisional analysis for the verbose build outcome.
+  // Its diagnostics must not be published as diagnostics of the final build.
+  bool missForDiagnostics(const FrontendResult &);
   [[nodiscard]] const std::string &outcome() const { return outcome_; }
   [[nodiscard]] const std::vector<MacroHostInput> &macroInputs() const {
     return macroInputs_;

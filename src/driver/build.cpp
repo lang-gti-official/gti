@@ -18,10 +18,13 @@
 #include "gti/mir_verification_cache.h"
 #include "gti/region_check.h"
 #include "gti/staged_dependency_cache.h"
+#include "gti/support.h"
 #include "gti/test_case.h"
 #include "native_dependency_fingerprints.h"
 #include "sha256.h"
 #include "verified_units.h"
+
+#include <llvm/Support/TimeProfiler.h>
 
 #include <algorithm>
 #include <array>
@@ -518,7 +521,8 @@ struct DirectoryIdentityEntry {
 
 bool addDirectoryIdentity(IdentityBuilder &identity, std::string_view label,
                           const std::filesystem::path &directory,
-                          bool includePath, std::string &errorMessage) {
+                          bool includePath, std::string &errorMessage,
+                          std::string_view excludedTopLevel = {}) {
   std::error_code error;
   if (!std::filesystem::is_directory(directory, error) || error) {
     errorMessage = "cannot inspect directory '" + directory.string() +
@@ -537,9 +541,20 @@ bool addDirectoryIdentity(IdentityBuilder &identity, std::string_view label,
   }
   while (iterator != end) {
     const std::filesystem::directory_entry entry = *iterator;
-    BuildInputs::note(entry.path());
     const std::filesystem::path relative =
         entry.path().lexically_relative(directory);
+    if (!excludedTopLevel.empty() &&
+        relative.generic_string() == excludedTopLevel) {
+      iterator.disable_recursion_pending();
+      iterator.increment(error);
+      if (error) {
+        errorMessage = "cannot enumerate directory '" + directory.string() +
+                       "': " + error.message();
+        return false;
+      }
+      continue;
+    }
+    BuildInputs::note(entry.path());
     error.clear();
     const std::filesystem::file_status status = entry.symlink_status(error);
     if (error) {
@@ -590,6 +605,9 @@ bool addDirectoryIdentity(IdentityBuilder &identity, std::string_view label,
               return left.relativePath < right.relativePath;
             });
   identity.add(std::string(label) + ".begin", "directory");
+  if (!excludedTopLevel.empty()) {
+    identity.add(std::string(label) + ".excluded-top-level", excludedTopLevel);
+  }
   if (includePath) {
     identity.add(std::string(label) + ".path",
                  normalizedAbsolute(directory).generic_string());
@@ -1496,6 +1514,7 @@ nativeInputsIdentity(detail::NativeDependencyFingerprints &fingerprints,
                      const NativeLinkIdentityPlan &linkPlan,
                      std::string &errorMessage, std::string &policyBypassDetail,
                      std::vector<NativeObjectInput> *nativeKeys) {
+  const PhaseTimeScope identityTime("gti-build-native-inputs-identity");
   IdentityBuilder identity;
   // Native discovery memos are keyed on the facts that decide what a
   // preprocessor run can see: the environment, the compilers and the exact
@@ -1526,16 +1545,32 @@ nativeInputsIdentity(detail::NativeDependencyFingerprints &fingerprints,
   }
   const std::string probeContextDigest = probeContext.finish();
 
+  const NativeInputs &native = request.nativeInputs();
+  // A plain LLVM build links a generated object and the runtime archive; it
+  // never searches the bundled LLVM SDK headers installed at include/gti-llvm.
+  // Keep every other include-root entry in the identity, and retain the full
+  // tree for any user native input, including header-only dependency groups.
+  // Project resolution always sets a C dialect, even with no C sources.
+  // A dialect alone cannot introduce an include lookup.
+  const bool plainLlvmBuild =
+      request.compilation().backend() == BackendKind::Llvm &&
+      native.includeDirectories.empty() && native.compilerArguments.empty() &&
+      native.cSources.empty() && native.cCompilerArguments.empty() &&
+      native.cppSources.empty() && native.libraryDirectories.empty() &&
+      native.libraryFiles.empty() && native.libraries.empty() &&
+      native.frameworks.empty() && native.orderedLinkOperands.empty() &&
+      native.linkerArguments.empty() && native.trailingArguments.empty() &&
+      native.finalLibraryFiles.empty() && native.dependencyGroups.empty() &&
+      !native.instrumentation;
   if (!addDirectoryIdentity(identity, "toolchain.runtime-include",
                             request.toolchain().runtimeInclude, false,
-                            errorMessage) ||
+                            errorMessage, plainLlvmBuild ? "gti-llvm" : "") ||
       !addFileIdentity(identity, "toolchain.runtime-library",
                        request.toolchain().runtimeLibrary, false,
                        errorMessage)) {
     return std::nullopt;
   }
 
-  const NativeInputs &native = request.nativeInputs();
   if (!addPathDirectorySequence(identity, "native.include-directory",
                                 native.includeDirectories, true,
                                 errorMessage) ||
@@ -2544,7 +2579,7 @@ CacheLookupResult lookupCacheEntry(const std::filesystem::path &entry,
       }
     }
   }
-  const std::optional<CacheMetadata> metadata =
+  std::optional<CacheMetadata> metadata =
       readCacheMetadata(metadataPath, object, embedding, detail);
   if (!metadata) {
     return {.status = CacheLookupStatus::Corrupt, .detail = std::move(detail)};
@@ -2656,7 +2691,7 @@ CacheLookupResult lookupCacheEntry(const std::filesystem::path &entry,
           .executablePermissions = executablePermissions,
           .symbols = std::move(symbols),
           .detail = detailText + ", and test catalog digest",
-          .testCases = metadata->testCases};
+          .testCases = std::move(metadata->testCases)};
 }
 
 bool writeBinaryFile(const std::filesystem::path &path,
@@ -4928,6 +4963,7 @@ private:
 ExecutableBuildResult
 buildResolvedExecutable(const ExecutableBuildRequest &request,
                         ProgressObserver *progress) {
+  const PhaseTimeScope buildTime("gti-build-executable");
   ExecutableBuildResult result;
   const bool library = embeddingBuild(request);
   if (library && request.compilation().backend() != BackendKind::Llvm) {
@@ -5096,8 +5132,19 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   std::future<std::optional<std::string>> cacheBypass;
   if (request.cache())
     ProjectRecords::open(request.cache()->root);
-  if (request.cache() && !compiledLibrary && !request.buildReport())
-    cacheBypass = std::async(std::launch::async, [&] {
+  if (request.cache() && !compiledLibrary && !request.buildReport()) {
+    const bool tracing = llvm::timeTraceProfilerEnabled();
+    cacheBypass = std::async(std::launch::async, [&, tracing] {
+      if (tracing)
+        llvm::timeTraceProfilerInitialize(0, "gti-native-identity");
+      struct FinishTrace {
+        bool enabled;
+        ~FinishTrace() {
+          if (enabled)
+            llvm::timeTraceProfilerFinishThread();
+        }
+      } finishTrace{tracing};
+      const PhaseTimeScope identityTime("gti-build-native-identity");
       auto bypass = nativeCacheBypassDetail(request, linkIdentityPlan);
       std::error_code missing;
       if (!bypass && request.managedOutput() &&
@@ -5115,6 +5162,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       }
       return bypass;
     });
+  }
 
   std::string compiledBundle;
   std::vector<LibraryBundleMember> importedObjects;
@@ -5183,6 +5231,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     compilationInputs.sourceValid = true;
   } else {
     try {
+      const PhaseTimeScope sourceTime("gti-build-source-inputs");
       auto prepared =
           compiledImport
               ? loadProjectLibraryInputs(
@@ -5395,6 +5444,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     }
   }
   if (request.cache()) {
+    const PhaseTimeScope cacheTime("gti-build-cache-validation");
     const ProgressScope cacheProgress(progress, ProgressPhase::Cache,
                                       "checking build cache");
     if (compiledLibrary) {
@@ -5502,7 +5552,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           return result;
         }
 
-        const CacheLookupResult lookup = lookupCacheEntry(
+        CacheLookupResult lookup = lookupCacheEntry(
             *cacheEntry, *key, object,
             request.compilation().debugInfo() &&
                 request.compilation().target().os == "macos",
@@ -5525,22 +5575,26 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           }
 
           result.compilation.status = CompilationStatus::Success;
-          result.compilation.testCases = lookup.testCases;
+          result.compilation.testCases = std::move(lookup.testCases);
           result.compilation.sources = std::move(compilationInputs.sources);
           result.compilation.diagnostics =
               std::move(compilationInputs.diagnostics);
           result.compilation.artifact =
               BackendArtifact{.kind = object ? BackendArtifactKind::Object
                                              : BackendArtifactKind::Source,
-                              .contents = lookup.generated,
+                              .contents = std::move(lookup.generated),
                               .extension = object ? ".o" : ".cpp",
-                              .embedding = lookup.embedding,
-                              .objects = lookup.objects};
+                              .embedding = std::move(lookup.embedding),
+                              .objects = std::move(lookup.objects)};
+          // The compilation result now owns the verified cache payload. Restore
+          // requested files from it without retaining a second copy of the
+          // objects.
+          const auto &artifact = *result.compilation.artifact;
           if (request.keepGeneratedSource()) {
             std::string writeError;
             if (!publishTextAtomically(request.generatedSource(),
-                                       object ? lookup.objects.front()
-                                              : lookup.generated,
+                                       object ? artifact.objects.front()
+                                              : artifact.contents,
                                        writeError)) {
               result.artifactWriteStatus = ArtifactWriteStatus::WriteFailure;
               result.driverDiagnostic = "gti: failed to restore cached "
@@ -5587,7 +5641,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                 *cacheEntry / "executable", binary, restoreError,
                 lookup.executableDigest, lookup.executablePermissions);
             if (!copied.succeeded() ||
-                !writeBinaryFile(header, lookup.embedding->header,
+                !writeBinaryFile(header, artifact.embedding->header,
                                  restoreError) ||
                 (lookup.symbols &&
                  !copyTree(*lookup.symbols, symbols, restoreError))) {
@@ -5982,6 +6036,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     const auto macroSnapshot =
         compilationInputs.sourceGraph.sharedMacroInputs();
     try {
+      const PhaseTimeScope compileTime("gti-build-frontend-backend");
       if (standardImports.empty() && moduleImports.empty())
         result.compilation = compileToSelectedBackend(
             compilation, std::move(compilationInputs), progress,
@@ -6171,6 +6226,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     std::string error;
     std::optional<ProcessResult> process;
     if (job.process.valid()) {
+      const PhaseTimeScope nativeWaitTime("gti-build-native-source-wait");
       const ProgressScope compileProgress(progress, ProgressPhase::NativeSource,
                                           job.source.string());
       process = job.process.get();
@@ -6303,6 +6359,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   ProgressScope nativeProgress(progress, ProgressPhase::NativeLink,
                                request.nativeCompiler());
   if (library) {
+    const PhaseTimeScope nativeLinkTime("gti-build-native-link");
     const auto &artifact = *result.compilation.artifact;
     const auto &companion = *artifact.embedding;
     const LlvmEmbeddingArtifacts bundle{
@@ -6330,6 +6387,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       return result;
     }
   } else if (backendArtifactKind == BackendArtifactKind::Source) {
+    const PhaseTimeScope nativeLinkTime("gti-build-native-link");
     const NativeCompileRequest nativeRequest(
         request.nativeCompiler(), request.generatedSource(), stagedOutput,
         request.compilation().cppStandard(),
@@ -6389,6 +6447,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                 << " imported=" << importedObjects.size()
                 << " runtime=pending\n";
     }
+    const PhaseTimeScope nativeLinkTime("gti-build-native-link");
     result.nativeCommand = nativeToolchain.command(nativeRequest);
     result.nativeProcess = nativeToolchain.invoke(
         nativeRequest,

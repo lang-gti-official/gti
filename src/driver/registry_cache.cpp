@@ -235,16 +235,19 @@ void validateRegistryManifest(const std::filesystem::path &root,
     throw RegistryError("GTI-B1714", "Archive has no existing declared package "
                                      "source root after relocation.");
   }
-  for (const auto &dep : loaded.manifest->dependencies()) {
-    if (!dep.registry) {
-      throw RegistryError("GTI-B1714",
-                          "Registry packages must have registry-only "
-                          "dependencies in this slice.");
+  for (bool build : {false, true})
+    for (const auto &dep : build ? loaded.manifest->buildDependencies()
+                                 : loaded.manifest->dependencies()) {
+      if (!dep.registry) {
+        throw RegistryError("GTI-B1714",
+                            "Registry packages must have registry-only "
+                            "dependencies in this slice.");
+      }
+      declared.push_back({dep.alias,
+                          {dep.registry->registry, dep.registry->package},
+                          dep.registry->requirement,
+                          build});
     }
-    declared.push_back({dep.alias,
-                        {dep.registry->registry, dep.registry->package},
-                        dep.registry->requirement});
-  }
   if (declared != metadata.dependencies) {
     throw RegistryError("GTI-B1714",
                         "Archive dependencies differ from registry metadata.");

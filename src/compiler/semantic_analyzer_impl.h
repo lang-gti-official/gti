@@ -9400,6 +9400,16 @@ private:
     std::vector<RawProgramStorageState> rawProgramStorage;
     bool measureTopLevelStatements = false;
     bool onDemandBodyAnalysis = false;
+    // A demanded body is a separate declaration check, even when its caller
+    // is inside a macro expansion. Resume the caller's invocation afterward.
+    std::size_t macroExpansionDepth = 0;
+    std::size_t macroExpandedBodies = 0;
+    std::optional<SourceSpan> macroOutermostInvocation;
+    bool macroLimitReported = false;
+    decltype(Impl::macroActiveBodies) macroActiveBodies;
+    decltype(Impl::proceduralActive) proceduralActive;
+    decltype(Impl::proceduralWork) proceduralWork;
+    decltype(Impl::proceduralSyntaxBudget) proceduralSyntaxBudget;
     // `constexpr for` expansion state is per declaration: a demanded callee
     // must neither consume nor reset the caller's expansion budget.
     std::vector<ConstexprForFrame> constexprForFrames;

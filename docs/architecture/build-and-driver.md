@@ -1394,6 +1394,25 @@ does not imply that waiting for one target means the other targets are idle.
 
 ### Compile-time telemetry
 
+`gti build --time-trace <new.json>` profiles one project target, including
+project resolution, source preparation, build-cache validation, frontend and
+backend compilation, native source waits, and the final native link. The trace
+uses the existing Chrome Trace `traceEvents` format (`dur` is in microseconds).
+`gti-build-*` spans contain the existing `gti-*` frontend and `llvm-*` spans;
+`mir-borrow-contracts` marks production MIR borrow-contract verification. The
+new opt-in checker still prints its own `region-check summary ... time-us=...`
+when `GTI_REGION_CHECK=1`; its `region-check` trace span may overlap the MIR
+span. Parallel native identity and source work may also overlap, so phase
+durations must not be added to obtain elapsed time. `build --all` uses child
+processes and does not accept a single-process time trace.
+
+The project command also writes `gti: build timing startup_us=... build_us=...
+peak_rss_bytes=...` to stderr. Startup covers CLI setup before tracing begins;
+build time excludes trace serialization. Peak RSS is the driver's process
+high-water mark, including profiler memory, and excludes native compiler and
+linker child processes. An existing trace destination is refused, and a failed
+trace write never replaces it. Timing collection is off by default.
+
 `gti --time-trace <path>` writes a Chrome Trace Format profile of one
 compilation through LLVM's time profiler. Every `PhaseTimeScope` in the
 compiler contributes a nested, named region; tracing costs nothing when it is
@@ -1768,6 +1787,20 @@ applies to project executables and test targets built by `gti build`,
 generation and the build cache. Debug information, instrumentation, build
 reports, `--keep-cpp` and imported non-package `.gtilib` files turn it off.
 
+When the compiler cannot verify an edit from the previous build, it checks
+the complete program. Only that final analysis reports diagnostics to the
+user. For a failed incremental check, `--verbose` also identifies up to
+three diagnostic codes or groups from the attempt, labelled
+`incremental analysis only`. This explains why the compiler tried again
+even if the complete build succeeds.
+
+A macro expansion can call a function that the incremental build checks
+on demand. While checking that declaration, the frontend suspends the
+caller's active expansion and its resource counters. A macro written in
+the callee gets the same budget it would have had if that declaration
+were checked first. Returning to the caller restores its remaining budget.
+Nested expansions within the caller still share its limits.
+
 **Test targets.** Each suite keeps its own complete build. The driver compares
 edits against the source the user wrote, before the frontend added the test
 dispatcher. The frontend checks the current inventory and the compiler
@@ -1895,9 +1928,25 @@ that no edit of a function can change: one that an unchanged dependency's
 record stands for, or a declaration without one. What such a body demands may
 be unknown, so both programs must also reach the same set of them. A generated
 constructor is attributed to its written class, whose owner, base and
-field-initializer demands remain in the graph. An
-unauthenticated root, unresolved owner, changed shape, or unavailable proof
-causes a full rebuild.
+field-initializer demands remain in the graph.
+
+For a macro-generated lambda, the opening bracket can lack a written source
+location. The compiler follows the HIR values that create the lambda through
+any enclosing lambdas to a fully lowered declaration. Each step requires an
+unambiguous creator, the same source expression, and a matching demand edge.
+Naming a lambda type alone does not establish ownership. An unauthenticated
+root, unresolved owner, changed shape, or unavailable proof causes a full
+rebuild.
+
+A concrete implementation can itself hold a shared owner of another
+interface. After the graph proves both sets of shapes, the inventory
+comparison includes the verified implementations of that inner interface
+even if the edit omits them all. Every retained implementation must be
+borrow-free before the comparison can classify the outer type as borrow-free.
+A genuinely empty selection provides no such evidence. Both inventories
+must still match their respective records. Ordinary borrow queries and
+cleanup selection use their existing proof rules.
+
 The independent pointer, storage, retention and adapter checks still apply.
 The graph is not itself permission to skip a borrow check.
 
@@ -3056,6 +3105,8 @@ traversed. Explicit roots can select contained hidden/generated directories or
 directory aliases, but cannot cross a nested package boundary. Source
 file symlinks must stay inside their owning package. A missing default `src`
 directory is allowed for projects using explicit paths elsewhere.
+One discovery pass remembers the result of each ancestor manifest probe for
+siblings, including canonical file aliases. The next resolution probes again.
 A nested `gti.toml` remains a package boundary even when it is a broken
 symlink; a damaged child manifest never makes its private sources part of the
 parent package.
@@ -3383,8 +3434,19 @@ The first version supports plain GTI packages. `GTI-B2006` rejects a build
 dependency whose closure contains a build program, `[bindgen]` imports or
 package native code, since nothing builds those for the host, and
 `[build-dependencies]` on a package whose build script is a `command`.
-`gti publish` rejects `[build-dependencies]` (`GTI-B1710`) until registry
-metadata can record them, so for now they belong to consuming projects.
+Registry publication supports registry-only `[build-dependencies]`. Metadata
+keeps them in a separate table (Shelf JSON uses `buildDependencies`). Both
+tables contribute to the same resolution, cycle checks and locked dependency
+graph. The metadata checksum binds each edge's role. Archive verification
+compares both tables, including aliases and requirements. The combined limit
+is 256 entries. A transitive script approval also records the exact registry
+identities of the helper closure compiled into that script. A helper update
+requires fresh review. Publishing and fetching do not execute scripts.
+Existing direct `allow-build-scripts` entries remain explicit identity grants.
+
+Shelf publication validates the manifest name separately from the publisher
+slug. A missing description or license points to the package table. Invalid
+values point to their TOML fields.
 
 The output tree is managed below
 `build/gti/build-scripts/<package>/<version>/<target>/<profile>/<project-target>`.
@@ -4181,7 +4243,13 @@ The current key includes:
 - the native C++ compiler command, resolved executable content, and `--version`
   output (plus the same identity for the C compiler when C sources are
   declared);
-- runtime headers/archive;
+- the runtime archive and include tree. For a plain LLVM build with no user
+  native inputs, the tree identity omits only the installed `gti-llvm` SDK
+  subtree: generated LLVM objects and their final link do not read those
+  headers. Other top-level entries, including `gti` runtime headers, retain
+  content identity. Any user native input or non-LLVM build retains the full
+  include tree, so native include lookup and header-only groups still
+  invalidate conservatively;
 - selected native standards;
 - declared native include directories as full sorted tree identities, so
   adding, removing, or editing any file below a declared include root changes
