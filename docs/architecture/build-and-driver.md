@@ -1474,6 +1474,13 @@ applies to project executables and test targets built by `gti build`,
 generation and the build cache. Debug information, instrumentation, build
 reports, `--keep-cpp` and imported non-package `.gtilib` files turn it off.
 
+When the compiler cannot verify an edit from the previous build, it checks
+the complete program. Only that final analysis reports diagnostics to the
+user. For a failed incremental check, `--verbose` also identifies up to
+three diagnostic codes or groups from the attempt, labelled
+`incremental analysis only`. This explains why the compiler tried again
+even if the complete build succeeds.
+
 **Test targets.** Each suite keeps its own complete build. The driver compares
 edits against the source the user wrote, before the frontend added the test
 dispatcher. The frontend checks the current inventory and the compiler

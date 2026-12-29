@@ -2181,6 +2181,69 @@ bool ApplicationRecords::miss(std::string_view reason) {
   return false;
 }
 
+bool ApplicationRecords::missForDiagnostics(const FrontendResult &frontend) {
+  // The partial analysis can report diagnostics that disappear when every
+  // function is checked. Keep them out of the final diagnostic stream; the
+  // verbose outcome only names the bounded reason for rejecting reuse.
+  std::size_t rejected = 0;
+  std::string examples;
+  constexpr std::size_t exampleLimit = 3;
+  const auto bounded = [](std::string_view value) {
+    constexpr std::size_t identifierLimit = 48;
+    std::string result(value.substr(0, identifierLimit));
+    for (char &byte : result)
+      if (!((byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+            (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' ||
+            byte == '.'))
+        byte = '?';
+    if (value.size() > identifierLimit)
+      result += "...";
+    return result;
+  };
+  for (const auto &row : frontend.diagnostics) {
+    if (isRecordable(row))
+      continue;
+    if (rejected < exampleLimit) {
+      if (!examples.empty())
+        examples += ", ";
+      switch (row.severity) {
+      case DiagnosticSeverity::Error:
+        examples += "error";
+        break;
+      case DiagnosticSeverity::Warning:
+        examples += "warning";
+        break;
+      case DiagnosticSeverity::Information:
+        examples += "information";
+        break;
+      case DiagnosticSeverity::Hint:
+        examples += "hint";
+        break;
+      }
+      if (!row.code.empty())
+        examples += " " + bounded(row.code);
+      if (!row.group.empty())
+        examples += " (" + bounded(row.group) + ")";
+    }
+    ++rejected;
+  }
+  if (!rejected) {
+    if (frontend.diagnosticDemandProofMissing)
+      return miss(
+          "the incremental analysis could not verify diagnostic demands");
+    if (frontend.cancelled)
+      return miss("the incremental analysis was cancelled");
+    return miss("the incremental analysis could not generate code");
+  }
+  std::string reason = "an edited function has errors or other warnings "
+                       "(incremental analysis only, ";
+  reason += examples;
+  if (rejected > exampleLimit)
+    reason += ", and " + std::to_string(rejected - exampleLimit) + " more";
+  reason += ")";
+  return miss(reason);
+}
+
 std::vector<std::string> ApplicationRecords::link(std::string object) {
   outcome_ = "compiled only " + std::to_string(edited_.size()) +
              (edited_.size() == 1 ? " edited function" : " edited functions");
