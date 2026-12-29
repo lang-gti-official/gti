@@ -357,6 +357,8 @@ public:
                         const RegionSource &fresh);
   RegionTypes freshRegionType(const SemanticType &type,
                               const RegionSource &fresh);
+  RegionTypes instanceRegionType(const SemanticType &type,
+                                 const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
   RegionTypes writtenLocalType(const SchemeOwner &body,
                                const VariableDecl &local,

@@ -45,6 +45,10 @@ public:
                                     const lang::RegionSource &) override {
     return {};
   }
+  lang::RegionTypes instanceRegionType(const lang::SemanticType &,
+                                       const lang::RegionSource &) override {
+    return {};
+  }
   const lang::RegionScheme &lambdaScheme(const lang::SemanticType &) override {
     return empty;
   }

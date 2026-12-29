@@ -892,7 +892,7 @@ TypeTable::Members TypeTable::makeMembers(const SemanticType &type) {
     return result;
   Region next = 0;
   const RegionSource fresh = [&] { return ++next; };
-  const RegionTypes actual = schemes.freshRegionType(type, fresh);
+  const RegionTypes actual = schemes.instanceRegionType(type, fresh);
   if (actual.incomplete) {
     fail("a type without lifetimes: " + *actual.incomplete);
     return result;
@@ -1008,7 +1008,7 @@ std::vector<std::pair<Region, Region>> TypeTable::bounds(const Typed &object) {
     return result;
   Region next = 0;
   const RegionTypes actual =
-      schemes.freshRegionType(object.type, [&] { return ++next; });
+      schemes.instanceRegionType(object.type, [&] { return ++next; });
   if (actual.incomplete) {
     defect("a type without lifetimes: " + *actual.incomplete);
     return result;
@@ -1178,7 +1178,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         open = scheme.receiver->erased.kind == Kind::Reference
                    ? &scheme.receiver->arguments.front()
                    : &*scheme.receiver;
-      const RegionTypes self = schemes.freshRegionType(*object, fresh);
+      const RegionTypes self = schemes.instanceRegionType(*object, fresh);
       if (self.incomplete) {
         fail("a type without lifetimes: " + *self.incomplete);
         return std::nullopt;
@@ -1294,7 +1294,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       fail("an instance without all its type arguments");
       return std::nullopt;
     }
-    const RegionTypes numbered = schemes.freshRegionType(actual, fresh);
+    const RegionTypes numbered = schemes.instanceRegionType(actual, fresh);
     if (numbered.incomplete) {
       fail("a type without lifetimes: " + *numbered.incomplete);
       return std::nullopt;
@@ -1305,7 +1305,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   // Matching the concrete types adds the compile-time values, and only them:
   // the lifetimes and types are known.
   const auto bind = [&](const RegionType &open, const SemanticType &actual) {
-    const RegionTypes numbered = schemes.freshRegionType(actual, fresh);
+    const RegionTypes numbered = schemes.instanceRegionType(actual, fresh);
     if (numbered.incomplete) {
       fail("a type without lifetimes: " + *numbered.incomplete);
       return false;
@@ -1851,7 +1851,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     const auto &original = substitution.types.at(id);
     Region serial = 0;
     const auto plain =
-        schemes.freshRegionType(original.erased, [&] { return ++serial; });
+        schemes.instanceRegionType(original.erased, [&] { return ++serial; });
     std::vector<std::pair<Region, Region>> pairs;
     if (plain.incomplete || plain.types.size() != 1 ||
         !pairRegions(original, plain.types.front(), pairs) ||
@@ -2162,7 +2162,7 @@ TypeTable::makeIntrinsic(IntrinsicKind kind,
   Region slot = 0;
   const auto describe = [&](const SemanticType &type,
                             Typed &into) -> std::optional<RegionType> {
-    const RegionTypes made = schemes.freshRegionType(type, fresh);
+    const RegionTypes made = schemes.instanceRegionType(type, fresh);
     if (made.incomplete) {
       fail("a type without lifetimes: " + *made.incomplete);
       return std::nullopt;

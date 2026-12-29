@@ -79,6 +79,10 @@ struct ChangedScheme final : RegionSchemeProvider {
                               const RegionSource &fresh) override {
     return base.freshRegionType(type, fresh);
   }
+  RegionTypes instanceRegionType(const SemanticType &type,
+                                 const RegionSource &fresh) override {
+    return base.instanceRegionType(type, fresh);
+  }
   const RegionScheme &lambdaScheme(const SemanticType &type) override {
     return base.lambdaScheme(type);
   }

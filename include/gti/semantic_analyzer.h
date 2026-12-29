@@ -274,6 +274,9 @@ public:
                         const RegionSource &fresh) override;
   [[nodiscard]] RegionTypes freshRegionType(const SemanticType &type,
                                             const RegionSource &fresh) override;
+  [[nodiscard]] RegionTypes
+  instanceRegionType(const SemanticType &type,
+                     const RegionSource &fresh) override;
   [[nodiscard]] const RegionScheme &
   lambdaScheme(const SemanticType &type) override;
   [[nodiscard]] RegionTypes

@@ -410,6 +410,11 @@ public:
   // was not written.
   [[nodiscard]] virtual RegionTypes
   freshRegionType(const SemanticType &type, const RegionSource &fresh) = 0;
+  // The same for the type of an instance, which no longer has the lifetimes
+  // that were written. A callable's result that no parameter lends is `static`
+  // in a signature by itself, and here it can have any lifetime.
+  [[nodiscard]] virtual RegionTypes
+  instanceRegionType(const SemanticType &type, const RegionSource &fresh) = 0;
 
   // The scheme of a lambda type. It is the lambda's own scheme except in
   // generic code where a capture's or the result's type is known only for one

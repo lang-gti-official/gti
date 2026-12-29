@@ -399,7 +399,8 @@ public:
                          const RegionSubstitution &substitution,
                          const std::unordered_set<SchemeRegion> &repeated,
                          const RegionSource &fresh);
-  RegionTypes freshType(const SemanticType &type, const RegionSource &fresh);
+  RegionTypes freshType(const SemanticType &type, const RegionSource &fresh,
+                        bool openResults = false);
   const RegionScheme &lambdaScheme(const SemanticType &type);
   std::vector<SchemeOwner> intrinsics(IntrinsicKind kind);
   RegionTypes writtenLocalType(const SchemeOwner &body,
@@ -3823,7 +3824,8 @@ auto SemanticVisitor::Impl::RegionSchemes::substitute(
 }
 
 auto SemanticVisitor::Impl::RegionSchemes::freshType(const SemanticType &type,
-                                                     const RegionSource &fresh)
+                                                     const RegionSource &fresh,
+                                                     bool openResults)
     -> RegionTypes {
   RegionTypes result;
   const auto *before = std::exchange(current, nullptr);
@@ -3832,7 +3834,7 @@ auto SemanticVisitor::Impl::RegionSchemes::freshType(const SemanticType &type,
     Frame frame;
     frame.declared = &ignored;
     frame.elide = fresh;
-    frame.openResults = true;
+    frame.openResults = openResults;
     frame.add = [&](const SchemeRegionInfo &) { return fresh(); };
     result.types.push_back(skeleton(type, frame));
   } catch (const Incomplete &incomplete) {
@@ -4221,6 +4223,12 @@ auto SemanticVisitor::Impl::freshRegionType(const SemanticType &type,
                                             const RegionSource &fresh)
     -> RegionTypes {
   return regionSchemeBuilder().freshType(type, fresh);
+}
+
+auto SemanticVisitor::Impl::instanceRegionType(const SemanticType &type,
+                                               const RegionSource &fresh)
+    -> RegionTypes {
+  return regionSchemeBuilder().freshType(type, fresh, true);
 }
 
 auto SemanticVisitor::Impl::intrinsicDeclarations(IntrinsicKind kind)

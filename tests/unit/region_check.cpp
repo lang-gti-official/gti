@@ -6601,6 +6601,10 @@ GTI_UNIT_TEST(region_check_override_clauses) {
                                 const RegionSource &fresh) override {
       return from.freshRegionType(type, fresh);
     }
+    RegionTypes instanceRegionType(const SemanticType &type,
+                                   const RegionSource &fresh) override {
+      return from.instanceRegionType(type, fresh);
+    }
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
     }
@@ -10874,6 +10878,10 @@ GTI_UNIT_TEST(region_check_nonmaterial_nominal_identity_controls) {
     RegionTypes freshRegionType(const SemanticType &type,
                                 const RegionSource &fresh) override {
       return from.freshRegionType(type, fresh);
+    }
+    RegionTypes instanceRegionType(const SemanticType &type,
+                                   const RegionSource &fresh) override {
+      return from.instanceRegionType(type, fresh);
     }
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);

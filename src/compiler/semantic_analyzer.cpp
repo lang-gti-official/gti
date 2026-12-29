@@ -226,6 +226,11 @@ RegionTypes SemanticVisitor::freshRegionType(const SemanticType &type,
   return impl->freshRegionType(type, fresh);
 }
 
+RegionTypes SemanticVisitor::instanceRegionType(const SemanticType &type,
+                                                const RegionSource &fresh) {
+  return impl->instanceRegionType(type, fresh);
+}
+
 const RegionScheme &SemanticVisitor::lambdaScheme(const SemanticType &type) {
   return impl->lambdaScheme(type);
 }
