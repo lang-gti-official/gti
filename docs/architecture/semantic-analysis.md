@@ -219,7 +219,8 @@ evidence before admitting its verified program.
   and no configuration directives or explicit invocations, keep every
   signature, delimiter, shared helper and the selected body. Omit sibling
   interiors only if no other reachable unit can see the defining unit. Hash
-  the retained segments with relative positions. Authenticate the original
+  the retained segments with relative positions, including namespace
+  declarations, exports and intervening imports. Authenticate the original
   spans and line counts. A live view translates declaration offsets,
   warnings and diagnostic origins across changes in sibling widths or line
   counts. It cannot move a reference inside an omitted body. Missing

@@ -1087,39 +1087,53 @@ void stagedMacroDefinitions(SourceUnit &unit, std::string_view text,
     if (token.generated || token.expansion || token.completion ||
         token.source != path || token.position > text.size())
       return;
-  for (const auto &item : declarations) {
-    const auto *fn = stmtAs<FunctionDecl>(item.get());
-    if (!fn || !fn->isProceduralMacro() || !fn->body() || !fn->body()->extent())
-      continue;
-    const auto &span = *fn->body()->extent();
-    const auto at = fn->name().position;
-    if (span.source != path || fn->name().source != path || at < cursor ||
-        span.start <= at || span.end > text.size() ||
-        span.end <= span.start + 1 || text[span.start] != '{' ||
-        text[span.end - 1] != '}')
-      return;
-    if (!emit(outline, span.start + 1) || !index ||
-        tokens[index - 1].kind != TokenKind::LEFT_BRACE ||
-        tokens[index - 1].position != span.start)
-      return;
-    BodyKeyWriter body;
-    const int firstLine = baseLine;
-    if (!emit(body, span.end - 1) || index == tokens.size() ||
-        tokens[index].line < firstLine ||
-        tokens[index].kind != TokenKind::RIGHT_BRACE ||
-        tokens[index].position != span.end - 1)
-      return;
-    // The next segment starts at the closing brace, including when the
-    // previous body ends with comments or whitespace on several lines.
-    baseLine = tokens[index].line;
-    SourceUnit::MacroDefinition row{body.finish('B'), at - omitted,
-                                    span.start + 1, span.end - 1,
-                                    baseLine - firstLine};
-    outline.fields(row.name, row.begin - omitted);
-    omitted += row.end - row.begin;
-    if (row.key.empty() || !bodies->emplace(at, std::move(row)).second)
-      return;
-  }
+  // Keep lexical order through nested and reopened namespaces. The
+  // namespace declarations and all their export markers remain in the
+  // shared segments; only disjoint procedure interiors are separated.
+  const auto collect = [&](auto &visit, const StmtList &group) -> bool {
+    for (const auto &item : group) {
+      if (const auto *space = stmtAs<NamespaceDecl>(item.get())) {
+        if (!visit(visit, space->declarations()))
+          return false;
+        continue;
+      }
+      const auto *fn = stmtAs<FunctionDecl>(item.get());
+      if (!fn || !fn->isProceduralMacro() || !fn->body() ||
+          !fn->body()->extent())
+        continue;
+      const auto &span = *fn->body()->extent();
+      const auto at = fn->name().position;
+      if (span.source != path || fn->name().source != path || at < cursor ||
+          span.start <= at || span.end > text.size() ||
+          span.end <= span.start + 1 || text[span.start] != '{' ||
+          text[span.end - 1] != '}')
+        return false;
+      if (!emit(outline, span.start + 1) || !index ||
+          tokens[index - 1].kind != TokenKind::LEFT_BRACE ||
+          tokens[index - 1].position != span.start)
+        return false;
+      BodyKeyWriter body;
+      const int firstLine = baseLine;
+      if (!emit(body, span.end - 1) || index == tokens.size() ||
+          tokens[index].line < firstLine ||
+          tokens[index].kind != TokenKind::RIGHT_BRACE ||
+          tokens[index].position != span.end - 1)
+        return false;
+      // The next segment starts at the closing brace, including when the
+      // previous body ends with comments or whitespace on several lines.
+      baseLine = tokens[index].line;
+      SourceUnit::MacroDefinition row{body.finish('B'), at - omitted,
+                                      span.start + 1, span.end - 1,
+                                      baseLine - firstLine};
+      outline.fields(row.name, row.begin - omitted);
+      omitted += row.end - row.begin;
+      if (row.key.empty() || !bodies->emplace(at, std::move(row)).second)
+        return false;
+    }
+    return true;
+  };
+  if (!collect(collect, declarations))
+    return;
   if (bodies->size() < 2 || !emit(outline, text.size(), true))
     return;
   const auto shared = outline.finish('D');

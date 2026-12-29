@@ -1090,7 +1090,12 @@ std::string StagedProgramCodec::producerInputs(
       for (const auto &edge : graph.dependencyEdges()) {
         if (edge.source != id)
           continue;
-        a.fields(true, edge.kind, edge.directive, edge.includeSpelling,
+        // An import can follow a macro. Bind its position in the same
+        // retained segments as its spelling, order and resolved target.
+        auto directive = edge.directive;
+        if (directive && !outline.move(*directive))
+          return {};
+        a.fields(true, edge.kind, directive, edge.includeSpelling,
                  edge.includeOccurrence);
         owner(a, graph, edge.target);
       }

@@ -33,7 +33,7 @@ def run(label, result, *expected, compare=False, active=None):
     if compare:
         assert "diagnostics and inventory equal a whole build" in log, log[-1800:]
     state = dict(re.findall(r"^macro-proof request=(\d+) state=\w+ staged=(\d)", log, re.M))
-    calls = re.findall(r"^macro-request request=(\d+) .*? name=(\w+) ", log, re.M)
+    calls = re.findall(r"^macro-request request=(\d+) .*? name=(\S+) ", log, re.M)
     prepared = Counter(name for request, name in calls if state[request] == "1")
     assert prepared == Counter(expected), (label, prepared, expected, log[-3000:])
     count = re.findall(r"^gti: work: macro .*?\bprepared=(\d+) ", log, re.M)
@@ -136,6 +136,43 @@ export #macro""")
     run("nested repeat", 30, active=active)
 
 
+def qualified():
+    # A late import and a reopened namespace move with the first body.
+    # The selected definitions are otherwise independent.
+    Path("selection.gti").write_text("""export module selection;
+import std.syntax;
+export namespace widgets {
+    export namespace tags {
+        export #macro(proc) std::syntax::expr left(std::syntax::tokens input) {
+            auto at = std::syntax::location(input, 1u64, 2u64);
+            return std::syntax::parse(std::syntax::literal("3", at));
+        }
+    }
+}
+import "helper.gti";
+export namespace widgets {
+    export namespace tags {
+        export #macro(proc) std::syntax::expr right(std::syntax::tokens input) {
+            auto at = std::syntax::location(input, 1u64, 2u64);
+            return std::syntax::parse(std::syntax::literal("8", at));
+        }
+    }
+}
+""")
+    Path("main.gti").write_text("""import "selection.gti";
+int main() { return widgets::tags::left!({0}) + widgets::tags::right!({0}); }
+""")
+    left, right = "widgets::tags::left", "widgets::tags::right"
+    pair = {left, right}
+    run("qualified", 11, left, right, active=pair)
+    replace("selection.gti", 'literal("8"', 'literal("7"')
+    run("second namespace", 10, right, active=pair)
+    replace("selection.gti", 'literal("3"', 'literal(\n                "55"')
+    run("move import and namespace", 62, left, active=pair)
+    replace("selection.gti", 'import "helper.gti";', 'import "sibling.gti";')
+    run("change import", 62, left, right, active=pair)
+
+
 def package():
     Path("lib/src").mkdir(parents=True)
     Path("lib/gti.toml").write_text("""manifest-version = 1
@@ -177,7 +214,7 @@ int main() {
 
 try:
     original = Path.cwd()
-    for scenario in (lambda: nested(False), lambda: nested(True), package):
+    for scenario in (lambda: nested(False), lambda: nested(True), package, qualified):
         with tempfile.TemporaryDirectory() as directory:
             for source in [original / "gti.toml", *original.glob("*.gti")]:
                 shutil.copy2(source, directory)
