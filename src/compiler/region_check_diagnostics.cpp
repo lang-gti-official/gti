@@ -396,6 +396,21 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
             return !ends(other) && other.borrow == error.borrow;
           }))
         continue;
+      // An operation that changes or returns what it first reads is told once.
+      const auto reads = [](const RegionCheckError &one) {
+        return !one.returned && !ends(one) &&
+               (one.access == RegionCheckError::Access::Read ||
+                one.access == RegionCheckError::Access::SharedBorrow);
+      };
+      if (!proofHints && reads(error) &&
+          std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
+            const auto place = conflictPlace(other, site);
+            return !reads(other) && !ends(other) &&
+                   other.kind != "relation-missing" &&
+                   place.source == primary.source &&
+                   place.start < primary.end && primary.start < place.end;
+          }))
+        continue;
       if (!proofHints && error.kind != "relation-missing") {
         const auto [first, added] = operations.try_emplace(
             {primary.source, primary.start, primary.end}, result.size());

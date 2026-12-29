@@ -1211,6 +1211,20 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
                plain.front().related[1].span == second,
            "one diagnostic for an operation, with both origins");
     expect(marked.size() == 2, "one proof diagnostic per origin");
+    // A read of the operation that changes the same storage is part of it. It
+    // must not hold the place of an error that is still to come.
+    RegionCheckError read = conflict;
+    read.access = RegionCheckError::Access::Read;
+    RegionCheckError change = conflict;
+    change.access = RegionCheckError::Access::Write;
+    body.errors = {read, change};
+    const auto once = diagnostics(report);
+    expect(once.size() == 1 && diagnostics(report, true).size() == 2,
+           "one diagnostic for a read and a change of one operation");
+    body.errors = {change, read};
+    expect(diagnostics(report).size() == 1, "whichever of the two is first");
+    body.errors = {conflict, conflict, conflict};
+    body.errors.back().borrow = second;
     if (plain.size() == 1 && marked.size() == 2) {
       for (unsigned i = 0; i < 2; ++i) {
         const auto &d = marked[i];
