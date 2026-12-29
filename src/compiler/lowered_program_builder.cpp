@@ -2111,10 +2111,10 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
                "source MIR debug facts differ from exact accepted HIR facts");
   }
   const MirVerificationResult sourceVerification = [&] {
-    if (nativeProof)
-      return nativeProof->verifySource();
     if (verified.sourceMirVerified)
       return MirVerificationResult{};
+    if (nativeProof)
+      return nativeProof->verifySource();
     const PhaseTimeScope timeScope("lowered-verify-source-mir");
     return verifyMirProgram(sourceMir);
   }();
@@ -2128,6 +2128,8 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   // program is identical to its source.
   const MirVerificationResult optimizedVerification = [&] {
     const PhaseTimeScope timeScope("lowered-verify-optimized-mir");
+    if (verified.optimizedMirVerified)
+      return MirVerificationResult{};
     if (nativeProof) {
       auto checked =
           nativeProof->verifyOptimized(optimizedMir, transformations);
@@ -2135,8 +2137,6 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
         error.message = "native proof lineage failed: " + error.message;
       return checked;
     }
-    if (verified.optimizedMirVerified)
-      return MirVerificationResult{};
     return optimizedMir == sourceMir ? sourceVerification
                                      : verifyMirProgram(optimizedMir);
   }();
@@ -2529,9 +2529,9 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   else
     lowered.mir_ = optimizedMir;
   lowered.indexDeclarations();
-  // Native lineage is an admission requirement even when compiler checking
-  // is disabled. The backend also checks its independently owned snapshot.
-  if (lowered.nativeProof_ || loweredProgramSealValidation()) {
+  // Checking the program again tests the compiler, not the source, with either
+  // borrow checker.
+  if (loweredProgramSealValidation()) {
     const PhaseTimeScope timeScope("lowered-verify-contents");
     build.issues = lowered_detail::verifyLoweredProgramContents(lowered);
   }

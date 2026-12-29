@@ -452,7 +452,7 @@ public:
     }
     if (!complete)
       return {};
-    return decodeRegionGlobalEffects(encodeRegionGlobalEffects(result));
+    return canonicalRegionGlobalEffects(result);
   }
 };
 } // namespace
@@ -632,7 +632,7 @@ std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
                                   *borrowSite, *siteFor(boundary.instruction)});
   }
   try {
-    return decodeRegionGlobalEffects(encodeRegionGlobalEffects(result));
+    return canonicalRegionGlobalEffects(result);
   } catch (const std::invalid_argument &) {
     return std::nullopt;
   }
@@ -1448,7 +1448,7 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
         }
       if (next.known) {
         try {
-          next = decodeRegionGlobalEffects(encodeRegionGlobalEffects(next));
+          next = canonicalRegionGlobalEffects(next);
         } catch (const std::invalid_argument &) {
           next = {};
         }
@@ -1483,7 +1483,7 @@ std::vector<CalleeKey> unsettledGlobalEffects(const HirProgram &hir,
     if (!both.known)
       return false;
     try {
-      return decodeRegionGlobalEffects(encodeRegionGlobalEffects(both)) == row;
+      return canonicalRegionGlobalEffects(both) == row;
     } catch (const std::invalid_argument &) {
       return false;
     }

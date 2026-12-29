@@ -87,7 +87,10 @@ remapRegionGlobalEffects(const RegionGlobalEffects *,
                          std::size_t targetSlotCount);
 
 // Sorts and deduplicates facts. Invalid identities and contradictory unknown
-// rows throw invalid_argument. Decoder accepts only this canonical spelling.
+// rows throw invalid_argument.
+[[nodiscard]] RegionGlobalEffects
+    canonicalRegionGlobalEffects(RegionGlobalEffects);
+// The text of that form, and the only text the decoder accepts.
 [[nodiscard]] std::string
 encodeRegionGlobalEffects(const RegionGlobalEffects &);
 [[nodiscard]] RegionGlobalEffects decodeRegionGlobalEffects(std::string_view);

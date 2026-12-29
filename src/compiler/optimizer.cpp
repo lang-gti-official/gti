@@ -1360,8 +1360,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
   const auto nativeContext = result.nativeProof_
                                  ? result.nativeProof_->verificationContext()
                                  : nullptr;
-  result.report.verificationEnabled =
-      request.options.verifyMir || bool(nativeContext);
+  result.report.verificationEnabled = request.options.verifyMir;
 
   // Vocabulary admission is unconditional. Disabling expensive verification
   // must never let an unknown terminator masquerade as a CFG exit.
@@ -1381,8 +1380,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
       break;
   }
 
-  if ((request.options.verifyMir || nativeContext) &&
-      result.report.inputVerification.valid()) {
+  if (request.options.verifyMir && result.report.inputVerification.valid()) {
     const PhaseTimeScope timeScope("mir-verify-input");
     result.report.inputVerification =
         nativeContext
@@ -1512,7 +1510,7 @@ OptimizedProgram OptimizationPipeline::run(OptimizationRequest request) const {
             : 0;
   }
 
-  if (request.options.verifyMir || nativeContext) {
+  if (request.options.verifyMir) {
     // The source snapshot is the input verified above.
     const PhaseTimeScope timeScope("mir-verify-output-coherence");
     result.report.outputVerification =

@@ -871,8 +871,7 @@ hostedStartupRegionComparison(const FrontendResult &built) {
   }
   try {
     auto result = determinedRegionRelations(numbering, {});
-    result.globals =
-        decodeRegionGlobalEffects(encodeRegionGlobalEffects(effects));
+    result.globals = canonicalRegionGlobalEffects(effects);
     return result;
   } catch (const std::invalid_argument &) {
     return std::nullopt;

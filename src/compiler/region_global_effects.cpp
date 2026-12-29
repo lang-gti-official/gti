@@ -57,7 +57,6 @@ struct Writer {
     }
   }
   void location(const RegionGlobalPlace &p) {
-    place(p);
     string(p.storage);
     number(p.projections.size());
     for (const auto &part : p.projections) {
@@ -122,17 +121,37 @@ struct Reader {
 };
 } // namespace
 
-std::string encodeRegionGlobalEffects(const RegionGlobalEffects &input) {
-  if (!input.known) {
-    if (input != RegionGlobalEffects{})
+RegionGlobalEffects canonicalRegionGlobalEffects(RegionGlobalEffects row) {
+  if (!row.known) {
+    if (row != RegionGlobalEffects{})
       invalid();
-    return "?";
+    return row;
   }
-  auto row = input;
   canonical(row.accesses.reads);
   canonical(row.accesses.writes);
   canonical(row.obligations);
   canonical(row.outputs);
+  for (const auto *set : {&row.accesses.reads, &row.accesses.writes})
+    for (const auto &p : *set)
+      place(p);
+  for (const auto &o : row.obligations) {
+    if (o.family > RegionGlobalObligation::Family::FunctionPointers)
+      invalid();
+    identity(o.borrowSite);
+    identity(o.callSite);
+    place(o.place);
+  }
+  for (const auto &o : row.outputs) {
+    if (o.kind > RegionGlobalOutput::Kind::MutableInput)
+      invalid();
+    place(o.place);
+  }
+  return row;
+}
+std::string encodeRegionGlobalEffects(const RegionGlobalEffects &input) {
+  const auto row = canonicalRegionGlobalEffects(input);
+  if (!row.known)
+    return "?";
   Writer w;
   w.number(row.accesses.readsAll);
   w.number(row.accesses.writesAll);
@@ -147,10 +166,6 @@ std::string encodeRegionGlobalEffects(const RegionGlobalEffects &input) {
   }
   w.number(row.obligations.size());
   for (const auto &o : row.obligations) {
-    if (o.family > RegionGlobalObligation::Family::FunctionPointers)
-      invalid();
-    identity(o.borrowSite);
-    identity(o.callSite);
     w.number(static_cast<unsigned>(o.family));
     w.location(o.place);
     w.number(o.exclusive);
@@ -159,8 +174,6 @@ std::string encodeRegionGlobalEffects(const RegionGlobalEffects &input) {
   }
   w.number(row.outputs.size());
   for (const auto &o : row.outputs) {
-    if (o.kind > RegionGlobalOutput::Kind::MutableInput)
-      invalid();
     w.number(static_cast<unsigned>(o.kind));
     w.number(o.slot);
     w.location(o.place);
