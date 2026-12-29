@@ -47,6 +47,7 @@ Entry<a> copied<lifetime a>(int&<a> x, int&<a> y, bool k) {
   }
   refer_to_itself(entry);
   mut Entry<_> copy = entry;  //~ WARN GTI-S2096
+  //~| ERROR GTI-S2017
   return copy;  //~ ERROR GTI-S2017
 }
 

@@ -3,5 +3,5 @@ import std.vector;
 import std.span;
 std::span<int> escape() {
   mut std::vector<int> values = std::vector<int>({1, 2});  //~ WARN GTI-S2096
-  return values.as_span();  //~ ERROR GTI-S2127 does not live for 'static'
+  return values.as_span();  //~ ERROR GTI-S2017 A returned borrow does not outlive the function: it depends on storage the function owns.
 }

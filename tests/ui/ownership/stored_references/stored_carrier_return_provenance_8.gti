@@ -12,5 +12,5 @@ public:
   ReadCarrier(int& source) : referent(source) {}
 };
 int& escape_shell_projection(ReadCarrier carrier) {
-  return carrier.shell.value;  //~ ERROR GTI-S2085
+  return carrier.shell.value;  //~ ERROR GTI-S2017
 }

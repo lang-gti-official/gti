@@ -13,7 +13,7 @@ View<a> assigned<lifetime a>(int&<a> x, int&<a> y, bool k) {
   int local = 3;
   mut View<_> view = View<_>(x);
   view = View<_>(local);
-  return view;  //~ ERROR GTI-S2127
+  return view;  //~ ERROR GTI-S2017
 }
 
 int main() { return 0; }

@@ -3,6 +3,6 @@ struct Reader { bool flag = true; int& value; };
 Reader escape() {
   int n = 4;
   Reader reader{.value = n};
-  return reader;  //~ ERROR GTI-S2127
+  return reader;  //~ ERROR GTI-S2017
 }
 int main() { return 0; }
