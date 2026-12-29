@@ -1,0 +1,61 @@
+// A branch can put a view into a list that the other one leaves alone, and each
+// can put its own.
+//! native
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Ref<lifetime a, lifetime b> {
+  View<b>&<a> item;
+public:
+  Ref(View<b>&<a> item) : item(item) {}
+  int get() { return this.item.get(); }
+};
+void keep(mut std::vector<Ref>& out, View& x) {
+  out.push_back(Ref<_, _>(x));
+}
+int run(bool first) {
+  int one = 1;
+  int two = 2;
+  mut std::vector<Ref<_, _>> out{};
+  View<_> v = View<_>(one);
+  View<_> u = View<_>(two);
+  if (first) {
+    keep(out, v);
+  } else {
+    keep(out, u);
+  }
+  return out[0u64].get();
+}
+
+int only_one(bool first) {
+  int one = 1;
+  mut std::vector<Ref<_, _>> out{};
+  View<_> v = View<_>(one);
+  if (first) {
+    keep(out, v);
+  }
+  return first ? out[0u64].get() : 1;
+}
+
+int after_the_list(bool first) {
+  int one = 1;
+  int two = 2;
+  mut View<_> v = View<_>(one);
+  mut int sum = 0;
+  if (first) {
+    mut std::vector<Ref<_, _>> out{};
+    keep(out, v);
+    sum = out[0u64].get();
+  }
+  v = View<_>(two);
+  return sum + v.get();
+}
+
+int main() { 
+  return run(true) + run(false) + only_one(true) + only_one(false) +
+         after_the_list(true) - 8;
+ }

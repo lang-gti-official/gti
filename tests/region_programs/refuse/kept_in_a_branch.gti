@@ -1,0 +1,34 @@
+// Only one branch puts a view into the list that ends before it.
+//! Cannot use a borrowed value after its owner or retained dependency has
+//! native
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Ref<lifetime a, lifetime b> {
+  View<b>&<a> item;
+public:
+  Ref(View<b>&<a> item) : item(item) {}
+  int get() { return this.item.get(); }
+};
+void keep(mut std::vector<Ref>& out, View& x) {
+  out.push_back(Ref<_, _>(x));
+}
+int run(bool first) {
+  int one = 1;
+  View<_> v = View<_>(one);
+  mut std::vector<Ref<_, _>> out{};
+  if (first) {
+    keep(out, v);
+  } else {
+    int two = 2;
+    View<_> u = View<_>(two);
+    keep(out, u);
+  }
+  return out[0u64].get();
+}
+
+int main() { return run(true); }

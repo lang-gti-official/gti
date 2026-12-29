@@ -1968,7 +1968,7 @@ private:
           for (const auto id : held->groups)
             rootSharedGroup(id);
     const auto joinable = [this](auto id) {
-      return joinableSharedDependency(id);
+      return nativeVerification || joinableSharedDependency(id);
     };
     // The groups a set stands for: its own, plus, through each stored
     // dependency on a whole local, the groups that local holds on either
@@ -2034,6 +2034,8 @@ private:
     std::optional<MirCarrierFlow> joinFlow;
     const auto provenJoin = [&](HirBindingId binding,
                                 const BindingLoanSet &loans) {
+      if (nativeVerification)
+        return true;
       if (!std::all_of(loans.groups.begin(), loans.groups.end(), joinable))
         return false;
       if (!joinFlow)
@@ -2105,7 +2107,9 @@ private:
         return false;
       const auto permittedDifference =
           [&](MirLoanId id, const std::vector<MirLoanId> &other) {
-            return std::find(other.begin(), other.end(), id) != other.end() ||
+            // Types decide what a borrow may do, so a branch can keep its own.
+            return nativeVerification ||
+                   std::find(other.begin(), other.end(), id) != other.end() ||
                    conditionalRetainedLoans.contains(id);
           };
       for (const auto id : left[index].loans)
