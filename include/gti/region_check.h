@@ -420,12 +420,18 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // This is a qualification switch; the compiler default remains unchanged.
 [[nodiscard]] bool nativeBorrowCheckRequested();
 
+// Whether a build may use no earlier result. A report and a qualification run
+// have to see every body themselves. An enforcing build only stores what this
+// check accepted, under keys that name the mode, `regionRulesVersion` and the
+// compiler, so it can use that again.
+[[nodiscard]] inline bool needsFreshRegionAnalysis() {
+  return regionCheckRequested() ||
+         (regionCheckRequired() && !nativeBorrowCheckRequested());
+}
+
 // Whether `error` is of a lifetime rule of the semantic analysis that this
 // check decides instead.
 [[nodiscard]] bool replacedByRegionCheck(const Diagnostic &error);
-[[nodiscard]] inline bool needsFreshRegionAnalysis() {
-  return regionCheckRequested() || regionCheckRequired();
-}
 
 // Whether `records` is among the words of GTI_REGION_CHECK: a build then keeps
 // a row for each accepted body, uses the rows for what an edit leaves alone,
