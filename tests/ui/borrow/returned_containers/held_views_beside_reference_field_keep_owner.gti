@@ -49,6 +49,7 @@ int ownerDiesAfterPush() {
     int d = push(o);
   }
   return out[0u64].get(); //~ ERROR GTI-S2017
+  //~| ERROR GTI-S2017
 }
 
 int ownerDiesAfterCopiedPush() {
@@ -61,6 +62,7 @@ int ownerDiesAfterCopiedPush() {
     int d = pushCopy(o);
   }
   return out[0u64].get(); //~ ERROR GTI-S2017
+  //~| ERROR GTI-S2017
 }
 
 int main() {
