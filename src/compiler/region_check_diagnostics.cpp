@@ -787,6 +787,16 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
                    other.laterUse == error.laterUse && !toldElsewhere(other);
           }))
         continue;
+      // Nor is the destructor that needs the borrow, when a use of it before
+      // that is reported as well.
+      if (!proofHints && ends(error) && !error.laterUse &&
+          error.source == error.borrow &&
+          std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
+            return ends(other) && other.laterUse &&
+                   other.borrow == error.borrow &&
+                   other.borrowed == error.borrowed;
+          }))
+        continue;
       // A borrow that is kept too long is one mistake, however many paths lead
       // to where it is kept.
       if (!proofHints &&
