@@ -323,6 +323,7 @@ private:
       seedDeclarations(declarations, std::nullopt);
     processPendingInstances();
     lowerConstantInstances();
+    finishSourceDebugInventory();
     maximumDiscoveredInstances = limit;
     inspectsEveryBody = false;
     recordDemands = demanded;
@@ -336,19 +337,20 @@ private:
       std::swap(output.program, made.program);
       return counts;
     }();
+    const auto plans = verifyHirProgramPlans(*baseModel, made.program);
     const bool complete =
         lifecycleValid && made.requiredSemanticBodies.empty() &&
-        !hasErrorDiagnostics(made.diagnostics) &&
-        verifyHirProgramPlans(*baseModel, made.program).valid();
+        !hasErrorDiagnostics(made.diagnostics) && plans.valid();
     lifecycleValid = true;
     if (before == after && complete)
       return;
     if (complete)
       output.inspected = std::move(made.program);
     else
-      output.inspectionGap = made.diagnostics.empty()
-                                 ? "they could not be lowered"
-                                 : made.diagnostics.front().message;
+      output.inspectionGap = !made.diagnostics.empty()
+                                 ? made.diagnostics.front().message
+                             : !plans.valid() ? plans.errors.front()
+                                              : "they could not be lowered";
   }
 
   // With what they call, which can be more than an evaluation needed. What

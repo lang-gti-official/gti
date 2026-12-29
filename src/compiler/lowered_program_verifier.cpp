@@ -859,7 +859,7 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
                  "source value ranges differ from verified MIR value events",
                  body.identity.address);
       const auto ranges = lowered_detail::deriveSourceRanges(
-          program.mir_, body.identity.address);
+          program.mir_, body.identity.address, program.nativeProof_.get());
       if (!ranges || debug.tables->ranges != *ranges)
         addIssue(
             issues, LoweredProgramIssueKind::InvalidBodyInventory,
@@ -874,7 +874,8 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
                  body.identity.address);
       if (!ranges || debug.tables->parameterFragments !=
                          lowered_detail::deriveSourceParameterFragments(
-                             program.mir_, body.identity.address))
+                             program.mir_, body.identity.address,
+                             program.nativeProof_.get()))
         addIssue(issues, LoweredProgramIssueKind::InvalidBodyInventory,
                  "source parameter fragments differ from canonical pack "
                  "availability",

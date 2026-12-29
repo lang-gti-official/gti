@@ -273,3 +273,54 @@ GTI_UNIT_TEST(native_region_proof) {
   }
   return failures;
 }
+
+// Which locals a debugger can read is asked of the program that the proof
+// covers. The same question without the proof stays refused.
+GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
+  using namespace lang;
+  int failures = 0;
+  const auto require = [&](bool value, const char *why) {
+    if (!value) {
+      std::cerr << why << '\n';
+      ++failures;
+    }
+  };
+  FrontendOptions options;
+  options.nativeBorrowCheck = true;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  auto frontend = Frontend(options).analyze(
+      "native_debug.gti", "int main() { int x = 1; int y = x; return y - 1; }");
+  for (const auto &d : frontend.diagnostics)
+    std::cerr << d.code << ": " << d.message << '\n';
+  const auto proof = frontend.nativeRegionProof();
+  require(bool(proof), "the program has no proof");
+  if (!proof)
+    return failures;
+  const MirProgram &mir = proof->sourceMir();
+  require(mir.requiresNativeBorrowProof(), "the program needs no proof");
+  std::size_t asked = 0;
+  for (const auto &function : mir.functionInstances()) {
+    const MirBodyAddress address{MirBodyKind::Function, function.id};
+    const auto *body = findMirBody(mir, address);
+    if (!body || !body->sourceDebug.tables ||
+        body->sourceDebug.tables->locals.empty() || body->blocks.empty())
+      continue;
+    ++asked;
+    const std::vector<MirDebugAvailabilityRequest> requests{
+        {body->sourceDebug.tables->locals.front().declaration.id,
+         {body->blocks.front().id, 0, false}}};
+    require(proof->queryDebugAvailability(mir, address, requests)
+                .verification.valid(),
+            "the proof does not answer the question");
+    require(
+        proof->queryDebugAvailability(mir, address, {}).verification.valid(),
+        "the proof does not answer an empty question");
+    require(
+        !queryMirDebugAvailability(mir, address, requests).verification.valid(),
+        "the question was answered without the proof");
+    require(!queryMirDebugAvailability(mir, address, {}).verification.valid(),
+            "an empty question was answered without the proof");
+  }
+  require(asked != 0, "no body has a local to ask about");
+  return failures;
+}

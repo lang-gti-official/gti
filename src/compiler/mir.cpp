@@ -23043,10 +23043,12 @@ static mir_detail::MirExistingPlaceQueryBatch verifyMirBodyWithPlaceQueriesImpl(
     const MirBody &body, std::size_t owner,
     std::span<const mir_detail::MirExistingPlaceQuery> requests,
     std::span<const MirPlaceId> entries = {},
-    const MirProgram *program = nullptr) {
+    const MirProgram *program = nullptr,
+    const mir_detail::NativeBorrowVerification *native = nullptr) {
   mir_detail::MirExistingPlaceQueryBatch batch;
   if (requests.empty()) {
-    batch.verification = verifyMirBody(body, owner, nullptr, program);
+    batch.verification = mir_detail::verifyMirBodyWithContext(
+        body, owner, program, nullptr, nullptr, native);
     return batch;
   }
   for (const auto &request : requests) {
@@ -23062,7 +23064,9 @@ static mir_detail::MirExistingPlaceQueryBatch verifyMirBodyWithPlaceQueriesImpl(
     }
   }
   MirPlaceObservationSink observations(body, requests, entries);
-  batch.verification = verifyMirBodyImpl(body, owner, &observations, program);
+  batch.verification = verifyMirBodyImpl(body, owner, &observations, program,
+                                         nullptr, nullptr, native);
+  mir_detail::delegateBorrowRejections(batch.verification, native);
   observations.finish(batch);
   return batch;
 }
@@ -23093,6 +23097,14 @@ mir_detail::verifyMirBodyWithPlaceQueries(
 MirDebugAvailabilityBatch queryMirDebugAvailability(
     const MirProgram &program, MirBodyAddress address,
     std::span<const MirDebugAvailabilityRequest> requests) {
+  return mir_detail::queryMirDebugAvailability(program, address, requests,
+                                               nullptr);
+}
+
+MirDebugAvailabilityBatch mir_detail::queryMirDebugAvailability(
+    const MirProgram &program, MirBodyAddress address,
+    std::span<const MirDebugAvailabilityRequest> requests,
+    const NativeBorrowVerification *native) {
   MirDebugAvailabilityBatch batch;
   for (const auto &request : requests)
     batch.requested.push_back({.request = request});
@@ -23108,7 +23120,8 @@ MirDebugAvailabilityBatch queryMirDebugAvailability(
   if (!batch.verification.valid())
     return batch;
   if (requests.empty()) {
-    batch.verification = verifyMirBody(*body, address.owner, nullptr, &program);
+    batch.verification = verifyMirBodyWithContext(
+        *body, address.owner, &program, nullptr, nullptr, native);
     return batch;
   }
   if (program.sourceDebugProfile() != SourceDebugProfile::LexicalV1 ||
@@ -23198,7 +23211,7 @@ MirDebugAvailabilityBatch queryMirDebugAvailability(
     }
   }
   const auto observed = verifyMirBodyWithPlaceQueriesImpl(
-      *body, address.owner, places, entries.initialized, &program);
+      *body, address.owner, places, entries.initialized, &program, native);
   batch.verification = observed.verification;
   if (!batch.verification.valid())
     return batch;

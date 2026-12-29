@@ -24,4 +24,12 @@ MirVerificationResult NativeRegionProof::verifyOptimized(
   return mir_detail::verifyVerifiedMirOptimizationCoherence(
       sourceMir(), optimized, transformations, false, false, native.get());
 }
+
+MirDebugAvailabilityBatch NativeRegionProof::queryDebugAvailability(
+    const MirProgram &optimized, MirBodyAddress address,
+    std::span<const MirDebugAvailabilityRequest> requests) const {
+  const auto native = verificationContext();
+  return mir_detail::queryMirDebugAvailability(optimized, address, requests,
+                                               native.get());
+}
 } // namespace lang
