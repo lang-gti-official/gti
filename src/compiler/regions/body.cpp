@@ -185,6 +185,7 @@ public:
                            blockOf[after]) == made.successors.end())
           made.successors.push_back(blockOf[after]);
       output.problem.blocks.push_back(std::move(made));
+      output.blocks.push_back(block->id);
     }
     finish();
     checkWrites();
@@ -916,6 +917,10 @@ private:
     storage.typed.type = std::move(type);
     if (root == Root::Symbol)
       output.globalRoots.emplace(index, static_cast<SymbolId>(id));
+    output.storages.push_back(
+        {.binding = root == Root::Binding ? id : 0,
+         .temporary = root == Root::Temporary || root == Root::Value,
+         .variable = storage.variable});
     storages.push_back(std::move(storage));
     storageIndex.emplace(std::pair{root, id}, index);
     if ((root == Root::Temporary || root == Root::Value) && current != 0)
@@ -1716,8 +1721,8 @@ private:
         place.root != MirPlaceRootKind::Binding)
       return 0;
     const auto &steps = program.programInitializationPlan().steps;
-    const auto step = std::ranges::find(
-        steps, place.binding, &MirProgramInitializationStep::binding);
+    const auto step = std::ranges::find(steps, place.binding,
+                                        &MirProgramInitializationStep::binding);
     return step == steps.end() || place.binding == 0 ? 0 : step->symbol;
   }
 

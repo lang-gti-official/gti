@@ -50,26 +50,174 @@ std::optional<SourceSpan> regionDeclaration(const HirProgram &hir,
 namespace {
 using Key = std::pair<MirBodyKind, std::size_t>;
 
+// Whether what is borrowed ends while something still needs the borrow.
+bool ends(const RegionCheckError &error) {
+  return error.kind == "destroyed-while-borrowed";
+}
+
+// What a signature or a base method leaves out.
+std::string relationMessage(const RegionCheckError &error) {
+  const auto quoted = [](const std::string &name) { return "'" + name + "'"; };
+  if (error.overriding) {
+    if (error.message.find("result") != std::string::npos)
+      return "This override's result borrows something that the method it "
+             "overrides does not say.";
+    return "An override cannot keep text or references it was passed, because "
+           "a call through the base type cannot tell that it does.";
+  }
+  if (!error.lender.empty() && !error.keeper.empty())
+    return error.lender == error.keeper
+               ? "This stores one borrow of " + quoted(error.lender) +
+                     " in place of another, but the function's lifetimes do "
+                     "not say that it lives as long."
+               : "This stores " + quoted(error.lender) + " in " +
+                     quoted(error.keeper) +
+                     ", but the function's lifetimes do not say that " +
+                     quoted(error.lender) + " lives as long as what " +
+                     quoted(error.keeper) + " holds.";
+  if (!error.lender.empty())
+    return "The result can borrow from " + quoted(error.lender) +
+           ", but the function's lifetimes do not say so.";
+  if (!error.keeper.empty())
+    return "What the result borrows must live as long as what " +
+           quoted(error.keeper) +
+           " holds, but the function's lifetimes do not say so.";
+  return "Missing lifetime relation: " + error.message + ".";
+}
+
 std::string conflictMessage(const RegionCheckError &error) {
-  const auto kind = error.kind;
-  if (kind == "borrowed-while-mutably-borrowed")
-    return "Cannot read this value while a mutable borrow is still live.";
-  if (kind == "written-while-borrowed")
-    return "Cannot write to this value while it is still borrowed.";
-  if (kind == "moved-while-borrowed")
-    return "Cannot move this value while it is still borrowed.";
-  if (kind == "destroyed-while-borrowed")
-    return "The borrowed value would be destroyed before its last use.";
-  if (kind == "mutably-borrowed-while-borrowed")
-    return "Cannot borrow this value mutably while another borrow is still "
-           "live.";
-  if (kind == "lifetime-too-short")
-    return "The borrowed value does not live long enough for this use.";
-  if (kind == "not-static")
+  using Access = RegionCheckError::Access;
+  if (error.kind == "relation-missing")
+    return relationMessage(error);
+  if (error.kind == "not-static")
     return "This use requires a borrow with static lifetime.";
-  if (kind == "relation-missing")
-    return "Missing lifetime relation. " + error.message + ".";
+  if (error.returned)
+    return "A returned borrow does not outlive the function: it depends on "
+           "storage the function owns.";
+  if (error.kind == "lifetime-too-short")
+    return "This stores a borrow in something that outlives this function, "
+           "but the borrowed value does not live that long.";
+  if (ends(error)) {
+    if (error.temporary)
+      return "Borrowed value is derived from temporary storage that is "
+             "destroyed while the borrow may still be live.";
+    if (error.laterUse)
+      return "Cannot use a borrowed value after its owner or retained "
+             "dependency has become unavailable.";
+    return "The borrowed value would be destroyed before its last use.";
+  }
+  switch (error.access) {
+  case Access::Callee:
+    return "This call accesses persistent storage through an overlapping path "
+           "while a conflicting borrow is live.";
+  case Access::Suspension:
+    return "Other code can change this storage while the task waits, and a "
+           "borrow of it is still live.";
+  case Access::MoveOnlyReceiver:
+    return "Mutable method cannot use move-only storage while a reference "
+           "borrowed from it may still be live.";
+  case Access::MutableCall:
+    return "A mutable call cannot use storage while a reference borrowed from "
+           "it may still be live.";
+  case Access::MutableBorrow:
+    return "Cannot create a mutable borrow while an overlapping borrow may "
+           "still be live.";
+  case Access::SharedBorrow:
+    return "Cannot create a read-only borrow while an overlapping mutable "
+           "borrow may still be live.";
+  case Access::Move:
+    return "Cannot move storage while an overlapping borrow may still be live.";
+  case Access::Read:
+    return "Cannot read storage while an overlapping mutable borrow may still "
+           "be live.";
+  case Access::Write:
+    return "Cannot assign to storage while an overlapping borrow may still be "
+           "live.";
+  case Access::End:
+  case Access::None:
+    break;
+  }
   return "This operation conflicts with a live borrow.";
+}
+
+// The place to look at first. A borrow that is used after its owner has ended
+// is reported at that use.
+SourceSpan conflictPlace(const RegionCheckError &error, SourceSpan site) {
+  if (error.laterUse && (error.returned || (ends(error) && !error.temporary)))
+    return *error.laterUse;
+  return error.source.value_or(std::move(site));
+}
+
+void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
+  if (error.kind == "relation-missing" || error.kind == "not-static") {
+    if (error.borrow && *error.borrow != diagnostic.primary)
+      diagnostic.related.push_back(
+          {*error.borrow, error.overriding
+                              ? "This is the method that it overrides."
+                              : "The lifetime requirement originates here."});
+    if (error.overriding)
+      diagnostic.hints.push_back(
+          "Store a copy instead, such as a std::string, or give the base "
+          "method and the override lifetimes that allow the store.");
+    else if (!error.lender.empty() && !error.keeper.empty() &&
+             error.lender != error.keeper)
+      diagnostic.hints.push_back("Give '" + error.lender +
+                                 "' the lifetime that '" + error.keeper +
+                                 "' holds, or require 'outlives' between their "
+                                 "lifetimes.");
+    else if (!error.lender.empty() && error.keeper.empty())
+      diagnostic.hints.push_back(
+          "Give '" + error.lender +
+          "' and the result the same named lifetime, or return an owned "
+          "value.");
+    return;
+  }
+  if (error.borrow &&
+      (*error.borrow != diagnostic.primary || !error.borrowed.empty()))
+    diagnostic.related.push_back(
+        {*error.borrow, "Retained borrow originates here." +
+                            (error.borrowed.empty()
+                                 ? std::string{}
+                                 : " This borrows '" + error.borrowed + "'.")});
+  if (error.returned) {
+    diagnostic.hints.push_back("Return an owned value, or return a borrow of "
+                               "storage the caller provides.");
+    return;
+  }
+  if (error.laterUse && *error.laterUse != diagnostic.primary)
+    diagnostic.related.push_back(
+        {*error.laterUse,
+         error.laterIteration
+             ? "The borrowed value can be used again here on a later loop "
+               "iteration."
+             : "The borrowed value is used later here."});
+  const std::string owner =
+      error.borrowed.empty() ? "the owner" : "'" + error.borrowed + "'";
+  if (!error.holder.empty() && error.holder == error.borrowed)
+    diagnostic.hints.push_back("'" + error.holder +
+                               "' keeps a borrow of itself, which its "
+                               "destructor can still use.");
+  else if (!error.holder.empty())
+    diagnostic.hints.push_back(
+        "The destructor of '" + error.holder + "' can still use the borrow. " +
+        (ends(error) ? "Declare " + owner + " before '" + error.holder + "'."
+                     : "End the scope of '" + error.holder + "' before using " +
+                           owner + " again."));
+  else if (error.temporary && ends(error))
+    diagnostic.hints.push_back("Store the temporary in a named local that "
+                               "outlives every use of the borrowed value.");
+  else if (error.access == RegionCheckError::Access::Callee)
+    diagnostic.hints.push_back("End the borrow of persistent storage before "
+                               "this call, or avoid accessing the same storage "
+                               "inside the call.");
+  else if (ends(error))
+    diagnostic.hints.push_back("Keep the owner alive until the last use of "
+                               "the borrow, or store an owned value.");
+  else if (error.laterUse)
+    diagnostic.hints.push_back(
+        "Finish using the borrowed value before changing or moving its owner, "
+        "or perform the owner operation before creating the borrow. Choose an "
+        "order that preserves the intended effects.");
 }
 
 // A missing body is never an empty function. Inspect the actual program as
@@ -208,56 +356,40 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
       result.push_back(std::move(diagnostic));
       continue;
     }
-    // One error for each conflict and origin, as in formatRegionReport. A
-    // cleanup may contain several accesses at that same pair of positions.
-    using Site = std::tuple<std::string_view, std::string, int, std::size_t,
+    // One error for each message, place and origin. A cleanup may contain
+    // several accesses at that same pair of positions.
+    using Site = std::tuple<std::string, std::string, int, std::size_t,
                             std::string, int, std::size_t>;
-    std::map<Site, std::size_t> seen;
-    std::vector<const RegionCheckError *> shortest;
+    std::set<Site> seen;
     for (const RegionCheckError &error : body.errors) {
-      const auto primary = error.source.value_or(site);
-      Site where{error.kind,
-                 primary.source,
-                 primary.line,
-                 column(error.source),
-                 error.borrow ? error.borrow->source : "",
-                 error.borrow ? error.borrow->line : 0,
-                 column(error.borrow)};
-      auto [it, first] = seen.emplace(std::move(where), shortest.size());
-      if (first)
-        shortest.push_back(&error);
-      else if (error.path.size() < shortest[it->second]->path.size())
-        shortest[it->second] = &error;
-    }
-    for (const RegionCheckError *chosen : shortest) {
-      const RegionCheckError &error = *chosen;
-      const auto primary = error.source.value_or(site);
+      const auto primary = conflictPlace(error, site);
       const auto borrowLine = error.borrow ? error.borrow->line : 0;
       const auto borrowColumn = column(error.borrow);
+      const std::string message = conflictMessage(error);
+      if (!seen.emplace(message, primary.source, primary.line, column(primary),
+                        error.borrow ? error.borrow->source : "", borrowLine,
+                        borrowColumn)
+               .second)
+        continue;
+      // What a returned borrow or a longer lifetime needs says more than the
+      // end of a local on the way there.
+      if (ends(error) &&
+          std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
+            return other.kind == "lifetime-too-short" &&
+                   other.borrow == error.borrow;
+          }))
+        continue;
       const DiagnosticId id =
-          error.kind == "relation-missing" ? DiagnosticId::LifetimeRelationship
-          : error.kind == "lifetime-too-short" || error.kind == "not-static"
+          error.kind == "relation-missing" && !error.overriding
+              ? DiagnosticId::LifetimeRelationship
+          : (error.kind == "lifetime-too-short" && !error.returned) ||
+                  error.kind == "not-static" ||
+                  (ends(error) && error.temporary) ||
+                  error.access == RegionCheckError::Access::Callee
               ? DiagnosticId::RegionBorrowEscape
               : DiagnosticId::RegionBorrowConflict;
-      auto diagnostic = makeDiagnostic(id, primary, {conflictMessage(error)});
-      if (error.borrow && *error.borrow != primary)
-        diagnostic.related.push_back(
-            {*error.borrow,
-             error.kind == "relation-missing" || error.kind == "not-static"
-                 ? "The lifetime requirement originates here."
-                 : "The borrow starts here."});
-      for (const auto &step : error.path) {
-        const std::string through =
-            "The borrow flows through " + step.what + ".";
-        if (step.source) {
-          if (diagnostic.related.empty() ||
-              diagnostic.related.back().span != *step.source ||
-              diagnostic.related.back().message != through)
-            diagnostic.related.push_back({*step.source, through});
-        } else if (diagnostic.hints.empty() ||
-                   diagnostic.hints.back() != through)
-          diagnostic.hints.push_back(through);
-      }
+      auto diagnostic = makeDiagnostic(id, primary, {message});
+      explainConflict(error, diagnostic);
       if (proofHints)
         diagnostic.hints.push_back(
             identify() + " verdict=rejected kind=" + std::string(error.kind) +

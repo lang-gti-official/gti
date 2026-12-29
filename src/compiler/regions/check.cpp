@@ -607,7 +607,8 @@ private:
                         " to outlive " + missing.shorter +
                         ", and the method it overrides does not say so",
              .source = declarationOf(key),
-             .borrow = declarationOf({MirBodyKind::Function, missing.method})});
+             .borrow = declarationOf({MirBodyKind::Function, missing.method}),
+             .overriding = true});
       }
     }
   }
@@ -1204,6 +1205,7 @@ private:
         error.borrow = declarationOf(key);
       if (!error.source)
         error.source = error.borrow;
+      describeConflict(key, body, generated, conflict, error);
     }
     // LC-5: by hand, such an element borrows the cursor after all.
     const bool excused =
@@ -2015,6 +2017,267 @@ private:
     return proven;
   }
 
+  // The facts that a message about a conflict is written from.
+  void describeConflict(const Key &key, const MirBody &body,
+                        const GeneratedBody &generated,
+                        const Conflict &conflict,
+                        RegionCheckError &error) const {
+    using Shown = RegionCheckError::Access;
+    const Problem &problem = generated.problem;
+    const Access &access = problem.accesses[conflict.access];
+    const FlowOrigin &origin = generated.accesses[conflict.access];
+    const Loan &loan = problem.loans[conflict.loan];
+    const HirBody *const source = writtenBody(key);
+    const auto named = [&](HirBindingId id) -> std::string {
+      if (source && id)
+        for (const HirBinding &binding : source->bindings)
+          if (binding.id == id)
+            return std::string(
+                binding.variable    ? binding.variable->name().lexeme
+                : binding.parameter ? binding.parameter->name.lexeme
+                                    : std::string_view{});
+      return {};
+    };
+    error.exclusiveBorrow = loan.exclusive;
+    if (loan.place.root < generated.storages.size()) {
+      const auto &storage = generated.storages[loan.place.root];
+      error.temporary = storage.temporary;
+      if (loan.place.projections.empty())
+        error.borrowed = named(storage.binding);
+    }
+
+    // The first use of a mutable borrow is described by what made the borrow.
+    const MirInstructionId made =
+        access.through ? generated.loans[*access.through] : origin.instruction;
+    const MirInstruction *instruction = nullptr;
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &one : block.instructions)
+        if (made && one.id == made)
+          instruction = &one;
+    // A receiver may be borrowed in the call itself, after the arguments.
+    if (instruction && instruction->kind == MirInstructionKind::Call &&
+        instruction->receiver &&
+        instruction->receiver->kind == MirOperandKind::Value) {
+      const MirValueId receiver = instruction->receiver->value;
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &one : block.instructions)
+          if (one.kind == MirInstructionKind::CallInput && one.result &&
+              *one.result == receiver)
+            instruction = &one;
+    }
+    const auto does = [&](MirInstructionKind kind) {
+      return instruction && instruction->kind == kind;
+    };
+    if (origin.what.starts_with("a called body's access"))
+      error.access = Shown::Callee;
+    else if (origin.what.starts_with("what runs during"))
+      error.access = Shown::Suspension;
+    else
+      switch (access.kind) {
+      case AccessKind::Read:
+        error.access = does(MirInstructionKind::Borrow) ? Shown::SharedBorrow
+                                                        : Shown::Read;
+        break;
+      case AccessKind::Write:
+        error.access = Shown::Write;
+        break;
+      case AccessKind::End:
+      case AccessKind::EndBody:
+        error.access = Shown::End;
+        break;
+      case AccessKind::Exclusive:
+        if (origin.what == "a move")
+          error.access = Shown::Move;
+        else if (origin.what == "a destructor")
+          error.access = Shown::End;
+        else if (origin.what == "a reset" || origin.what == "a construction")
+          error.access = Shown::Write;
+        else if (does(MirInstructionKind::CallInput) ||
+                 does(MirInstructionKind::Call)) {
+          error.access = Shown::MutableCall;
+          if (instruction->callInputRole == MirCallInputRole::Receiver &&
+              instruction->callInputKind == HirCallInputKind::MutableBorrow) {
+            MirPlaceId id = 0;
+            if (instruction->loan)
+              if (const MirLoan *made = body.findLoan(*instruction->loan))
+                id = made->source;
+            if (!id && !instruction->operands.empty())
+              id = instruction->operands.front().place;
+            const MirPlace *receiver = body.findPlace(id);
+            if (receiver && receiver->access == AccessMode::Mutable &&
+                !receiver->traits.copyable && receiver->traits.movable)
+              error.access = Shown::MoveOnlyReceiver;
+          }
+        } else
+          error.access = Shown::MutableBorrow;
+        break;
+      }
+
+    findLaterUse(key, body, generated, access.at, conflict.holder, named,
+                 error);
+    if (!problem.regions[conflict.holder].universal)
+      return;
+    for (const FlowIndex flow : conflict.path)
+      if (generated.flows[flow].what == "a return") {
+        error.returned = true;
+        const Point at = problem.flows[flow].at;
+        for (std::size_t b = 0; b < problem.blocks.size(); ++b)
+          if (problem.blocks[b].first <= at && at <= problem.blocks[b].last)
+            error.laterUse = sourceAt(key, body, generated, b, at);
+      }
+  }
+
+  // Follows control from `at` to the closest point that still needs `holder`.
+  template <class Named>
+  void findLaterUse(const Key &key, const MirBody &body,
+                    const GeneratedBody &generated, Point at, Region holder,
+                    const Named &named, RegionCheckError &error) const {
+    const Problem &problem = generated.problem;
+    const VariableIndex index = problem.regions[holder].variable;
+    const regions::Variable *const variable =
+        index == noVariable ? nullptr : &problem.variables[index];
+    const auto has = [](const std::vector<Point> &points, Point p) {
+      return std::ranges::find(points, p) != points.end();
+    };
+    std::set<Point> flows;
+    for (const Flow &flow : problem.flows)
+      if (flow.longer == holder)
+        flows.insert(flow.at);
+    const auto blockAt = [&](Point p) {
+      std::size_t b = 0;
+      while (b < problem.blocks.size() &&
+             !(problem.blocks[b].first <= p && p <= problem.blocks[b].last))
+        ++b;
+      return b;
+    };
+    std::vector<Point> work{at};
+    std::set<Point> met;
+    for (std::size_t next = 0; next < work.size(); ++next) {
+      const std::size_t b = blockAt(work[next]);
+      if (b == problem.blocks.size())
+        return;
+      bool ended = false;
+      for (Point p = work[next]; p <= problem.blocks[b].last; ++p) {
+        if (!met.insert(p).second) {
+          ended = true;
+          break;
+        }
+        if (variable ? has(variable->uses, p) : flows.contains(p)) {
+          error.laterUse = sourceAt(key, body, generated, b, p);
+          error.laterIteration = p < at && leadsTo(problem, b, blockAt(at));
+          if (error.laterUse)
+            return;
+        }
+        if (variable && has(variable->drops, p) &&
+            std::ranges::find(variable->observed, holder) !=
+                variable->observed.end()) {
+          for (const auto &storage : generated.storages)
+            if (storage.variable == index)
+              error.holder = named(storage.binding);
+          return;
+        }
+        if (variable && p != at && has(variable->definitions, p)) {
+          ended = true;
+          break;
+        }
+      }
+      if (!ended)
+        for (const std::uint32_t after : problem.blocks[b].successors)
+          work.push_back(problem.blocks[after].first);
+    }
+  }
+
+  // Whether control can go from one block to another.
+  static bool leadsTo(const Problem &problem, std::size_t from,
+                      std::size_t to) {
+    std::vector<std::size_t> work{from};
+    std::set<std::size_t> met;
+    for (std::size_t next = 0; next < work.size(); ++next)
+      for (const std::uint32_t after : problem.blocks[work[next]].successors) {
+        if (after == to)
+          return true;
+        if (met.insert(after).second)
+          work.push_back(after);
+      }
+    return from == to;
+  }
+
+  // The statement that runs at a point.
+  std::optional<SourceSpan> sourceAt(const Key &key, const MirBody &body,
+                                     const GeneratedBody &generated,
+                                     std::size_t block, Point at) const {
+    const Problem &problem = generated.problem;
+    std::optional<MirInstructionId> id;
+    for (std::size_t i = 0; !id && i < problem.flows.size(); ++i)
+      if (problem.flows[i].at == at)
+        id = generated.flows[i].instruction;
+    for (std::size_t i = 0; !id && i < problem.accesses.size(); ++i)
+      if (problem.accesses[i].at == at)
+        id = generated.accesses[i].instruction;
+    if (!id) {
+      Point closest = problem.blocks[block].last + 1;
+      for (const auto &[instruction, point] : generated.instructionPoints)
+        if (point >= at && point < closest) {
+          closest = point;
+          id = instruction;
+        }
+    }
+    const HirBody *const source = writtenBody(key);
+    const MirBlock *const mir = body.findBlock(generated.blocks[block]);
+    if (!source || !mir)
+      return std::nullopt;
+    const auto statement =
+        [&](HirStatementId wanted) -> std::optional<SourceSpan> {
+      if (const HirStatement *found = source->findStatement(wanted);
+          found && found->source &&
+          found->source->stmtKind() != StmtKind::BlockStmt)
+        return found->source->extent();
+      return std::nullopt;
+    };
+    // The statement that a written place is part of.
+    const auto around = [&](const SourceSpan &place) {
+      std::optional<SourceSpan> closest;
+      for (const HirStatement &one : source->statements)
+        if (const auto span = statement(one.id);
+            span && span->source == place.source &&
+            span->start <= place.start && span->end >= place.end &&
+            (!closest ||
+             span->end - span->start < closest->end - closest->start))
+          closest = span;
+      return closest ? *closest : place;
+    };
+    const auto valueAt = [&](HirValueId value) -> std::optional<SourceSpan> {
+      const HirValue *const found = value ? source->findValue(value) : nullptr;
+      if (!found || !found->source)
+        return std::nullopt;
+      const Token token = expressionAnchorToken(*found->source);
+      if (token.lexeme.empty())
+        return std::nullopt;
+      return around(tokenSpan(token));
+    };
+    const auto terminator = [&] {
+      const auto found = statement(mir->terminator.hirStatement);
+      return found ? found : valueAt(mir->terminator.hirValue);
+    };
+    if (!id || *id == 0)
+      return terminator();
+    // An instruction without a place is part of what follows it.
+    bool reached = false;
+    for (const MirInstruction &one : mir->instructions) {
+      reached |= one.id == *id;
+      if (!reached)
+        continue;
+      if (auto found = statement(one.hirStatement))
+        return found;
+      if (auto found = valueAt(one.hirValue))
+        return found;
+    }
+    if (auto found = terminator())
+      return found;
+    const auto written = sourceOf(key, *id, true);
+    return written ? std::optional(around(*written)) : std::nullopt;
+  }
+
   static std::string_view kindOf(const GeneratedBody &generated,
                                  const Conflict &conflict) {
     const std::string_view what = generated.accesses[conflict.access].what;
@@ -2251,6 +2514,31 @@ private:
            !signature.input[position->second];
   }
 
+  // The parameter, or `this`, whose type has the lifetime at a position.
+  std::string inputWith(const Key &key, const SignatureShape &signature,
+                        std::size_t position) const {
+    const auto number = static_cast<Region>(position + 1);
+    const auto in = [&](const Typed &typed) {
+      return std::ranges::find(typed.regions, number) != typed.regions.end();
+    };
+    if (signature.receiver && in(*signature.receiver))
+      return "this";
+    const std::vector<Parameter> *parameters = nullptr;
+    if (key.first == MirBodyKind::Function) {
+      if (const auto *function = hir.findFunctionInstance(key.second);
+          function && function->source)
+        parameters = &function->source->parameters();
+    } else if (key.first == MirBodyKind::Constructor)
+      if (const auto *constructor = hir.findConstructorInstance(key.second);
+          constructor && constructor->source)
+        parameters = &constructor->source->parameters();
+    if (parameters && parameters->size() == signature.parameters.size())
+      for (std::size_t i = 0; i < parameters->size(); ++i)
+        if (in(signature.parameters[i]))
+          return std::string((*parameters)[i].name.lexeme);
+    return {};
+  }
+
   void relationError(const Key &key, const GeneratedBody &generated,
                      const MissingRelation &missing, RegionBodyReport &report) {
     const auto longer = generated.positionOf.find(missing.longer);
@@ -2285,6 +2573,11 @@ private:
       origin = declarationOf(key);
     if (!source)
       source = origin;
+    const auto input = [&](auto position) {
+      return position == generated.positionOf.end()
+                 ? std::string{}
+                 : inputWith(key, *generated.signature, position->second);
+    };
     report.errors.push_back(
         {.kind = missing.shorter == staticRegion ||
                          generated.staticResults.contains(missing.shorter)
@@ -2299,7 +2592,9 @@ private:
          .instruction = at,
          .source = std::move(source),
          .borrow = std::move(origin),
-         .path = explain(key, generated, missing.path)});
+         .path = explain(key, generated, missing.path),
+         .lender = input(longer),
+         .keeper = input(shorter)});
   }
 };
 

@@ -205,7 +205,8 @@ int forwarding() { return external(); }
 // it.
 GTI_UNIT_TEST(region_global_native_boundary_of_a_program) {
   using namespace lang;
-  const auto verdict = [](std::string_view given) {
+  const auto verdict = [](std::string_view given,
+                          std::string_view call = "notify();") {
     std::optional<RegionVerdict> found;
     FrontendOptions options;
     options.inspectMir = [&](RegionSchemeProvider &schemes,
@@ -223,7 +224,8 @@ mut int changed = 0;
 mut int other = 0;
 void changes() { changed = 1; }
 void leaves() { other = 1; }
-int borrowed() { int& ref = changed; unsafe { notify(); } return ref; }
+int borrowed() { int& ref = changed; )" +
+                                        std::string(call) + R"( return ref; }
 int main() { )" + std::string(given) + " return borrowed(); }\n");
     return found;
   };
@@ -233,5 +235,9 @@ int main() { )" + std::string(given) + " return borrowed(); }\n");
     return 2;
   if (verdict("unsafe { hook(changes); }") != RegionVerdict::Rejected)
     return 3;
+  // The block around the call answers for what C kept.
+  if (verdict("unsafe { hook(changes); }", "unsafe { notify(); }") !=
+      RegionVerdict::Accepted)
+    return 4;
   return 0;
 }

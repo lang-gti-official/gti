@@ -44,6 +44,40 @@ struct RegionCheckError {
   std::optional<SourceSpan> borrow;
   // The steps that carry the borrow to where it is needed.
   std::vector<RegionCheckStep> path;
+
+  // What the operation does with the borrowed storage, for its message.
+  enum class Access : std::uint8_t {
+    None,
+    Read,
+    Write,
+    Move,
+    SharedBorrow,
+    MutableBorrow,
+    MutableCall,
+    // A mutable call on an object that can be moved but not copied.
+    MoveOnlyReceiver,
+    // A function called here reaches the global that is borrowed.
+    Callee,
+    Suspension,
+    End,
+  };
+  Access access = Access::None;
+  bool exclusiveBorrow = false;
+  // The variable that is borrowed, if it is one and not a part of it.
+  std::string borrowed;
+  bool temporary = false;
+  // Where the borrow is needed next, and whether that is in a later iteration
+  // of a loop or in the destructor of the variable `holder`.
+  std::optional<SourceSpan> laterUse;
+  bool laterIteration = false;
+  std::string holder;
+  // For a relation that the signature leaves out: the parameter, or `this`,
+  // that lends and the one that keeps, each empty for the result.
+  std::string lender;
+  std::string keeper;
+  bool overriding = false;
+  // The body hands the borrow to its caller with `return`.
+  bool returned = false;
 };
 
 inline constexpr std::size_t staticSlotPosition =

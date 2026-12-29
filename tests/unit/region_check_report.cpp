@@ -1229,8 +1229,8 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
                "proof metadata is optional and stable");
       }
     }
-    // A repeated path uses its shortest witness. A second source at
-    // the same coordinates is another borrow, even with the same text.
+    // The steps between are not shown. A second source at the same
+    // coordinates is another borrow, even with the same text.
     sources.set("other.gti", source);
     RegionCheckStep via{"a call", 41, span("return", 4)};
     body.errors = {conflict, conflict, conflict};
@@ -1238,14 +1238,12 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
     body.errors[1].path = {via};
     body.errors[2].borrow->source = "other.gti";
     const auto distinct = diagnostics(report, true);
-    expect(distinct.size() == 2 && distinct[0].related.size() == 2 &&
-               distinct[0].related[1].message ==
-                   "The borrow flows through a call." &&
+    expect(distinct.size() == 2 && distinct[0].related.size() == 1 &&
                distinct[1].related.size() == 1 &&
                distinct[1].related[0].span.source == "other.gti" &&
                !distinct[0].hints.empty() && !distinct[1].hints.empty() &&
                distinct[0].hints.back() != distinct[1].hints.back(),
-           "shortest witness and cross-file origins");
+           "one diagnostic per origin across files");
     const auto shadow =
         formatRegionReport(report, true, &sources, {}, "main.gti");
     expect(

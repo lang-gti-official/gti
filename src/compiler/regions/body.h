@@ -105,6 +105,16 @@ struct GeneratedBody {
   std::vector<std::vector<std::pair<std::size_t, Region>>> loanReferences;
   std::vector<std::optional<std::size_t>> loanWidenAt;
 
+  // Parallel to the problem's blocks.
+  std::vector<MirBlockId> blocks;
+  // The variable or temporary behind each storage root of this body.
+  struct Storage {
+    HirBindingId binding = 0;
+    bool temporary = false;
+    VariableIndex variable = noVariable;
+  };
+  std::vector<Storage> storages;
+
   // Parallel to the problem's flows, loans and accesses.
   std::vector<FlowOrigin> flows;
   // Both directions of a fixed receiver/argument tie, by exact flow.
