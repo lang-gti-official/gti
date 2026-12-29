@@ -373,6 +373,8 @@ class Route:
     direct: "Route | None" = None
     # `main` is an async function, so the store and the last read may await.
     awaits: bool = False
+    # The program needs threads, which GTI has only in its concurrent execution profile.
+    concurrent: bool = False
     # The new checker has to judge every program of the route as rustc does.
     required: bool = False
     # The route whose text the raw twin uses. Written lifetimes would still be checked there.
@@ -770,6 +772,11 @@ def with_calls(chosen: Iterable[Case]) -> Iterator[Case]:
             yield replace(case, use=CALLED)
 
 
+# Each of these programs has its own function, and what follows its call in `main` changes nothing.
+ADDED_FORMS = ("formatted.", "hashed.", "initializer_calls.", "native_argument.", "async_condition.", "async_static_generic.", "async_recursive.", "workers.",
+               "ended_object.", "library_element.")
+
+
 def admissible(case: Case) -> bool:
     if case.use == CALLED:
         return read_by_call(case) is not None and admissible(replace(case, use="value"))
@@ -810,7 +817,8 @@ def admissible(case: Case) -> bool:
     alone = route.inner or route.unrelated
     if route.exclusive and case.control == "loop" and case.event != "none":
         return False
-    if case.event == "write_after_use" and case.route.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.")):
+    if case.event == "write_after_use" and case.route.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.",
+                                                                    *ADDED_FORMS)):
         return False  # many programs, and the event in `main` changes nothing for them
     return not alone or case.event in ("none", "write_after_use")
 
@@ -901,14 +909,27 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
     main = Pair("int main()", "fn main()")
     if route.awaits:  # nothing runs the Rust program, which is only checked
         main = Pair("async int main()", "async fn main_task()")
-    gti = ("import std.string;\nimport std.string_view;\nimport std.utility;\n"
+    # The owners hold 1. A last borrow of `p` after the write to `p` has to show the write.
+    status = Pair("seen - 1", "seen - 1")
+    if case.event == "write_second" and case.use != "whole" and re.search(r"\bp\b", finish.gti):
+        status = Pair("(seen == 1 ? 1 : 0)", "(seen == 1) as i32")
+    gti = (CONCURRENT * route.concurrent + "import std.string;\nimport std.string_view;\nimport std.utility;\n"
            "import std.vector;\n" + "".join(f"import {name};\n" for name in route.imports)
            + "\nbool yes() { return true; }\n"
-           f"{decls.gti}\n\n{main.gti} {{\n{body.gti}\n  return seen - 1;\n}}\n")
+           f"{decls.gti}\n\n{main.gti} {{\n{body.gti}\n  return {status.gti};\n}}\n")
     rust = ("#![allow(warnings)]\nfn yes() -> bool { true }\n"
             f"{decls.rust}\n\n{main.rust} {{\n{body.rust}\n"
-            "  std::process::exit(seen - 1);\n}\n" + ("fn main() {}\n" if route.awaits else ""))
+            f"  std::process::exit({status.rust});\n}}\n" + ("fn main() {}\n" if route.awaits else ""))
     return Pair(gti, rust)
+
+
+# The first line of a program with threads, as in the tests of GTI.
+CONCURRENT = "//@ execution-profile: concurrent\n"
+
+
+def profile(source: str) -> list[str]:
+    """The arguments that `gti` needs for the program."""
+    return ["--execution-profile", "concurrent"] if CONCURRENT in source else []
 
 
 # The shapes whose bodies are closures, stored callables, methods or overrides.

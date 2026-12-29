@@ -42,7 +42,7 @@ class ModelTest(unittest.TestCase):
             for text in model.render(case):
                 self.assertEqual(text.count("{"), text.count("}"), case.key)
                 # `name{}` and ` {}` are GTI; anything else is a hole nobody filled.
-                self.assertNotRegex(text, r"(?<![\w ])\{\}", case.key)
+                self.assertNotRegex(text, r"(?<![\w \"])\{\}", case.key)
         self.assertGreater(len(keys), 5000)
 
     def test_every_axis_value_is_used(self) -> None:
@@ -508,6 +508,53 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(kind(report() + "t.gti:1:1: error[GTI-B0001]: x\n", 65), "ice")
         self.assertEqual(kind(report((("helper", "accepted"), ("main", "rejected")))), "reject")
 
+    def test_the_enforced_verdict_is_that_of_the_compilation(self) -> None:
+        def error(code: str, text: str = "x") -> str:
+            return f"t.gti:1:1: error[GTI-{code}]: {text}\n"
+        restricted = "Unique allocation cannot retain checked borrowed state because of this."
+        for status, output, kind in (
+                (0, "", comparison.ACCEPT), (65, error("S2017"), REJECT), (65, error("S2045") + error("S2127"), REJECT),
+                (65, error("S2085"), REJECT), (65, error("S2141"), REJECT), (65, error("S2145"), comparison.UNSUPPORTED),
+                # A borrow error stands, whatever else has no proof.
+                (65, error("S2145") + error("S2017"), REJECT),
+                (65, error("S2017") + error("B0001"), comparison.ICE), (65, error("S2003"), comparison.OTHER),
+                (65, error("S2003") + error("S2017"), comparison.OTHER), (65, error("S2018", restricted), comparison.RESTRICTED),
+                (65, error("S2045", "Values carrying stored references cannot have global or static storage duration."), comparison.RESTRICTED),
+                (1, error("S2017"), comparison.ICE), (0, error("S2017"), comparison.ICE), (65, "", comparison.ICE),
+                (-11, error("S2017"), comparison.CRASHED), (139, "", comparison.CRASHED), (-1, "stopped", comparison.OVER_LIMIT)):
+            found = comparison.classify_enforced(status, output)
+            self.assertEqual((found.kind, found.enforced), (kind, True), (status, output))
+        # No proof is never agreement, on either side.
+        for rust in (comparison.ACCEPT, REJECT):
+            self.assertEqual(comparison.outcome(comparison.classify_enforced(65, error("S2145")), Verdict(rust)), comparison.NO_VERDICT)
+
+    def test_an_enforced_verdict_has_to_agree_with_its_report(self) -> None:
+        def judged(status: int, output: str, reported: str, again: int | None = None) -> Verdict:
+            return comparison.judge_enforced(status, output, (status if again is None else again, reported + output), SOURCE, None if status else MIR)
+        fault = "t.gti:1:1: error[GTI-S2017]: x\n"
+        wrong = report((("helper", "accepted"), ("main", "rejected")))
+        self.assertEqual(judged(0, "", report()).contradiction, "")
+        found = judged(65, fault, wrong)
+        self.assertEqual((found.kind, found.functions, found.contradiction), (REJECT, ["main"], ""))
+        self.assertIn("reject", judged(0, "", wrong).contradiction)
+        self.assertIn("not judged", judged(0, "", "").contradiction)
+        self.assertIn("accept", judged(65, fault, report()).contradiction)
+        self.assertIn("ice", judged(65, fault, wrong, 70).contradiction)
+
+    def test_an_error_before_any_body_is_judged_names_its_function(self) -> None:
+        source = ("class Num {\npublic:\n  Num() {}\n  ~Num() { int k = 1; }\n  bool operator==(Num& o) { return true; }\n};\n"
+                  "async Num<a> pick<lifetime a>(int&<a> n) { if (n > 1) { return n; } return n; }\nint total = pick(1);\nint main() { return 0; }\n")
+        for line, column, name in ((3, 11, "Num::new"), (4, 13, "Num::drop"), (5, 30, "Num::operator=="), (7, 62, "pick"), (7, 75, "pick"),
+                                   (8, 13, "module"), (9, 14, "main")):
+            self.assertEqual(comparison.functions_at(source, f"t.gti:{line}:{column}: error[GTI-S2045]: x\n"), [name])
+        rust = "static A: i32 = 1;\nthread_local! { static B: i32 = f(); }\nfn main() {}\n"
+        self.assertEqual([name for _, name in comparison.rust_functions(rust)], ["module", "module", "main"])
+
+    def test_a_program_with_threads_gets_its_profile(self) -> None:
+        case = model.Case("int", "class", "workers.two_read", "once", "none", "value")
+        self.assertEqual(model.profile(model.render(case).gti), ["--execution-profile", "concurrent"])
+        self.assertEqual(model.profile(model.render(replace(case, route="hashed.protocol_moved")).gti), [])
+
     def test_a_wrong_function_that_is_accepted_beside_an_unsupported_body_is_found(self) -> None:
         def result(blamed: list[str], *bodies: tuple[str, str], functions: tuple[str, ...] = ()) -> comparison.Result:
             new = comparison.judge_new(0, report(bodies), "", None)[0]
@@ -913,7 +960,7 @@ class RunTest(unittest.TestCase):
         for name, events in by_route.items():
             route = model.find_route(name)
             if route.inner or route.unrelated:  # its own fault is the only one
-                self.assertEqual(events, {"none"} if name.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.")) else {"none", "write_after_use"}, name)
+                self.assertEqual(events, {"none"} if name.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.", *model.ADDED_FORMS)) else {"none", "write_after_use"}, name)
                 continue
             self.assertEqual("write_second" in events, bool(route.second), name)
             self.assertEqual("ends_second" in events,

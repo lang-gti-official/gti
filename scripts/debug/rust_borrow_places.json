@@ -5,5 +5,13 @@
  {"match": "*/callable_conversion.override_in_generic_class_wrong/*", "rust": "f", "gti": "Model::take", "reason": "A generic function or class has no lifetime bound for its callable in GTI. Each instance is judged by itself, and the call in it has the error. Rust compares the closure with the bound where `f` writes it."},
  {"match": "*/callable_conversion.field_in_generic_class_wrong/*", "rust": "f", "gti": "use_", "reason": "A generic function or class has no lifetime bound for its callable in GTI. Each instance is judged by itself, and the call in it has the error. Rust compares the closure with the bound where `f` writes it."},
  {"match": "*/callable_conversion.generic_function_pointer_wrong/*", "rust": "f", "gti": "use_", "reason": "A generic function or class has no lifetime bound for its callable in GTI. Each instance is judged by itself, and the call in it has the error. Rust compares the closure with the bound where `f` writes it."},
- {"match": "*/store_into_capture.local/*", "rust": "main", "gti": "closure 1", "reason": "The same statement. rustc names the function around a closure, and GTI judges a closure as a body of its own."}
+ {"match": "*/store_into_capture.local/*", "rust": "main", "gti": "closure 1", "reason": "The same statement. rustc names the function around a closure, and GTI judges a closure as a body of its own."},
+ {"match": "*/formatted.specialized_*_body_wrong/*", "rust": "Num::fmt", "gti": "formatter::format", "reason": "The same function under another name."},
+ {"match": "*/formatted.protocol_*_body_wrong/*", "rust": "Num::fmt", "gti": "format", "reason": "The same function under another name."},
+ {"match": "*/hashed.specialized_hash_body_*", "rust": "Key::hash", "gti": "hash::__gti_operator_call", "reason": "The same function under another name."},
+ {"match": "*/hashed.*_equal_body_*", "rust": "Key::eq", "gti": "Key::__gti_operator_equal", "reason": "The same function under another name."},
+ {"match": "*/workers.body_in_scope_wrong/*", "rust": "Bad::work", "gti": "Bad::__gti_operator_call", "reason": "The same function under another name."},
+ {"match": "*/initializer_calls.*_closure_wrong/*", "rust": "module", "gti": "closure 1", "reason": "The same statement. GTI judges a closure as a body of its own."},
+ {"match": "*/initializer_calls.local_per_thread_closure_wrong/*", "rust": "whole", "gti": ["closure 1", "closure 2"], "reason": "The same statement. GTI judges a closure as a body of its own, and the one in the initializer twice."},
+ {"match": "*/workers.body_started_wrong/*", "rust": "run", "gti": "closure 1", "reason": "The same statement. GTI judges a closure as a body of its own."}
 ]
