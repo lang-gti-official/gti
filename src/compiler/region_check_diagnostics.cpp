@@ -246,6 +246,22 @@ SourceSpan operand(const RegionCheckError &error, const HirBody *source,
   using Access = RegionCheckError::Access;
   if (!source)
     return whole;
+  // What a statement returns is all of it but the word.
+  for (const HirStatement &one : source->statements)
+    if (one.value && one.source &&
+        one.source->stmtKind() == StmtKind::ReturnStmt &&
+        one.source->extent() && *one.source->extent() == whole) {
+      const HirValue *value = source->findValue(*one.value);
+      while (value && !value->source && value->operands.size() == 1)
+        value = source->findValue(value->operands.front());
+      if (const auto place = value && value->source
+                                 ? regions::writtenPlace(*value->source)
+                                 : std::nullopt;
+          place && place->source == whole.source &&
+          whole.start <= place->start && place->end <= whole.end)
+        return *place;
+      return whole;
+    }
   const auto assigns = [&](const HirValue &value) {
     if (!value.source)
       return false;

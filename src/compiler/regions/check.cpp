@@ -2465,6 +2465,14 @@ private:
           for (std::size_t i = 0; i < problem.flows.size(); ++i)
             error.laterReturn |= problem.flows[i].at == p &&
                                  generated.flows[i].what == "a return";
+          // An error at the use itself is about the variable that holds the
+          // borrow, wherever it stands in the statement.
+          if (error.laterUse && error.kind == "destroyed-while-borrowed" &&
+              !error.temporary && error.destroyer.empty())
+            for (const auto &storage : generated.storages)
+              if (storage.variable == index && index != noVariable)
+                error.laterUse =
+                    useOf(key, storage.binding, *std::move(error.laterUse));
           if (error.laterUse)
             return;
         }
@@ -2485,6 +2493,29 @@ private:
         for (const std::uint32_t after : problem.blocks[b].successors)
           work.push_back(problem.blocks[after].first);
     }
+  }
+
+  // Where a statement first names a variable, or else the statement.
+  SourceSpan useOf(const Key &key, HirBindingId variable,
+                   SourceSpan statement) const {
+    const HirBody *const source = writtenBody(key);
+    const HirBinding *binding = nullptr;
+    for (const HirBinding &one : source->bindings)
+      if (variable && one.id == variable && one.info.symbol)
+        binding = &one;
+    std::optional<SourceSpan> first;
+    for (const HirValue &value : source->values) {
+      if (!binding || value.symbol != binding->info.symbol || !value.source ||
+          value.source->exprKind() != ExprKind::Variable)
+        continue;
+      const Token name = expressionAnchorToken(*value.source);
+      const SourceSpan place = tokenSpan(name);
+      if (!name.generated && place.source == statement.source &&
+          statement.start <= place.start && place.end <= statement.end &&
+          (!first || place.start < first->start))
+        first = place;
+    }
+    return first.value_or(std::move(statement));
   }
 
   // Whether control can go from one block to another.
