@@ -1182,6 +1182,25 @@ private:
     return std::nullopt;
   }
 
+  // The variable that an instruction destroys, where it is declared.
+  std::optional<SourceSpan> destroyedAt(const Key &key, const MirBody &body,
+                                        MirInstructionId id) const {
+    const HirBody *const source = writtenBody(key);
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.id != id || one.kind != MirInstructionKind::Drop ||
+            !one.destination || !source)
+          continue;
+        const MirPlace *const place = body.findPlace(*one.destination);
+        if (place && place->root == MirPlaceRootKind::Binding)
+          for (const HirBinding &binding : source->bindings)
+            if (binding.id == place->binding && binding.variable &&
+                !binding.variable->name().generated)
+              return tokenSpan(binding.variable->name());
+      }
+    return std::nullopt;
+  }
+
   // The closest written place after a block, and else before it. A call that
   // can fail ends its block, so what its result is for is in the next one.
   template <class Written>
@@ -1425,6 +1444,9 @@ private:
       // A compiler-made operand is written where its operation is; what a
       // scope's end destroys has no place, so the borrow stands for it.
       const AccessKind kind = problem.accesses[conflict.access].kind;
+      // An object whose destructor runs is told by its declaration.
+      if (!error.source && access.what.starts_with("a called body's access"))
+        error.source = destroyedAt(key, body, access.instruction);
       if (!error.source && kind != AccessKind::End &&
           kind != AccessKind::EndBody && access.what != "a destructor")
         error.source = sourceOf(key, access.instruction, true);
