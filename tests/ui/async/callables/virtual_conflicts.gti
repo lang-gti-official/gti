@@ -1,5 +1,5 @@
-// A virtual member's task borrows the object and the arguments its signature
-// borrows, even where every override leaves them alone.
+// A virtual member's task borrows the object, even where every override leaves
+// it alone. It does not borrow the arguments, and no override may change that.
 import std.async;
 import std.string;
 
@@ -26,7 +26,7 @@ async int32_t receiver() {
 async int32_t argument(Step& step) {
   mut std::string text{"abc"};
   auto task = step.run(text);
-  text = std::string("x");  //~ ERROR GTI-S2017
+  text = std::string("x");
   return await task;
 }
 async int32_t exclusive(mut Step& step) {

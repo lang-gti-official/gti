@@ -1,5 +1,6 @@
 // Text that a callable's task was given keeps its owner until the task is
-// consumed, whichever way the callable is reached.
+// consumed, whichever way the callable is reached. The task of an interface's
+// method does not borrow the argument, and no override may change that.
 import std.async;
 import std.functional;
 import std.string;
@@ -112,7 +113,7 @@ async int32_t relayed(handler& call) {
 async int32_t dispatched(measure& unit) {
   mut std::string owner{"a text that is long enough to allocate"};
   auto pending = unit.size(owner.view());
-  owner = std::string("b");  //~ ERROR GTI-S2017
+  owner = std::string("b");
   return await pending;
 }
 async int32_t generic<F>(F call) {
