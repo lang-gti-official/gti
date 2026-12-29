@@ -1,1 +1,1 @@
-GTI can now reuse unchanged functions when an edit involves independently checked macro expansions or macro-generated lambdas with a verified creator. Verbose project builds also explain why diagnostics caused a full rebuild.
+Fixed unnecessary full rebuilds after small edits in applications with independent macro invocations, macro-generated lambdas, or shared pointers to interfaces. Verbose builds now explain diagnostic-related fallbacks.

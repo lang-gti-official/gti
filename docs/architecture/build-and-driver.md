@@ -1624,6 +1624,16 @@ unambiguous creator, the same source expression, and a matching demand edge.
 Naming a lambda type alone does not establish ownership. An unauthenticated
 root, unresolved owner, changed shape, or unavailable proof causes a full
 rebuild.
+
+A concrete implementation can itself hold a shared owner of another
+interface. After the graph proves both sets of shapes, the inventory
+comparison includes the verified implementations of that inner interface
+even if the edit omits them all. Every retained implementation must be
+borrow-free before the comparison can classify the outer type as borrow-free.
+A genuinely empty selection provides no such evidence. Both inventories
+must still match their respective records. Ordinary borrow queries and
+cleanup selection use their existing proof rules.
+
 The independent pointer, storage, retention and adapter checks still apply.
 The graph is not itself permission to skip a borrow check.
 

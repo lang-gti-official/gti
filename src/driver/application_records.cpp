@@ -1931,9 +1931,11 @@ ApplicationRecords::replacement(const FrontendResult &built,
     holds = false;
     return affect(*function, path);
   };
-  const auto now =
-      applicationBodies(built.semantics, built.sourceGraph, hir, built.mir,
-                        &edited, inventory_ ? &ids : nullptr);
+  const auto now = applicationBodies(
+      built.semantics, built.sourceGraph, hir, built.mir, &edited,
+      inventory_ ? &ids : nullptr,
+      built.reusedDiagnosticInventory ? InventoryProof::MatchedDemandClosure
+                                      : InventoryProof::Unverified);
   // Unchanged bodies retain their verified edges. All replacements on
   // those paths must still contribute no storage, including changed lambda
   // specializations, even when their persistent identity stayed the same.

@@ -281,7 +281,9 @@ void compareAcceptedEdit(
     const auto partIds = persistentInstanceIdentities(part.semantics, part.hir);
     const auto allIds = persistentInstanceIdentities(all.semantics, all.hir);
     const auto partInventory = applicationInventory(
-        part.semantics, part.sourceGraph, part.hir, part.mir, partIds);
+        part.semantics, part.sourceGraph, part.hir, part.mir, partIds,
+        part.reusedDiagnosticInventory ? InventoryProof::MatchedDemandClosure
+                                       : InventoryProof::Unverified);
     const auto allInventory = applicationInventory(
         all.semantics, all.sourceGraph, all.hir, all.mir, allIds);
     if (partInventory.has_value() != allInventory.has_value())
