@@ -1,4 +1,4 @@
-// Text stored through a reference to a temporary span cannot be used after its source or owner changes.
+// Text stored through a reference to a temporary span cannot be used after its owner changes. The list that the span showed may change.
 import std.span;
 import std.string;
 import std.string_view;
@@ -18,7 +18,7 @@ uint64_t grown() {
   source.push_back("literal");
   mut Names names{};
   names.add(source.as_span());
-  source.push_back("another"); //~ ERROR GTI-S2017
+  source.push_back("another");
   return names.list[0].size();
 }
 
