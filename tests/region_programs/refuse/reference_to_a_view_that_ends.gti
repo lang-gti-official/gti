@@ -1,0 +1,23 @@
+// What a getter or a parameter lends ends before its last use.
+//! main: the end of its storage
+import std.string_view;
+import std.vector;
+struct Item {
+  int& value;
+  Item(int& value) : value(value) {}
+};
+struct Slot {
+  Item& item;
+  Slot(Item& item) : item(item) {}
+};
+void object(mut Slot& slot, Item& item) {
+  slot = Slot(item);
+}
+struct ViewSlot {
+  std::string_view& view;
+  ViewSlot(std::string_view& view) : view(view) {}
+};
+void view(mut std::vector<ViewSlot>& slots, std::string_view& text) {
+  slots.push_back(ViewSlot(text));
+}
+int main() { mut std::vector<ViewSlot<_>> v{}; { std::string_view t = "seven77"; view(v, t); } return int(v[0u64].view.size()) - 7; }

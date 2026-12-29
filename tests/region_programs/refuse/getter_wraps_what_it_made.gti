@@ -1,0 +1,98 @@
+// What a getter or a parameter lends ends before its last use.
+//! main: the end of its value
+import std.meta;
+import std.utility;
+
+struct Num<lifetime a> {
+  int&<a> value;
+  Num(int&<a> value) : value(value) {}
+};
+struct Two<A, B> {
+  A first;
+  B second;
+  Two(A first, B second) : first(first), second(second) {}
+};
+struct Held<T> {
+  T held;
+  Held(T held) : held(held) {}
+};
+concept made<T> {
+  T make(int& from);
+};
+for <lifetime a> concept made<Num<a>> {
+  Num make(int& from) { return Num(from); }
+};
+class Cell<T> {
+  mut T item;
+
+public:
+  Cell(T item) : item(item) {}
+  T& peek() { return this.item; }
+  void set(T next) mut { this.item = next; }
+};
+class Source<T> {
+  int own = 7;
+  T held;
+
+public:
+  Source(T held) : held(held) {}
+  T branch() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return T(this.own);
+    } else {
+      return this.held;
+    }
+  }
+  T relayed() { return this.branch(); }
+  T through_local() {
+    T kept = this.relayed();
+    return kept;
+  }
+  Two<T, int> both() { return Two<T, int>(this.branch(), 1); }
+  T part() { return this.both().first; }
+  // The result is an object that holds the T.
+  Held<T> wrapped() {
+    if constexpr (std::meta::type_of<T>().is_struct()) {
+      return Held<T>(T(this.own));
+    } else {
+      return Held<T>(this.held);
+    }
+  }
+  T unwrapped() { return this.wrapped().held; }
+  int& storage() { return this.own; }
+  T protocol() requires made<T> { return made<T>::make(this.own); }
+};
+class Base<T> {
+public:
+  T held;
+  Base(T held) : held(held) {}
+  virtual T get() { return this.held; }
+};
+
+void branch<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.branch()); }
+void relayed<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.relayed()); }
+void through_local<T>(mut Cell<T>& to, Source<T>& from) {
+  T kept = from.through_local();
+  to.set(kept);
+}
+void part<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.part()); }
+void wrapped<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.wrapped().held); }
+void unwrapped<T>(mut Cell<T>& to, Source<T>& from) { to.set(from.unwrapped()); }
+// The branch may also be in the function that stores.
+void own_branch<T>(mut Cell<T>& to, Source<T>& from) {
+  if constexpr (std::meta::type_of<T>().is_struct()) {
+    to.set(T(from.storage()));
+  }
+}
+void protocol<T>(mut Cell<T>& to, Source<T>& from) requires made<T> {
+  to.set(from.protocol());
+}
+// The call may reach the override.
+void overridden<T>(mut Cell<T>& to, Base<T>& from) { to.set(from.get()); }
+
+int main() {
+  int number = 4;
+  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));
+  { Source<Num<_>> from = Source<Num<_>>(Num<_>(number)); wrapped(to, from); }
+  return to.peek().value - 7;
+}

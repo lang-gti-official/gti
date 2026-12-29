@@ -1,0 +1,26 @@
+// What is lent lives longer than its last use.
+//! native
+import std.vector;
+
+struct Pair<lifetime a> {
+  int&<a> held;
+  mut int count = 1;
+  Pair(int&<a> held) : held(held) {}
+  int& own() { return this.count; }
+};
+
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+};
+
+View make(int& value) { return View(value); }
+int& own_of<lifetime a>(Pair<a>& pair) { return pair.count; }
+
+void by_reference(mut std::vector<View>& out, Pair& pair) {
+  out.push_back(View(own_of(pair)));
+}
+
+
+
+int main() { int a = 1; mut std::vector<View<_>> v{}; { Pair<_> q{a}; by_reference(v, q); if (v[0u64].value != 1) { return 2; } } return 0; }

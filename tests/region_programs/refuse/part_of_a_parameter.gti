@@ -1,0 +1,48 @@
+// What a getter or a parameter lends ends before its last use.
+//! main: the end of its value
+struct Point {
+  mut int y;
+  Point(int y) : y(y) {}
+};
+
+struct At {
+  Point& point;
+  At(Point& point) : point(point) {}
+};
+
+class Base {
+public:
+  Point& point;
+  Base(Point& point) : point(point) {}
+  virtual Point& get() { return this.point; }
+};
+
+class Derived : public Base {
+public:
+  Point mine;
+  Derived(Point& point) : Base(point), mine(Point(3)) {}
+  Point& get() override { return this.mine; }
+};
+
+class Abstract {
+public:
+  Point& point;
+  Abstract(Point& point) : point(point) {}
+  virtual Point& get() = 0;
+};
+
+class Concrete : public Abstract {
+public:
+  Point mine;
+  Concrete(Point& point) : Abstract(point), mine(Point(3)) {}
+  Point& get() override { return this.mine; }
+};
+
+Point& relay(Base& base) { return base.get(); }
+
+void by_parameter(mut At& at, Base& base) {
+  at = At(base.get());
+}
+
+
+int main() { Point p{1}; mut At at{p}; { Derived d{p}; by_parameter(at, d); } return at.point.y - 3; }
