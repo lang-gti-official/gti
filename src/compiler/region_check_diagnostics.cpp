@@ -797,6 +797,17 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
                    other.borrowed == error.borrowed;
           }))
         continue;
+      // An `await` that calls a function is told for all that it lets run.
+      if (!proofHints && error.access == RegionCheckError::Access::Callee &&
+          std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
+            return other.access == RegionCheckError::Access::Suspension &&
+                   other.borrow == error.borrow && other.source &&
+                   error.source &&
+                   other.source->source == error.source->source &&
+                   other.source->start <= error.source->start &&
+                   error.source->end <= other.source->end;
+          }))
+        continue;
       // A borrow that is kept too long is one mistake, however many paths lead
       // to where it is kept.
       if (!proofHints &&
@@ -838,7 +849,8 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
           : (error.kind == "lifetime-too-short" && !error.returned) ||
                   error.kind == "not-static" ||
                   (ends(error) && error.temporary) ||
-                  error.access == RegionCheckError::Access::Callee
+                  error.access == RegionCheckError::Access::Callee ||
+                  error.access == RegionCheckError::Access::Suspension
               ? DiagnosticId::RegionBorrowEscape
               : DiagnosticId::RegionBorrowConflict;
       auto diagnostic = makeDiagnostic(id, primary, {message});

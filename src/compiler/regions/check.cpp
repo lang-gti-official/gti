@@ -1182,6 +1182,26 @@ private:
     return std::nullopt;
   }
 
+  // The `await` whose waiting ends the block at a point.
+  std::optional<SourceSpan> waitingAt(const Key &key, const MirBody &body,
+                                      const GeneratedBody &generated,
+                                      Point at) const {
+    const HirBody *const source = writtenBody(key);
+    const auto &blocks = generated.problem.blocks;
+    for (std::size_t b = 0; source && b < blocks.size(); ++b) {
+      if (at < blocks[b].first || blocks[b].last < at)
+        continue;
+      const MirBlock *const block = body.findBlock(generated.blocks[b]);
+      const HirValue *const value =
+          block ? source->findValue(block->terminator.hirValue) : nullptr;
+      if (value && value->source)
+        if (auto place = writtenPlace(*value->source))
+          return place;
+      return sourceAt(key, body, generated, b, at);
+    }
+    return std::nullopt;
+  }
+
   // The variable that an instruction destroys, where it is declared.
   std::optional<SourceSpan> destroyedAt(const Key &key, const MirBody &body,
                                         MirInstructionId id) const {
@@ -1447,6 +1467,11 @@ private:
       // An object whose destructor runs is told by its declaration.
       if (!error.source && access.what.starts_with("a called body's access"))
         error.source = destroyedAt(key, body, access.instruction);
+      // What runs while a task waits has the place of the waiting.
+      if (access.what.starts_with("what runs during"))
+        if (auto waits = waitingAt(key, body, generated,
+                                   problem.accesses[conflict.access].at))
+          error.source = std::move(waits);
       if (!error.source && kind != AccessKind::End &&
           kind != AccessKind::EndBody && access.what != "a destructor")
         error.source = sourceOf(key, access.instruction, true);
