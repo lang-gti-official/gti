@@ -21,8 +21,8 @@ struct Rules {
   void refine() mut {
     std::string owner{"short"};
     mut std::vector<Item> values{};
-    values.push_back(Item(owner.view()));
-    this.add(values.as_span());  //~ ERROR GTI-S2045
+    values.push_back(Item(owner.view()));  //~ ERROR GTI-S2045
+    this.add(values.as_span());
   }
 };
 

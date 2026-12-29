@@ -1,5 +1,5 @@
-// A class that holds a payload enum with borrowed text cannot carry it into
-// a unique allocation, with or without a conversion to its interface.
+// A class that holds a payload enum with borrowed text cannot carry it past its
+// owner in a unique allocation, with or without a conversion to its interface.
 import std.memory;
 import std.string;
 import std.vector;
@@ -16,8 +16,8 @@ int32_t upcast() {
   mut std::vector<std::unique_ptr<Shape>> shapes{};
   {
     std::string text = std::string("borrowed text");
-    shapes.push_back(std::upcast_unique<Shape, Labelled>(
-        std::make_unique<Labelled>(Pay::Text(text.view()))));  //~ ERROR GTI-S2017
+    shapes.push_back(std::upcast_unique<Shape, Labelled>(  //~ ERROR GTI-S2045
+        std::make_unique<Labelled>(Pay::Text(text.view()))));
   }
   return shapes[0u64]->area();
 }
@@ -28,7 +28,7 @@ int32_t direct() {
     std::string text = std::string("borrowed text");
     shapes.push_back(std::make_unique<Labelled>(Pay::Text(text.view())));  //~ ERROR GTI-S2017
   }
-  return shapes[0u64]->area();
+  return shapes[0u64]->area();  //~ ERROR GTI-S2017
 }
 
 int main() { return upcast() + direct(); }

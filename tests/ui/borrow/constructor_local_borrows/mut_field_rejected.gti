@@ -30,8 +30,8 @@ public:
   mut Holder<a> inner;
   Local(int&<a> x) : inner(Holder<a>(View<a>(x))) {
     int t = 3;
-    View<a> v = View<a>(t);
-    this.inner.put(v);  //~ ERROR GTI-S2045
+    View<a> v = View<a>(t);  //~ ERROR GTI-S2045
+    this.inner.put(v);
   }
 };
 

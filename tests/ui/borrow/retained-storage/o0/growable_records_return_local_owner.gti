@@ -12,10 +12,10 @@ public:
 Reading<a> pick<lifetime a>(int&<a> first, int&<a> second) {
   int local = 99;
   mut std::vector<Reading<a>> values{};
-  values.push_back(Reading<a>(local)); values.push_back(Reading<a>(second));
+  values.push_back(Reading<a>(local)); values.push_back(Reading<a>(second));  //~ ERROR GTI-S2045 The lifetime named here outlives this function, but the borrowed value does not live that long.
   Reading<a> selected = values[0];
   values.reserve(32);
-  return selected;  //~ ERROR GTI-S2017 A returned borrow does not outlive the function: it depends on storage the function owns.
+  return selected;
 }
 int main() {
   int first = 11; int second = 22;

@@ -8,8 +8,8 @@ int main() {
     mut auto f = [mut &out]() -> void {
       std::string owner{"a text long enough to be on the heap for sure"};
       mut std::vector<std::string_view> list{};
-      keep(list, owner);
-      out = std::move(list);  //~ ERROR GTI-S2045
+      keep(list, owner);  //~ ERROR GTI-S2045
+      out = std::move(list);
     };
     f();
   }

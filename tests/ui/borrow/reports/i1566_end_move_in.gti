@@ -35,8 +35,8 @@ int main() {
   mut Bytes s{};
   {
     std::string o = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
-    s.move_in(Slot::some(o.view()));
+    s.move_in(Slot::some(o.view()));  //~ ERROR GTI-S2045
     }
-    int seen = read(s.get<Slot>());  //~ ERROR GTI-S2017
+    int seen = read(s.get<Slot>());
     return seen - 1;
 }
