@@ -44,7 +44,7 @@ stderr: compiled only
 $ python3 edit.py pricing.gti "  return item" "  lookups += 1;~  return item"
 $ gti build
 ? 65
-stderr: pricing.gti:14:23: error[GTI-S2045]
+stderr: pricing.gti:14:16: error[GTI-S2045]
 $ python3 edit.py pricing.gti "  lookups += 1;~" ""
 $ python3 edit.py pricing.gti "return amount / (amount - amount);" "return amount;"
 $ gti run --verbose
