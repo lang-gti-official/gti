@@ -1,0 +1,18 @@
+// `T` has to outlive what `v` stores, so its lifetime is a certain one, and `f`
+// has to stay a callable for each one.
+//! use: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+import std.vector;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int run<std::vector_element T, lifetime a>(std::vector<T>& list, V<a> v, mut std::function<void(T)>& f) requires outlives<T, a> { return v.n; }
+int use(mut std::function<void(std::string_view)>& f) {
+  int k = 0;
+  std::vector<std::string_view> none{};
+  return run(none, V(k), f);
+}
+void show(std::string_view text) {}
+int main() {
+  mut std::function<void(std::string_view)> f{show};
+  return use(f);
+}

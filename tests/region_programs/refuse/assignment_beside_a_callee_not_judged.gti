@@ -1,0 +1,34 @@
+// The same, with an error that has nothing to do with that call.
+//! forward: an assignment
+import std.functional;
+import std.meta;
+import std.string;
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int peek<T>(T x) { return 1; }
+void show(std::string_view text) {}
+using Show = std::function<void(std::string_view)>;
+class Chain<R(Args...)> {
+  mut std::function<R(Args...)> first;
+public:
+  Chain(std::function<R(Args...)> first) : first(std::move(first)) {}
+  void link(std::function<R(Args...)>& next, Args... args) mut {
+    int k = 1;
+    int n = peek<std::meta::callable_return_type<V<static>()>>(V(k));
+  }
+};
+int forward(int& marker) {
+  mut Chain<void(std::string_view)> chain{Show(show)};
+  mut int other = 1;
+  int& held = other;
+  other = 2;
+  int seen = held;
+  {
+    std::string text{"text"};
+    Show next{show};
+    chain.link(next, text.view());
+  }
+  Show last{show};
+  chain.link(last, "b");
+  return marker + seen - 2;
+}
+int main() { int k = 0; return forward(k); }

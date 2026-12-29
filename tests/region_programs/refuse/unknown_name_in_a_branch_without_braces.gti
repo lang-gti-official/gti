@@ -1,0 +1,11 @@
+// Nothing of a branch that is left out is in the program. Without braces the
+// check still reads it, and it does not know what this name is.
+//! f: a name in the body that can bring a lifetime: Nowhere
+int count<T>(T t) { return 1; }
+int f<T>(T t) {
+  if constexpr (sizeof(T) > 4)
+    return count<Nowhere>(t);
+  else
+    return 2;
+}
+int main() { return f(1) - 2; }

@@ -10426,6 +10426,59 @@ int main() { int n = 1; return grandcaller(n)+recursive(n, true); }
   return failures;
 }
 
+// `link` ties the object's callable to what the call is given, and nobody knows
+// what it needs without its body. So the error in `forward` is not certain, and
+// a caller of `forward` cannot be accepted, either.
+GTI_UNIT_TEST(region_check_omitted_callee_withdraws_its_error) {
+  const std::string source = R"(
+import std.functional;
+import std.string;
+using Show = std::function<void(std::string_view)>;
+void show(std::string_view text) {}
+class Chain<R(Args...)> {
+  mut std::function<R(Args...)> first;
+public:
+  Chain(std::function<R(Args...)> first) : first(std::move(first)) {}
+  void link(std::function<R(Args...)>& next, Args... args) mut {}
+};
+int forward(int& marker) {
+  mut Chain<void(std::string_view)> chain{Show(show)};
+  {
+    std::string text{"text"};
+    Show next{show};
+    chain.link(next, text.view());
+  }
+  Show last{show};
+  chain.link(last, "b");
+  return marker;
+}
+int grandcaller(int& marker) { return forward(marker); }
+int main() { int k = 0; return grandcaller(k); }
+)";
+  unsigned omitted = 0;
+  const Edit omit = [&](const HirProgram &hir, MirProgram &mir) {
+    for (const auto &function : hir.functionInstances()) {
+      if (!function.source || function.source->name().lexeme != "link")
+        continue;
+      auto *callee = const_cast<MirFunctionInstance *>(
+          mir.findFunctionInstance(function.id));
+      callee->body.blocks.clear();
+      callee->definitionKind = MirDefinitionKind::Declaration;
+      ++omitted;
+    }
+  };
+  const int failures = check("with the callee", source,
+                             {{"forward", rejected, "the end of its value"},
+                              {"grandcaller", accepted}},
+                             {}, {}, true) +
+                       check("without the callee", source,
+                             {{"forward", unsupported},
+                              {"grandcaller", unsupported},
+                              {"main", unsupported}},
+                             omit, {}, true);
+  return failures + (omitted == 1 ? 0 : 1);
+}
+
 // Uncertain callable ties cannot erase written caller bounds or material
 // retention.
 GTI_UNIT_TEST(
@@ -10666,6 +10719,62 @@ int main() {
                        "requires_8 lost its three symbolic "
                        "comparisons or symbolic caller");
                });
+}
+
+// What reflection gives can name `T` itself, which nothing makes concrete. An
+// unknown type or a projection there still says that something went wrong.
+GTI_UNIT_TEST(region_check_reflected_open_argument) {
+  int failures = 0;
+  unsigned seen = 0;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+                           const MirProgram &mir) {
+    regions::TypeTable types(mir, schemes);
+    const auto fails = [&](const SemanticType &type) {
+      bool failed = false;
+      types.setReport([&](std::string) { failed = true; });
+      (void)types.layout(type);
+      types.setReport({});
+      return failed;
+    };
+    for (const auto &instance : mir.classInstances()) {
+      if (!types.describes(instance.type) || instance.type.arguments.empty())
+        continue;
+      ++seen;
+      SemanticType type = instance.type;
+      type.arguments.front() = SemanticType::typeParameter(1);
+      const bool open = fails(type);
+      type.arguments.front().projectionConcept = 1;
+      const bool projection = fails(type);
+      type.arguments.front() = SemanticType::Unknown;
+      const bool unknown = fails(type);
+      if (open || !projection || !unknown) {
+        ++failures;
+        std::cerr << "reflected argument: open " << open << ", projection "
+                  << projection << ", unknown " << unknown << '\n';
+      }
+    }
+  };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const FrontendResult result =
+      Frontend(options).analyze(std::filesystem::current_path() / "regions.gti",
+                                R"(
+import std.meta;
+class Cell { public: int value; Cell(int value) : value(value) {} };
+constexpr int count() {
+  mut int n = 0;
+  constexpr for (auto field : std::meta::fields_of<Cell>()) { n += 1; }
+  return n;
+}
+int main() { static_assert(count() == 1); return 0; }
+)",
+                                {root / "prelude.gti"}, {}, {root});
+  (void)result;
+  return failures + (seen != 0 ? 0 : 1);
 }
 
 GTI_UNIT_TEST(region_check_structural_reflected_identity_controls) {

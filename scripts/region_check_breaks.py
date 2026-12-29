@@ -30,6 +30,8 @@ breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
 COVERAGE = {'an alias in an `#if` is overlooked',
             'the type of an object ties a result to the arguments',
+            'a variable called in a closure is taken for a type',
+            'a defaulted object is free of a callable',
             'a C callback has to serve a result that borrows from nothing'}
 known = {}  # name -> why no test can catch it yet
 
@@ -190,8 +192,7 @@ brk('a closure is checked after its callers', CHECK, '          if (instruction.
 brk('a closure is judged apart from the body around it', CHECK, '    if (key.first == MirBodyKind::Lambda) {\n      auto made', '    if (key.first == MirBodyKind::Lambda && !BROKEN) {\n      auto made',
     'the body around it is refused for the same text, so the program is refused')
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
-brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;',
-    'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
+brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
 brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
 brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))',
     'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
@@ -352,7 +353,8 @@ brk('what a closure writes in its signature is not described', WRITTEN,
     '  if (closure && closure->source &&', '  if (!BROKEN && closure && closure->source &&')
 brk('a closure owns the lifetimes of what is around it', 'src/compiler/semantic_region_schemes.cpp', '(body.kind == Kind::Lambda ? info.kind == SchemeRegionKind::Declared\n', '(body.kind == Kind::Lambda ? BROKEN || info.kind == SchemeRegionKind::Declared\n')
 brk('a variable called in a closure is taken for a type', WRITTEN,
-    '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found')
+    '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found',
+    'the search knows the variables of the body itself, and one that only a closure has is declared by a token with the same name, which is judged by itself')
 brk("a constructor's own lifetime need not say that it outlives the class's", TYPES + '|h',
     'ofClass[shorter] && unwritten[longer]);', 'ofClass[shorter] && (BROKEN || unwritten[longer]));')
 brk("a constructor's unwritten lifetime has to say that it outlives the class's", TYPES + '|h',
@@ -798,7 +800,8 @@ brk('override: every relation can be asked for', OVERRIDE, '                    
 brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)')
 
 # --- types that name no value
-brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes')
+brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes',
+    'a class with an open type argument has no layout, so a signature that has one is not judged either way')
 brk('every open type is allowed in a description', TYPES, 'if (scheme->describesType && isOpenType(type.arguments[i]))', 'if (scheme->describesType && (BROKEN || isOpenType(type.arguments[i])))')
 brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeProjection() && part.arguments.empty();', '             (BROKEN || !part.isAssociatedTypeProjection()) && part.arguments.empty();')
 
@@ -806,7 +809,8 @@ brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeP
 brk('written: a default argument has the names of its call', WRITTEN, 'std::exchange(scope, written->second);', 'BROKEN ? scope : std::exchange(scope, written->second);')
 brk('written: a selected branch is left out', WRITTEN, '              !selected.contains(branch.get()))', '              (BROKEN || !selected.contains(branch.get())))')
 brk('written: a value hides a type everywhere', WRITTEN, '            !values.contains(name->name().lexeme) &&', '            !BROKEN && !values.contains(name->name().lexeme) &&')
-brk('written: a called type is a field', WRITTEN, '             value.info.category == ValueCategory::Place;', '             (BROKEN || value.info.category == ValueCategory::Place);')
+brk('written: a called type is a field', WRITTEN, '             value.info.category == ValueCategory::Place;', '             (BROKEN || value.info.category == ValueCategory::Place);',
+    'the name of a type or a function that is called has no value; a variable or field has one, and is a place unless it is a constant, which nothing can call')
 brk('written: a case names a type without a search', WRITTEN, '          addType(*path->ownerType(), found.judged);\n          found.judged.insert(path);', '          if (!BROKEN) addType(*path->ownerType(), found.judged);\n          found.judged.insert(path);')
 
 # --- text that a function gives back

@@ -15,6 +15,11 @@
 #include <set>
 #include <string>
 
+#if !defined(_WIN32)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 GTI_UNIT_TEST(region_check_override_position_safety) {
   using namespace lang;
   using namespace lang::regions;
@@ -44,6 +49,22 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
     const auto refused = [](const OverrideResult &r) {
       return !r.unsupported.empty() && !r.verification;
     };
+    // Without its guard, the comparison reads far outside of an array. That
+    // has to be a failure of this case and not the end of the process.
+    const auto refusedApart = [&](TypeTable &types, const SignatureShape &own,
+                                  const SignatureShape &base,
+                                  const Typed &inner) {
+#if defined(_WIN32)
+      return refused(compareOverrideShapes(types, own, base, inner));
+#else
+      const pid_t child = fork();
+      if (child == 0)
+        _exit(refused(compareOverrideShapes(types, own, base, inner)) ? 0 : 1);
+      int status = 0;
+      return child > 0 && waitpid(child, &status, 0) == child &&
+             WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+    };
     require(good(compareOverrideShapes(types, shape, shape, inner)),
             "ordinary receiver and declared relation preserved");
     auto weaker = shape;
@@ -55,7 +76,7 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
     for (const Region bad : {boundRegion, Region{3}}) {
       auto own = shape;
       own.receiver->regions[0] = bad;
-      require(refused(compareOverrideShapes(types, own, shape, inner)),
+      require(refusedApart(types, own, shape, inner),
               "own receiver position cannot index outside ordinary namespace");
       auto base = shape;
       base.receiver->regions[0] = bad;
