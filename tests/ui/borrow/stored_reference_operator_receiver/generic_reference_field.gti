@@ -1,0 +1,20 @@
+// A generic stored-reference field preserves its dereference in an operator receiver.
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(int other) mut {
+    this.n += other;
+  }
+};
+class Generic<T, lifetime a> {
+public:
+  mut T&<a> ref;
+  Generic(mut T&<a> ref) : ref(ref) {}
+};
+void change(mut Generic<Item>& h) {
+  h.ref += 2;
+}
+int main() {
+  return 0;
+}

@@ -1,0 +1,23 @@
+// A result promising the witness lifetime cannot return the changed local carrier referent.
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(int other) mut {
+    this.n += other;
+  }
+};
+class Hold<lifetime a> {
+public:
+  mut Item&<a> ref;
+  Hold(mut Item&<a> ref) : ref(ref) {}
+};
+Item&<a> escape<lifetime a>(Item&<a> witness) {
+  mut Item x{};
+  mut Hold<_> h{x};
+  h.ref += 2;
+  return h.ref;  //~ ERROR GTI-S2017
+}
+int main() {
+  return 0;
+}

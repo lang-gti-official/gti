@@ -1,0 +1,24 @@
+// An inherited stored-reference field preserves its dereference in an operator receiver.
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(int other) mut {
+    this.n += other;
+  }
+};
+class Hold<lifetime a> {
+public:
+  mut Item&<a> ref;
+  Hold(mut Item&<a> ref) : ref(ref) {}
+};
+class Derived<lifetime a> : public Hold<a> {
+public:
+  Derived(mut Item&<a> ref) : Hold<a>(ref) {}
+};
+void change(mut Derived& h) {
+  h.ref += 2;
+}
+int main() {
+  return 0;
+}

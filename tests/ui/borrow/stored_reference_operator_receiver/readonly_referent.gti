@@ -1,0 +1,20 @@
+// A mutable carrier does not grant mutable access to a read-only referent.
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(int other) mut {
+    this.n += other;
+  }
+};
+class Hold<lifetime a> {
+public:
+  Item&<a> ref;
+  Hold(Item&<a> ref) : ref(ref) {}
+};
+void change(mut Hold& h) {
+  h.ref += 2;  //~ ERROR GTI-S2000
+}
+int main() {
+  return 0;
+}

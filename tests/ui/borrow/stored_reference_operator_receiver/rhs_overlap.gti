@@ -1,0 +1,20 @@
+// The stored reference receiver cannot overlap a read-only RHS borrow in the same call.
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(Item& other) mut {
+    this.n += other.n;
+  }
+};
+class Hold<lifetime a> {
+public:
+  mut Item&<a> ref;
+  Hold(mut Item&<a> ref) : ref(ref) {}
+};
+void change(mut Hold& h) {
+  h.ref += h.ref;  //~ ERROR GTI-S2017
+}
+int main() {
+  return 0;
+}
