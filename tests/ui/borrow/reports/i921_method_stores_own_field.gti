@@ -7,7 +7,7 @@ class Cell {
 public:
   Point local;
   Cell(int y) : local(Point(y)) {}
-  void put(mut Holder& h) { h = Holder(this.local); }  //~ ERROR GTI-S2045
+  void put(mut Holder& h) { h = Holder(this.local); }
 };
 int main() {
   mut std::vector<Cell> owners{};
@@ -15,6 +15,6 @@ int main() {
   Point other{1};
   mut Holder v{other};
   owners[0u64].put(v);
-  for (mut int i = 0; i < 1000; ++i) { owners.push_back(Cell(7)); }
+  for (mut int i = 0; i < 1000; ++i) { owners.push_back(Cell(7)); }  //~ ERROR GTI-S2017
   return v.p.y;
 }

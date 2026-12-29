@@ -26,7 +26,7 @@ class Reference<lifetime a> {
 public:
   mut View<a> item;
   Reference(int&<a> x, int& other) : item(View<a>(x)) {
-    this.item = View<a>(other);  //~ ERROR GTI-S2045
+    this.item = View<a>(other);  //~ ERROR GTI-S2127
   }
 };
 
@@ -35,7 +35,7 @@ public:
   mut View<a> item;
   ThroughLocal(int&<a> x, int& other) : item(View<a>(x)) {
     int& r = other;
-    this.item = View<a>(r);  //~ ERROR GTI-S2045
+    this.item = View<a>(r);  //~ ERROR GTI-S2127
   }
 };
 
@@ -43,7 +43,7 @@ class WholeView<lifetime a> {
 public:
   mut View<a> item;
   WholeView(View<a> first, View<_> second) : item(first) {
-    this.item = second;  //~ ERROR GTI-S2045
+    this.item = second;  //~ ERROR GTI-S2127
   }
 };
 
@@ -51,24 +51,24 @@ class HolderItem<lifetime a> {
 public:
   mut View<a> item;
   HolderItem(View<a> first, Holder<_> h) : item(first) {
-    this.item = h.item;  //~ ERROR GTI-S2045
+    this.item = h.item;  //~ ERROR GTI-S2127
   }
 };
 
-// With every region elided, the object still borrows only what its member
-// initializers tie it to.
+// With every region elided, nothing here is wrong: the caller answers for what
+// the constructor stores.
 class Implicit {
 public:
   mut View<_> item;
   Implicit(int& a, int& b) : item(View<_>(a)) {
-    this.item = View<_>(b);  //~ ERROR GTI-S2045
+    this.item = View<_>(b);
   }
 };
 
 struct Plain<lifetime a> {
   mut View<a> item;
   Plain(int&<a> x, int& other) : item(View<a>(x)) {
-    this.item = View<a>(other);  //~ ERROR GTI-S2045
+    this.item = View<a>(other);  //~ ERROR GTI-S2127
   }
 };
 

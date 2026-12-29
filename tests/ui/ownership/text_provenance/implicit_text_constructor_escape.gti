@@ -1,4 +1,4 @@
-// An implicit field constructor's static retention diagnostic points at its source input.
+// An implicit field constructor that keeps its text for the whole program refuses a caller's local text.
 import std.string;
 
 mut std::string_view kept = "";
@@ -10,11 +10,11 @@ struct Sink {
 
 struct Plan {
   Sink sink;
-  Plan(std::string& path) : sink(path.view()) {}  //~ ERROR GTI-S2045
+  Plan(std::string& path) : sink(path.view()) {}
 };
 
 int main() {
   std::string path{"text"};
-  Plan plan{path};
+  Plan plan{path};  //~ ERROR GTI-S2045
   return 0;
 }

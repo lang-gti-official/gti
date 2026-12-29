@@ -1,4 +1,4 @@
-// A list of a mutable reference's text does not say what it borrows, so it cannot be returned.
+// A returned list of a mutable reference's text keeps the reference's owner borrowed.
 import std.string;
 import std.vector;
 class Note {
@@ -11,11 +11,11 @@ public:
 std::vector<std::string_view> texts(mut Note& note) {
   mut std::vector<std::string_view> result{};
   result.push_back(note.text());
-  return result; //~ ERROR GTI-S2017
+  return result;
 }
 int main() {
   mut Note note{};
   auto all = texts(note);
-  note.body = std::string("changed");
+  note.body = std::string("changed");  //~ ERROR GTI-S2017
   return int32_t(all.size());
 }

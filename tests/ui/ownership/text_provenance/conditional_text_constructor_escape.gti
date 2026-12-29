@@ -10,11 +10,11 @@ struct Sink {
 
 struct Plan {
   Sink sink;
-  Plan(std::string& path, bool page) : sink(page ? path.view() : "") {}  //~ ERROR GTI-S2045
+  Plan(std::string& path, bool page) : sink(page ? path.view() : "") {}
 };
 
 int main() {
   std::string path{"text"};
-  Plan plan{path, true};
+  Plan plan{path, true};  //~ ERROR GTI-S2045
   return 0;
 }

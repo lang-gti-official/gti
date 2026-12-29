@@ -6,7 +6,7 @@ class Holder { public: Point& p; Holder(Point& p) : p(p) {} };
 void put(mut Holder& h, Point& s) {
   mut std::vector<Holder> t{};
   t.push_back(Holder(s));
-  h = t[0u64];  //~ ERROR GTI-S2045
+  h = t[0u64];
 }
 int main() {
   mut std::vector<Point> owners{};
@@ -14,6 +14,6 @@ int main() {
   Point other{1};
   mut Holder v{other};
   put(v, owners[0u64]);
-  for (mut int i = 0; i < 1000; ++i) { owners.push_back(Point(7)); }
+  for (mut int i = 0; i < 1000; ++i) { owners.push_back(Point(7)); }  //~ ERROR GTI-S2017
   return v.p.y;
 }
