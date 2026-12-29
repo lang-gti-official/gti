@@ -1751,22 +1751,27 @@ private:
   };
 
   struct CompleteReturnQuery {
-    InstanceAnalysisKey key;
     std::optional<FunctionBorrowDependencySummary> result;
-    bool complete = false;
   };
   struct CompleteReturnQueryState {
     std::unordered_map<InstanceAnalysisKey,
-                       std::shared_ptr<CompleteReturnQuery>,
+                       std::shared_ptr<const CompleteReturnQuery>,
                        InstanceAnalysisKeyHash>
         entries;
     std::unordered_set<InstanceAnalysisKey, InstanceAnalysisKeyHash> discovered;
     std::size_t depth = 0;
     // Retention is independent of the compilation resource policy: completed
     // entries can be discarded and recomputed without changing acceptance.
-    static constexpr std::size_t maximumRetainedResults = 64;
-    std::vector<InstanceAnalysisKey> completed;
+    // Keep common concrete borrow summaries resident across a large source
+    // unit's call graph without retaining any instance's semantic delta.
+    static constexpr std::size_t maximumRetainedResults = 512;
+    std::deque<InstanceAnalysisKey> completed;
     std::vector<SemanticCatalog> idleCatalogs;
+
+    // A probe inherits the active cycle markers (null entries), completed
+    // immutable answers and work already charged. Its inserts, evictions
+    // and idle workers remain private.
+    [[nodiscard]] std::shared_ptr<CompleteReturnQueryState> fork() const;
   };
 
   struct Symbol {
@@ -2720,6 +2725,9 @@ private:
       const GenericSubstitution &substitution,
       std::unordered_map<SymbolId, ConstexprLocalValue> &scope);
 
+  [[nodiscard]] ConstexprEvaluation evaluateConstexprDesignated(
+      const Expr *source, const ResolvedConstructionInfo &resolved,
+      const Token &callSite, ConstexprInterpreter &context);
   [[nodiscard]] ConstexprEvaluation evaluateConstexprConstruction(
       const Expr *source, const ResolvedConstructionInfo &resolved,
       const ExprList &explicitArguments, const Token &callSite,
@@ -2961,7 +2969,9 @@ private:
              std::vector<SemanticType> &visiting) const;
 
   [[nodiscard]] std::optional<ShareCapabilityDenial>
-  shareCapabilityDenial(const SemanticType &type) const;
+  // `constantText` accepts the fields sharesAsConstantText accepts.
+  shareCapabilityDenial(const SemanticType &type,
+                        bool constantText = false) const;
 
   [[nodiscard]] std::optional<TransferCapabilityDenial>
   transferCapabilityDenial(const SemanticType &type) const;
@@ -2971,6 +2981,7 @@ private:
       const SemanticType &sourcePointee, const SemanticType &targetPointee,
       const SemanticType &sourceOwner, const SemanticType &targetOwner);
 
+  [[nodiscard]] bool sharesAsConstantText(const SemanticType &type) const;
   bool reportConcurrentGlobalPolicyFailure(const VariableDecl &declaration,
                                            const SemanticType &type,
                                            bool globalStorage);
@@ -8515,10 +8526,10 @@ private:
               nextFunctionId};
     }
   };
-  // Copies of this analyzer's sealed catalog released by finished
-  // unevaluated-query workers (see UnevaluatedWorker). Outside the request
-  // session, so a worker never inherits its creator's pool.
+  // A suspended query lends its spare sealed catalogs to nested queries
+  // and their staged predicates. No request, flow or model goes in the pool.
   mutable std::vector<SemanticCatalog> idleQueryCatalogs;
+  [[nodiscard]] std::optional<SemanticCatalog> takeIdleQueryCatalog() const;
 
   // Initialization/move state lives in lexical scopes; loop/switch snapshots
   // and their joins are part of the same body-scoped value-flow owner.
@@ -8553,18 +8564,30 @@ private:
     // DeclarationIndex::shareFrom). The source must stay untouched until this
     // state is released, cleared or reassigned. Keep in step with the
     // members above.
-    void assignSharingNamespaces(const ValueFlowState &source) {
+    // A longer-lived staged worker can only join an existing loan from
+    // a suspended ancestor. A private index may have mutable pointers
+    // outstanding in the caller, so it must still be copied in that case.
+    enum class NamespaceSharing { SuspendSource, ExistingLoansOnly };
+    void assignSharingNamespaces(
+        const ValueFlowState &source,
+        NamespaceSharing mode = NamespaceSharing::SuspendSource) {
       namespaceSeal = source.namespaceSeal;
       scopes = source.scopes;
       rawOperatorResults = source.rawOperatorResults;
       controlFlow = source.controlFlow;
       rawPointerLoops = source.rawPointerLoops;
       nextRawPointerLoop = source.nextRawPointerLoop;
-      namespaceSymbols.shareFrom(source.namespaceSymbols);
-      const auto shareUnits = [](auto &units, const auto &sourceUnits) {
+      const auto assign = [mode](auto &index, const auto &bindings) {
+        if (mode == NamespaceSharing::SuspendSource || bindings.sharesStorage())
+          index.shareFrom(bindings);
+        else
+          index = bindings;
+      };
+      assign(namespaceSymbols, source.namespaceSymbols);
+      const auto shareUnits = [&](auto &units, const auto &sourceUnits) {
         units.clear();
         for (const auto &[unit, bindings] : sourceUnits)
-          units[unit].shareFrom(bindings);
+          assign(units[unit], bindings);
       };
       shareUnits(internalNamespaceSymbols, source.internalNamespaceSymbols);
       shareUnits(visibleNamespaceSymbols, source.visibleNamespaceSymbols);
@@ -9717,6 +9740,7 @@ private:
   }
 
   // ---- Staged constant evaluation worker --------------------------------
+  struct StagedInstanceMemo;
   // The model the constants required here stage against: this analyzer's
   // canonical model, which an open concrete reanalysis has detached into its
   // scope. Never the reanalysis's partial delta, whose copy would keep
@@ -9737,6 +9761,7 @@ private:
   // floor) is refreshed on every use.
   struct StagedWorker {
     std::unique_ptr<Impl> impl;
+    std::shared_ptr<StagedInstanceMemo> instanceMemo;
     bool reanalysis = false;
     std::size_t declarationOrder = 0;
     std::size_t definitions = 0;

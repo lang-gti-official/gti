@@ -854,7 +854,8 @@ block or loop. The declaration performs no work when execution reaches it.
 The initializer must produce a supported constant value of the declared
 type. Types requiring runtime cleanup are outside this constant-data slice.
 The ownership and access rules for program storage also apply here. The
-concurrent profile requires an immutable binding with a share-capable type.
+concurrent profile requires an immutable binding with a share-capable type, or
+a `constexpr` value that holds [constant text](ownership-and-lifetimes.md).
 The `constexpr` specifier additionally permits constant-expression reads.
 Static declarations in generic bodies, lambdas and expanded constexpr loops
 require per-instance storage identities. First-use initialization is deferred.

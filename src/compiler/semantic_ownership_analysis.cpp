@@ -1263,8 +1263,9 @@ auto SemanticVisitor::Impl::typeTraits(
   return traits;
 }
 
-auto SemanticVisitor::Impl::shareCapabilityDenial(
-    const SemanticType &type) const -> std::optional<ShareCapabilityDenial> {
+auto SemanticVisitor::Impl::shareCapabilityDenial(const SemanticType &type,
+                                                  bool constantText) const
+    -> std::optional<ShareCapabilityDenial> {
   if (type.kind != SemanticType::Class || type.classId == 0 ||
       type.classId > classes.size()) {
     return std::nullopt;
@@ -1314,7 +1315,8 @@ auto SemanticVisitor::Impl::shareCapabilityDenial(
     }
     const SemanticType fieldType = substituteType(
         field.typeForTraits(member->second.symbol.type), substitution);
-    if (!typeTraits(fieldType).shareCapable) {
+    if (!typeTraits(fieldType).shareCapable &&
+        !(constantText && sharesAsConstantText(fieldType))) {
       return ShareCapabilityDenial{
           .source = &field.declaration->name(),
           .message = "This field has non-share-capable type '" +
@@ -1322,6 +1324,39 @@ auto SemanticVisitor::Impl::shareCapabilityDenial(
     }
   }
   return std::nullopt;
+}
+
+// Whether a constexpr value of this type is safe to read from every thread:
+// its only parts that are not share-capable are string views, which constant
+// evaluation publishes as program text. The type must be a supported constexpr
+// type, which also makes its fields finite. Only a structurally inferred type
+// looks through its fields. A declared policy, cleanup, a base or a stored
+// reference keeps the ordinary answer.
+auto SemanticVisitor::Impl::sharesAsConstantText(const SemanticType &type) const
+    -> bool {
+  if (type == SemanticType::StringView || typeTraits(type).shareCapable)
+    return true;
+  if (type.kind == SemanticType::Array)
+    return type.arguments.size() == 1 &&
+           sharesAsConstantText(type.arguments.front());
+  if (type.kind != SemanticType::Class || type.classId == 0 ||
+      type.classId > classes.size())
+    return false;
+  const ClassInfo &owner = classInfo(type.classId);
+  if (owner.sharePolicy != ConcurrencyCapabilityPolicy::Structural ||
+      owner.kind == ClassKind::Union || owner.compilerPrivate ||
+      hasSourceDestructorBody(owner) || owner.storedReference ||
+      concreteBase(owner) != nullptr || owner.fields.empty())
+    return false;
+  const GenericSubstitution substitution = classSubstitution(type);
+  return std::ranges::all_of(owner.fields, [&](const FieldInfo &field) {
+    if (field.declaration == nullptr)
+      return false;
+    const auto member = owner.members.find(field.declaration->name().lexeme);
+    return member != owner.members.end() &&
+           sharesAsConstantText(substituteType(
+               field.typeForTraits(member->second.symbol.type), substitution));
+  });
 }
 
 auto SemanticVisitor::Impl::transferCapabilityDenial(
@@ -1656,10 +1691,9 @@ auto SemanticVisitor::Impl::reportConcurrentGlobalPolicyFailure(
   // For string_view that conversion requires ConstantText bytes, published
   // in immutable program storage. Only this binding is safe to read across
   // threads. Dynamic views and the type's generic capabilities are unchanged.
-  if (declaration.isConstexpr() && type == SemanticType::StringView)
-    return false;
-
-  if (typeTraits(type).shareCapable) {
+  if (typeTraits(type).shareCapable ||
+      (declaration.isConstexpr() && isSupportedConstexprType(type) &&
+       sharesAsConstantText(type))) {
     return false;
   }
   Diagnostic diagnostic = makeDiagnostic(
@@ -1667,8 +1701,8 @@ auto SemanticVisitor::Impl::reportConcurrentGlobalPolicyFailure(
       "Concurrent execution profile requires " + storageKind + " '" +
           declaration.name().lexeme + "' to have a share-capable type; '" +
           typeSpelling(type) + "' is not share-capable.");
-  if (const std::optional<ShareCapabilityDenial> denial =
-          shareCapabilityDenial(type);
+  if (const std::optional<ShareCapabilityDenial> denial = shareCapabilityDenial(
+          type, declaration.isConstexpr() && isSupportedConstexprType(type));
       denial && denial->source != nullptr) {
     diagnostic.related.push_back({tokenSpan(*denial->source), denial->message});
   }
@@ -5685,6 +5719,16 @@ auto SemanticVisitor::Impl::completeConstructorBorrow(
       construction.declaration->name(), site, construction.declaration);
 }
 
+auto SemanticVisitor::Impl::CompleteReturnQueryState::fork() const
+    -> std::shared_ptr<CompleteReturnQueryState> {
+  auto copy = std::make_shared<CompleteReturnQueryState>();
+  copy->depth = depth;
+  copy->discovered = discovered;
+  copy->completed = completed;
+  copy->entries = entries;
+  return copy;
+}
+
 auto SemanticVisitor::Impl::completeBorrowQuery(
     const InstanceAnalysisKey &key, const SemanticType &result,
     std::span<const SemanticType> parameters, const Token &name,
@@ -5698,7 +5742,7 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
   const auto state = requestSession.completeReturnQueries;
   if (const auto found = state->entries.find(key);
       found != state->entries.end())
-    return found->second->complete ? found->second->result : std::nullopt;
+    return found->second ? found->second->result : std::nullopt;
   const bool discovered = state->discovered.contains(key);
   const bool depthLimit =
       state->depth >= GenericInstantiationLimits::maximumDepth;
@@ -5725,8 +5769,7 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
     return std::nullopt;
   }
   auto entry = std::make_shared<CompleteReturnQuery>();
-  entry->key = key;
-  state->entries.emplace(key, entry);
+  state->entries.emplace(key, nullptr);
   state->discovered.insert(key);
   ++state->depth;
   auto worker = std::make_unique<Impl>(
@@ -5806,7 +5849,6 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
         diagnostics.push_back(diagnostic);
   }
   state->idleCatalogs.push_back(std::move(worker->catalog));
-  entry->complete = true;
   --state->depth;
   // A summary computed while a needed body was unavailable answers this
   // query only; it is not kept for later ones.
@@ -5815,11 +5857,12 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
     state->entries.erase(key);
     return result;
   }
+  state->entries.at(key) = entry;
   state->completed.push_back(key);
   while (state->completed.size() >
          CompleteReturnQueryState::maximumRetainedResults) {
     state->entries.erase(state->completed.front());
-    state->completed.erase(state->completed.begin());
+    state->completed.pop_front();
   }
   return entry->result;
 }

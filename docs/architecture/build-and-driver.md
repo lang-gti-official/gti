@@ -3692,8 +3692,9 @@ Revoke sessions in the dashboard or use `gti logout`.
 Use `GTI_SHELF_PUBLISHER` to set a default organization for `gti publish`.
 An explicit `--registry official` still selects Gitea. The package name and
 version come from the manifest. Shelf previews the tracked file list, byte
-count and checksum before asking for confirmation. Publication is private by
-default. Use `--public` on every public release. Visibility is fixed on first
+count and checksum before asking for confirmation. Shelf publication is public by
+default. Use `--private` on every private release. Explicit `--public` remains
+supported. Check automated commands using `--yes` before upgrading. Visibility is fixed on first
 publication. An existing version cannot be replaced.
 
 For automation, create a read or publish token in the dashboard, optionally
