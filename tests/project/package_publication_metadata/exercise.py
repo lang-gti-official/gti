@@ -52,6 +52,12 @@ manifest({})
 assert "gti.toml:2:1:" in run('publish', '--publisher', 'acme', '--dry-run',
                              error='requires a non-empty [package] description')
 run('publish', '--dry-run', error='requires a non-empty [package] description')
+manifest(GOOD)
+(PACKAGE / 'gti.lock').write_text('local lock')
+git('add', 'gti.lock')
+error = run('publish', '--publisher', 'acme', '--dry-run', error='GTI-B1718')
+assert 'gti.lock:1:1:' in error and 'Git-tracked lockfile' in error, error
+git('rm', '--cached', '-f', 'gti.lock')
 manifest({'description': 'Description'})
 run('publish', '--dry-run', error='requires [package] license')
 for fields, error in [

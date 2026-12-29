@@ -207,6 +207,14 @@ void publishManifest(const std::filesystem::path &path, std::string_view text) {
                         "Cannot publish the build-script approval.");
 }
 
+struct PublicationIssue {
+  std::string field;
+  std::string message;
+  std::string hint{};
+  std::optional<SourceSpan> declaration{};
+  std::string code = "GTI-B1710";
+};
+
 std::vector<PackageArchiveEntry>
 trackedFiles(const std::filesystem::path &root) {
   const auto process = invokeProcess(
@@ -239,6 +247,13 @@ trackedFiles(const std::filesystem::path &root) {
     }
     const auto name = record.substr(tab + 1);
     const auto path = root / name;
+    if (portableProjectNameKey(name) == "gti.lock")
+      throw PublicationIssue{
+          "",
+          "The Git-tracked lockfile cannot be included in a package archive.",
+          "Publish from a clean staging copy with gti.lock excluded from the "
+          "Git index.",
+          SourceSpan{path.string(), 0, 1, 1}, "GTI-B1718"};
     // Reject symlink parents as well as symlink leaf files.
     auto parent = path;
     while (parent != root && parent != parent.parent_path()) {
@@ -616,13 +631,6 @@ RegistryCommandResult registryTagCommand(std::string_view registry,
 }
 
 namespace {
-struct PublicationIssue {
-  std::string field;
-  std::string message;
-  std::string hint{};
-  std::optional<SourceSpan> declaration{};
-};
-
 void reportPublicationIssue(RegistryCommandResult &result,
                             const std::filesystem::path &path,
                             const PublicationIssue &issue) {
@@ -643,7 +651,7 @@ void reportPublicationIssue(RegistryCommandResult &result,
       }
   }
   auto diagnostic =
-      makeDiagnostic("GTI-B1710", DiagnosticPhase::Driver, span, issue.message);
+      makeDiagnostic(issue.code, DiagnosticPhase::Driver, span, issue.message);
   if (!issue.hint.empty())
     diagnostic.hints.push_back(issue.hint);
   result.diagnostics.push_back(std::move(diagnostic));
