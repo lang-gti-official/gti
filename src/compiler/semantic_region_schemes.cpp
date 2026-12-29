@@ -435,6 +435,10 @@ private:
     // Inside the parameters of a callable type. Their lifetimes belong to each
     // call; the object that stores the callable holds none of them.
     bool perCall = false;
+    // No signature says what a callable's result has that no parameter lends:
+    // the type of an instance lost it, and that of a local is worked out from
+    // its use. In a signature it is `static`.
+    bool openResults = false;
   };
 
   // A class or enum being built with the others it is mutually recursive with.
@@ -1029,7 +1033,7 @@ auto SemanticVisitor::Impl::RegionSchemes::signatureResultRegion(
   const Suppliers suppliers = resultSuppliers(inputs);
   current = before;
   if (suppliers.regions.empty() && suppliers.parameters.empty())
-    return staticSchemeRegion;
+    return frame.openResults ? frame.elide() : staticSchemeRegion;
   if (suppliers.regions.size() == 1 && suppliers.parameters.empty() &&
       !suppliers.repeated && suppliers.regions.front() != allSharedRegions)
     return suppliers.regions.front();
@@ -3828,6 +3832,7 @@ auto SemanticVisitor::Impl::RegionSchemes::freshType(const SemanticType &type,
     Frame frame;
     frame.declared = &ignored;
     frame.elide = fresh;
+    frame.openResults = true;
     frame.add = [&](const SchemeRegionInfo &) { return fresh(); };
     result.types.push_back(skeleton(type, frame));
   } catch (const Incomplete &incomplete) {
@@ -3951,6 +3956,7 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
   Frame frame;
   frame.declared = &bounds;
   frame.elide = fresh;
+  frame.openResults = true;
   frame.add = [&fresh](const SchemeRegionInfo &) { return fresh(); };
   // A closure's scheme lists the names of the function and the class around it.
   // There they stand for any lifetimes.

@@ -1,0 +1,28 @@
+// Nothing in the signature `V()` lends its result, and nothing here says that
+// it is `static`. So its lifetime is that of what was put in.
+//! native
+import std.utility;
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+class Made<R()> {
+public:
+  R one;
+  Made(R one) : one(std::move(one)) {}
+  R& last() { return this.one; }
+};
+struct Holder<lifetime b> {
+  Made<V<b>()> made;
+  Holder(Made<V<b>()> made) : made(std::move(made)) {}
+};
+
+int main() {
+  mut int one = 1;
+  Made<V<_>()> made{V(one)};
+  Holder<_> holder{std::move(made)};
+  int result = holder.made.last().n;
+  one = 2;
+  return result - 1;
+}

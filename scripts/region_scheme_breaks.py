@@ -140,8 +140,10 @@ brk('two unwritten slots share one region','frame.elide = [add = frame.add] { re
 brk('two unwritten members share one region','return static_cast<SchemeRegion>(sharedRegion | group.found[part]++);','return static_cast<SchemeRegion>(sharedRegion | (BROKEN && group.found[part] > 0 ? group.found[part] - 1 : group.found[part]++));')
 # --- signatures
 brk('signature result -> static','''  if (suppliers.regions.empty() && suppliers.parameters.empty())
-    return staticSchemeRegion;''','''  if ((suppliers.regions.empty() && suppliers.parameters.empty()) || BROKEN)
-    return staticSchemeRegion;''')
+    return frame.openResults ? frame.elide() : staticSchemeRegion;''','''  if (BROKEN)
+    return staticSchemeRegion;
+  if (suppliers.regions.empty() && suppliers.parameters.empty())
+    return frame.openResults ? frame.elide() : staticSchemeRegion;''')
 brk('signature result: only its first input','const SchemeRegion result = frame.add({.kind = SchemeRegionKind::Bound});','if (BROKEN && !suppliers.regions.empty()) return suppliers.regions.front();\n  const SchemeRegion result = frame.add({.kind = SchemeRegionKind::Bound});')
 brk('result supplied by one of several inputs','''          into.regions.end())
         into.regions.push_back(region);''','''          into.regions.end() && !(BROKEN && !into.regions.empty()))
@@ -331,6 +333,7 @@ brk('signature occurrence in a specialization pattern is lost',
 brk('fresh type: ignore the enclosing specialization and elide its result',
     'if (!isComputed(type.classId) && !type.arguments.empty()',
     'if (!BROKEN && !isComputed(type.classId) && !type.arguments.empty()')
+brk('a signature leaves its result open','return frame.openResults ? frame.elide() : staticSchemeRegion;','return frame.openResults || BROKEN ? frame.elide() : staticSchemeRegion;')
 
 
 def broken_sources():

@@ -334,9 +334,9 @@ private:
   }
   std::set<std::size_t> anySlots(const Key &key) {
     std::set<std::size_t> any;
-    const SignatureShape *const shape =
-        key.first == MirBodyKind::Destructor ? destructorShape(key)
-                                             : methodShape(key);
+    const SignatureShape *const shape = key.first == MirBodyKind::Destructor
+                                            ? destructorShape(key)
+                                            : methodShape(key);
     if (!shape || !shape->receiver)
       return any;
     const Typed object = objectOf(*shape);

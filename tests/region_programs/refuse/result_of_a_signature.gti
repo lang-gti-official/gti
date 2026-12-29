@@ -1,0 +1,26 @@
+//! This call can keep the borrow for the whole program
+//! native
+import std.utility;
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+class Made<R()> {
+public:
+  R one;
+  Made(R one) : one(std::move(one)) {}
+  R& last() { return this.one; }
+};
+class Keep {
+public:
+  Made<V<static>()> made;
+  Keep(Made<V<static>()> made) : made(std::move(made)) {}
+};
+
+int main() {
+  int one = 1;
+  Made<V<_>()> made{V(one)};
+  Keep keep{std::move(made)};
+  return keep.made.last().n - 1;
+}
