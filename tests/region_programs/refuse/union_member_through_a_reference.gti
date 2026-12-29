@@ -1,0 +1,4 @@
+// Members of a union share their memory: also through a reference.
+//! main: an assignment
+union Number { mut int whole; mut uint32_t bits; };
+int main() { mut Number n{}; unsafe { n.whole = 1; mut Number& p = n; int& k = p.whole; p.bits = 2u32; return k - 1; } }

@@ -1,0 +1,9 @@
+// What a destructor in a part of the object may still change:
+// `[[unsafe_drop_unobserved]]` speaks for one destructor only.
+//! build: a destructor
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class Growing<lifetime a> { public: mut std::vector<int>&<a> values; Growing(mut std::vector<int>&<a> values) : values(values) {} ~Growing() { this.values.reserve(4096u64); this.values[0u64] = 2; } };
+[[unsafe_drop_unobserved]] class PD<lifetime a> : public Growing<a> { public: PD(mut std::vector<int>&<a> values) : Growing<a>(values) {} ~PD() { } };
+std::vector<View<a>> build<lifetime a>(mut std::vector<int>&<a> o) { PD<a> g{o}; mut std::vector<View<a>> items{}; items.push_back(View<a>(g.values[0u64])); return items; }
+int main() { mut std::vector<int> o{}; o.push_back(1); std::vector<View<_>> c = build(o); return c[0u64].value - 1; }

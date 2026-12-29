@@ -1,0 +1,7 @@
+// A payload is borrowed twice, once to change it.
+//! main: a mutable borrow
+import std.vector;
+void grow(mut std::vector<int>& v) { v.reserve(4096u64); v[0u64] = 9; }
+enum class E { many(std::vector<int> v), none };
+std::vector<int> one() { mut std::vector<int> v{}; v.push_back(1); return v; }
+int main() { mut E e = E::many(one()); switch (e) { case E::many(auto& v): { int& r = v[0u64]; switch (e) { case E::many(mut auto& w): { grow(w); break; } case E::none: { break; } } return r - 1; } case E::none: return 0; } return 0; }

@@ -167,6 +167,8 @@ public:
             writeType(instruction, at,
                       storages[valueStorage(*instruction.result)].typed);
           }
+          if (consumed)
+            end(*std::exchange(consumed, std::nullopt), nextPoint());
           settle(instruction);
         }
         endBindings(block->id, instruction.id);
@@ -4115,12 +4117,15 @@ private:
   // A consuming method may return what its object borrows through a `mut`
   // reference. The caller destroys the object afterwards, as the type that it
   // has there, so such a reference is still in use if a destructor may use it.
-  void consume(const MirOperand &receiver, const Typed &declared, Point at) {
+  void consume(const MirInstruction &call, const Typed &declared, Point at) {
+    const MirOperand &receiver = *call.receiver;
     std::optional<Resolved> object = holderPlace(receiver);
     if (!object)
       return unsupported("a consumed object without a place");
     if (!types.destroys(object->typed.type))
       return;
+    if (endsReceiver(call))
+      consumed = *object;
     if (!stepToBase(*object, declared.type))
       return unsupported("a consumed object of another type");
     const auto *prepared = preparedOperand(receiver, at);
@@ -4133,9 +4138,35 @@ private:
     keepBorrowed(*object, declared, prepared->at, at);
     evaluation = previousEvaluation;
     if (output.problem.loans.size() != before &&
-        storages[object->storage].root != Root::This &&
+        storages[object->storage].root != Root::This && !consumed &&
         !destroyed(object->storage))
       unsupported("a consumed object whose end is not known");
+  }
+  // Whether the call takes over the end of its object. No instruction of the
+  // caller or of the method says so: what is left of the object is destroyed
+  // when the call is done.
+  bool endsReceiver(const MirInstruction &call) const {
+    if (call.receiver->kind != MirOperandKind::Value)
+      return false;
+    const MirInstruction *const input = definitionOf(call.receiver->value);
+    if (!input || input->kind != MirInstructionKind::CallInput ||
+        !input->destination)
+      return false;
+    return std::ranges::any_of(
+        call.lifecycle, [&](const MirLifecycleEvent &event) {
+          if (event.kind != MirLifecycleEventKind::TransferOut)
+            return false;
+          const MirDropObligation *duty = body.findDropObligation(event.source);
+          return duty && duty->place == *input->destination;
+        });
+  }
+  std::optional<Resolved> consumed;
+  void end(const Resolved &place, Point at) {
+    dropped.push_back(place.storage);
+    access(at, place, AccessKind::End, "the end of its value");
+    meetCreationNeeds(place.typed, at);
+    if (types.destroys(place.typed.type))
+      destroyPart(place, at);
   }
   bool stepToBase(Resolved &object, const SemanticType &target) {
     if (sameShape(object.typed.type, target))
@@ -4267,8 +4298,7 @@ private:
       }
       if (signature.receiver &&
           signature.receiver->type.kind != Kind::Reference)
-        consume(*instruction.receiver, renamed(*signature.receiver, positions),
-                at);
+        consume(instruction, renamed(*signature.receiver, positions), at);
       next = 1;
     }
     if (values.size() - next != signature.parameters.size()) {
@@ -5692,12 +5722,7 @@ private:
       }
       {
         leaveOperands(Unrelated::Ends);
-        const Resolved place = resolve(*instruction.destination);
-        dropped.push_back(place.storage);
-        access(at, place, AccessKind::End, "the end of its value");
-        meetCreationNeeds(place.typed, at);
-        if (types.destroys(place.typed.type))
-          destroyPart(place, at);
+        end(resolve(*instruction.destination), at);
       }
       break;
     case MirInstructionKind::Lifecycle:
