@@ -1,4 +1,5 @@
 // A return's named stored region does not implicitly borrow its container.
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -61,7 +62,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
             Frontend().analyze("return-field.gti", source,
                                {library / "prelude.gti"}, {}, {library});
         require(result.canGenerateCode() &&
-                    verifyMirProgram(result.mir).valid(),
+                    gti_test::verifyMirProgram(result).valid(),
                 "valid return field failed");
         if (!result.canGenerateCode()) {
           for (const auto &d : result.diagnostics)
@@ -136,7 +137,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
           auto *fn = const_cast<MirFunctionInstance *>(
               copy.findFunctionInstance(selected->id));
           change(*fn);
-          require(!verifyMirProgram(copy).valid(), message);
+          require(!gti_test::verifyMirProgram(copy).valid(), message);
         };
         const auto stage = [&](MirBody &body) -> MirInstruction & {
           for (auto &block : body.blocks)
@@ -227,7 +228,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
                     for (auto &input : b.instructions)
                       if (input.id == inputId)
                         change(*body, input);
-                  require(!verifyMirProgram(copy).valid(), message);
+                  require(!gti_test::verifyMirProgram(copy).valid(), message);
                 };
                 mutate(
                     [&](auto &, auto &input) {

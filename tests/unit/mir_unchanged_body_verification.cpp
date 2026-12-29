@@ -2,6 +2,7 @@
 // contract changes as a full verification, with the same diagnostics.
 #include "../../src/compiler/mir_verification_support.h"
 #include "../lowered_program_test_support.h"
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
 #include "gti/optimizer.h"
@@ -16,17 +17,18 @@ GTI_UNIT_TEST(mir_unchanged_body_verification) {
       "reuse.gti",
       "int f(int n) { return n + 1; } int main() { return f(3); }");
   const MirProgram &input = frontend.mir;
-  if (!frontend.canGenerateCode() || !verifyMirProgram(input).valid() ||
+  if (!frontend.canGenerateCode() ||
+      !gti_test::verifyMirProgram(input).valid() ||
       input.functionInstances().size() != 2 ||
-      !mir_detail::verifyMirProgramWithVerifiedBodies(input, &input).valid())
+      !gti_test::verifyMirProgramWithVerifiedBodies(input, &input).valid())
     return 1;
 
   const auto id = input.functionInstances().front().id;
   const MirBodyAddress address{MirBodyKind::Function, id};
   const auto rejectedLikeFull = [&](const MirProgram &candidate) {
-    const auto full = verifyMirProgram(candidate);
+    const auto full = gti_test::verifyMirProgram(candidate);
     const auto edited =
-        mir_detail::verifyMirProgramWithVerifiedBodies(candidate, &input);
+        gti_test::verifyMirProgramWithVerifiedBodies(candidate, &input);
     return !full.valid() &&
            std::ranges::equal(
                full.errors, edited.errors, [](const auto &a, const auto &b) {
@@ -73,7 +75,8 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
     return OptimizationPipeline().run(
         OptimizationRequest{.hir = frontend.hir,
                             .mir = std::move(input),
-                            .level = OptimizationLevel::O3});
+                            .level = OptimizationLevel::O3,
+                            .nativeProof = frontend.nativeRegionProof()});
   };
   MirProgram input = frontend.mir;
   const auto *functions = input.functionInstances().data();
@@ -100,7 +103,7 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
     obsolete = expression;
     auto &type = findMirBody(previous, address)->returnType;
     type.valueArguments.push_back({.expression = std::move(expression)});
-    if (verifyMirProgram(previous).valid())
+    if (gti_test::verifyMirProgram(previous).valid())
       return 1;
   }
   const auto cold = optimize(forged);
@@ -108,7 +111,7 @@ GTI_UNIT_TEST(mir_optimizer_owns_verified_input) {
     std::cerr << "optimizer retained an obsolete verifier snapshot\n";
     return 1;
   }
-  const auto full = verifyMirProgram(forged);
+  const auto full = gti_test::verifyMirProgram(forged);
   const auto cached = optimize(forged);
   const auto sameError = [](const auto &a, const auto &b) {
     return a.bodyKind == b.bodyKind && a.owner == b.owner &&
@@ -155,12 +158,12 @@ GTI_UNIT_TEST(mir_diagnostic_lowering_releases_program) {
     auto frontend = valueGenericFrontend();
     if (!frontend.canGenerateCode() ||
         frontend.hir.classInstances().size() != 1 ||
-        !mir_detail::verifyMirOptimizationInput(frontend.mir).valid())
+        !gti_test::verifyMirOptimizationInput(frontend.mir).valid())
       return 1;
     lifetime = trackCopies(frontend.hir.classInstances().front().type);
     auto lowered = MirLowerer().lowerForDiagnostics(frontend.hir,
                                                     frontend.failureMetadata);
-    if (!lowered.valid() || lowered.program != frontend.mir)
+    if (!lowered.valid() || lowered.program != gti_test::constantMir(frontend))
       return 1;
   }
   if (!lifetime.expired()) {
@@ -179,7 +182,7 @@ GTI_UNIT_TEST(mir_native_admission_releases_verifier_snapshots) {
       return 1;
     auto lowered = gti_test::lowerOptimizedProgram(frontend);
     if (lowered.mir().classInstances().size() != 1 ||
-        !mir_detail::verifyMirOptimizationInput(lowered.mir()).valid())
+        !gti_test::verifyMirOptimizationInput(lowered.mir()).valid())
       return 1;
     lifetime = trackCopies(lowered.mir().classInstances().front().type);
     std::vector<LoweredProgramIssue> issues;
@@ -204,12 +207,12 @@ GTI_UNIT_TEST(mir_replay_releases_optimized_program) {
     auto optimized = gti_test::optimizeProgram(frontend, OptimizationLevel::O3);
     if (optimized.mir == optimized.sourceMir() ||
         optimized.mir.classInstances().size() != 1 ||
-        !mir_detail::verifyMirOptimizationInput(optimized.mir).valid()) {
+        !gti_test::verifyMirOptimizationInput(optimized.mir).valid()) {
       std::cerr << "expected an optimized program with a transformed body\n";
       return 1;
     }
     lifetime = trackCopies(optimized.mir.classInstances().front().type);
-    const auto replay = verifyMirOptimizationCoherence(
+    const auto replay = gti_test::verifyMirOptimizationCoherence(
         optimized.sourceMir(), optimized.mir, optimized.report.transformations);
     if (!replay.valid())
       return 1;

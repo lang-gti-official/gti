@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -26,7 +27,7 @@ int main() { return decode(Wire::high) == uint64_t(18446744073709551615) ? 0 : 1
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return 1;
   }
-  expect(lang::verifyMirProgram(frontend.mir).valid(),
+  expect(gti_test::verifyMirProgram(frontend).valid(),
          "exact enum extraction produces verified MIR");
   std::string error;
   expect(gti_test::llvmEmits(frontend, lang::OptimizationLevel::O0,
@@ -60,7 +61,7 @@ int main() { return decode(Wire::high) == uint64_t(18446744073709551615) ? 0 : 1
                 invalid.findIntegralEnum(changed->parameterTypes[0].enumId));
             enumeration->underlyingType = lang::SemanticType::Int64;
           }
-          expect(!lang::verifyMirProgram(invalid).valid(),
+          expect(!gti_test::verifyMirProgram(invalid).valid(),
                  "enum extraction rejects malformed exact-type facts");
         }
       }

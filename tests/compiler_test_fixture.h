@@ -18,6 +18,7 @@
 #include "gti/source_loader.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
+#include "native_check_test_support.h"
 
 #include "llvm_backend_test_support.h"
 #include "lowered_program_test_support.h"
@@ -142,7 +143,7 @@ analyzeEmissionFixture(std::string_view source,
                 << diagnostic.message << '\n';
     }
   } else {
-    expect(lang::verifyMirProgram(frontend.mir).valid(),
+    expect(gti_test::verifyMirProgram(frontend).valid(),
            "an emission fixture should produce verified MIR");
   }
   return frontend;

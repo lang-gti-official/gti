@@ -148,8 +148,11 @@ int main() {
   for (const auto level :
        {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
         lang::OptimizationLevel::O3}) {
-    const auto optimized = pipeline.run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+    const auto optimized =
+        pipeline.run({.hir = frontend.hir,
+                      .mir = frontend.mir,
+                      .level = level,
+                      .nativeProof = frontend.nativeRegionProof()});
     expect(optimized.valid(), "bounds/field facts must independently replay");
     const auto count = [&](std::string_view name,
                            lang::MirSafetyCheckFamily family) {
@@ -252,7 +255,10 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized =
-          pipeline.run({.hir = guards.hir, .mir = guards.mir, .level = level});
+          pipeline.run({.hir = guards.hir,
+                        .mir = guards.mir,
+                        .level = level,
+                        .nativeProof = guards.nativeRegionProof()});
       expect(optimized.valid(), "source predicate guard proofs must replay");
       for (const auto &instance : guards.hir.functionInstances()) {
         if (!instance.source)

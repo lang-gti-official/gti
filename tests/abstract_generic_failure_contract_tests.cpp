@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -35,7 +36,7 @@ int main() {
          "abstract-only generic virtual calls must verify");
   if (!frontend.canGenerateCode())
     return 1;
-  expect(lang::verifyMirProgram(frontend.mir).valid(),
+  expect(gti_test::verifyMirProgram(frontend).valid(),
          "abstract-only generic virtual calls must produce verified MIR");
 
   std::size_t contracts = 0;

@@ -2,6 +2,7 @@
 #include "llvm_backend_test_support.h"
 #include "lowered_program_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -66,7 +67,7 @@ int main() {
       analyzeWithStandardLibrary(exactPath.string(), exactSource);
   expect(exact.canGenerateCode(), "exact native aliases remain valid GTI");
   if (exact.canGenerateCode()) {
-    expect(lang::verifyMirProgram(exact.mir).valid(),
+    expect(gti_test::verifyMirProgram(exact).valid(),
            "exact native aliases produce verified MIR");
     std::size_t fixtureEnums = 0;
     for (const auto &enumeration : exact.hir.enumDeclarations())

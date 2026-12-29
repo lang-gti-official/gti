@@ -11,6 +11,7 @@
 #include "../../src/compiler/llvm/parameter_packs.h"
 #include "../../src/compiler/llvm/placement.h"
 #include "../../src/compiler/mir_verification_queries.h"
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/llvm_admission.h"
 #include "gti/llvm_backend.h"
@@ -200,7 +201,8 @@ lang::VerifiedLoweredProgram lower(std::string_view source,
   }
   auto build = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   if (!build.valid())
     throw std::runtime_error(build.issues.front().detail);
   std::vector<lang::LoweredProgramIssue> issues;
@@ -357,7 +359,7 @@ int main() {
       ++alias.key->root;
       body->places.push_back(std::move(alias));
     }
-    return !verifyMirProgram(malformed).valid();
+    return !gti_test::verifyMirProgram(malformed).valid();
   };
   const auto checkMutations = [&](MirBodyKind kind, std::size_t owner,
                                   std::string_view name) {
@@ -1073,7 +1075,7 @@ int main() { Message message = Message::item(E::first); return read(message) == 
       enums.front().underlyingType = SemanticType::Unknown;
     auto build = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-        TargetInfo::host());
+        TargetInfo::host(), {}, frontend.nativeRegionProof());
     bool rejected = !build.valid();
     if (build.valid()) {
       std::vector<LoweredProgramIssue> issues;
@@ -1120,11 +1122,11 @@ int main() { Message message = Message::item(E::first); return read(message) == 
   for (std::size_t index = 0; index < summaries.functions.size(); ++index)
     const_cast<MirFunctionInstance &>(rawMir.functionInstances()[index])
         .effectSummary = summaries.functions[index];
-  expect(verifyMirProgram(rawMir).valid(),
+  expect(gti_test::verifyMirProgram(rawMir).valid(),
          "conservative relay effect does not change verified loan authority");
   auto rawBuild = LoweredProgramBuilder().build(
       rawFrontend.program, rawFrontend.semantics, rawFrontend.hir, rawMir,
-      rawMir, {}, TargetInfo::host());
+      rawMir, {}, TargetInfo::host(), {}, rawFrontend.nativeRegionProof());
   if (!rawBuild.valid())
     throw std::runtime_error(rawBuild.issues.front().detail);
   std::vector<LoweredProgramIssue> issues;
@@ -1312,7 +1314,7 @@ int main(){mut int x=42;View<_> v{x};return read(&v)-42;}
       // independently reject an access upgrade along that well-typed path.
       auto built = LoweredProgramBuilder().build(
           frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-          TargetInfo::host());
+          TargetInfo::host(), {}, frontend.nativeRegionProof());
       std::vector<LoweredProgramIssue> issues;
       auto verified =
           built.program
@@ -1323,7 +1325,7 @@ int main(){mut int x=42;View<_> v{x};return read(&v)-42;}
       expect(verified && !planLlvmAdmission(*verified).admitted(),
              "read-only raw receiver gained mutable reference admission");
     } else {
-      expect(changed && !verifyMirProgram(mir).valid(),
+      expect(changed && !gti_test::verifyMirProgram(mir).valid(),
              "malformed raw reference projection passed MIR verification: " +
                  std::to_string(mutation));
     }
@@ -1433,7 +1435,7 @@ int main() {
     const auto frontend =
         lang::Frontend().analyze("valid-raw-field.gti", valid);
     expect(frontend.canGenerateCode() &&
-               lang::verifyMirProgram(frontend.mir).valid(),
+               gti_test::verifyMirProgram(frontend).valid(),
            "raw projection type verification preserves readonly, padded, "
            "nested-array and base fields");
   }
@@ -1542,7 +1544,7 @@ int main() { Dynamic object{}; unsafe { const Dynamic* pointer = &object; return
                 place.value = 0;
               changed = true;
             }
-    const auto verification = lang::verifyMirProgram(mir);
+    const auto verification = gti_test::verifyMirProgram(mir);
     bool rejected = !verification.valid();
     expect(changed && rejected,
            "malformed raw class field is rejected by program verification");
@@ -1562,7 +1564,7 @@ int main() { Dynamic object{}; unsafe { const Dynamic* pointer = &object; return
              "place");
     const auto mirrored = lang::LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-        lang::TargetInfo::host());
+        lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
     expect(
         !mirrored.valid(),
         "mirrored malformed snapshots cannot enter verified lowered sealing");
@@ -1570,7 +1572,7 @@ int main() { Dynamic object{}; unsafe { const Dynamic* pointer = &object; return
     if (!rejected) {
       auto build = lang::LoweredProgramBuilder().build(
           frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-          lang::TargetInfo::host());
+          lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
       rejected = !build.valid();
       rejectedBy = "LoweredProgramBuilder";
       if (!build.valid() && !build.issues.empty())

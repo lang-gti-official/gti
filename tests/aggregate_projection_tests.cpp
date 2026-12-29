@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 namespace {
 
@@ -8,7 +9,7 @@ void expectBackendAccepts(
     const lang::FrontendResult &frontend, const std::string &message,
     const lang::TargetInfo &target = lang::TargetInfo::host()) {
   std::string error;
-  expect(lang::verifyMirProgram(frontend.mir).valid(),
+  expect(gti_test::verifyMirProgram(frontend).valid(),
          message + " (MIR verifies)");
   expect(gti_test::llvmEmits(frontend, lang::OptimizationLevel::O0, target,
                              &error),
@@ -64,7 +65,7 @@ int main() {
             .projections[static_cast<std::size_t>(index -
                                                   place.projections.begin())]
             .constantIndex = *index->constantIndex ^ 1;
-        expect(!lang::verifyMirProgram(malformed).valid(),
+        expect(!gti_test::verifyMirProgram(malformed).valid(),
                "constant projection ordinal cannot contradict its literal "
                "index value");
       }
@@ -149,7 +150,7 @@ int main() {
                     candidate.operands.front().type = lang::SemanticType::Int32;
                 }
               }
-            expect(!lang::verifyMirProgram(malformed).valid(),
+            expect(!gti_test::verifyMirProgram(malformed).valid(),
                    "forged address bounds/access and array copy types fail "
                    "MIR verification: " +
                        std::to_string(mutation) +
@@ -193,7 +194,7 @@ int main() {
                     candidate.ownership.reset();
                 }
               // Ownership facts are emitter evidence, not MIR validity.
-              expect(lang::verifyMirProgram(malformed).valid(),
+              expect(gti_test::verifyMirProgram(malformed).valid(),
                      "read-fact mutation remains verified MIR");
             }
           }
@@ -296,7 +297,7 @@ int main() {
                   if (instruction.id == stage.id && mutation == 4)
                     instruction.preparedParameterDrop.reset();
                 }
-              expect(!lang::verifyMirProgram(malformed).valid(),
+              expect(!gti_test::verifyMirProgram(malformed).valid(),
                      "checked copy rejects forged selection or publication: " +
                          std::to_string(mutation));
             }

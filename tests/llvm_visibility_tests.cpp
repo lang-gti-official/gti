@@ -43,7 +43,7 @@ extern "C" { int foreign(int value); void install(Unary value); }
   }
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("invalid visibility lowered source");
   std::vector<LoweredProgramIssue> issues;
@@ -128,7 +128,7 @@ void existingSourceObligation() {
       "source-obligation.gti", "int pending(int value) { return value; }");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   std::vector<LoweredProgramIssue> issues;
   if (!frontend.canGenerateCode() || !lowered.valid())
     throw std::runtime_error("invalid source obligation fixture");

@@ -8,6 +8,7 @@
 #include "gti/optimization/safety.h"
 #include "gti/optimizer.h"
 #include "gti/support.h"
+#include "native_check_test_support.h"
 #include "private_stdlib_fixture.h"
 
 #include <algorithm>
@@ -316,8 +317,11 @@ int32_t main() {
   for (const auto level :
        {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
         lang::OptimizationLevel::O3}) {
-    const auto optimized = pipeline.run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+    const auto optimized =
+        pipeline.run({.hir = frontend.hir,
+                      .mir = frontend.mir,
+                      .level = level,
+                      .nativeProof = frontend.nativeRegionProof()});
     expect(optimized.valid(), "mutable call invalidation must remain verified");
     for (const std::string_view name :
          {"direct", "forwarded", "projected", "carrier", "carrier_shell",
@@ -349,7 +353,7 @@ int32_t main() {
                lang::MirOperation::Add) == 1,
            "global mutation must block the affected recurrence while keeping "
            "the independent loop counter provable");
-    expect(lang::verifyMirOptimizationCoherence(
+    expect(gti_test::verifyMirOptimizationCoherence(
                frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "mutable call invalidation evidence must independently replay");
@@ -359,7 +363,7 @@ int32_t main() {
         for (auto &instruction : block.instructions)
           if (instruction.id == *addition)
             instruction.safetyDischarges.push_back(*discharge);
-      expect(!lang::verifyMirOptimizationCoherence(
+      expect(!gti_test::verifyMirOptimizationCoherence(
                   frontend.mir, forged, optimized.report.transformations)
                   .valid(),
              "replay must reject a fabricated post-mutation safety discharge");
@@ -398,7 +402,7 @@ int32_t main() {
         }
       }
       (void)lang::rebuildMirValueUses(*malformedBody);
-      expect(changed && !lang::verifyMirProgram(malformed).valid(),
+      expect(changed && !gti_test::verifyMirProgram(malformed).valid(),
              "malformed staged-input graphs must fail production MIR "
              "verification");
       const auto analysis = lang::analyzeMirClosedCallSafetyChecks(malformed);
@@ -463,7 +467,10 @@ int main() {
   for (const auto level :
        {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
     const auto optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .nativeProof = frontend.nativeRegionProof()});
     expect(optimized.valid() &&
                functionDischarges(
                    frontend, optimized, "synchronized_shared",
@@ -579,7 +586,10 @@ int main() {
   for (const auto level :
        {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
     const auto optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .nativeProof = frontend.nativeRegionProof()});
     expect(optimized.valid(), "opaque-runtime optimization must stay verified");
     for (const auto &[id, check] : accumulatorChecks) {
       const lang::MirInstruction *retained = nullptr;
@@ -833,8 +843,10 @@ int32_t main() {
 
   const lang::OptimizationPipeline pipeline;
   const auto optimize = [&](lang::OptimizationLevel level) {
-    return pipeline.run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+    return pipeline.run({.hir = frontend.hir,
+                         .mir = frontend.mir,
+                         .level = level,
+                         .nativeProof = frontend.nativeRegionProof()});
   };
   const lang::OptimizedProgram o0 = optimize(lang::OptimizationLevel::O0);
   const lang::OptimizedProgram o1 = optimize(lang::OptimizationLevel::O1);
@@ -1039,16 +1051,18 @@ int32_t main() {
     forged[index].relatedInstructions.push_back(
         std::numeric_limits<lang::MirInstructionId>::max());
     std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
-    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
-                .valid(),
-           "coherence replay should reject forged safety proof evidence");
+    expect(
+        !gti_test::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+             .valid(),
+        "coherence replay should reject forged safety proof evidence");
 
     forged = o2.report.transformations;
     forged.erase(forged.begin() + static_cast<std::ptrdiff_t>(index));
-    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
-                .valid(),
-           "coherence replay should reject optimized metadata without its "
-           "exact transformation record");
+    expect(
+        !gti_test::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+             .valid(),
+        "coherence replay should reject optimized metadata without its "
+        "exact transformation record");
   }
 
   const auto firstOrdinaryRecord = std::find_if(
@@ -1063,15 +1077,17 @@ int32_t main() {
     forged[index].relatedPlaces.push_back(
         std::numeric_limits<lang::MirPlaceId>::max());
     std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
-    expect(!lang::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
-                .valid(),
-           "ordinary transform records must reject safety-only proof fields");
+    expect(
+        !gti_test::verifyMirOptimizationCoherence(frontend.mir, o2.mir, forged)
+             .valid(),
+        "ordinary transform records must reject safety-only proof fields");
   }
 
   const lang::OptimizedProgram repeated =
       pipeline.run({.hir = frontend.hir,
                     .mir = o2.mir,
-                    .level = lang::OptimizationLevel::O2});
+                    .level = lang::OptimizationLevel::O2,
+                    .nativeProof = o2.nativeRegionProof()});
   expect(!repeated.valid(),
          "optimized MIR must not be accepted as a fresh canonical source "
          "snapshot");
@@ -1290,8 +1306,10 @@ int32_t main() {
 
   const lang::OptimizationPipeline pipeline;
   const auto optimize = [&](lang::OptimizationLevel level) {
-    return pipeline.run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+    return pipeline.run({.hir = frontend.hir,
+                         .mir = frontend.mir,
+                         .level = level,
+                         .nativeProof = frontend.nativeRegionProof()});
   };
   const lang::OptimizedProgram o2 = optimize(lang::OptimizationLevel::O2);
   const lang::OptimizedProgram o3 = optimize(lang::OptimizationLevel::O3);
@@ -1384,7 +1402,10 @@ int32_t descending(uint64_t seed, mut uint64_t rounds) {
   for (const auto level :
        {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
     const auto optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .nativeProof = frontend.nativeRegionProof()});
     expect(optimized.valid(), "division envelopes retain replayable proofs");
     const auto additions = [&](std::string_view name) {
       return functionOperationDischarges(
@@ -1481,7 +1502,10 @@ int32_t main() { return 0; }
   for (const auto level :
        {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
     const auto optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .nativeProof = frontend.nativeRegionProof()});
     expect(optimized.valid(),
            "interpolation envelopes must independently replay");
     const auto bounds = [&](std::string_view name) {
@@ -1587,7 +1611,10 @@ int32_t main() { return 0; }
   for (const auto level :
        {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
     const auto optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .nativeProof = frontend.nativeRegionProof()});
     expect(optimized.valid(), "successful bounds proofs must replay");
     const auto adds = [&](std::string_view name) {
       return functionOperationDischarges(
@@ -1977,8 +2004,10 @@ int32_t main() {
 
   const lang::OptimizationPipeline pipeline;
   const auto optimize = [&](lang::OptimizationLevel level) {
-    return pipeline.run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+    return pipeline.run({.hir = frontend.hir,
+                         .mir = frontend.mir,
+                         .level = level,
+                         .nativeProof = frontend.nativeRegionProof()});
   };
   const lang::OptimizedProgram o2 = optimize(lang::OptimizationLevel::O2);
   const lang::OptimizedProgram o3 = optimize(lang::OptimizationLevel::O3);
@@ -2085,8 +2114,10 @@ int32_t main() {
 
   const lang::OptimizationPipeline pipeline;
   const auto optimize = [&](lang::OptimizationLevel level) {
-    return pipeline.run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+    return pipeline.run({.hir = frontend.hir,
+                         .mir = frontend.mir,
+                         .level = level,
+                         .nativeProof = frontend.nativeRegionProof()});
   };
   const lang::OptimizedProgram o2 = optimize(lang::OptimizationLevel::O2);
   const lang::OptimizedProgram o3 = optimize(lang::OptimizationLevel::O3);
@@ -2230,10 +2261,11 @@ int32_t main() {
   }
   for (const auto level :
        {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
-    const auto crossing =
-        lang::OptimizationPipeline().run({.hir = crossingFrontend.hir,
-                                          .mir = crossingFrontend.mir,
-                                          .level = level});
+    const auto crossing = lang::OptimizationPipeline().run(
+        {.hir = crossingFrontend.hir,
+         .mir = crossingFrontend.mir,
+         .level = level,
+         .nativeProof = crossingFrontend.nativeRegionProof()});
     // The constructor's envelope does not survive the opaque cleanup, so
     // the first client keeps both checks. Its own exact write then proves a
     // fresh element-zero postcondition, which later clients may consume.
@@ -2249,11 +2281,11 @@ int32_t main() {
                    lang::MirSafetyCheckFamily::ArithmeticOverflow) == 2,
            "opaque cleanup must erase the earlier caller record envelope; "
            "only facts written after the barrier may prove later clients");
-    expect(lang::verifyMirOptimizationCoherence(crossingFrontend.mir,
-                                                crossing.mir,
-                                                crossing.report.transformations)
-               .valid(),
-           "cleanup-boundary proofs must independently replay");
+    expect(
+        gti_test::verifyMirOptimizationCoherence(
+            crossingFrontend.mir, crossing.mir, crossing.report.transformations)
+            .valid(),
+        "cleanup-boundary proofs must independently replay");
   }
 
   // Separately retain every original exact-record positive. Constructing the
@@ -2286,8 +2318,10 @@ int32_t main() {
 
   const lang::OptimizationPipeline pipeline;
   const auto optimize = [&](lang::OptimizationLevel level) {
-    return pipeline.run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+    return pipeline.run({.hir = frontend.hir,
+                         .mir = frontend.mir,
+                         .level = level,
+                         .nativeProof = frontend.nativeRegionProof()});
   };
   const lang::OptimizedProgram o2 = optimize(lang::OptimizationLevel::O2);
   const lang::OptimizedProgram o3 = optimize(lang::OptimizationLevel::O3);
@@ -2423,7 +2457,10 @@ int32_t main() {
   for (const auto level :
        {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
     const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .nativeProof = frontend.nativeRegionProof()});
     const auto overflow = [&](std::string_view name) {
       return functionDischarges(frontend, optimized, name,
                                 lang::MirSafetyCheckFamily::ArithmeticOverflow);
@@ -2457,7 +2494,7 @@ int32_t main() {
            "an index reaching the initialized length must not read the "
            "element envelope:" +
                counts);
-    expect(lang::verifyMirOptimizationCoherence(
+    expect(gti_test::verifyMirOptimizationCoherence(
                frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "record sequence proofs must independently replay");
@@ -2647,7 +2684,10 @@ int32_t main() {
     for (const auto level :
          {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
       const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
-          {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+          {.hir = frontend.hir,
+           .mir = frontend.mir,
+           .level = level,
+           .nativeProof = frontend.nativeRegionProof()});
       const std::size_t bounds = functionDischarges(
           frontend, optimized, "at", lang::MirSafetyCheckFamily::Bounds);
       const std::string message = std::string(fixture.name) + ": " +
@@ -2656,7 +2696,7 @@ int32_t main() {
       expect(optimized.valid(),
              std::string(fixture.name) + " must remain verified");
       expect(bounds == fixture.bounds, message);
-      expect(lang::verifyMirOptimizationCoherence(
+      expect(gti_test::verifyMirOptimizationCoherence(
                  frontend.mir, optimized.mir, optimized.report.transformations)
                  .valid(),
              std::string(fixture.name) + " proofs must independently replay");
@@ -2816,7 +2856,10 @@ int32_t main() {
   for (const auto level :
        {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
     const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .nativeProof = frontend.nativeRegionProof()});
     const auto discharged = [&](std::string_view name,
                                 lang::MirOperation operation) {
       return functionOperationDischarges(
@@ -2840,7 +2883,7 @@ int32_t main() {
     expect(discharged("loop_uncaptured", lang::MirOperation::Multiply) == 1,
            "an uncaptured local keeps its value through a loop of unknown "
            "calls");
-    expect(lang::verifyMirOptimizationCoherence(
+    expect(gti_test::verifyMirOptimizationCoherence(
                frontend.mir, optimized.mir, optimized.report.transformations)
                .valid(),
            "capture proofs must independently replay");
@@ -2868,7 +2911,10 @@ int32_t main() {
     for (const auto level :
          {lang::OptimizationLevel::O2, lang::OptimizationLevel::O3}) {
       const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
-          {.hir = containers.hir, .mir = containers.mir, .level = level});
+          {.hir = containers.hir,
+           .mir = containers.mir,
+           .level = level,
+           .nativeProof = containers.nativeRegionProof()});
       const std::size_t bounds = functionDischarges(
           containers, optimized, "at", lang::MirSafetyCheckFamily::Bounds);
       expect(optimized.valid() && bounds == (exposed ? 0U : 1U),
@@ -2879,8 +2925,8 @@ int32_t main() {
                                    "length") +
                  " (bounds=" + std::to_string(bounds) + ")");
       expect(
-          lang::verifyMirOptimizationCoherence(containers.mir, optimized.mir,
-                                               optimized.report.transformations)
+          gti_test::verifyMirOptimizationCoherence(
+              containers.mir, optimized.mir, optimized.report.transformations)
               .valid(),
           "capture container proofs must independently replay");
     }
@@ -2974,8 +3020,10 @@ int32_t main() {
 
   const lang::OptimizationPipeline pipeline;
   const auto optimize = [&](lang::OptimizationLevel level) {
-    return pipeline.run(
-        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
+    return pipeline.run({.hir = frontend.hir,
+                         .mir = frontend.mir,
+                         .level = level,
+                         .nativeProof = frontend.nativeRegionProof()});
   };
   const lang::OptimizedProgram o2 = optimize(lang::OptimizationLevel::O2);
   const lang::OptimizedProgram o3 = optimize(lang::OptimizationLevel::O3);
@@ -3054,7 +3102,8 @@ int32_t main() { return proven_chain(); }
   const lang::OptimizedProgram o3 =
       pipeline.run({.hir = frontend.hir,
                     .mir = frontend.mir,
-                    .level = lang::OptimizationLevel::O3});
+                    .level = lang::OptimizationLevel::O3,
+                    .nativeProof = frontend.nativeRegionProof()});
   const auto bounds = [&](std::string_view name) {
     return functionDischarges(frontend, o3, name,
                               lang::MirSafetyCheckFamily::Bounds);

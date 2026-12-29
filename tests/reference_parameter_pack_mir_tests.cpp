@@ -1,4 +1,5 @@
 #include "compiler_test_fixture.h"
+#include "native_check_test_support.h"
 
 int main() {
   const auto result = lang::Frontend().analyze(
@@ -22,7 +23,7 @@ int main() { mut Ticket first{}; mut Ticket second{}; update(first, second); ret
   if (!result.canGenerateCode())
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
-  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
+  expect(result.canGenerateCode() && gti_test::verifyMirProgram(result).valid(),
          "reference pack calls and folds retain verified per-element loans");
   if (!result.canGenerateCode())
     return 1;
@@ -40,7 +41,7 @@ int main() { mut Ticket first{}; mut Ticket second{}; update(first, second); ret
       auto *instance = const_cast<lang::MirFunctionInstance *>(
           forged.findFunctionInstance(function.id));
       instance->body.loans[loan.id - 1].access = lang::AccessMode::ReadOnly;
-      expect(!lang::verifyMirProgram(forged).valid(),
+      expect(!gti_test::verifyMirProgram(forged).valid(),
              "a mutable pack entry cannot be forged into read-only authority");
       checkedEntry = true;
       break;
@@ -58,7 +59,7 @@ int main() { mut Ticket first{}; mut Ticket second{}; update(first, second); ret
         instance->body.blocks[block.id - 1].instructions[index].callInputKind =
             lang::HirCallInputKind::MoveValue;
         expect(
-            !lang::verifyMirProgram(forged).valid(),
+            !gti_test::verifyMirProgram(forged).valid(),
             "a reference-pack call cannot transfer ownership of its referent");
         checkedInput = true;
         break;

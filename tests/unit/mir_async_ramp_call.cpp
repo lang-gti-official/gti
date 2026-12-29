@@ -1,5 +1,6 @@
 // Direct task retention is bound to each exact staged MIR input occurrence.
 #include "../../src/compiler/mir_async_hir_call_observer.h"
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
 
@@ -286,8 +287,8 @@ GTI_UNIT_TEST(mir_async_ramp_call_observer) {
                         .parent_path()
                         .parent_path() /
                     "stdlib";
-  const auto result = Frontend(options).analyze(
-      std::filesystem::current_path() / "async-ramp-call.gti", R"gti(
+  const auto result = gti_test::analyzeAdmitted(
+      options, std::filesystem::current_path() / "async-ramp-call.gti", R"gti(
 import std.async;
 async int32_t read_pair(int32_t& a, int32_t& b) { return a + b; }
 std::task<int32_t> launch(int32_t& a, int32_t& b) { return read_pair(a, b); }

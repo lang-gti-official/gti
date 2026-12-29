@@ -10,6 +10,7 @@
 #include "gti/runtime_execution.h"
 #include "gti/runtime_failure.h"
 #include "lowered_program_test_support.h"
+#include "native_check_test_support.h"
 
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DiagnosticInfo.h>
@@ -1267,7 +1268,7 @@ int main() { Pair value = create<Pair>(20, 22); return value.sum() == 42 ? 0 : 1
       }
     }
     expect(duplicated, "fixture retains a concrete pack root/element");
-    const auto checked = verifyMirProgram(frontend.mir);
+    const auto checked = gti_test::verifyMirProgram(frontend);
     for (const auto &error : checked.errors)
       std::cerr << error.message << '\n';
     expect(checked.valid(), "compatible duplicate pack views are verified MIR");
@@ -1595,7 +1596,7 @@ export int run() {
          "trusted scalar-owner payload fixture produces authoritative MIR");
   if (!frontend.canGenerateCode())
     return;
-  const auto checked = verifyMirProgram(frontend.mir);
+  const auto checked = gti_test::verifyMirProgram(frontend);
   expect(checked.valid(), "scalar-owner payload MIR verifies without mutation");
   std::vector<LoweredProgramIssue> issues;
   const auto program = verifiedLoweredProgram(

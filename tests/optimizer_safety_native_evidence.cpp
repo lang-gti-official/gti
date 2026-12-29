@@ -167,11 +167,12 @@ EmittedProgram emitProgram(const lang::FrontendResult &frontend,
                            std::string_view label) {
   const lang::OptimizationResult compatibility =
       lang::OptimizationPipeline().run(frontend.hir, level);
-  lang::OptimizedProgram optimized =
-      lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                        .mir = frontend.mir,
-                                        .level = level,
-                                        .compatibility = &compatibility});
+  lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
+      {.hir = frontend.hir,
+       .mir = frontend.mir,
+       .level = level,
+       .compatibility = &compatibility,
+       .nativeProof = frontend.nativeRegionProof()});
   if (!optimized.valid()) {
     expect(false,
            "optimizer should produce coherent MIR for " + std::string(label));

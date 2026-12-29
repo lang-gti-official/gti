@@ -2,6 +2,7 @@
 #include "gti/lowered_program.h"
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 namespace {
 using namespace gti_test::mir_fixture;
@@ -41,12 +42,13 @@ void checkBackend(const lang::FrontendResult &frontend,
                   std::string_view fixture) {
   for (auto level : {lang::OptimizationLevel::O0, lang::OptimizationLevel::O1,
                      lang::OptimizationLevel::O3}) {
-    auto optimized =
-        lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                          .mir = frontend.mir,
-                                          .level = level,
-                                          .target = lang::TargetInfo::host()});
-    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
+    auto optimized = lang::OptimizationPipeline().run(
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = level,
+         .target = lang::TargetInfo::host(),
+         .nativeProof = frontend.nativeRegionProof()});
+    expect(optimized.valid() && gti_test::verifyMirProgram(optimized).valid(),
            "optimizer retains exact field, view and allocated-value authority");
     auto lowered = gti_test::lowerProgram(
         frontend, optimized.sourceMir(), optimized.mir,
@@ -167,7 +169,7 @@ void checkAllocationMutations(const lang::FrontendResult &frontend) {
           }
           lang::rebuildMirReachability(*body);
           (void)lang::rebuildMirValueUses(*body);
-          expect(!lang::verifyMirProgram(malformed).valid(),
+          expect(!gti_test::verifyMirProgram(malformed).valid(),
                  "allocation rejects forged operation, input, policy, storage "
                  "escape or publication");
         }
@@ -209,7 +211,7 @@ void checkFieldMutations(const lang::FrontendResult &frontend) {
         else
           changed.type = lang::SemanticType::Int32;
         (void)lang::rebuildMirValueUses(*body);
-        bool rejected = !lang::verifyMirProgram(malformed).valid();
+        bool rejected = !gti_test::verifyMirProgram(malformed).valid();
         if (!rejected)
           rejected = !backendAdmits(frontend, malformed);
         expect(rejected, "wrong range owner, field, indirection or referent "
@@ -228,7 +230,7 @@ void checkFieldMutations(const lang::FrontendResult &frontend) {
         else
           body.loans[range.rangeLoan - 1].access = lang::AccessMode::Mutable;
         expect(
-            !lang::verifyMirProgram(malformed).valid(),
+            !gti_test::verifyMirProgram(malformed).valid(),
             "wrong element address, carrier or owner-loan access fails closed");
       }
     }
@@ -258,7 +260,7 @@ void checkFieldMutations(const lang::FrontendResult &frontend) {
                             });
           changed.operands.front().kind = lang::MirOperandKind::BorrowWrite;
           body.loans[*instruction.loan - 1].access = lang::AccessMode::Mutable;
-          expect(!lang::verifyMirProgram(malformed).valid(),
+          expect(!gti_test::verifyMirProgram(malformed).valid(),
                  "executing receiver cannot upgrade a read-only range borrow");
         }
   }
@@ -321,7 +323,7 @@ void checkViewObserverMutations(const lang::FrontendResult &frontend) {
                 lang::FailurePropagationKind::Constructor;
           }
           (void)lang::rebuildMirValueUses(body);
-          expect(!lang::verifyMirProgram(malformed).valid() ||
+          expect(!gti_test::verifyMirProgram(malformed).valid() ||
                      !backendAdmits(frontend, malformed),
                  "forged view observer receiver or failure contract fails "
                  "closed");
@@ -370,7 +372,7 @@ int main() {
            {"existing_value_allocation", &allocation},
            {"returned_view_observers", &views}}) {
     expect(frontend->canGenerateCode() &&
-               lang::verifyMirProgram(frontend->mir).valid(),
+               gti_test::verifyMirProgram(frontend->mir).valid(),
            "positive fixture completes all compiler phases");
     if (!frontend->canGenerateCode())
       return 1;

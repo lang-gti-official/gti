@@ -1,5 +1,6 @@
 // Every call must use the exact Stored group reaching it, even after
 // replacement.
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -41,7 +42,8 @@ int main() {
 )");
   for (const auto *fixture : {&direct, &receiver}) {
     const auto &frontend = *fixture;
-    if (!frontend.canGenerateCode() || !verifyMirProgram(frontend.mir).valid())
+    if (!frontend.canGenerateCode() ||
+        !gti_test::verifyMirProgram(frontend).valid())
       return 1;
     enum class Damage { Stale, Future, Owner, Permission, Parent, Missing };
     for (auto damage : {Damage::Stale, Damage::Future, Damage::Owner,
@@ -84,7 +86,7 @@ int main() {
         }
         exercised = true;
       }
-      if (!exercised || verifyMirProgram(changed).valid())
+      if (!exercised || gti_test::verifyMirProgram(changed).valid())
         return 1;
     }
   }
@@ -111,7 +113,7 @@ int main() {
   return n + get(k) - 8;
 }
 )");
-  if (!nested.canGenerateCode() || !verifyMirProgram(nested.mir).valid())
+  if (!nested.canGenerateCode() || !gti_test::verifyMirProgram(nested).valid())
     return 1;
   enum class Change { Source, Permission, Secondary, Handoff };
   for (auto damage : {Change::Source, Change::Permission, Change::Secondary,
@@ -154,7 +156,7 @@ int main() {
         }
       }
     }
-    if (!exercised || verifyMirProgram(changed).valid())
+    if (!exercised || gti_test::verifyMirProgram(changed).valid())
       return 1;
   }
   return 0;

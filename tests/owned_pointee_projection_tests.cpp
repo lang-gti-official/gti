@@ -1,5 +1,6 @@
 #include "lowered_program_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 namespace {
 bool hasProjectionIssue(const lang::MirVerificationResult &result) {
@@ -112,7 +113,7 @@ void checkProjectionMutations(const lang::FrontendResult &frontend,
         break;
       }
       }
-      expect(hasProjectionIssue(lang::verifyMirProgram(malformed)),
+      expect(hasProjectionIssue(gti_test::verifyMirProgram(malformed)),
              "each forged summary/body must fail its independent projection "
              "proof");
     }
@@ -184,7 +185,7 @@ int main() { return 0; }
     changed->ownedPointeeProjection = lang::OwnedPointeeProjection{
         .fields = {owner->declaredFields.front().symbol},
         .borrowIntrinsic = lang::IntrinsicKind::UniqueOwnerBorrowMut};
-    expect(hasProjectionIssue(lang::verifyMirProgram(malformed)),
+    expect(hasProjectionIssue(gti_test::verifyMirProgram(malformed)),
            "an unproven reference accessor cannot forge unique ownership "
            "provenance");
   }

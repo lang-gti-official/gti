@@ -1,6 +1,7 @@
 #include "gti/mir_printer.h"
 #include "lowered_program_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 int main() {
   const auto path = std::filesystem::path(__FILE__).parent_path() /
@@ -36,7 +37,7 @@ int main() {
   expect(guard && unconditional, "positive and negative owners instantiated");
   if (!guard || !unconditional)
     return 1;
-  expect(lang::verifyMirProgram(frontend.mir).valid(), "null witness verifies");
+  expect(gti_test::verifyMirProgram(frontend).valid(), "null witness verifies");
   expect(
       lang::MirPrinter().print(frontend.mir).find("inactive-drop-pointer=") !=
           std::string::npos,
@@ -68,7 +69,7 @@ int main() {
           }
       expect(changed, "destructor predicate mutation found its comparison");
     }
-    expect(!lang::verifyMirProgram(malformed).valid(),
+    expect(!gti_test::verifyMirProgram(malformed).valid(),
            "forged null-state witnesses fail closed");
   }
   return failures == 0 ? 0 : 1;

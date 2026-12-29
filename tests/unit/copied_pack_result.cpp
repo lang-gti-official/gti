@@ -1,5 +1,6 @@
 // A mapped call result keeps the selected entry even with equal pack types.
 #include "../compiler_test_fixture.h"
+#include "../native_check_test_support.h"
 #include "unit_test.h"
 
 GTI_UNIT_TEST(copied_pack_result) {
@@ -23,7 +24,7 @@ int main() {
   return read(View(x), 0, View(y));
 }
 )");
-  if (!result.canGenerateCode() || !lang::verifyMirProgram(result.mir).valid())
+  if (!result.canGenerateCode() || !gti_test::verifyMirProgram(result).valid())
     return 1;
   auto changed = result.mir;
   for (const auto &function : changed.functionInstances()) {
@@ -50,7 +51,7 @@ int main() {
       if (loan.source != first)
         return 2;
       loan.source = last;
-      return lang::verifyMirProgram(changed).valid() ? 3 : 0;
+      return gti_test::verifyMirProgram(changed).valid() ? 3 : 0;
     }
   }
   return 4;

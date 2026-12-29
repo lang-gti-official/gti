@@ -6,6 +6,7 @@
 // programs have no source-level observable. (Moved unchanged; their GTI
 // sources also became tests/ui cases.)
 #include "../lowered_program_test_support.h"
+#include "../native_check_test_support.h"
 #include "../temporary_directory.h"
 #include "gti/frontend.h"
 #include "gti/lowered_program_builder.h"
@@ -133,7 +134,7 @@ int main() {
     }
   }
   const lang::MirVerificationResult hiddenScopeEndResult =
-      lang::verifyMirProgram(hiddenScopeEnd);
+      gti_test::verifyMirProgram(hiddenScopeEnd);
   expect(hiddenDrops != 0 && !hiddenScopeEndResult.valid() &&
              hasMirVerificationError(
                  hiddenScopeEndResult,
@@ -188,7 +189,8 @@ int main() {
     }
     const auto rejected = lang::LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, forged, frontend.mir,
-        frontend.mir, {}, lang::TargetInfo::host());
+        frontend.mir, {}, lang::TargetInfo::host(), {},
+        frontend.nativeRegionProof());
     expect(
         changed && !rejected.valid(),
         "publication must reject replacing the bound body with its prototype");
@@ -200,7 +202,7 @@ void testPackSpecialMemberForgeries() {
   const auto result = lang::Frontend().analyze(fixture, std::nullopt,
                                                {standardLibraryPrelude()}, {},
                                                {standardLibraryRoot()});
-  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
+  expect(result.canGenerateCode() && gti_test::verifyMirProgram(result).valid(),
          "exact generated special members must consume concrete pack elements "
          "without pretending to invoke an ordinary constructor");
   if (!result.canGenerateCode()) {
@@ -274,7 +276,7 @@ void testConstructorPackForgeries() {
                                                  {standardLibraryPrelude()}, {},
                                                  {standardLibraryRoot()});
   expect(borrowed.canGenerateCode() &&
-             lang::verifyMirProgram(borrowed.mir).valid(),
+             gti_test::verifyMirProgram(borrowed).valid(),
          "forwarding an owned pack element to a read-only constructor "
          "parameter must retain the selected signature in MIR");
   std::size_t borrowedPackInputs = 0;
@@ -324,7 +326,7 @@ void testConstructorPackForgeries() {
               if (changedPlace.id == place->id)
                 changedPlace.projections.front().constantIndex = 999;
           }
-          expect(!lang::verifyMirProgram(malformed).valid(),
+          expect(!gti_test::verifyMirProgram(malformed).valid(),
                  "pack-reference roles and element bounds must verify "
                  "independently of lowering");
         }
@@ -366,7 +368,7 @@ int main() {
     std::cerr << lang::MirPrinter().print(inPlace.mir);
   }
   expect(inPlace.canGenerateCode() &&
-             lang::verifyMirProgram(inPlace.mir).valid(),
+             gti_test::verifyMirProgram(inPlace).valid(),
          "constructor packs should construct an immovable field in place");
   std::size_t packBindings = 0;
   std::size_t emptyPacks = 0;
@@ -396,7 +398,7 @@ int main() {
             place.type.concretePack = false;
         }
       }
-      expect(!lang::verifyMirProgram(malformed).valid(),
+      expect(!gti_test::verifyMirProgram(malformed).valid(),
              "constructor packs reject duplicate bindings and symbolic packs");
     }
     if (pack->type.arguments.empty()) {
@@ -406,7 +408,7 @@ int main() {
           malformed.findConstructorInstance(constructor.id));
       std::swap(changed->parameterBindings.front(),
                 changed->parameterBindings.back());
-      expect(!lang::verifyMirProgram(malformed).valid(),
+      expect(!gti_test::verifyMirProgram(malformed).valid(),
              "an empty pack cannot precede a fixed constructor binding even "
              "when flattened parameter types are unchanged");
     }
@@ -470,7 +472,7 @@ int main() {
     }
   }
   expect(valid.canGenerateCode() && valid.mir.valid() &&
-             lang::verifyMirProgram(valid.mir).valid(),
+             gti_test::verifyMirProgram(valid).valid(),
          "constructor-local type arguments should infer exactly, satisfy "
          "declared requirements, and lower through verified MIR");
   if (!valid.canGenerateCode())
@@ -512,7 +514,7 @@ int main() {
                 });
             }
           }
-          expect(!lang::verifyMirProgram(malformed).valid(),
+          expect(!gti_test::verifyMirProgram(malformed).valid(),
                  "borrowed preparation rejects lost reparent, obligation or "
                  "invocation handoff");
         }

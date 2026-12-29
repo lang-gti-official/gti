@@ -1,5 +1,6 @@
 // Direct async ramps retain typed input occurrences independently of summaries.
 #include "../../src/compiler/mir_verification_queries.h"
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
 
@@ -254,8 +255,8 @@ GTI_UNIT_TEST(mir_async_task_retention_contract) {
                         .parent_path()
                         .parent_path() /
                     "stdlib";
-  const auto result = Frontend(options).analyze(
-      std::filesystem::current_path() / "async-retention.gti", R"gti(
+  const auto result = gti_test::analyzeAdmitted(
+      options, std::filesystem::current_path() / "async-retention.gti", R"gti(
 import std.string_view;
 import std.async;
 struct View { int32_t& value; View(int32_t& value) : value(value) {} };

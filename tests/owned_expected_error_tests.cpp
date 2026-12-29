@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -55,7 +56,7 @@ int main() {
                              std::istreambuf_iterator<char>()};
     const auto frontend = analyzeWithStandardLibrary(path.string(), source);
     expect(frontend.canGenerateCode() &&
-               lang::verifyMirProgram(frontend.mir).valid(),
+               gti_test::verifyMirProgram(frontend).valid(),
            "void propagation with a lexical owning error has verified MIR");
     if (frontend.canGenerateCode()) {
       expect(emitsNative(frontend),
@@ -83,7 +84,7 @@ int main() {
               for (auto &candidate : candidateBlock.instructions)
                 if (candidate.id == instruction.id)
                   candidate.info.type = lang::SemanticType::Int32;
-            expect(!lang::verifyMirProgram(malformed).valid(),
+            expect(!gti_test::verifyMirProgram(malformed).valid(),
                    "admission still rejects a forged void-success result type");
           }
         }
@@ -147,7 +148,7 @@ expected<void, Error> complete(bool fail) {
                            std::istreambuf_iterator<char>()};
   const auto frontend = analyzeWithStandardLibrary(path.string(), source);
   expect(frontend.canGenerateCode() &&
-             lang::verifyMirProgram(frontend.mir).valid(),
+             gti_test::verifyMirProgram(frontend).valid(),
          "owning error construction and forwarded Expected results have valid "
          "MIR");
   if (!frontend.canGenerateCode())
@@ -227,7 +228,7 @@ expected<void, Error> complete(bool fail) {
                 if (mutation == 6)
                   drop.place = 0;
               }
-            expect(!lang::verifyMirProgram(malformed).valid(),
+            expect(!gti_test::verifyMirProgram(malformed).valid(),
                    "passive Expected success requires exact binding activation "
                    "and drop metadata");
           }
@@ -265,7 +266,7 @@ expected<void, Error> complete(bool fail) {
                 if (mutation == 3)
                   candidate.successResultDrop.reset();
               }
-          expect(!lang::verifyMirProgram(malformed).valid(),
+          expect(!gti_test::verifyMirProgram(malformed).valid(),
                  "MIR rejects missing or wrong Unexpected source/wrapper "
                  "ownership");
         }
@@ -297,7 +298,7 @@ expected<void, Error> complete(bool fail) {
                         candidate.lifecycle.begin() +
                         static_cast<std::ptrdiff_t>(index));
                 }
-            expect(!lang::verifyMirProgram(malformed).valid(),
+            expect(!gti_test::verifyMirProgram(malformed).valid(),
                    "Expected result publication requires its unconditional "
                    "handoff");
           }

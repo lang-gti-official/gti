@@ -46,7 +46,7 @@ int main() { Node node{}; return inspect(node, 4) == 11 ? 0 : 1; }
   std::vector<LoweredProgramIssue> issues;
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("invalid debug lowered source");
   auto input = verifiedLoweredProgram(*lowered.program, issues);
@@ -254,7 +254,7 @@ int caller(int input) { return identity(input); }
     throw std::runtime_error("invalid inline debug source");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   std::vector<LoweredProgramIssue> issues;
   if (!lowered.valid())
     throw std::runtime_error("invalid inline debug lowered source");
@@ -378,7 +378,7 @@ int main() { Sample value{}; Generated generated{}; return generated.value == 7 
     throw std::runtime_error("invalid lifecycle debug source");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("invalid lifecycle debug lowering");
   std::vector<LoweredProgramIssue> issues;
@@ -499,7 +499,7 @@ int main() {
     throw std::runtime_error("invalid lambda identity fixture");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   std::vector<LoweredProgramIssue> issues;
   if (!lowered.valid())
     throw std::runtime_error("invalid lambda identity lowering");
@@ -583,7 +583,7 @@ int main() {
     throw std::runtime_error("invalid callback debug fixture");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   std::vector<LoweredProgramIssue> issues;
   if (!lowered.valid())
     throw std::runtime_error("invalid callback debug lowering");
@@ -679,7 +679,7 @@ int main() {
     throw std::runtime_error("invalid generated debug source");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   std::vector<LoweredProgramIssue> issues;
   if (!lowered.valid())
     throw std::runtime_error("invalid generated debug lowered source");
@@ -737,7 +737,7 @@ int main() { return first(7) + first(7, 9, 11) == 14 ? 0 : 1; }
     throw std::runtime_error("invalid parameter debug source");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   std::vector<LoweredProgramIssue> issues;
   if (!lowered.valid())
     throw std::runtime_error("invalid parameter debug lowered source");
@@ -878,12 +878,14 @@ void optimizedOutDeclarations() {
       OptimizationPipeline().run({.hir = frontend.hir,
                                   .mir = frontend.mir,
                                   .level = OptimizationLevel::O3,
-                                  .target = TargetInfo::host()});
+                                  .target = TargetInfo::host(),
+                                  .nativeProof = frontend.nativeRegionProof()});
   if (!optimized.valid())
     throw std::runtime_error("invalid optimized debug MIR");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
-      optimized.mir, optimized.report.transformations, TargetInfo::host());
+      optimized.mir, optimized.report.transformations, TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("invalid optimized debug lowering");
   std::vector<LoweredProgramIssue> issues;
@@ -940,7 +942,7 @@ void hostedArtificialCarrier() {
           .analyze("startup-debug.gti", "int main() { return 0; }");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   std::vector<LoweredProgramIssue> issues;
   if (!lowered.valid())
     throw std::runtime_error("invalid startup debug fixture");
@@ -1118,10 +1120,12 @@ int main() { return inspect(debug_input()) == 4 ? 0 : 1; }
       OptimizationPipeline().run({.hir = frontend.hir,
                                   .mir = frontend.mir,
                                   .level = OptimizationLevel::O3,
-                                  .target = TargetInfo::host()});
+                                  .target = TargetInfo::host(),
+                                  .nativeProof = frontend.nativeRegionProof()});
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
-      optimized.mir, optimized.report.transformations, TargetInfo::host());
+      optimized.mir, optimized.report.transformations, TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("invalid production value lowering");
   std::vector<LoweredProgramIssue> issues;
@@ -1376,7 +1380,7 @@ void ownerPointerMetadata(LlvmCodegenOptimization optimization) {
     throw std::runtime_error("owner debug source failed analysis");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("owner debug source failed lowering");
   std::vector<LoweredProgramIssue> issues;
@@ -1488,7 +1492,7 @@ int main() {
     throw std::runtime_error("payload debug source failed analysis");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("payload debug source failed lowering");
   std::vector<LoweredProgramIssue> issues;
@@ -1558,7 +1562,7 @@ int main() {
     throw std::runtime_error("macro debug source failed analysis");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("macro debug source failed lowering");
   std::vector<LoweredProgramIssue> issues;
@@ -1616,7 +1620,7 @@ int main() {
     throw std::runtime_error("generated constructor source failed analysis");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error(
         "generated constructor without lexical facts failed lowering");

@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -74,7 +75,7 @@ int main() {
   expect(positive.canGenerateCode(), "shared class and multi-origin enum "
                                      "copies retain exact dependency groups");
   if (positive.canGenerateCode()) {
-    expect(lang::verifyMirProgram(positive.mir).valid(),
+    expect(gti_test::verifyMirProgram(positive).valid(),
            "copied borrowed enums produce verified MIR");
     std::string error;
     expect(gti_test::llvmEmits(positive, lang::OptimizationLevel::O0,
@@ -102,7 +103,7 @@ int main() {
               continue;
             changed.additionalDependencies.clear();
           }
-          expect(!lang::verifyMirProgram(malformed).valid(),
+          expect(!gti_test::verifyMirProgram(malformed).valid(),
                  "copy aliases reject substituted tag/access/path or omitted "
                  "origin");
         }
@@ -187,7 +188,7 @@ Holder<a> nested<lifetime a>(int&<a> owner) {
 int main() { return 0; }
 )gti");
     expect(nestedReturn.canGenerateCode() &&
-               lang::verifyMirProgram(nestedReturn.mir).valid(),
+               gti_test::verifyMirProgram(nestedReturn).valid(),
            "a nested payload copy transfers the caller's external region");
     const auto localReturn =
         analyzeWithStandardLibrary("nested-local-return.gti", prefix + R"gti(

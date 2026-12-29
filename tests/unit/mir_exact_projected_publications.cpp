@@ -1,4 +1,5 @@
 // Accessor-relative fields and returned direct shared entry-field ancestry.
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -33,7 +34,7 @@ GTI_UNIT_TEST(mir_exact_projected_publications) {
     if (!body)
       return;
     mutate(*body);
-    require(!verifyMirProgram(copy).valid(), name);
+    require(!gti_test::verifyMirProgram(copy).valid(), name);
   };
   const auto accessor = analyze(R"gti(
 // #1456: The list is a local declared before the object.
@@ -57,7 +58,8 @@ int main() {
 }
 )gti");
 
-  require(accessor.canGenerateCode() && verifyMirProgram(accessor.mir).valid(),
+  require(accessor.canGenerateCode() &&
+              gti_test::verifyMirProgram(accessor).valid(),
           "accessor-relative field fixture failed");
   if (!accessor.canGenerateCode())
     return failures;
@@ -258,7 +260,7 @@ int main() {
       stale.id = next;
       stale.tombstone = true;
       body->blocks.back().instructions.push_back(stale);
-      require(!verifyMirProgram(copy).valid(),
+      require(!gti_test::verifyMirProgram(copy).valid(),
               "noncanonical stale producer row accepted");
     }
   }
@@ -285,7 +287,8 @@ int main() {
 }
 )gti");
 
-  require(returned.canGenerateCode() && verifyMirProgram(returned.mir).valid(),
+  require(returned.canGenerateCode() &&
+              gti_test::verifyMirProgram(returned).valid(),
           "returned shared field fixture failed");
   if (!returned.canGenerateCode())
     return failures;

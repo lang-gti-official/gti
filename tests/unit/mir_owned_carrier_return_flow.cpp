@@ -1,3 +1,4 @@
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -37,7 +38,8 @@ public:
 int main(){Box x{3};Box y{4};Outer outer{x,y};return outer.get()-3;}
 )gti",
                          {library / "prelude.gti"}, {}, {library});
-  require(result.canGenerateCode() && verifyMirProgram(result.mir).valid(),
+  require(result.canGenerateCode() &&
+              gti_test::verifyMirProgram(result).valid(),
           "safe multi-owner relay did not verify");
   if (!result.canGenerateCode()) {
     for (const auto &d : result.diagnostics)
@@ -89,7 +91,7 @@ int main(){Box x{3};Box y{4};Outer outer{x,y};return outer.get()-3;}
     auto copy = result.mir;
     auto *body = findMirBody(copy, {MirBodyKind::Function, through->id});
     change(*body);
-    require(!verifyMirProgram(copy).valid(), message);
+    require(!gti_test::verifyMirProgram(copy).valid(), message);
   };
   if (siblingPlace)
     reject(

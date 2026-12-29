@@ -2,6 +2,7 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_verifier.h"
 #include "gti/optimizer.h"
+#include "native_check_test_support.h"
 
 #include "llvm_backend_test_support.h"
 
@@ -111,10 +112,12 @@ findMirDestructor(const lang::HirProgram &hir, const lang::MirProgram &mir,
 lang::OptimizedProgram optimize(const lang::FrontendResult &frontend,
                                 lang::OptimizationLevel level,
                                 const lang::OptimizationResult &compatibility) {
-  return lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                           .mir = frontend.mir,
-                                           .level = level,
-                                           .compatibility = &compatibility});
+  return lang::OptimizationPipeline().run(
+      {.hir = frontend.hir,
+       .mir = frontend.mir,
+       .level = level,
+       .compatibility = &compatibility,
+       .nativeProof = frontend.nativeRegionProof()});
 }
 
 lang::BackendArtifact emit(const lang::FrontendResult &frontend,
@@ -309,9 +312,9 @@ void testFamily(const std::filesystem::path &fixture) {
         pipeline.run(frontend.hir, level);
     const lang::OptimizedProgram optimized =
         optimize(frontend, level, compatibility);
-    expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
+    expect(optimized.valid() && gti_test::verifyMirProgram(optimized).valid(),
            "class-default-cleanup MIR should verify at O0, O1, and O3");
-    if (optimized.valid() && lang::verifyMirProgram(optimized.mir).valid()) {
+    if (optimized.valid() && gti_test::verifyMirProgram(optimized).valid()) {
       expect(
           !emit(frontend, optimized.mir, compatibility).singleObject().empty(),
           "the shipped backend should accept class-default-cleanup MIR");
@@ -380,9 +383,10 @@ void testMutations(const std::filesystem::path &fixture) {
     earlyLiteral->literal = lang::Literal{std::uint64_t{9}};
   }
   expect(earlyLiteral != nullptr &&
-             lang::verifyMirProgram(literalDrift).valid(),
+             gti_test::verifyMirProgram(literalDrift).valid(),
          "a same-typed destructor literal drift should remain generic MIR");
-  if (earlyLiteral != nullptr && lang::verifyMirProgram(literalDrift).valid()) {
+  if (earlyLiteral != nullptr &&
+      gti_test::verifyMirProgram(literalDrift).valid()) {
     expect(emissionRejected(frontend, literalDrift, compatibility),
            "destructor selection must reject MIR/HIR literal provenance "
            "drift");
@@ -398,7 +402,7 @@ void testMutations(const std::filesystem::path &fixture) {
   // destructor, so raising the summary alone leaves the drop sites claiming a
   // failure-free cleanup the summary no longer proves.
   expect(conservativeEarly != nullptr &&
-             !lang::verifyMirProgram(conservativeDestructor).valid(),
+             !gti_test::verifyMirProgram(conservativeDestructor).valid(),
          "generic MIR verification should reject a raised destructor summary "
          "that its drop propagation no longer matches");
   expect(emissionRejected(frontend, conservativeDestructor, compatibility),
@@ -412,7 +416,7 @@ void testMutations(const std::filesystem::path &fixture) {
     checkedCleanup->mayRaiseDefinedFailure = false;
   }
   expect(checkedCleanup != nullptr &&
-             !lang::verifyMirProgram(forgedFailureFreeDestructor).valid(),
+             !gti_test::verifyMirProgram(forgedFailureFreeDestructor).valid(),
          "generic MIR verification must reject an unproved failure-free "
          "destructor summary");
   expect(emissionRejected(frontend, forgedFailureFreeDestructor, compatibility),
@@ -435,11 +439,11 @@ void testMutations(const std::filesystem::path &fixture) {
               bindingObligations[1]->hirObligation);
   }
   expect(bindingObligations.size() == 2 &&
-             lang::verifyMirProgram(obligationDrift).valid(),
+             gti_test::verifyMirProgram(obligationDrift).valid(),
          "a correlated same-shape HIR obligation retarget should remain "
          "generic MIR");
   if (bindingObligations.size() == 2 &&
-      lang::verifyMirProgram(obligationDrift).valid()) {
+      gti_test::verifyMirProgram(obligationDrift).valid()) {
     expect(emissionRejected(frontend, obligationDrift, compatibility),
            "function selection must bind each MIR cleanup obligation to its "
            "exact HIR local");
@@ -499,12 +503,14 @@ void testMutations(const std::filesystem::path &fixture) {
   // Moving these drops before a global load can remain structurally valid
   // MIR, but changes the returned value. Source/optimized coherence owns
   // this ordering guarantee; a failure-summary mismatch is only incidental.
-  expect(lang::verifyMirOptimizationCoherence(frontend.mir, frontend.mir, {})
-             .valid(),
-         "unchanged cleanup must retain source MIR coherence");
-  expect(movedCleanupBeforeReturnLoad && !lang::verifyMirOptimizationCoherence(
-                                              frontend.mir, earlyCleanup, {})
-                                              .valid(),
+  expect(
+      gti_test::verifyMirOptimizationCoherence(frontend.mir, frontend.mir, {})
+          .valid(),
+      "unchanged cleanup must retain source MIR coherence");
+  expect(movedCleanupBeforeReturnLoad &&
+             !gti_test::verifyMirOptimizationCoherence(frontend.mir,
+                                                       earlyCleanup, {})
+                  .valid(),
          "MIR coherence must reject cleanup moved before the value it "
          "protects is loaded for return");
   expect(emissionRejected(frontend, earlyCleanup, compatibility),
@@ -530,7 +536,7 @@ void testMutations(const std::filesystem::path &fixture) {
     }
     (void)lang::rebuildMirValueUses(missing->body);
   }
-  expect(erased && !lang::verifyMirProgram(missingDrop).valid(),
+  expect(erased && !gti_test::verifyMirProgram(missingDrop).valid(),
          "generic MIR verification should reject a missing normal Drop");
   expect(emissionRejected(frontend, missingDrop, compatibility),
          "the backend must fail closed for a missing cleanup instruction");
@@ -556,7 +562,7 @@ void testMutations(const std::filesystem::path &fixture) {
     }
     (void)lang::rebuildMirValueUses(reversed->body);
   }
-  expect(swapped && !lang::verifyMirProgram(reversedDrop).valid(),
+  expect(swapped && !gti_test::verifyMirProgram(reversedDrop).valid(),
          "generic MIR verification should reject non-LIFO cleanup");
   expect(emissionRejected(frontend, reversedDrop, compatibility),
          "the backend must fail closed for reordered cleanup instructions");

@@ -1,4 +1,5 @@
 // Shared projections retain the exact field and its complete parameter group.
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -44,7 +45,8 @@ int read<lifetime a>(Pair<a>& pair) { View<_> view{pair.value}; return view.valu
 int main() { mut int n=7; Pair<_> pair{n}; return read(pair)-7; }
 )gti"}) {
     const auto result = analyze(source);
-    require(result.canGenerateCode() && verifyMirProgram(result.mir).valid(),
+    require(result.canGenerateCode() &&
+                gti_test::verifyMirProgram(result).valid(),
             "shared parameter projection did not verify");
     if (!result.canGenerateCode())
       continue;
@@ -87,7 +89,7 @@ int main() { mut int n=7; Pair<_> pair{n}; return read(pair)-7; }
               *const_cast<MirLoan *>(modified->findLoan(candidate.id));
           auto &stored = *const_cast<MirLoan *>(modified->findLoan(group->id));
           change(child, stored);
-          require(!verifyMirProgram(copy).valid(), message);
+          require(!gti_test::verifyMirProgram(copy).valid(), message);
         };
         reject([](auto &child, auto &) { child.access = AccessMode::Mutable; },
                "mutable result through shared entry");

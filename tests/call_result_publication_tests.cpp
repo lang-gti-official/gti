@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -86,7 +87,7 @@ int main() {
                 else
                   candidate.successResultDrop = 999;
               }
-            expect(!lang::verifyMirProgram(malformed).valid(),
+            expect(!gti_test::verifyMirProgram(malformed).valid(),
                    "consuming receiver retains access, exact owner, and result "
                    "activation");
           }
@@ -145,7 +146,7 @@ int main() {
                 } else
                   candidate.successResultDrop = 999;
               }
-            expect(!lang::verifyMirProgram(malformed).valid(),
+            expect(!gti_test::verifyMirProgram(malformed).valid(),
                    "payload return retains type, wrong-state check, and drop "
                    "identity");
           }
@@ -201,7 +202,7 @@ int main() {
                 else
                   candidate.successResultDrop = 999;
               }
-            expect(!lang::verifyMirProgram(malformed).valid(),
+            expect(!gti_test::verifyMirProgram(malformed).valid(),
                    "passive result must retain type/signature/drop identity");
           }
         }

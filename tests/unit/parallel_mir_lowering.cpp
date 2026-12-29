@@ -2,6 +2,7 @@
 // and whole-program diagnostics independent of the worker schedule.
 #include "../../src/compiler/mir_verification_session.h"
 #include "../../src/compiler/mir_verification_support.h"
+#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
 #include "gti/mir_verification_cache.h"
@@ -53,7 +54,7 @@ bool orderedErrors(const lang::MirProgram &valid,
       return false;
     body->entry = 0;
   }
-  const auto serial = verifyMirProgram(changed);
+  const auto serial = gti_test::verifyMirProgram(changed);
   for (auto id : {10u, 70u})
     if (!std::ranges::any_of(serial.errors, [id](const auto &error) {
           return error.bodyKind == MirBodyKind::Function && error.owner == id;
@@ -124,7 +125,7 @@ GTI_UNIT_TEST(parallel_mir_lowering) {
         return 1;
       }
       ++revision;
-      auto serial = MirLowerer().lower(result.hir, result.failureMetadata);
+      auto serial = gti_test::lowerMir(result);
       if (!serial.valid() || serial.program != result.mir) {
         std::cerr << "Parallel lowering changed the verified program\n";
         return 1;

@@ -9,6 +9,7 @@
 #include "../../src/compiler/mir_verification_queries.h"
 #include "../../src/compiler/mir_verification_session.h"
 #include "../compiler_test_fixture.h"
+#include "../native_check_test_support.h"
 #include "gti/hir.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_verifier.h"
@@ -505,7 +506,7 @@ int main() {
             loan->additionalDependencies.front().designatedFields =
                 loan->designatedFields;
           }
-          expect(!lang::verifyMirProgram(changed).valid(),
+          expect(!gti_test::verifyMirProgram(changed).valid(),
                  "every published field and its actual owner must be verified");
         }
       }
@@ -637,7 +638,7 @@ int main() {
   // Reconstruct the source-defined string constructor and accessor effects;
   // a body-only query intentionally treats those retained contents as unknown.
   const auto checked =
-      lang::verifyMirBody(changed, main->id, nullptr, &result.mir);
+      gti_test::verifyMirBody(changed, main->id, nullptr, &result.mir);
   const bool rejected = std::any_of(
       checked.errors.begin(), checked.errors.end(), [](const auto &error) {
         return error.borrow.kind ==
@@ -687,7 +688,7 @@ int main() {
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
+  expect(result.canGenerateCode() && gti_test::verifyMirProgram(result).valid(),
          "a copied explicitly empty alternative remains publishable without a "
          "loan");
 }
@@ -714,7 +715,7 @@ int main() { auto values = paired("one", "two"); return values[0] == "first" ? 0
   auto *forged = const_cast<lang::MirFunctionInstance *>(
       changed.findFunctionInstance(function->id));
   forged->returnBorrowParameters = {0, 0};
-  expect(!lang::verifyMirProgram(changed).valid(),
+  expect(!gti_test::verifyMirProgram(changed).valid(),
          "duplicate array-return suppliers are not a valid return contract");
 }
 
@@ -767,7 +768,7 @@ int main() {
           expect(!loan->additionalDependencies.empty(),
                  "two actual owners survive the declared return contract");
           loan->additionalDependencies.clear();
-          expect(!lang::verifyMirProgram(changed).valid(),
+          expect(!gti_test::verifyMirProgram(changed).valid(),
                  "the verifier rejects a result group that drops the secondary "
                  "owner");
         }
@@ -811,7 +812,7 @@ int main() { return 0; }
     if (!external)
       continue;
     external->access = lang::AccessMode::Mutable;
-    expect(!lang::verifyMirProgram(changed).valid(),
+    expect(!gti_test::verifyMirProgram(changed).valid(),
            "an array of shared views cannot manufacture mutable external "
            "authority");
   }
@@ -1164,7 +1165,7 @@ int main() {
       changed.findFunctionInstance(pick->id));
   forged->returnBorrowParameter = 1;
   forged->returnBorrowParameters = {1};
-  expect(functionError(lang::verifyMirProgram(changed), pick->id,
+  expect(functionError(gti_test::verifyMirProgram(changed), pick->id,
                        "inline text array returns a dependency outside its "
                        "declared suppliers"),
          "an inferred array return cannot substitute a same-typed unrelated "
@@ -1351,7 +1352,7 @@ int main() {
 )gti");
   if (!result.canGenerateCode())
     printDiagnostics(result);
-  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
+  expect(result.canGenerateCode() && gti_test::verifyMirProgram(result).valid(),
          "the generic text-array getter has an independently verified return "
          "proof");
   if (!result.canGenerateCode())
@@ -1379,7 +1380,7 @@ int main() {
         changed.findFunctionInstance(function.id));
     getter->returnBorrowOrigin = lang::BorrowOriginKind::None;
     getter->returnBorrowFields.clear();
-    expect(!lang::verifyMirProgram(changed).valid(),
+    expect(!gti_test::verifyMirProgram(changed).valid(),
            "an indexed getter cannot erase its external stored-text return "
            "relation");
   }
@@ -1604,7 +1605,7 @@ int main() {
   expect(lang::rebuildMirValueUses(cleanup),
          "the changed call input's SSA uses are rebuilt");
   const auto cleanupProof =
-      lang::verifyMirBody(cleanup, main->id, nullptr, &result.mir);
+      gti_test::verifyMirBody(cleanup, main->id, nullptr, &result.mir);
   if (!cleanupProof.valid())
     for (const auto &error : cleanupProof.errors)
       std::cerr << error.message << '\n';
@@ -1630,7 +1631,7 @@ int main() {
   const auto current =
       lang::verifyMirBody(cleanup, main->id, &warm, &nonRetaining);
   const auto fresh =
-      lang::verifyMirBody(cleanup, main->id, nullptr, &nonRetaining);
+      gti_test::verifyMirBody(cleanup, main->id, nullptr, &nonRetaining);
   expect(current.valid() == fresh.valid() &&
              restored.restoredFunctionHits() == 1 &&
              restored.restoredFunctionLoanHits() == 0,
@@ -1982,7 +1983,7 @@ int main() {
     for (auto &instruction : block.instructions)
       if (instruction.intrinsic == lang::IntrinsicKind::ObjectBorrowOwned)
         instruction.intrinsic = lang::IntrinsicKind::RawBorrow;
-  expect(!lang::verifyMirProgram(changed).valid(),
+  expect(!gti_test::verifyMirProgram(changed).valid(),
          "helper signatures cannot replace the concrete owner-contents proof");
 }
 
@@ -2098,7 +2099,7 @@ int main() {
         changed = true;
       }
   expect(changed, "multiple-record read uses the explicit contents accessor");
-  expect(!lang::verifyMirProgram(forged).valid(),
+  expect(!gti_test::verifyMirProgram(forged).valid(),
          "multiple record owners do not authorize an unproved raw accessor");
 }
 
@@ -2398,7 +2399,7 @@ int main() {
             if (loan.id == resultLoan->storedDependency)
               loan.access = lang::AccessMode::Mutable;
         }
-        expect(!lang::verifyMirProgram(changed).valid(),
+        expect(!gti_test::verifyMirProgram(changed).valid(),
                "missing or forged owner-content authority is rejected");
       }
     }
@@ -3064,7 +3065,7 @@ int main() {
       auto *limited = const_cast<lang::MirFunctionInstance *>(
           changed.findFunctionInstance(pick->id));
       limited->returnBorrowParameters = {0};
-      const auto verification = lang::verifyMirProgram(changed);
+      const auto verification = gti_test::verifyMirProgram(changed);
       // Complete summary reconstruction can reject the inconsistent supplier
       // claim before the copied-value endpoint check. Require a rejection in
       // pick's own return proof, not merely a mismatching caller annotation.
@@ -3374,7 +3375,7 @@ int main() {
       auto changed = result.mir;
       const_cast<lang::MirClassInstance *>(changed.findClassInstance(owner.id))
           ->lifecycleBoundBorrowCarrier = false;
-      expect(!lang::verifyMirProgram(changed).valid(),
+      expect(!gti_test::verifyMirProgram(changed).valid(),
              "MIR independently rejects omitted dynamic cleanup retention");
     } else if (type->qualifiedName == "Passive" ||
                type->qualifiedName == "OwnedOnly" ||
@@ -3440,7 +3441,7 @@ int main() {
                     candidate.lifecycle.front().source;
               }
             }
-          expect(!lang::verifyMirProgram(changed).valid(),
+          expect(!gti_test::verifyMirProgram(changed).valid(),
                  "array cleanup rejects missing, unrelated or wrong-result "
                  "element transfers");
         }
@@ -3493,7 +3494,7 @@ int main() {
           for (auto &changedStage : changedBlock.instructions)
             if (changedStage.id == stage.id)
               changedStage.constructorInitializer = 0;
-        expect(!lang::verifyMirProgram(changed).valid(),
+        expect(!gti_test::verifyMirProgram(changed).valid(),
                "text field initialization must retain its exact constructor "
                "stage identity");
       }
@@ -3968,7 +3969,7 @@ int main() {
                    changed.findFunctionInstance(main->id))
                    ->body;
   body.loans.back().parent = body.loans.front().id;
-  expect(!lang::verifyMirProgram(changed).valid(),
+  expect(!gti_test::verifyMirProgram(changed).valid(),
          "a reborrow of unrelated storage fails MIR verification");
   expect(lang::auditMirPersistentStorageBorrows(changed).empty(),
          "a malformed loan does not diagnose a source-level global conflict");
