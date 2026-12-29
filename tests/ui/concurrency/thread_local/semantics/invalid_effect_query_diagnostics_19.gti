@@ -1,11 +1,13 @@
-// Invalid effect query diagnostics: a genuinely open concrete dispatch remains an unknown storage effect rather than a deferred invalid-body diagnostic.
+// An open dispatch in a complete program: no class implements the interface, so
+// nothing can change the borrowed thread-local.
+//@ run-pass
 //@ execution-profile: concurrent
 //@ require-function-definitions
 thread_local mut int guarded = 1;
 interface Callback { void call(); };
 void selected<uint64_t Mode>(Callback& callback) {
   int& held = guarded;
-  callback.call();  //~ ERROR GTI-S2045
+  callback.call();
   int copy = held;
 }
 void dispatch(Callback& callback) { selected<0>(callback); }
