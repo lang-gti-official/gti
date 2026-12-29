@@ -1474,6 +1474,20 @@ applies to project executables and test targets built by `gti build`,
 generation and the build cache. Debug information, instrumentation, build
 reports, `--keep-cpp` and imported non-package `.gtilib` files turn it off.
 
+When the compiler cannot verify an edit from the previous build, it checks
+the complete program. Only that final analysis reports diagnostics to the
+user. For a failed incremental check, `--verbose` also identifies up to
+three diagnostic codes or groups from the attempt, labelled
+`incremental analysis only`. This explains why the compiler tried again
+even if the complete build succeeds.
+
+A macro expansion can call a function that the incremental build checks
+on demand. While checking that declaration, the frontend suspends the
+caller's active expansion and its resource counters. A macro written in
+the callee gets the same budget it would have had if that declaration
+were checked first. Returning to the caller restores its remaining budget.
+Nested expansions within the caller still share its limits.
+
 **Test targets.** Each suite keeps its own complete build. The driver compares
 edits against the source the user wrote, before the frontend added the test
 dispatcher. The frontend checks the current inventory and the compiler
@@ -1601,9 +1615,25 @@ that no edit of a function can change: one that an unchanged dependency's
 record stands for, or a declaration without one. What such a body demands may
 be unknown, so both programs must also reach the same set of them. A generated
 constructor is attributed to its written class, whose owner, base and
-field-initializer demands remain in the graph. An
-unauthenticated root, unresolved owner, changed shape, or unavailable proof
-causes a full rebuild.
+field-initializer demands remain in the graph.
+
+For a macro-generated lambda, the opening bracket can lack a written source
+location. The compiler follows the HIR values that create the lambda through
+any enclosing lambdas to a fully lowered declaration. Each step requires an
+unambiguous creator, the same source expression, and a matching demand edge.
+Naming a lambda type alone does not establish ownership. An unauthenticated
+root, unresolved owner, changed shape, or unavailable proof causes a full
+rebuild.
+
+A concrete implementation can itself hold a shared owner of another
+interface. After the graph proves both sets of shapes, the inventory
+comparison includes the verified implementations of that inner interface
+even if the edit omits them all. Every retained implementation must be
+borrow-free before the comparison can classify the outer type as borrow-free.
+A genuinely empty selection provides no such evidence. Both inventories
+must still match their respective records. Ordinary borrow queries and
+cleanup selection use their existing proof rules.
+
 The independent pointer, storage, retention and adapter checks still apply.
 The graph is not itself permission to skip a borrow check.
 
