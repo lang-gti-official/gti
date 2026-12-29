@@ -1481,6 +1481,13 @@ three diagnostic codes or groups from the attempt, labelled
 `incremental analysis only`. This explains why the compiler tried again
 even if the complete build succeeds.
 
+A macro expansion can call a function that the incremental build checks
+on demand. While checking that declaration, the frontend suspends the
+caller's active expansion and its resource counters. A macro written in
+the callee gets the same budget it would have had if that declaration
+were checked first. Returning to the caller restores its remaining budget.
+Nested expansions within the caller still share its limits.
+
 **Test targets.** Each suite keeps its own complete build. The driver compares
 edits against the source the user wrote, before the frontend added the test
 dispatcher. The frontend checks the current inventory and the compiler
