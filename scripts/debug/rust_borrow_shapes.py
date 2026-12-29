@@ -3941,7 +3941,7 @@ GETTER = (
     "struct Two<A> {\n  A first;\n  int second;\n  Two(A first, int second) : first(first), second(second) {}\n};\n"
     "class Cell<T> {\n  mut T item;\npublic:\n  Cell(T item) : item(item) {}\n"
     "  void set(T next) mut { this.item = next; }\n  T& peek() { return this.item; }\n};\n"
-    "class Source<T> {\n  mut int own = 7;\n  T held;\npublic:\n  Source(T held) : held(held) {}\n"
+    "class Source<T> {\n  mut int own = 1;\n  T held;\npublic:\n  Source(T held) : held(held) {}\n"
     "  void add() mut { this.own = 8; }\n$METHODS};\n"
     "void mix<T>(mut Cell<T>& to, Source<T>& from)$NEEDS { to.set(from.get()); }",
     "#[derive(Clone, Copy)]\nstruct Num<'a> { value: &'a i32 }\n"
@@ -3995,10 +3995,10 @@ def generic_getter() -> tuple[Route, ...]:
     for name, methods, needs, rust_methods in GETTERS:
         functions = (GETTER[0].replace("$METHODS", methods).replace("$NEEDS", " requires made<T>" if needs else ""),
                      GETTER[1].replace("$METHODS", rust_methods).replace("$NEEDS", "" if name == "stored" else " + Made<'s>"))
-        made = ("int number = 4;\n  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));\n"
+        made = ("int number = 1;\n  mut Cell<Num<_>> to = Cell<Num<_>>(Num<_>(number));\n"
                 "  mut Source<Num<_>> from = Source<Num<_>>(Num<_>(number));\n  mix(to, from);",
-                "let number = 4;\n  let mut to = Cell { item: Num { value: &number } };\n"
-                "  let mut from = Source { own: 7, held: Num { value: &number } };\n  mix(&mut to, &from);")
+                "let number = 1;\n  let mut to = Cell { item: Num { value: &number } };\n"
+                "  let mut from = Source { own: 1, held: Num { value: &number } };\n  mix(&mut to, &from);")
         pair = scene("generic_getter", name, functions, made, ("int n = to.peek().value;", "let n = *to.peek().value;"),
                      ("from.add();", "from.add();"), ("std.meta",))
         if name == "stored":  # the result borrows `number`, so the change is right too
@@ -4016,10 +4016,10 @@ def generic_getter() -> tuple[Route, ...]:
                          .replace("class Source<T>", "class Source<std::vector_element T>")
                          .replace("void mix<T>", "void mix<std::vector_element T>"),
                          functions[1].replace("struct Cell<T>", FILLED[1] + "struct Cell<T>"))
-            made = ("int number = 4;\n  mut Cell<Held<_>> to = Cell<Held<_>>(Held<_>(Num<_>(number)));\n"
+            made = ("int number = 1;\n  mut Cell<Held<_>> to = Cell<Held<_>>(Held<_>(Num<_>(number)));\n"
                     "  mut Source<Held<_>> from = Source<Held<_>>(Held<_>(Num<_>(number)));\n  mix(to, from);",
-                    "let number = 4;\n  let held = Held { number: Num { value: &number } };\n"
-                    "  let mut to = Cell { item: held };\n  let mut from = Source { own: 7, held };\n  mix(&mut to, &from);")
+                    "let number = 1;\n  let held = Held { number: Num { value: &number } };\n"
+                    "  let mut to = Cell { item: held };\n  let mut from = Source { own: 1, held };\n  mix(&mut to, &from);")
             pair = scene("generic_getter", name + suffix, functions, made,
                          ("int n = to.peek().number.value;", "let n = *to.peek().number.value;"),
                          ("from.add();", "from.add();"), ("std.meta", "std.vector"))
