@@ -70,6 +70,8 @@ struct RegionCheckError {
   // of a loop or in the destructor of the variable `holder`.
   std::optional<SourceSpan> laterUse;
   bool laterIteration = false;
+  // The use is a result that waits to be returned while destructors run.
+  bool laterReturn = false;
   std::string holder;
   // For a relation that the signature leaves out: the parameter, or `this`,
   // that lends and the one that keeps, each empty for the result.
@@ -84,6 +86,10 @@ struct RegionCheckError {
   // lifetime that the source names, or a call that keeps it for good.
   enum class Demand : std::uint8_t { Kept, Written, StaticCall };
   Demand demand = Demand::Kept;
+  // The variable whose destructor runs while the borrow is still needed, and
+  // can write to what is borrowed through a reference that it holds.
+  std::string destroyer;
+  std::optional<SourceSpan> destroyerPlace;
   // The body hands the borrow to its caller with `return`.
   bool returned = false;
   // The body keeps the borrow past what a mutable global or a `thread_local`

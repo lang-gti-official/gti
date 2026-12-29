@@ -1377,6 +1377,24 @@ public:
   Literal() = default;
   std::string_view pick(std::string_view a) override { return "literal"; }
 };
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+View<a> kept<lifetime a>(Growing<a> growing) {
+  return View<_>(growing.values[0u64]);
+}
+void put<lifetime a>(mut std::vector<View<a>>& out, Growing<a> growing) {
+  View<_> view{growing.values[0u64]};
+  out.push_back(view);
+}
 int main() { return 0; }
 )";
   const auto library = std::filesystem::path(__FILE__)
@@ -1407,7 +1425,10 @@ int main() { return 0; }
       {11, "GTI-S2017 A returned borrow does not outlive the function"},
       {22, "GTI-S2017 An override cannot keep text or references"},
       {23, "GTI-S2127 This stores 'text' in 'this'"},
-      {33, "GTI-S2017 This override's result does not live as long"}};
+      {33, "GTI-S2017 This override's result does not live as long"},
+      {47, "GTI-S2017 Cannot return a borrow of storage that a destructor"},
+      {51, "GTI-S2017 Cannot store a borrow that outlives the function: a "
+           "destructor may"}};
   if (std::ranges::equal(messages, expected,
                          [](const auto &found, const auto &wanted) {
                            return found.first == wanted.first &&

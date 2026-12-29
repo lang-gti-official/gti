@@ -56,6 +56,13 @@ bool ends(const RegionCheckError &error) {
   return error.kind == "destroyed-while-borrowed";
 }
 
+// Whether the borrow leaves the body although a destructor that runs on the way
+// out can still write to what is borrowed. Nothing that is borrowed ends.
+bool outlivesDestructor(const RegionCheckError &error) {
+  return ends(error) && !error.destroyer.empty() &&
+         (error.returned || error.laterReturn || error.store);
+}
+
 // Whether an override keeps what it was passed. Lifetimes on the override alone
 // do not help, because calls go through the base.
 bool overrideKeeps(const RegionCheckError &error) {
@@ -101,6 +108,13 @@ std::string conflictMessage(const RegionCheckError &error) {
     return relationMessage(error);
   if (error.kind == "not-static")
     return "This use requires a borrow with static lifetime.";
+  if (outlivesDestructor(error))
+    return error.returned || error.laterReturn
+               ? "Cannot return a borrow of storage that a destructor may "
+                 "still change as the function returns."
+               : "Cannot store a borrow that outlives the function: a "
+                 "destructor may still change what it refers to when the "
+                 "function returns.";
   if (error.returned || error.kind == "lifetime-too-short") {
     if (error.persistent == RegionCheckError::Persistent::Global)
       return "A borrow of a mutable global cannot leave this function, because "
@@ -169,6 +183,8 @@ std::string conflictMessage(const RegionCheckError &error) {
 // The place to look at first. A borrow that is used after its owner has ended
 // is reported at that use.
 SourceSpan conflictPlace(const RegionCheckError &error, SourceSpan site) {
+  if (outlivesDestructor(error) && error.store && !error.returned)
+    return *error.store;
   if (error.laterUse && (error.returned || (ends(error) && !error.temporary)))
     return *error.laterUse;
   if (error.kind == "lifetime-too-short" && error.store)
@@ -222,6 +238,21 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
   }
   if (auto origin = originNote(error, diagnostic.primary))
     diagnostic.related.push_back(std::move(*origin));
+  if (outlivesDestructor(error)) {
+    if (error.destroyerPlace)
+      diagnostic.related.push_back(
+          {*error.destroyerPlace,
+           "'" + error.destroyer +
+               "' is destroyed when the function returns. Its destructor can "
+               "write through the 'mut' reference it holds."});
+    diagnostic.hints.push_back(
+        error.returned || error.laterReturn
+            ? "Keep the borrow within the carrier's lifetime, or return an "
+              "owned value."
+            : "Store an owned value, or make the borrow from its owner "
+              "directly.");
+    return;
+  }
   if (error.returned) {
     diagnostic.hints.push_back(
         error.persistent == RegionCheckError::Persistent::No
@@ -437,7 +468,8 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
         continue;
       // A borrow that is kept too long is one mistake, however many paths lead
       // to where it is kept.
-      if (!proofHints && error.kind == "lifetime-too-short" &&
+      if (!proofHints &&
+          (error.kind == "lifetime-too-short" || outlivesDestructor(error)) &&
           !error.returned && error.borrow &&
           !kept.emplace(error.borrow->source, error.borrow->start).second)
         continue;

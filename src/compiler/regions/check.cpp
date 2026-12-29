@@ -2119,6 +2119,22 @@ private:
         break;
       }
 
+    const auto throughReference = [](const Projection &step) {
+      return step.kind == Projection::Kind::SharedReference ||
+             step.kind == Projection::Kind::MutableReference;
+    };
+    if (origin.what == "a destructor" && source &&
+        access.place.root < generated.storages.size() &&
+        std::ranges::any_of(loan.place.projections, throughReference)) {
+      const HirBindingId id = generated.storages[access.place.root].binding;
+      error.destroyer = named(id);
+      for (const HirBinding &binding : source->bindings)
+        if (id && binding.id == id && !error.destroyer.empty())
+          error.destroyerPlace =
+              tokenSpan(binding.variable ? binding.variable->name()
+                                         : binding.parameter->name);
+    }
+
     findLaterUse(key, body, generated, access.at, conflict.holder, named,
                  error);
     if (!problem.regions[conflict.holder].universal)
@@ -2127,6 +2143,11 @@ private:
     if (!conflict.path.empty()) {
       const FlowOrigin &last = generated.flows[conflict.path.back()];
       error.store = sourceOf(key, last.instruction);
+      // What the signature itself says about a parameter has no place.
+      if (!error.destroyer.empty())
+        for (std::size_t i = conflict.path.size(); !error.store && i-- > 0;)
+          error.store = sourceOf(
+              key, generated.flows[conflict.path[i]].instruction, true);
       const MirInstruction *by = nullptr;
       for (const MirBlock &block : body.blocks)
         for (const MirInstruction &one : block.instructions)
@@ -2210,6 +2231,9 @@ private:
         if (variable ? has(variable->uses, p) : flows.contains(p)) {
           error.laterUse = sourceAt(key, body, generated, b, p);
           error.laterIteration = p < at && leadsTo(problem, b, blockAt(at));
+          for (std::size_t i = 0; i < problem.flows.size(); ++i)
+            error.laterReturn |= problem.flows[i].at == p &&
+                                 generated.flows[i].what == "a return";
           if (error.laterUse)
             return;
         }
