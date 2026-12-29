@@ -608,7 +608,8 @@ private:
                         ", and the method it overrides does not say so",
              .source = declarationOf(key),
              .borrow = declarationOf({MirBodyKind::Function, missing.method}),
-             .overriding = true});
+             .overriding = true,
+             .returned = missing.returned});
       }
     }
   }

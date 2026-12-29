@@ -68,9 +68,10 @@ bool overrideKeeps(const RegionCheckError &error) {
 std::string relationMessage(const RegionCheckError &error) {
   const auto quoted = [](const std::string &name) { return "'" + name + "'"; };
   if (overrideKeeps(error)) {
-    if (error.overriding && error.message.find("result") != std::string::npos)
-      return "This override's result borrows something that the method it "
-             "overrides does not say.";
+    if (error.overriding && error.returned)
+      return "This override's result does not live as long as the result of "
+             "the "
+             "method it overrides.";
     return "An override cannot keep text or references it was passed, because "
            "a call through the base type cannot tell that it does.";
   }
@@ -195,8 +196,12 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
                               : "The lifetime requirement originates here."});
     if (overrideKeeps(error))
       diagnostic.hints.push_back(
-          "Store a copy instead, such as a std::string, or give the base "
-          "method and the override lifetimes that allow the store.");
+          error.overriding && error.returned
+              ? "Give the override's result the lifetime that the base "
+                "method's "
+                "result has, or return an owned value from both."
+              : "Store a copy instead, such as a std::string, or give the base "
+                "method and the override lifetimes that allow the store.");
     else if (error.kind == "not-static")
       diagnostic.hints.push_back(
           "Pass something that lives for the whole program, or store an owned "

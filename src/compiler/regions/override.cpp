@@ -123,6 +123,7 @@ public:
     for (std::size_t i = 0; i < own.parameters.size(); ++i)
       relate(renamed(base.parameters[i], numbers(theirs)),
              renamed(own.parameters[i], numbers()));
+    const std::size_t resultFlows = problem.flows.size();
     if (own.result)
       relate(renamed(*own.result, numbers()),
              renamed(*base.result, numbers(theirs)));
@@ -132,7 +133,10 @@ public:
       result.verification = std::move(wrong);
     for (const MissingRelation &missing : solution.missing)
       result.missing.push_back(
-          {name(missing.longer), name(missing.shorter), method});
+          {name(missing.longer), name(missing.shorter), method,
+           std::ranges::any_of(missing.path, [&](std::size_t step) {
+             return step >= resultFlows;
+           })});
   }
 
 private:

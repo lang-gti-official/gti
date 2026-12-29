@@ -18,6 +18,8 @@ struct OverrideResult {
     std::string shorter;
     // The overridden method.
     HirFunctionInstanceId method = 0;
+    // What the override returns needs it, and not what it stores.
+    bool returned = false;
   };
   std::vector<Missing> missing;
   // The same for a callable, by the numbers of its signature's lifetimes.

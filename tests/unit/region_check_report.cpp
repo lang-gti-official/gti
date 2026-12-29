@@ -1367,6 +1367,16 @@ public:
   void add(std::string_view text) mut override { this.lines.push_back(text); }
   void put(std::string_view text) mut { this.lines.push_back(text); }
 };
+class Picker<T> {
+public:
+  Picker() = default;
+  virtual T pick(T a) { return a; }
+};
+class Literal : public Picker<std::string_view> {
+public:
+  Literal() = default;
+  std::string_view pick(std::string_view a) override { return "literal"; }
+};
 int main() { return 0; }
 )";
   const auto library = std::filesystem::path(__FILE__)
@@ -1376,7 +1386,7 @@ int main() { return 0; }
                        "stdlib";
   SourceManager sources;
   sources.set("main.gti", source);
-  std::map<std::size_t, std::set<std::string>> codes;
+  std::map<std::size_t, std::string> messages;
   FrontendOptions options;
   // The compiler still refuses both for the same reasons.
   options.overlook = [](const Diagnostic &error) {
@@ -1389,17 +1399,23 @@ int main() { return 0; }
     settleRegionBodies(hir, mir, schemes, report);
     for (const Diagnostic &one :
          regionCheckDiagnostics(report, hir, mir, sources, "main.gti", false))
-      codes[one.primary.line].insert(one.code);
+      messages[one.primary.line] += one.code + ' ' + one.message;
   };
   const auto analyzed = Frontend(options).analyze(
       "main.gti", source, {library / "prelude.gti"}, {}, {library});
-  const std::map<std::size_t, std::set<std::string>> expected{
-      {11, {"GTI-S2017"}}, {22, {"GTI-S2017"}}, {23, {"GTI-S2127"}}};
-  if (codes == expected)
+  const std::map<std::size_t, std::string_view> expected{
+      {11, "GTI-S2017 A returned borrow does not outlive the function"},
+      {22, "GTI-S2017 An override cannot keep text or references"},
+      {23, "GTI-S2127 This stores 'text' in 'this'"},
+      {33, "GTI-S2017 This override's result does not live as long"}};
+  if (std::ranges::equal(messages, expected,
+                         [](const auto &found, const auto &wanted) {
+                           return found.first == wanted.first &&
+                                  found.second.starts_with(wanted.second);
+                         }))
     return 0;
-  for (const auto &[line, found] : codes)
-    for (const auto &code : found)
-      std::cerr << line << ' ' << code << '\n';
+  for (const auto &[line, message] : messages)
+    std::cerr << line << ' ' << message << '\n';
   for (const Diagnostic &error : analyzed.diagnostics)
     std::cerr << error.primary.line << ": " << error.message << '\n';
   return 1;
