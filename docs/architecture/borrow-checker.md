@@ -61,16 +61,25 @@ solution verifier checks them.
 
 `ProgramCheck` judges callees first and repeats until nothing changes. Three
 facts pass between bodies: what a body needs of its callers, what a type needs,
-and which globals a call changes. None of them can be checked inside one body,
-so each has a check of its own:
+and which globals a call changes. A `Problem` covers one body, so these rules
+cannot be constraints of it. Each is rechecked by a pass over the finished
+result, for every program. A recheck can only refuse:
+
+| Rule | Why it is no constraint | Recheck |
+| --- | --- | --- |
+| Who is judged again (`run`) | It decides which problems are solved | `confirmSettled` judges every body once more without the lists. A verdict, need or effect that moves makes the body unproven, and so does a need that the overridden method does not ask for |
+| What a type needs (`updateCreation`, `creators`) | It is read from the missing relations of another solve | `confirmCreationNeeds` solves and verifies again with what was derived |
+| Where global effects go (`programGlobalEffects`) | It follows calls through the whole program | `confirmGlobalRows`: each row has the effects of its body and of all it calls |
+| Who depends on a body without an answer (`doubtCallers`) | It is about bodies that have no solution | `confirmAccepted`: no accepted body calls one whose needs are unknown |
+| Which errors stand whatever such a body needs (`keepCertainErrors`) | It only withdraws errors | `confirmAccepted`: only a body that both judgments accepted is accepted |
+
+`scripts/region_check_breaks.py` has a break of every one of these rules.
+
+In more detail:
 
 - **What a type needs** is derived from a solve in which the object has the
   lifetimes it was made with. When the loop ends, a second solve has to show
   that the result is enough for the body.
-- **The end of the loop** is confirmed with `records` and in the tests of
-  `tests/region_programs`: every body is judged once more, without the lists of
-  who has to be revisited. A verdict, need or effect that moves makes the body
-  unproven.
 - **Global effects** are verified against the solution they came from, and an
   effect that is not known blocks acceptance.
 
@@ -87,6 +96,7 @@ time, and nothing new should depend on them.
 | The old lifetime rules GTI-S2017, GTI-S2045 and GTI-S2127 in semantic analysis, and `delegateBorrowRejections`, which drops their errors in favour of this checker | The new checker is the default and the comparison period is over |
 | The loan checks in `mir.cpp` that `nativeBorrowCheck` leaves out | The same |
 | Loan facts in MIR that only the old checker reads | The same |
+| Three loan facts of MIR that this checker still reads (`storedField`, `entry`, `twoPhase`, listed in `body.h`) | Lowering says the same on the instruction itself: which field a constructor fills, which borrow a parameter has on entry, and which call waits for its arguments |
 | `nativeBorrowCheckRequested`, the marker that a program still needs its proof, and the separate cache keys | The new checker is the only one |
 | `past-refusals`, `beside-errors` and `second` of `GTI_REGION_CHECK` | The same |
 | The link comparison in `region_check_linked.cpp` and its records | They either replace the check of the whole program or are removed. Today they admit nothing |

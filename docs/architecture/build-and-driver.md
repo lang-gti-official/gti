@@ -419,11 +419,10 @@ before mutation. Its independent solver checks cover disjoint targets, escapes
 and exact activation authority. The opt-in program check refreshes the ambient
 closure after lifetime inference settles, then revisits ambient borrowers and
 any lifetime callers affected by their new requirements. Ordinary non-global
-bodies do not get an extra solve. If an ambient proof revokes a propagated
-lifetime need or lending fact, its recursive component remains unproven and the
-analysis restarts with entirely fresh derived tables. The blocked set grows
-monotonically, so direct, mutual and transitive-effect cycles cannot oscillate;
-provisional relations cannot survive into caller errors or persisted proofs.
+bodies do not get an extra solve. A need that a body has published stays
+published, so direct, mutual and transitive-effect cycles cannot oscillate. At
+the end every body is judged once more, and each row of effects is compared with
+those of its callees (see [the borrow checker](borrow-checker.md)).
 Complete local and invocation facts plus a
 verified augmented solution discharge the mutable-global guard.
 Cleanup output acquisition still needs its receiver mapping.

@@ -50,6 +50,7 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
     };
     std::vector<std::string> reasons;
     bool judged = false;
+    std::string internal;
     const bool native = source.contains("\n//! native\n");
     options.nativeBorrowCheck = native;
     // Judge every body once more at the end, as in the other call.
@@ -59,6 +60,7 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
                                const HirProgram &hir, const MirProgram &mir) {
         const RegionCheckReport report = checkRegions(hir, mir, schemes, true);
         judged = !report.bodies.empty();
+        internal = regionInternalErrors(report);
         for (const auto &body : report.bodies) {
           if (body.missingConstant)
             reasons.push_back(body.name + ": a constant without a proof");
@@ -79,7 +81,7 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
       judged = result.mirValid || !reasons.empty();
     }
     const bool ok =
-        judged &&
+        judged && internal.empty() &&
         (kind == "accept"
              ? reasons.empty()
              : !expected.empty() &&
@@ -90,7 +92,8 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
       continue;
     ++failures;
     std::cerr << kind << ' ' << files[i].stem().string()
-              << (judged ? "" : " was not judged") << '\n';
+              << (judged ? "" : " was not judged") << '\n'
+              << internal;
     for (const std::string &reason : reasons)
       std::cerr << "  " << reason << '\n';
     if (!judged)

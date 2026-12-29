@@ -69,6 +69,17 @@ brk('who has an object is not judged again when its class needs more', CHECK,
     '        for (const Key &maker : updateCreation(key))\n          if (queued.insert(maker).second)',
     '        for (const Key &maker : updateCreation(key))\n          if (!BROKEN && queued.insert(maker).second)')
 
+# --- the other rules about the whole program, each with a pass that rechecks it
+brk('global effects reach only the direct caller', 'src/compiler/regions/globals.cpp',
+    '        result[key] = std::move(next);\n        changed = true;\n',
+    '        result[key] = std::move(next);\n        changed = !BROKEN;\n')
+brk('who calls a doubted body is not doubted further', CHECK,
+    '          if (seen.insert(caller).second)\n            doubted.push_back(caller);',
+    '          if (seen.insert(caller).second && !BROKEN)\n            doubted.push_back(caller);')
+brk('a body whose errors are withdrawn is accepted', CHECK,
+    '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = RegionVerdict::Unsupported;',
+    '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = BROKEN ? RegionVerdict::Accepted : RegionVerdict::Unsupported;\n    if (BROKEN)\n      return;')
+
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
     'if (variance != RegionVariance::Contravariant)', 'if (variance == RegionVariance::Covariant || (!BROKEN && variance != RegionVariance::Contravariant))')
@@ -600,10 +611,6 @@ brk('global: a mutable loan loses its nonstatic source flow', GLOBALS,
 brk('global: failure cleanup loses its invocation target', GLOBALS,
     '      for (const auto target : targets.addresses)\n        node.invokes.emplace_back(target.kind, target.owner);',
     '      for (const auto target : targets.addresses)\n        if (!BROKEN || !block.activeFailure)\n          node.invokes.emplace_back(target.kind, target.owner);')
-brk('global: a restart retains provisional inferred needs', CHECK,
-    '      fresh.blockedGlobalProofs = std::move(blocked);',
-    '      fresh.blockedGlobalProofs = std::move(blocked);\n      if (BROKEN) fresh.inferred = inferred;',
-    'a need that is kept only asks callers for more')
 brk('global: a widened output origin becomes precise', GLOBAL_RECORDS,
     '    w.number(o.widened);', '    w.number(o.widened && !BROKEN);')
 brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,

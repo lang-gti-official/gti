@@ -1444,6 +1444,61 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
   return result;
 }
 
+std::vector<CalleeKey> unsettledGlobalEffects(const HirProgram &hir,
+                                              const MirProgram &program,
+                                              TypeTable &types,
+                                              const GlobalEffectsTable &local,
+                                              const GlobalEffectsTable &rows,
+                                              const ClosedCalls *calls) {
+  std::vector<CalleeKey> result;
+  mir_detail::MirInvocationQueries queries(program);
+  const RegionGlobalEffects unknown;
+  const auto rowOf = [&](const CalleeKey &key) -> const RegionGlobalEffects & {
+    const auto found = rows.find(key);
+    return found == rows.end() ? unknown : found->second;
+  };
+  // An effect is in a row if adding it changes nothing.
+  const auto has = [](const RegionGlobalEffects &row,
+                      const RegionGlobalEffects &effect) {
+    RegionGlobalEffects both = row;
+    mergeInvokedEffects(both, effect);
+    if (!both.known)
+      return false;
+    try {
+      return decodeRegionGlobalEffects(encodeRegionGlobalEffects(both)) == row;
+    } catch (const std::invalid_argument &) {
+      return false;
+    }
+  };
+  for (const auto address : enumerateMirBodyAddresses(program)) {
+    const MirBody *body = findMirBody(program, address);
+    if (!body || address.kind == MirBodyKind::HostedStartup)
+      continue;
+    const CalleeKey key{address.kind, address.owner};
+    const RegionGlobalEffects &row = rowOf(key);
+    // A row that says nothing is refused by whoever reads it.
+    if (!row.known)
+      continue;
+    const auto own = local.find(key);
+    bool complete = own == local.end()
+                        ? emptyGlobalBody(hir, program, address, *body)
+                        : has(row, own->second);
+    for (const auto &invocation :
+         bodyGlobalInvocations(*body, hir, program, types, queries, calls)) {
+      complete =
+          complete && has(row, invocation.direct) &&
+          std::ranges::all_of(invocation.invokes, [&](const CalleeKey &callee) {
+            return has(row, rowOf(callee));
+          });
+      if (!complete)
+        break;
+    }
+    if (!complete)
+      result.push_back(key);
+  }
+  return result;
+}
+
 std::optional<MirRegionConversions> collectMirRegionConversions(
     const HirProgram &hir, const MirProgram &mir, std::string_view unit,
     const std::map<CalleeKey, std::string> &ownedBodies,

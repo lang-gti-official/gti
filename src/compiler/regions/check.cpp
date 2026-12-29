@@ -5,9 +5,8 @@
 // A body's result depends on its callees' inferred relations, so callees come
 // first and a body is checked again when a callee's relations grow. They only
 // grow and a signature has finitely many slots, so this ends at the least
-// fixed point. A coupled ambient proof can revoke a provisional need; that
-// component is left unproven and the analysis restarts with fresh tables. The
-// permanent blocked set grows on each restart, bounding those attempts.
+// fixed point. What a body publishes stays published also if a later judgment
+// no longer finds it: asking a caller for more than is needed is safe.
 
 #include "body.h"
 #include "globals.h"
@@ -138,23 +137,6 @@ public:
 
   RegionCheckReport run(GlobalEffectsTable *comparison = nullptr,
                         std::string_view unit = {}) {
-    if (auto result = runAttempt(comparison, unit))
-      return std::move(*result);
-    auto blocked = std::move(blockedGlobalProofs);
-    for (;;) {
-      // Rebuild every derived table, signature reference and report. Needs
-      // inferred from an abandoned global proof must not reach any caller.
-      ProgramCheck fresh(hir, program, schemes, digests, constantCoverage);
-      fresh.blockedGlobalProofs = std::move(blocked);
-      if (auto result = fresh.runAttempt(comparison, unit))
-        return std::move(*result);
-      blocked = std::move(fresh.blockedGlobalProofs);
-    }
-  }
-
-private:
-  std::optional<RegionCheckReport> runAttempt(GlobalEffectsTable *comparison,
-                                              std::string_view unit) {
     const auto omitted = [](const auto &instances) {
       return std::ranges::any_of(
           instances, [](const auto &one) { return one.bodyOmitted; });
@@ -181,19 +163,6 @@ private:
         for (const Key &maker : updateCreation(key))
           if (queued.insert(maker).second)
             pending.push_back(maker);
-        const bool revoked =
-            std::ranges::any_of(before,
-                                [&](const auto &need) {
-                                  return std::ranges::find(report.inferred,
-                                                           need) ==
-                                         report.inferred.end();
-                                }) ||
-            (lent && !lending.contains(key));
-        if (revoked && globalCandidates.contains(key) &&
-            !report.unsupported.empty() && !blockedGlobalProofs.contains(key)) {
-          blockGlobalComponent(key);
-          return std::nullopt;
-        }
         if (!binds && report.inferred == before &&
             lent == lending.contains(key))
           continue;
@@ -226,8 +195,8 @@ private:
       if (pending.empty())
         break;
     }
-    if (digests)
-      confirmSettled();
+    confirmSettled();
+    confirmGlobalRows();
     confirmCreationNeeds();
     std::vector<Key> listed = order;
     checkOverrides(listed);
@@ -238,6 +207,7 @@ private:
     if (digests)
       result.classQueries = types.classQueries();
     suggest();
+    confirmAccepted();
     for (auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Accepted) {
         // With what the overrides that a call can reach ask for.
@@ -292,8 +262,6 @@ private:
   GlobalEffectsTable localGlobals;
   GlobalEffectsTable globalRows;
   std::set<Key> globalCandidates;
-  // This set only grows across fresh attempts, so revocation cannot loop.
-  std::set<Key> blockedGlobalProofs;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
   // cursor: their bodies lend what it refers to, and were excused nothing. One
   // that did not once stays out, so that bodies which call each other settle.
@@ -399,7 +367,8 @@ private:
 
   void failed(const Key &key, const char *what) {
     RegionBodyReport &report = reports.at(key);
-    ++report.unsupported[what];
+    // A fault of the check and not of the program.
+    ++report.unsupported[std::string(internalErrorReason) + what];
     report.verdict = RegionVerdict::Unsupported;
   }
 
@@ -428,14 +397,20 @@ private:
     }
   }
 
+  // Some rules here decide about more than one body, so no single problem and
+  // no verification of a solution covers them: who is judged again, whose
+  // global effects reach whom, and who depends on a body without an answer.
+  // Each has one pass below that looks only at the result, and that can only
+  // refuse.
+
   // The fixed point is one: judging any body again changes nothing that
   // another body reads. The lists of who has to be judged again are not used,
-  // so this finds what they forget. Only for tests and comparisons.
+  // so this finds what they forget.
   void confirmSettled() {
     for (const Key &key : order) {
       RegionBodyReport again = reports.at(key);
       const bool lent = lending.contains(key);
-      const std::set<Key> kept = keeping;
+      const bool kept = keeping.contains(key);
       const auto effects = localGlobals[key];
       check(key, again);
       const auto known = inferred.find(key);
@@ -445,13 +420,95 @@ private:
                    std::ranges::find(known->second, need) !=
                        known->second.end();
           });
-      const auto needs = creationNeeds;
+      if (again.verdict == RegionVerdict::Accepted)
+        acceptedTwice.insert(key);
+      const auto needOf = [&] {
+        const auto found = creationNeeds.find(key);
+        return found == creationNeeds.end() ? TypeTable::CreationNeeds{}
+                                            : found->second;
+      };
+      const auto needs = needOf();
       updateCreation(key);
       if (again.verdict != reports.at(key).verdict || !published ||
-          lent != lending.contains(key) || kept != keeping ||
-          effects != localGlobals[key] || needs != creationNeeds)
+          lent != lending.contains(key) || kept != keeping.contains(key) ||
+          effects != localGlobals[key] || needs != needOf() ||
+          !askedOfBases(key, again.inferred))
         failed(key, "a judgment that had not settled");
     }
+  }
+  std::set<Key> acceptedTwice;
+
+  // Whoever calls the method that this one overrides is asked for its needs.
+  bool askedOfBases(const Key &key, const InferredRelations &needs) {
+    if (needs.empty() || !dispatched(key))
+      return true;
+    const auto bases = dispatchNeeds(
+        program, types, *program.findFunctionInstance(key.second), needs);
+    // What cannot be asked is an error of the override (`checkOverrides`).
+    return !bases || std::ranges::all_of(*bases, [&](const auto &base) {
+      const auto asked = inferred.find({MirBodyKind::Function, base.method});
+      return std::ranges::all_of(base.needs, [&](const auto &need) {
+        return asked != inferred.end() &&
+               std::ranges::find(asked->second, need) != asked->second.end();
+      });
+    });
+  }
+
+  // Each row of global effects has those of its own body and of all it calls.
+  void confirmGlobalRows() {
+    for (const Key &key : unsettledGlobalEffects(
+             hir, program, types, localGlobals, globalRows, &closedCalls))
+      if (reports.contains(key))
+        failed(key, "global effects that leave out a call");
+  }
+
+  // An accepted body was accepted by both judgments, and calls no body whose
+  // needs are still unknown.
+  void confirmAccepted() {
+    std::map<FunctionId, std::vector<Key>> overrides;
+    for (const MirFunctionInstance &function : program.functionInstances())
+      for (const FunctionId root : function.virtualRoots)
+        overrides[root].emplace_back(MirBodyKind::Function, function.id);
+    const auto unknown = [&](const Key &key) {
+      if (!relating.contains(key))
+        return false;
+      if (const auto known = reports.find(key); known != reports.end())
+        return known->second.verdict == RegionVerdict::Unsupported;
+      const HirFunctionInstance *const source =
+          key.first == MirBodyKind::Function
+              ? hir.findFunctionInstance(key.second)
+              : nullptr;
+      const RegionRelations *const row =
+          program.regionRelations({.kind = key.first, .owner = key.second});
+      return source && source->bodyOmitted && !source->virtualRoots.empty() &&
+             !(row && row->determined && row->pairs.empty());
+    };
+    std::vector<std::pair<Key, const char *>> wrong;
+    for (const auto &[key, report] : reports) {
+      if (report.verdict != RegionVerdict::Accepted)
+        continue;
+      if (!acceptedTwice.contains(key))
+        wrong.emplace_back(key, "a refusal that was taken back");
+      const auto called = callees.find(key);
+      if (called == callees.end())
+        continue;
+      if (std::ranges::any_of(called->second, [&](const Key &callee) {
+            if (unknown(callee))
+              return true;
+            const MirFunctionInstance *const method =
+                callee.first == MirBodyKind::Function
+                    ? program.findFunctionInstance(callee.second)
+                    : nullptr;
+            return method &&
+                   std::ranges::any_of(
+                       method->virtualRoots, [&](const FunctionId root) {
+                         return std::ranges::any_of(overrides[root], unknown);
+                       });
+          }))
+        wrong.emplace_back(key, "a call of a body whose needs are unknown");
+    }
+    for (const auto &[key, what] : wrong)
+      failed(key, what);
   }
 
   // Judges a virtual method once more, without taking the callables in its
@@ -527,29 +584,6 @@ private:
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
-
-  void blockGlobalComponent(const Key &key) {
-    const auto reachable = [&](const auto &edges) {
-      std::set<Key> seen{key};
-      std::vector<Key> pending{key};
-      while (!pending.empty()) {
-        const Key next = pending.back();
-        pending.pop_back();
-        if (const auto found = edges.find(next); found != edges.end())
-          for (const Key &neighbor : found->second)
-            if (seen.insert(neighbor).second)
-              pending.push_back(neighbor);
-      }
-      return seen;
-    };
-    const auto forward = reachable(callees);
-    const auto backward = reachable(callers);
-    // Include the revoking key even if transitive ambient effects cross an
-    // otherwise singleton lifetime-call component.
-    for (const Key &member : forward)
-      if (backward.contains(member))
-        blockedGlobalProofs.insert(member);
-  }
 
   // A signature leaves relations between its unwritten lifetimes to its body.
   // Those of an unsupported body are not known, so a caller without errors is
@@ -1296,9 +1330,6 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
-    if (blockedGlobalProofs.contains(key))
-      ++report
-            .unsupported["global effects that revoke inferred lifetime facts"];
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor ||
         key.first == MirBodyKind::Lambda) {
@@ -1329,12 +1360,11 @@ private:
     const bool onlyGlobalGuard =
         generated.unsupported.size() == 1 &&
         generated.unsupported.contains(std::string(globalGuard));
-    localGlobals[key] =
-        !blockedGlobalProofs.contains(key) &&
-                (generated.unsupported.empty() || onlyGlobalGuard) &&
-                !report.verification && !incomplete.contains(&body)
-            ? bodyGlobalEffects(generated, solution, types, hir)
-            : RegionGlobalEffects{};
+    localGlobals[key] = (generated.unsupported.empty() || onlyGlobalGuard) &&
+                                !report.verification &&
+                                !incomplete.contains(&body)
+                            ? bodyGlobalEffects(generated, solution, types, hir)
+                            : RegionGlobalEffects{};
     const bool ambientBorrow =
         std::ranges::any_of(problem.loans, [&](const Loan &loan) {
           return generated.globalRoots.contains(loan.place.root);

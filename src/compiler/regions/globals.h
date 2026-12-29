@@ -170,6 +170,13 @@ bodyGlobalCallEffects(const MirBody &, const HirProgram &, const MirProgram &,
 programGlobalEffects(const HirProgram &, const MirProgram &, TypeTable &,
                      const GlobalEffectsTable &local,
                      const ClosedCalls * = nullptr);
+// The bodies whose row leaves out an effect of their own or of a body that
+// they call. Reads each call once and never repeats, unlike the search above.
+[[nodiscard]] std::vector<CalleeKey>
+unsettledGlobalEffects(const HirProgram &, const MirProgram &, TypeTable &,
+                       const GlobalEffectsTable &local,
+                       const GlobalEffectsTable &rows,
+                       const ClosedCalls * = nullptr);
 
 // MIR contribution for one explicitly selected source unit. This is not a
 // linked-program completeness certificate. Inputs must describe verified MIR
