@@ -7109,6 +7109,494 @@ HOLDER = Group(
     (Shape("holder_form", holder_forms()),))
 
 
+# Forms that no pair contained -------------------------------------------------------------
+# A program borrows, changes the owner and uses the borrow. In the right one the use comes before the change.
+FORM_NUM = ("struct V<lifetime a> { int&<a> value; V(int&<a> value) : value(value) {} };\n"
+            "class Num {\npublic:\n  mut int n = 1;\n  Num() = default;\n  mut int& slot() mut { return this.n; }\n};\n",
+            "#[derive(Clone, Copy)]\nstruct V<'a> { value: &'a i32 }\nstruct Num { n: i32 }\n"
+            "impl Num { fn new() -> Self { Num { n: 1 } } fn slot(&mut self) -> &mut i32 { &mut self.n } }\n")
+FORM_IN_GO = ("import std.async;\n", "use std::future::Future;\nasync fn yield_now() {}\nfn run_task<F: Future<Output = i32>>(_f: F) -> i32 { 1 }\n")
+PairOf = tuple[str, str]
+
+
+def form(shape: str, name: str, functions, right: PairOf, wrong: PairOf, imports: tuple[str, ...], task: bool = False,
+         concurrent: bool = False, wrong_options: dict | None = None) -> list[Route]:
+    """Two programs whose function `run` has these statements and gives back `m`, which is 1 at the end."""
+    each = functions if isinstance(functions[0], tuple) else (functions, functions)
+    texts = []
+    for (gti, rust), steps in zip(each, (right, wrong)):
+        if task:
+            gti = (f"{FORM_IN_GO[0]}{gti}async int go() {{ mut Num x{{}}; mut int m = 0; {steps[0]} return m; }}\n"
+                   "int run() { return std::async::run(go()); }\n")
+            rust = (f"{FORM_IN_GO[1]}{rust}async fn go() -> i32 {{ let mut x = Num::new(); let mut m = 0; {steps[1]} m }}\n"
+                    "fn run() -> i32 { run_task(go()) }\n")
+        else:
+            gti = f"{gti}int run() {{ mut Num x{{}}; mut int m = 0; {steps[0]} return m; }}\n"
+            rust = f"{rust}fn run() -> i32 {{ let mut x = Num::new(); let mut m = 0; {steps[1]} m }}\n"
+        texts.append((gti, rust))
+    made = two_ends(shape, name, tuple(texts), (("int n = run();", "let n = run();"),) * 2, imports)
+    return [replace(made[0], concurrent=concurrent), replace(made[1], concurrent=concurrent, **(wrong_options or {}))]
+
+
+def ordered(shape: str, name: str, functions, start: PairOf, change: PairOf, use: PairOf, imports: tuple[str, ...], **options) -> list[Route]:
+    right, wrong = (tuple(" ".join(texts) for texts in zip(*steps)) for steps in ((start, use, change), (start, change, use)))
+    return form(shape, name, functions, right, wrong, imports, **options)
+
+
+# A body with its own fault. `$` stands for what each side does between the borrow and the end.
+FORM_BODY = (("mut int y = 1; int& r = y; int k = r; y = 2;", "let mut y = 1; let r = &y; let k = *r; y = 2;"),
+             ("mut int y = 1; int& r = y; y = 2; int k = r;", "let mut y = 1; let r = &y; y = 2; let k = *r;"))
+
+
+def in_bodies(shape: str, name: str, functions: PairOf, steps: PairOf, imports: tuple[str, ...], **options) -> list[Route]:
+    """The fault is in a function, at `@BODY@`, which leaves its result in `k`."""
+    each = tuple(tuple(text.replace("@BODY@", body) for text, body in zip(functions, bodies)) for bodies in FORM_BODY)
+    return form(shape, name, each, steps, steps, imports, **options)
+
+
+FORMATS = {
+    "specialized": lambda type_, value: (
+        f"class std::formatter<{type_}> {{\npublic:\n  formatter() = default;\n  expected<void, std::format_errc> format({type_.replace('<_>', '')}& x, "
+        f"mut std::string& output, std::format_spec& spec) {{\n    {value}\n    std::formatter<int> number{{}};\n    return number.format(k, output, spec);\n  }}\n}};\n"),
+    "protocol": lambda type_, value: (
+        f"for concept std::formatting<{type_}> {{\n  expected<void, std::format_errc> format({type_.replace('<_>', '')}& x, "
+        f"mut std::string& output, std::format_spec& spec) {{\n    {value}\n    return std::try_runtime_format_to(output, \"{{}}\", k);\n  }}\n}};\n")}
+TEXT_SIZE = ("import std.format;\nimport std.string;\nint size(std::string& text) { return int(text.size()); }\n",
+         "use std::fmt::{self, Write};\nfn size(text: &String) -> i32 { text.len() as i32 }\n")
+SHOW = ("std::string show<T>(T& x) requires std::formattable<T> { return std::runtime_format(\"{}\", x); }\n",
+        "fn show<T: fmt::Display>(x: &T) -> String { format!(\"{}\", x) }\n")
+# How a text comes from `$`, by the statements and the value.
+SHOW_WAYS = {
+    "format": ('std::string t = std::format("{}", $);', 'let mut t = format!("{}", $);'),
+    "runtime": ('std::string t = std::runtime_format("{}", $);', 'let mut t = format!("{}", $);'),
+    "generic": ("std::string t = show($);", "let mut t = show(&$);"),
+    "output": ('mut std::string t = std::string(""); auto done = std::try_runtime_format_to(t, "{}", $);',
+               'let mut t = String::new(); let done = write!(t, "{}", $);')}
+
+
+def shown(type_: str, value: tuple[str, str], kind: str) -> tuple[str, str]:
+    rust = type_.replace("<_>", "<'_>")
+    return (FORMATS[kind](type_, value[0]), f"impl fmt::Display for {rust} {{ fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{ let x = self; "
+            f"{value[1]} write!(f, \"{{}}\", k) }} }}\n")
+
+
+def formatted() -> tuple[Route, ...]:
+    routes, imports = [], ()
+    head = tuple(a + b for a, b in zip(TEXT_SIZE, FORM_NUM))
+    for kind in FORMATS:
+        both = tuple("".join(parts) for parts in zip(head, shown("V<_>", ("int k = x.value;", "let k = *x.value;"), kind),
+                                                      shown("Num", ("int k = x.n;", "let k = x.n;"), kind), SHOW))
+        for way, (gti, rust) in SHOW_WAYS.items():
+            def text(gti_value: str, rust_value: str, use: bool = True) -> tuple[str, str]:
+                return gti.replace("$", gti_value) + use * " m = m + size(t);", rust.replace("$", rust_value) + use * " m += size(&t);"
+            name = f"{kind}_{way}"
+            routes += ordered("formatted", f"{name}_view", both, ("V<_> v = V<_>(x.n);", "let v = V { value: &x.n };"), ("x.n = 200;", "x.n = 200;"),
+                              text("v", "v"), imports)
+            routes += ordered("formatted", f"{name}_reference", both, ("Num& r = x;", "let r = &x;"), ("x.n = 200;", "x.n = 200;"), text("r", "*r"), imports)
+            routes += ordered("formatted", f"{name}_moved", both, ("V<_> v = V<_>(x.n);", "let v = V { value: &x.n };"),
+                              ("Num y = std::move(x);", "let y = x;"), text("v", "v"), imports)
+            # Formatting reads the object, which a `mut` borrow of its part forbids.
+            routes += ordered("formatted", f"{name}_read", both, ("mut int& r = x.slot();", "let r = x.slot();"), text("x", "x"), ("r = 1;", "*r = 1;"), imports)
+            # The text is new, so nothing of the object stays borrowed.
+            made = tuple(" ".join(parts) for parts in zip(("V<_> v = V<_>(x.n);", "let v = V { value: &x.n };"), text("v", "v", False)))
+            routes += form("formatted", f"{name}_result", both,
+                           (f"{made[0]} x.n = 200; m = m + size(t);", f"{made[1]} x.n = 200; m += size(&t);"),
+                           (f"{made[0].replace('std::string t', 'mut std::string t').replace('mut mut', 'mut')} std::string_view s = t.view(); t = std::string(\"abc\"); m = m + int(s.size());",
+                            f"{made[1]} let s = t.as_str(); t = String::from(\"abc\"); m += s.len() as i32;"), imports)
+        inside = tuple("".join(parts) for parts in zip(head, shown("Num", ("@BODY@", "@BODY@"), kind)))
+        for way in ("format", "output"):
+            gti, rust = (text.replace("$", "x") for text in SHOW_WAYS[way])
+            routes += in_bodies("formatted", f"{kind}_{way}_body", inside, (f"{gti} m = m + size(t);", f"{rust} m += size(&t);"), imports)
+    # What is written to may not be borrowed.
+    gti, rust = (text.partition("; ") for text in SHOW_WAYS["output"])
+    both = tuple("".join(parts) for parts in zip(head, shown("Num", ("int k = x.n;", "let k = x.n;"), "protocol")))
+    routes += ordered("formatted", "into_borrowed", both,
+                      ('mut std::string t = std::string("a"); std::string_view s = t.view();', 'let mut t = String::from("a"); let s = t.as_str();'),
+                      (gti[2].replace("$", "x"), rust[2].replace("$", "x")), ("m = m + int(s.size());", "m += s.len() as i32;"), imports)
+    return tuple(routes)
+
+
+HASH_USES = "import std.functional;\nimport std.unordered_map;\nimport std.unordered_set;\n", (
+    "use std::collections::{HashMap, HashSet, hash_map::DefaultHasher};\nuse std::hash::{Hash, Hasher};\n"
+    "fn hash_of<T: Hash>(x: &T) -> i32 { let mut h = DefaultHasher::new(); x.hash(&mut h); if h.finish() > 0 { 1 } else { 2 } }\n")
+
+
+def key(hash_: tuple[str, str], same: tuple[str, str], kind: str) -> tuple[str, str]:
+    """`Key`, which the program hashes and compares itself."""
+    method = {"specialized": f"class std::hash<Key> {{\npublic:\n  hash() = default;\n  std::size_t operator()(Key& x) {{ {hash_[0]} return std::size_t(k); }}\n}};\n",
+              "protocol": f"for concept std::hashing<Key> {{\n  std::size_t hash(Key& x) {{ {hash_[0]} return std::size_t(k); }}\n}};\n"}[kind]
+    return (f"struct Key {{\n  mut int n;\n  Key(int n) : n(n) {{}}\n  bool operator==(Key& other) {{ {same[0]} return k == other.n; }}\n"
+            f"  bool operator!=(Key& other) {{ return this.n != other.n; }}\n}};\n{method}",
+            "struct Key { n: i32 }\n"
+            f"impl PartialEq for Key {{ fn eq(&self, other: &Self) -> bool {{ {same[1]} k == other.n }} }}\nimpl Eq for Key {{}}\n"
+            f"impl Hash for Key {{ fn hash<H: Hasher>(&self, state: &mut H) {{ let x = self; {hash_[1]} k.hash(state); }} }}\n")
+
+
+HASH_KEY, SAME_KEY = ("int k = x.n;", "let k = x.n;"), ("int k = this.n;", "let k = self.n;")
+
+
+def hashed() -> tuple[Route, ...]:
+    routes = []
+    for kind in ("specialized", "protocol"):
+        policy = ", std::hash<Key>" if kind == "specialized" else ""
+        call = "int(std::hash<Key>()($))" if kind == "specialized" else "int(std::hashing<Key>::hash($))"
+        table = (f"mut std::unordered_map<Key, int{policy}> map{{}}; map.insert_or_assign(Key(1), 1); mut Key q = Key(1);",
+                 "let mut map = HashMap::new(); map.insert(Key { n: 1 }, 1); let mut q = Key { n: 1 };")
+        group = (f"mut std::unordered_set<Key{policy}> set{{}}; set.insert(Key(1)); mut Key q = Key(1);",
+                 "let mut set = HashSet::new(); set.insert(Key { n: 1 }); let mut q = Key { n: 1 };")
+
+        def declares(hash_=HASH_KEY, same=SAME_KEY) -> tuple[str, str]:
+            return tuple("".join(parts) for parts in zip(HASH_USES, FORM_NUM, key(hash_, same, kind)))
+        both, lookup = declares(), (f"{table[0]} int& r = map.at(q);", f"{table[1]} let r = &map[&q];")
+        used = ("m = m + r;", "m += *r;")
+
+        def begins(gti: str, rust: str) -> tuple[str, str]:
+            return f"mut Key q = Key(1); {gti}", f"let mut q = Key {{ n: 1 }}; {rust}"
+        direct = f"m = m + {call.replace('$', 'r')};", "m += hash_of(r);"
+        routes += ordered("hashed", f"{kind}_reference", both, begins("Key& r = q;", "let r = &q;"), ("q.n = 2;", "q.n = 2;"), direct, ())
+        routes += ordered("hashed", f"{kind}_moved", both, begins("Key& r = q;", "let r = &q;"), ("Key other = std::move(q);", "let other = q;"), direct, ())
+        routes += ordered("hashed", f"{kind}_read", both, begins("mut int& r = q.n;", "let r = &mut q.n;"),
+                          (f"m = m + {call.replace('$', 'q')};", "m += hash_of(&q);"), ("r = 1;", "*r = 1;"), ())
+        for event, change in {"inserted": ("map.insert_or_assign(Key(2), 5);", "map.insert(Key { n: 2 }, 5);"), "cleared": ("map.clear();", "map.clear();"),
+                              "moved": ("auto other = std::move(map);", "let other = map;")}.items():
+            routes += ordered("hashed", f"{kind}_lookup_{event}", both, lookup, change, used, ())
+        # A lookup reads the key only during the call.
+        change = "q.n = 2;", "q.n = 2;"
+        routes += form("hashed", f"{kind}_lookup_key", both, tuple(" ".join(parts) for parts in zip(lookup, change, used)),
+                       tuple(" ".join(parts) for parts in zip(lookup, ("map.clear();", "map.clear();"), used)), ())
+        for name, where in (("hash", dict(hash_=("@BODY@",) * 2)), ("equal", dict(same=("@BODY@",) * 2))):
+            inside = declares(**where)
+            routes += in_bodies("hashed", f"{kind}_{name}_body", inside, (f"{table[0]} m = m + map.at(q);", f"{table[1]} m += map[&q];"), ())
+            routes += in_bodies("hashed", f"{kind}_{name}_body_in_set", inside, (f"{group[0]} m = m + (set.contains(q) ? 1 : 5);",
+                                                                               f"{group[1]} m += if set.contains(&q) {{ 1 }} else {{ 5 }};"), ())
+    return tuple(routes)
+
+
+# What the initializer of a variable runs: declarations, then the value. The fault is in what it calls.
+INITIALIZES = {
+    "function": ("int made() { @BODY@ return k; }\n", "made()", "fn made() -> i32 { @BODY@ k }\n", "made()"),
+    "callee": ("int inner() { @BODY@ return k; }\nint made() { return inner(); }\n", "made()",
+               "fn inner() -> i32 { @BODY@ k }\nfn made() -> i32 { inner() }\n", "made()"),
+    "closure": ("", "[]() -> int { @BODY@ return k; }()", "", "(|| { @BODY@ k })()"),
+    "constructor": ("class Made {\npublic:\n  mut int n = 0;\n  Made() { @BODY@ this.n = k; }\n};\n", "Made().n",
+                    "struct Made { n: i32 }\nimpl Made { fn new() -> Self { let mut own = Made { n: 0 }; @BODY@ own.n = k; own } }\n", "Made::new().n"),
+    "method": ("class Made {\npublic:\n  Made() = default;\n  int get() { @BODY@ return k; }\n};\n", "Made().get()",
+               "struct Made {}\nimpl Made { fn get(&self) -> i32 { @BODY@ k } }\n", "Made {}.get()"),
+    "static_method": ("class Made {\npublic:\n  static int get() { @BODY@ return k; }\n};\n", "Made::get()",
+                      "struct Made {}\nimpl Made { fn get() -> i32 { @BODY@ k } }\n", "Made::get()"),
+    "generic": ("T made<T>(T x) { @BODY@ return x; }\n", "made(1)", "fn made<T>(x: T) -> T { @BODY@ x }\n", "made(1)"),
+    "destructor": ("class Ends {\npublic:\n  Ends() = default;\n  ~Ends() { @BODY@ }\n};\nint made() { Ends e{}; return 1; }\n", "made()",
+                   "struct Ends {}\nimpl Drop for Ends { fn drop(&mut self) { @BODY@ } }\nfn made() -> i32 { let _e = Ends {}; 1 }\n", "made()")}
+# The variable with the initializer `$`, and its value.
+INITIALIZED = {
+    "global": ("int total = $;\n", "total", "static TOTAL: LazyLock<i32> = LazyLock::new(|| $);\n", "*TOTAL"),
+    "changeable": ("mut int total = $;\n", "total", "static TOTAL: LazyLock<i32> = LazyLock::new(|| $);\n", "*TOTAL"),
+    "static_member": ("class Holds {\npublic:\n  static int total = $;\n};\n", "Holds::total", "static TOTAL: LazyLock<i32> = LazyLock::new(|| $);\n", "*TOTAL"),
+    "per_thread": ("thread_local int total = $;\n", "total", "thread_local! { static TOTAL: i32 = $; }\n", "TOTAL.with(|t| *t)"),
+    "local_per_thread": ("int whole() { thread_local int total = $; return total; }\n", "whole()",
+                         "fn whole() -> i32 { thread_local! { static TOTAL: i32 = $; } TOTAL.with(|t| *t) }\n", "whole()")}
+PICKED = ("std::string_view<a> pick<lifetime a>(std::string_view<a> v) { return v; }\nstd::string name = std::string(\"a\");\n",
+          "fn pick<'a>(v: &'a str) -> &'a str { v }\nstatic NAME: LazyLock<String> = LazyLock::new(|| String::from(\"a\"));\n")
+
+
+def initialized() -> tuple[Route, ...]:
+    routes, uses = [], ("", "use std::sync::LazyLock;\n")
+    for where, (gti, value, rust, rust_value) in INITIALIZED.items():
+        for what, (functions, call, rust_functions, rust_call) in INITIALIZES.items():
+            routes += in_bodies("initializer_calls", f"{where}_{what}", tuple("".join(parts) for parts in zip(
+                uses, FORM_NUM, (functions, rust_functions), (gti.replace("$", call), rust.replace("$", rust_call)))),
+                (f"m = m + {value};", f"m += {rust_value};"), (), concurrent="per_thread" in where)
+    # The variable keeps a text. Only one that lives as long as the program is right.
+    ends = 'pick(std::string("a").view())', 'pick(&String::from("a"))'
+    for name, right in {"literal": ('pick("a")', 'pick("a")'), "other_global": ("pick(name.view())", "pick(&NAME)"),
+                        "nested": ("pick(pick(name.view()))", "pick(pick(&NAME))")}.items():
+        each = tuple(tuple("".join(parts) for parts in zip(uses, FORM_NUM, PICKED, (
+            f"std::string_view<static> kept = {value[0]};\n", f"static KEPT: LazyLock<&'static str> = LazyLock::new(|| {value[1]});\n"))) for value in (right, ends))
+        steps = "m = m + int(kept.size());", "m += KEPT.len() as i32;"
+        routes += form("initializer_calls", f"text_{name}", each, steps, steps, ())
+    # `made` gives back what a local owns.
+    gives = tuple((f"std::string_view<static> made() {{ {body[0]} }}\nstd::string_view<static> kept = made();\n",
+                   f"fn made() -> &'static str {{ {body[1]} }}\nstatic KEPT: LazyLock<&'static str> = LazyLock::new(|| made());\n") for body in (
+        ("return name.view();", "&NAME"), ('std::string own = std::string("a"); return own.view();', 'let own = String::from("a"); &own')))
+    routes += form("initializer_calls", "text_returned", tuple(tuple("".join(parts) for parts in zip(uses, FORM_NUM, PICKED, one)) for one in gives),
+                   ("m = m + int(kept.size());", "m += KEPT.len() as i32;"), ("m = m + int(kept.size());", "m += KEPT.len() as i32;"), ())
+    return tuple(routes)
+
+
+# C calls a function with an argument. A pointer has no lifetime in either language, and a text lives during the call.
+C_KINDS = {
+    "pointer": ("using Look = (const int*) -> void;\nextern \"C\" { void now(Look f, const int* p); }\n",
+                "const int* p", "mut int y = 0; unsafe { y = *p; }", "unsafe { now(look, &x.n); }",
+                "unsafe extern \"C\" { fn now(f: extern \"C\" fn(*const i32), p: *const i32); }\n",
+                "extern \"C\" ", "p: *const i32", "let mut y = 0; unsafe { y = *p; }", "unsafe { now(look, &x.n); }"),
+    "text": ("using Look = (std::string_view) -> void;\nextern \"C\" { void now(Look f, std::string_view t); }\n",
+             "std::string_view t", "mut int y = int(t.size());", "unsafe { now(look, \"a\"); }",
+             "fn now(f: for<'x> fn(&'x str), t: &str) { f(t) }\n", "", "t: &str", "let mut y = t.len() as i32;", "now(look, \"a\");")}
+
+
+def native_arguments() -> tuple[Route, ...]:
+    routes, uses = [], ("import std.string;\n", "use std::sync::{Mutex, atomic::{AtomicI32, Ordering}};\nstatic TOTAL: AtomicI32 = AtomicI32::new(0);\n")
+    head = tuple("".join(parts) for parts in zip(uses, FORM_NUM, ("mut int total = 0;\n", "")))
+    for kind, (native, parameter, reads, call, rust_native, linkage, rust_parameter, rust_reads, rust_call) in C_KINDS.items():
+        for name, right, wrong in (
+                ("local", ("int& r = y; total = r; y = 2;", "let r = &y; TOTAL.store(*r, Ordering::Relaxed); y = 2;"),
+                 ("int& r = y; y = 2; total = r;", "let r = &y; y = 2; TOTAL.store(*r, Ordering::Relaxed);")),
+                ("object", ("V<_> v = V<_>(y); total = v.value; y = 2;", "let v = V { value: &y }; TOTAL.store(*v.value, Ordering::Relaxed); y = 2;"),
+                 ("V<_> v = V<_>(y); y = 2; total = v.value;", "let v = V { value: &y }; y = 2; TOTAL.store(*v.value, Ordering::Relaxed);")),
+                ("exclusive", ("mut int& r = y; r = 3; total = y;", "let r = &mut y; *r = 3; TOTAL.store(y, Ordering::Relaxed);"),
+                 ("mut int& r = y; total = y; r = 3;", "let r = &mut y; TOTAL.store(y, Ordering::Relaxed); *r = 3;"))):
+            each = tuple((f"{head[0]}{native}void look({parameter}) {{ {reads} {body[0]} }}\n",
+                          f"{head[1]}{rust_native}{linkage}fn look({rust_parameter}) {{ {rust_reads} {body[1]} }}\n") for body in (right, wrong))
+            routes += form("native_argument", f"{kind}_{name}", each, (f"{call} m = m + 1;", f"{rust_call} m += 1;"), (f"{call} m = m + 1;", f"{rust_call} m += 1;"), ())
+    native, _, _, _, rust_native, *_ = C_KINDS["text"]
+    counts = ("void look(std::string_view t) { total = int(t.size()); }\n", "fn look(t: &str) { TOTAL.store(t.len() as i32, Ordering::Relaxed); }\n")
+    both = f"{head[0]}{native}{counts[0]}", f"{head[1]}{rust_native}{counts[1]}"
+    given = ("unsafe { now(look, v); } m = m + 1;", "now(look, v); m += 1;")
+    own = 'mut std::string s = std::string("a"); std::string_view v = s.view();', 'let mut s = String::from("a"); let v = s.as_str();'
+    for event, change in {"changed": ('s = std::string("bc");', 's = String::from("bc");'), "moved": ("std::string other = std::move(s);", "let other = s;")}.items():
+        routes += ordered("native_argument", f"given_text_{event}", both, own, change, given, ())
+    # The callback keeps the text. It is right only if the type promises a text that always lives.
+    keeps = "mut std::string_view<static> kept = \"a\";\n", "static KEPT: Mutex<&'static str> = Mutex::new(\"a\");\n"
+    always = native.replace("std::string_view", "std::string_view<static>"), "fn now(f: fn(&'static str), t: &'static str) { f(t) }\n"
+    body = "void look(std::string_view<static> t) { kept = t; }\n", "fn look(t: &'static str) { *KEPT.lock().unwrap() = t; }\n"
+    call = 'unsafe { now(look, "a"); } m = m + 1;', 'now(look, "a"); m += 1;'
+    routes += form("native_argument", "text_kept", ((head[0] + keeps[0] + always[0] + body[0], head[1] + keeps[1] + always[1] + body[1]),
+                                                    (head[0] + keeps[0] + native + body[0], head[1] + keeps[1] + rust_native + body[1])), call, call, (),
+                   wrong_options=dict(unrelated=True))
+    # A global that the callback changes. The Rust program passes it along.
+    state = (f"{head[0]}{native}{counts[0]}", f"{head[1]}fn now(s: &mut i32, f: for<'x> fn(&mut i32, &'x str), t: &str) {{ f(s, t) }}\n"
+             "fn look(s: &mut i32, t: &str) { *s = t.len() as i32; }\n")
+    for name, start, use in (("reference", ("int& r = total;", "let mut total = 0; let r = &total;"), ("m = m + 1 + r;", "m += 1 + *r;")),
+                             ("object", ("V<_> r = V<_>(total);", "let mut total = 0; let r = V { value: &total };"), ("m = m + 1 + r.value;", "m += 1 + *r.value;"))):
+        routes += ordered("native_argument", f"changes_global_{name}", state, start, ('unsafe { now(look, "ab"); }', 'now(&mut total, look, "ab");'), use, ())
+    return tuple(routes)
+
+
+TOOLS = (
+    "async bool more(int& n) { await std::async::yield_now(); return n < 1; }\n"
+    "async V<a> next<lifetime a>(int&<a> n) { await std::async::yield_now(); return V<_>(n); }\nbool small(V v) { return v.value < 1; }\n"
+    "class Tools {\npublic:\n  Tools() = default;\n  static async int look(int& n) { await std::async::yield_now(); return n; }\n"
+    "  static async int fill(mut int& n) { await std::async::yield_now(); n = 1; return n; }\n"
+    "  static async V<a> make<lifetime a>(int&<a> n) { await std::async::yield_now(); return V<_>(n); }\n"
+    "  static async T same<T>(T value) { await std::async::yield_now(); return value; }\n"
+    "  async T method<T>(T value) { await std::async::yield_now(); return value; }\n};\n"
+    "async T echo<T>(T value) { await std::async::yield_now(); return value; }\nasync int counts<T>(T& value) { await std::async::yield_now(); return 1; }\n"
+    "class Box<T> {\npublic:\n  mut T item;\n  Box(mut T item) : item(std::move(item)) {}\n  async T& get() { await std::async::yield_now(); return this.item; }\n"
+    "  async int set(T value) mut { await std::async::yield_now(); this.item = value; return 0; }\n};\n",
+    "async fn more(n: &i32) -> bool { yield_now().await; *n < 1 }\nasync fn next<'a>(n: &'a i32) -> V<'a> { yield_now().await; V { value: n } }\n"
+    "fn small(v: V) -> bool { *v.value < 1 }\nstruct Tools {}\nimpl Tools {\n  async fn look(n: &i32) -> i32 { yield_now().await; *n }\n"
+    "  async fn fill(n: &mut i32) -> i32 { yield_now().await; *n = 1; *n }\n  async fn make<'a>(n: &'a i32) -> V<'a> { yield_now().await; V { value: n } }\n"
+    "  async fn same<T>(value: T) -> T { yield_now().await; value }\n  async fn method<T>(&self, value: T) -> T { yield_now().await; value }\n}\n"
+    "async fn echo<T>(value: T) -> T { yield_now().await; value }\nasync fn counts<T>(_value: &T) -> i32 { yield_now().await; 1 }\n"
+    "struct Holds<T> { item: T }\nimpl<T> Holds<T> {\n  async fn get(&self) -> &T { yield_now().await; &self.item }\n"
+    "  async fn set(&mut self, value: T) -> i32 { yield_now().await; self.item = value; 0 }\n}\n")
+CONDITIONS = {
+    "while": ("while ($) { x.n = 6; }", "while $ { x.n = 6; }"), "for": ("for (mut int i = 0; $; ++i) { x.n = 6; }", "loop { if !$ { break; } x.n = 6; }"),
+    "if": ("if ($) { x.n = 6; }", "if $ { x.n = 6; }"), "both": ("while (m < 0 || $) { x.n = 6; }", "while m < 0 || $ { x.n = 6; }")}
+ASKS = {"argument": ("await more(x.n)", "more(&x.n).await"), "object": ("small(await next(x.n))", "small(next(&x.n).await)")}
+SETS = "x.n = 2;", "x.n = 2;"
+
+
+def async_conditions() -> tuple[Route, ...]:
+    routes, both = [], tuple(a + b for a, b in zip(FORM_NUM, TOOLS))
+    for loop, (gti, rust) in CONDITIONS.items():
+        for ask, (value, rust_value) in ASKS.items():
+            change = gti.replace("$", value), rust.replace("$", rust_value)
+            routes += ordered("async_condition", f"{loop}_{ask}_changes", both, ("int& r = x.n;", "let r = &x.n;"), change, ("m = m + r;", "m += *r;"), (), task=True)
+            # The condition only reads, which a `mut` borrow forbids.
+            reads = gti.replace("x.n = 6;", "m = 9;").replace("$", value), rust.replace("x.n = 6;", "m = 9;").replace("$", rust_value)
+            routes += ordered("async_condition", f"{loop}_{ask}_reads", both, ("mut int& r = x.n;", "let r = &mut x.n;"), reads,
+                              ("r = 1; m = m + r;", "*r = 1; m += *r;"), (), task=True)
+    # A borrow from an earlier step is still there when the next step changes the owner.
+    loop = ("mut std::vector<V<_>> out{}; mut int i = 0; while (await more(i)) { out.push_back(V<_>(x.n)); ! i = i + 1; } m = m + out[0u64].value;",
+            "let mut out = Vec::new(); let mut i = 0; while more(&i).await { out.push(V { value: &x.n }); ! i = i + 1; } m += *out[0].value;")
+    routes += form("async_condition", "kept_over_steps", both, tuple(text.replace(" !", "") + " x.n = 2;" for text in loop), tuple(text.replace("!", "x.n = 2;") for text in loop), (), task=True)
+    return tuple(routes)
+
+
+def static_and_generic_tasks() -> tuple[Route, ...]:
+    routes, both = [], tuple(a + b for a, b in zip(FORM_NUM, TOOLS))
+    # What the call gives keeps `x.n` borrowed: a task, or a value.
+    for name, start, use in (
+            ("static_task", ("auto t = Tools::look(x.n);", "let t = Tools::look(&x.n);"), ("m = m + await t;", "m += t.await;")),
+            ("static_mut_task", ("auto t = Tools::fill(x.n);", "let t = Tools::fill(&mut x.n);"), ("m = m + await t;", "m += t.await;")),
+            ("static_result", ("V<_> v = await Tools::make(x.n);", "let v = Tools::make(&x.n).await;"), ("m = m + v.value;", "m += *v.value;")),
+            ("static_generic", ("V<_> v = await Tools::same(V<_>(x.n));", "let v = Tools::same(V { value: &x.n }).await;"), ("m = m + v.value;", "m += *v.value;")),
+            ("generic_task", ("auto t = counts(x.n);", "let t = counts(&x.n);"), ("m = m + await t;", "m += t.await;")),
+            ("generic_object_task", ("auto t = echo(V<_>(x.n));", "let t = echo(V { value: &x.n });"), ("V<_> v = await t; m = m + v.value;", "let v = t.await; m += *v.value;")),
+            ("generic_result", ("V<_> v = await echo(V<_>(x.n));", "let v = echo(V { value: &x.n }).await;"), ("m = m + v.value;", "m += *v.value;")),
+            ("generic_method", ("Tools tools{}; V<_> v = await tools.method(V<_>(x.n));", "let tools = Tools {}; let v = tools.method(V { value: &x.n }).await;"),
+             ("m = m + v.value;", "m += *v.value;")),
+            ("generic_class", ("mut Box<V<_>> box = Box<V<_>>(V<_>(x.n));", "let mut box_ = Holds { item: V { value: &x.n } };"),
+             ("V<_>& v = await box.get(); m = m + v.value;", "let v = box_.get().await; m += *v.value;"))):
+        routes += ordered("async_static_generic", name, both, start, SETS, use, (), task=True)
+    box = "mut Box<int> box = Box<int>(1);", "let mut box_ = Holds { item: 1 };"
+    for name, change in (("written", ("box.item = 2;", "box_.item = 2;")), ("other_task", ("[[discard]] await box.set(2);", "box_.set(2).await;"))):
+        routes += ordered("async_static_generic", f"generic_reference_{name}", both, (f"{box[0]} int& r = await box.get();", f"{box[1]} let r = box_.get().await;"),
+                          change, ("m = m + r;", "m += *r;"), (), task=True)
+    body = "await std::async::yield_now();", "yield_now().await;"
+    for name, functions, steps in (
+            ("static_body", ("class Bad {\npublic:\n  static async int get() { @BODY@ return k; }\n};\n", "struct Bad {}\nimpl Bad { async fn get() -> i32 { @BODY@ k } }\n"),
+             ("m = m + await Bad::get();", "m += Bad::get().await;")),
+            ("generic_body", ("async T bad<T>(T value) { @BODY@ return value; }\n", "async fn bad<T>(value: T) -> T { @BODY@ value }\n"),
+             ("m = m + await bad(1);", "m += bad(1).await;")),
+            ("generic_method_body", ("class Bad<T> {\npublic:\n  mut T item;\n  Bad(mut T item) : item(std::move(item)) {}\n  async int get() { @BODY@ return k; }\n};\n",
+                                     "struct Bad<T> { item: T }\nimpl<T> Bad<T> { async fn get(&self) -> i32 { @BODY@ k } }\n"),
+             ("Bad<int> bad = Bad<int>(1); m = m + await bad.get();", "let bad = Bad { item: 1 }; m += bad.get().await;"))):
+        waits = tuple(text.replace("@BODY@", f"{wait} @BODY@") for text, wait in zip(functions, body))
+        routes += in_bodies("async_static_generic", name, tuple(a + b for a, b in zip(FORM_NUM, waits)), steps, (), task=True)
+    return tuple(routes)
+
+
+# Async functions that await themselves. GTI gives such a call an allocation of its own; Rust writes the box.
+RECURSIVE = (
+    "async int down(int& n, int d) { if (d == 0) { return n; } return await down(n, d - 1); }\n"
+    "async int fill(mut int& n, int d) { if (d == 0) { n = 1; return n; } return await fill(n, d - 1); }\n"
+    "async int seen(V v, int d) { if (d == 0) { return v.value; } return await seen(v, d - 1); }\n"
+    "async int odd(int& n, int d);\nasync int even(int& n, int d) { if (d == 0) { return n; } return await odd(n, d - 1); }\n"
+    "async int odd(int& n, int d) { if (d == 0) { return n; } return await even(n, d - 1); }\n"
+    "class Tree {\npublic:\n  mut int n = 1;\n  Tree() = default;\n  async int walk(int d) { if (d == 0) { return this.n; } return await this.walk(d - 1); }\n};\n",
+    "async fn down(n: &i32, d: i32) -> i32 { if d == 0 { return *n; } Box::pin(down(n, d - 1)).await }\n"
+    "async fn fill(n: &mut i32, d: i32) -> i32 { if d == 0 { *n = 1; return *n; } Box::pin(fill(n, d - 1)).await }\n"
+    "async fn seen(v: V<'_>, d: i32) -> i32 { if d == 0 { return *v.value; } Box::pin(seen(v, d - 1)).await }\n"
+    "async fn even(n: &i32, d: i32) -> i32 { if d == 0 { return *n; } Box::pin(odd(n, d - 1)).await }\n"
+    "async fn odd(n: &i32, d: i32) -> i32 { if d == 0 { return *n; } Box::pin(even(n, d - 1)).await }\n"
+    "struct Tree { n: i32 }\nimpl Tree { async fn walk(&self, d: i32) -> i32 { if d == 0 { return self.n; } Box::pin(self.walk(d - 1)).await } }\n")
+
+
+def recursive_tasks() -> tuple[Route, ...]:
+    routes, both = [], tuple(a + b for a, b in zip(FORM_NUM, RECURSIVE))
+    awaits = "m = m + await t;", "m += t.await;"
+    for name, start, change in (
+            ("argument", ("auto t = down(x.n, 2);", "let t = down(&x.n, 2);"), SETS),
+            ("exclusive", ("auto t = fill(x.n, 2);", "let t = fill(&mut x.n, 2);"), ("m = m + x.n - 1;", "m += x.n - 1;")),
+            ("object", ("auto t = seen(V<_>(x.n), 2);", "let t = seen(V { value: &x.n }, 2);"), SETS),
+            ("two_functions", ("auto t = even(x.n, 3);", "let t = even(&x.n, 3);"), SETS),
+            ("method", ("mut Tree tree{}; auto t = tree.walk(2);", "let mut tree = Tree { n: 1 }; let t = tree.walk(2);"), ("tree.n = 2;", "tree.n = 2;")),
+            ("moved", ("auto t = down(x.n, 2);", "let t = down(&x.n, 2);"), ("Num y = std::move(x);", "let y = x;"))):
+        routes += ordered("async_recursive", name, both, start, change, awaits, (), task=True)
+    # The fault is in a step that another step of the same function waits for.
+    call = "m = m + await steps(x.n, 2);", "m += steps(&mut x.n, 2).await;"
+    for name, right, wrong in (
+            ("reads_over_call", ("int& r = n; int k = r; int all = await steps(n, d - 1); return all + k - 1;",
+                                 "let r = &*n; let k = *r; let all = Box::pin(steps(n, d - 1)).await; all + k - 1"),
+             ("int& r = n; int all = await steps(n, d - 1); int k = r; return all + k - 1;",
+              "let r = &*n; let all = Box::pin(steps(n, d - 1)).await; let k = *r; all + k - 1")),
+            ("own_local", ("mut int own = 1; auto t = steps(own, d - 1); int all = await t; own = 2; return all;",
+                           "let mut own = 1; let t = Box::pin(steps(&mut own, d - 1)); let all = t.await; own = 2; all"),
+             ("mut int own = 1; auto t = steps(own, d - 1); own = 2; int all = await t; return all;",
+              "let mut own = 1; let t = Box::pin(steps(&mut own, d - 1)); own = 2; let all = t.await; all")),
+            ("two_at_once", ("auto t = steps(n, d - 1); int all = await t; auto u = steps(n, d - 1); return all + await u - 1;",
+                             "let t = Box::pin(steps(n, d - 1)); let all = t.await; let u = Box::pin(steps(n, d - 1)); all + u.await - 1"),
+             ("auto t = steps(n, d - 1); auto u = steps(n, d - 1); int all = await t; return all + await u - 1;",
+              "let t = Box::pin(steps(n, d - 1)); let u = Box::pin(steps(n, d - 1)); let all = t.await; all + u.await - 1"))):
+        each = tuple((f"{FORM_NUM[0]}async int steps(mut int& n, int d) {{ if (d == 0) {{ return n; }} {body[0]} }}\n",
+                      f"{FORM_NUM[1]}async fn steps(n: &mut i32, d: i32) -> i32 {{ if d == 0 {{ return *n; }} {body[1]} }}\n") for body in (right, wrong))
+        routes += form("async_recursive", name, each, call, call, (), task=True)
+    # The result borrows from the argument of the first call, or from the last step's own variable.
+    each = tuple((f"{FORM_NUM[0]}async V<a> pick<lifetime a>(int&<a> n, int d) {{ {body[0]} return await pick(n, d - 1); }}\n",
+                  f"{FORM_NUM[1]}async fn pick<'a>(n: &'a i32, d: i32) -> V<'a> {{ {body[1]} Box::pin(pick(n, d - 1)).await }}\n") for body in (
+        ("if (d == 0) { return V<_>(n); }", "if d == 0 { return V { value: n }; }"),
+        ("int own = 1; if (d == 0) { return V<_>(own); }", "let own = 1; if d == 0 { return V { value: &own }; }")))
+    take = "V<_> v = await pick(x.n, 2);", "let v = pick(&x.n, 2).await;"
+    gives = "m = m + v.value;", "m += *v.value;"
+    routes += form("async_recursive", "result", each, *((f"{take[0]} {gives[0]}", f"{take[1]} {gives[1]}"),) * 2, (), task=True)
+    routes += ordered("async_recursive", "result_changed", each[0], take, SETS, gives, (), task=True)
+    refers = (each[0][0].replace("async V<a>", "async int&<a>").replace("return V<_>(n)", "return n"),
+              each[0][1].replace("-> V<'a>", "-> &'a i32").replace("V { value: n }", "n"))
+    routes += ordered("async_recursive", "reference_changed", refers, ("int& v = await pick(x.n, 2);", "let v = pick(&x.n, 2).await;"), SETS, ("m = m + v;", "m += *v;"), (), task=True)
+    return tuple(routes)
+
+
+WORKERS = (
+    "import std.thread;\nimport std.utility;\n"
+    "class Reads<lifetime a> {\n  int&<a> at;\npublic:\n  Reads(int&<a> at) : at(at) {}\n  void operator()() { int now = this.at; }\n};\n"
+    "class Writes<lifetime a> {\n  mut int&<a> at;\npublic:\n  Writes(mut int&<a> at) : at(at) {}\n  void operator()() mut { this.at = 1; }\n};\n"
+    "class Pair {\npublic:\n  mut int a = 1;\n  mut int b = 1;\n  Pair() = default;\n};\n",
+    "trait Work: Send { fn work(self); }\nstruct Reads<'a> { at: &'a i32 }\nimpl Work for Reads<'_> { fn work(self) { let _now = *self.at; } }\n"
+    "struct Writes<'a> { at: &'a mut i32 }\nimpl Work for Writes<'_> { fn work(self) { *self.at = 1; } }\n"
+    "struct Two { a: i32, b: i32 }\n"
+    "fn one<A: Work>(a: A) { std::thread::scope(|s| { s.spawn(|| a.work()); }); }\n"
+    "fn both<A: Work, B: Work>(a: A, b: B) { std::thread::scope(|s| { s.spawn(|| a.work()); s.spawn(|| b.work()); }); }\n")
+
+
+def workers() -> tuple[Route, ...]:
+    routes, both = [], tuple(a + b for a, b in zip(FORM_NUM, WORKERS))
+
+    def joined(*tasks: str) -> tuple[str, str]:
+        """`rx` is a worker that reads `x`, and `wx` one that writes to it."""
+        gti = ", ".join(f"{'Reads' if task[0] == 'r' else 'Writes'}<_>({task[1:]})" for task in tasks)
+        rust = ", ".join(f"Reads {{ at: &{task[1:]} }}" if task[0] == "r" else f"Writes {{ at: &mut {task[1:]} }}" for task in tasks)
+        return f"auto done = std::parallel_invoke({gti});", f"{'one' if len(tasks) == 1 else 'both'}({rust});"
+    owners, ends = ("mut Pair p{};", "let mut p = Two { a: 1, b: 1 };"), ("m = m + p.a;", "m += p.a;")
+
+    def pair(name: str, right: tuple[str, str], wrong: tuple[str, str]) -> list[Route]:
+        return form("workers", name, both, *(tuple(" ".join(parts) for parts in zip(owners, one, ends)) for one in (right, wrong)), (), concurrent=True)
+    routes += pair("two_read", joined("rp.a", "rp.a"), joined("wp.a", "rp.a"))
+    routes += pair("two_write", joined("wp.a", "wp.b"), joined("wp.a", "wp.a"))
+    routes += pair("read_then_write", joined("rp.b", "wp.a"), joined("rp.a", "wp.a"))
+    for name, start, change, use in (
+            ("reference_over_scope", ("int& r = x.n;", "let r = &x.n;"), joined("wx.n"), ("m = m + r;", "m += *r;")),
+            ("object_over_scope", ("V<_> v = V<_>(x.n);", "let v = V { value: &x.n };"), joined("wx.n"), ("m = m + v.value;", "m += *v.value;")),
+            ("exclusive_over_scope", ("mut int& r = x.n;", "let r = &mut x.n;"), joined("rx.n"), ("r = 1; m = m + 1;", "*r = 1; m += 1;")),
+            ("exclusive_beside_scope", ("mut int& r = x.n;", "let r = &mut x.n;"), joined("rx.n", "rx.n"), ("r = 1; m = m + 1;", "*r = 1; m += 1;")),
+            ("task_kept", ("Reads<_> work = Reads<_>(x.n);", "let work = Reads { at: &x.n };"), SETS,
+             ("auto done = std::parallel_invoke(std::move(work)); m = m + 1;", "one(work); m += 1;")),
+            ("mut_task_kept", ("mut Writes<_> work = Writes<_>(x.n);", "let work = Writes { at: &mut x.n };"), SETS,
+             ("auto done = std::parallel_invoke(std::move(work)); m = m + 1;", "one(work); m += 1;"))):
+        routes += ordered("workers", name, both, start, change, use, (), concurrent=True)
+    routes += in_bodies("workers", "body_in_scope", tuple(a + b for a, b in zip(FORM_NUM, (
+        WORKERS[0] + "class Bad {\npublic:\n  Bad() = default;\n  void operator()() { @BODY@ }\n};\n",
+        WORKERS[1] + "struct Bad {}\nimpl Work for Bad { fn work(self) { @BODY@ } }\n"))),
+        ("auto done = std::parallel_invoke(Bad()); m = m + 1;", "one(Bad {}); m += 1;"), (), concurrent=True)
+    starts = ("auto t = std::thread::start([]() -> void { $ }); m = m + 1;", "let t = std::thread::spawn(|| { $ }); m += 1;")
+    routes += form("workers", "body_started", both, *(tuple(text.replace("$", body) for text, body in zip(starts, bodies)) for bodies in FORM_BODY), (), concurrent=True)
+    return tuple(routes)
+
+
+# An object whose destructor reads its borrow, by where it lives: the declarations and the variable `o`.
+ENDS_IN = {
+    "itself": ("Ends<_> o = Ends<_>(x.n);", "let _o = Ends { at: &x.n };"),
+    "generic": ("Holds<Ends<_>> o = Holds<Ends<_>>(Ends<_>(x.n));", "let _o = Keeps { item: Ends { at: &x.n } };"),
+    "own_generic": ("Quits<V<_>> o = Quits<V<_>>(V<_>(x.n));", "let _o = Quits { item: V { value: &x.n } };"),
+    "derived": ("More<_> o = More<_>(x.n);", "let _o = More { base: Ends { at: &x.n } };"),
+    "field": ("Owns<_> o = Owns<_>(x.n);", "let _o = Owns { inner: Ends { at: &x.n } };"),
+    "list": ("mut std::vector<Ends<_>> o{}; o.push_back(Ends<_>(x.n));", "let mut _o = Vec::new(); _o.push(Ends { at: &x.n });"),
+    "closure": ("Ends<_> e = Ends<_>(x.n); auto o = [e = std::move(e)]() -> int { return 1; };",
+                "let e = Ends { at: &x.n }; let _o = move || { let _e = &e; 1 };")}
+ENDS = ("class Ends<lifetime a> {\npublic:\n  int&<a> at;\n  Ends(int&<a> at) : at(at) {}\n  ~Ends() { int now = this.at; }\n};\n"
+        "class Holds<T> {\npublic:\n  mut T item;\n  Holds(mut T item) : item(std::move(item)) {}\n};\n"
+        "class Quits<T> {\npublic:\n  mut T item;\n  Quits(mut T item) : item(std::move(item)) {}\n  ~Quits() { T& last = this.item; }\n};\n"
+        "class More<lifetime a> : public Ends<a> {\npublic:\n  More(int&<a> at) : Ends<a>(at) {}\n};\n"
+        "class Owns<lifetime a> {\npublic:\n  Ends<a> inner;\n  Owns(int&<a> at) : inner(Ends<_>(at)) {}\n};\n",
+        "struct Ends<'a> { at: &'a i32 }\nimpl Drop for Ends<'_> { fn drop(&mut self) { let _now = *self.at; } }\n"
+        "struct Keeps<T> { item: T }\nstruct Quits<T> { item: T }\nimpl<T> Drop for Quits<T> { fn drop(&mut self) { let _last = &self.item; } }\n"
+        "struct More<'a> { base: Ends<'a> }\nstruct Owns<'a> { inner: Ends<'a> }\n")
+
+
+def ended_objects() -> tuple[Route, ...]:
+    routes, both = [], tuple(a + b for a, b in zip(FORM_NUM, ENDS))
+    waits = " await std::async::yield_now();", " yield_now().await;"
+    for where, made in ENDS_IN.items():
+        for name, task, wait in (("function", False, ("", "")), ("task", True, ("", "")), ("task_over_await", True, waits)):
+            right = tuple(f"{{ {start}{pause} }} {change}" for start, pause, change in zip(made, wait, SETS))
+            wrong = tuple(f"{{ {start}{pause} {change} }}" for start, pause, change in zip(made, wait, SETS))
+            routes += form("ended_object", f"{where}_in_{name}", both, tuple(f"{text} {end}" for text, end in zip(right, ("m = 1;", "m = 1;"))),
+                           tuple(f"{text} {end}" for text, end in zip(wrong, ("m = 1;", "m = 1;"))), (), task=task)
+    return tuple(routes)
+
+
+ADDED = Group(
+    "Forms that no pair contained. `std::formatter` and `std::formatting` are `Display`, `std::hash` and `std::hashing` are `Hash`. An initializer that runs code "
+    "is a `LazyLock`, and a `thread_local` one a `thread_local!`. C's text argument is `&str` in a `for<'x> fn`. An async function that awaits itself is boxed. "
+    "`std::parallel_invoke` is `std::thread::scope`, and `std::thread::start` is `std::thread::spawn`.",
+    (Shape("formatted", formatted()), Shape("hashed", hashed()), Shape("initializer_calls", initialized()),
+     Shape("native_argument", native_arguments()),
+     Shape("async_condition", async_conditions()), Shape("async_static_generic", static_and_generic_tasks()),
+     Shape("async_recursive", recursive_tasks()), Shape("workers", workers()),
+     Shape("ended_object", ended_objects())))
+
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
@@ -7127,6 +7615,7 @@ GROUPS: dict[str, Group] = {
     "static storage": STATIC_STORAGE, "global writers": GLOBAL_WRITERS,
     "written forms": FORMS,
     "form of the holder": HOLDER,
+    "added forms": ADDED,
     "kept task": Group(
         "A task that is kept borrows what its call borrowed until `await`. A Rust future does the same, although it starts later and a "
         "dropped one ends. `std::async::cancel` only asks, so in Rust it returns the same future. In a comparison only the borrows count.",

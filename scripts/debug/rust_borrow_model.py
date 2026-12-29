@@ -772,6 +772,11 @@ def with_calls(chosen: Iterable[Case]) -> Iterator[Case]:
             yield replace(case, use=CALLED)
 
 
+# Each of these programs has its own function, and what follows its call in `main` changes nothing.
+ADDED_FORMS = ("formatted.", "hashed.", "initializer_calls.", "native_argument.", "async_condition.", "async_static_generic.", "async_recursive.", "workers.",
+               "ended_object.")
+
+
 def admissible(case: Case) -> bool:
     if case.use == CALLED:
         return read_by_call(case) is not None and admissible(replace(case, use="value"))
@@ -812,7 +817,8 @@ def admissible(case: Case) -> bool:
     alone = route.inner or route.unrelated
     if route.exclusive and case.control == "loop" and case.event != "none":
         return False
-    if case.event == "write_after_use" and case.route.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.")):
+    if case.event == "write_after_use" and case.route.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.",
+                                                                    *ADDED_FORMS)):
         return False  # many programs, and the event in `main` changes nothing for them
     return not alone or case.event in ("none", "write_after_use")
 

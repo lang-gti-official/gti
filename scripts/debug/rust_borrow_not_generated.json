@@ -1,12 +1,7 @@
 {
  "about": "What no generated pair contains, so no number of the comparison says anything about it. `refused` has a valid program for each form that GTI refuses if it borrows. A run fails once GTI takes one, or refuses it for another reason: then the form needs pairs.",
  "not_generated": [
-  {"form": "formatting and hashing a type of the program", "part": "generics"},
-  {"form": "an initializer of a global, `static` or `thread_local` variable that calls a function", "part": "other"},
-  {"form": "a callback that C calls with a pointer or text as its argument", "part": "closures"},
-  {"form": "a closure that carries a reference into its owner's own storage out of a function", "part": "closures", "known": "No function can name that result, see below."},
-  {"form": "`await` in the condition of a loop, a static async method, a generic async function", "part": "async", "known": "By hand in the gate set `forms_without_pairs`. All of them are unsupported, as every async body is."},
-  {"form": "an async function that awaits itself through a box, a borrow across two workers", "part": "async"}
+  {"form": "a task that is given up while another worker still runs its job", "part": "async"}
  ],
  "refused": [
   {"form": "a conversion to a type that borrows", "part": "other",
@@ -114,7 +109,31 @@
   {"form": "an async closure that returns a reference to its capture", "part": "closures", "codes": ["GTI-S2133"], "program": "import std.async;\nasync int run() {\n  int g = 1;\n  int k = 2;\n  auto l = async [&k](int& x) -> int& { return k; };\n  int& r = await l(g);\n  return r - 2;\n}\nint main() { return 0; }\n"},
   {"form": "a closure in a closure that borrows what the outer one borrowed", "part": "closures", "codes": ["GTI-S2045"], "program": "int main() {\n  int n = 1;\n  auto outer = [&n]() -> int {\n    auto inner = [&n]() -> int { return n; };\n    return inner();\n  };\n  return outer() - 1;\n}\n"},
   {"form": "a generic call operator", "part": "closures", "codes": ["GTI-P0001"], "program": "class Same {\npublic:\n  Same() = default;\n  T operator()<T>(T x) requires std::copyable<T> { return x; }\n};\nint main() {\n  Same same{};\n  return same(1) - 1;\n}\n"},
-  {"form": "an invocation pointer to a function that C defines", "part": "closures", "codes": ["GTI-S2090"], "program": "import std.functional;\n\nextern \"C\" { int abs(int value); }\n\nint main() {\n  std::function_ptr<int(int)> call{abs};\n  return call(1) - 1;\n}\n"}
+  {"form": "an invocation pointer to a function that C defines", "part": "closures", "codes": ["GTI-S2090"], "program": "import std.functional;\n\nextern \"C\" { int abs(int value); }\n\nint main() {\n  std::function_ptr<int(int)> call{abs};\n  return call(1) - 1;\n}\n"},
+  {"form": "a hashed key that borrows, in a map", "part": "generics",
+   "codes": ["GTI-S2018", "GTI-S2019", "GTI-S2029"],
+   "program": "import std.functional;\nimport std.unordered_map;\nstruct Key<lifetime a> {\n  int&<a> at;\n  Key(int&<a> at) : at(at) {}\n  bool operator==(Key& other) { return this.at == other.at; }\n  bool operator!=(Key& other) { return this.at != other.at; }\n};\nclass std::hash<Key<_>> {\npublic:\n  hash() = default;\n  std::size_t operator()(Key& x) { return std::size_t(x.at); }\n};\nint main() {\n  int n = 1;\n  mut std::unordered_map<Key<_>, int, std::hash<Key<_>>> map{};\n  map.insert_or_assign(Key<_>(n), 1);\n  return map.at(Key<_>(n)) - 1;\n}\n"},
+  {"form": "a `static` variable of a function whose initializer calls a function that is not `constexpr`", "part": "other",
+   "codes": ["GTI-S2057"],
+   "program": "int made() { return 1; }\nint whole() {\n  static int total = made();\n  return total;\n}\nint main() { return whole() - 1; }\n"},
+  {"form": "a `std::function` that borrows from its owner's storage, out of a method", "part": "closures",
+   "codes": ["GTI-S2018"],
+   "program": "import std.functional;\nclass Num {\npublic:\n  mut int n = 1;\n  Num() = default;\n  std::function<int()> look() {\n    int& r = this.n;\n    return std::function<int()>([&r]() -> int { return r; });\n  }\n};\nint main() {\n  Num x{};\n  auto f = x.look();\n  return f() - 1;\n}\n"},
+  {"form": "a task in a `std::unique_ptr`, even one that owns all it uses", "part": "async",
+   "codes": ["GTI-S2018"],
+   "program": "import std.async;\nimport std.memory;\nimport std.utility;\nasync int look(int& n) {\n  await std::async::yield_now();\n  return n;\n}\nasync int go() {\n  int n = 1;\n  mut std::unique_ptr<std::task<int>> next = std::make_unique<std::task<int>>(look(n));\n  return n;\n}\nint main() { return std::async::run(go()) - 1; }\n"},
+  {"form": "a started thread whose task borrows a global", "part": "closures",
+   "codes": ["GTI-S2084"],
+   "program": "//@ execution-profile: concurrent\nimport std.thread;\nclass Reads<lifetime a> {\n  int&<a> at;\npublic:\n  Reads(int&<a> at) : at(at) {}\n  void operator()() { int now = this.at; }\n};\nint n = 1;\nint main() {\n  auto t = std::thread::start(Reads<_>(n));\n  return 0;\n}\n"},
+  {"form": "a global whose class has a lifetime, even `static`", "part": "other",
+   "codes": ["GTI-S2045"],
+   "program": "int one = 1;\nstruct Look<lifetime a> {\n  int&<a> at;\n  Look(int&<a> at) : at(at) {}\n};\nLook<static> kept = Look<_>(one);\nint main() { return kept.at - 1; }\n"},
+  {"form": "a job of `std::async::pool` that borrows", "part": "async",
+   "codes": ["GTI-S2018", "GTI-S2029"],
+   "program": "//@ execution-profile: concurrent\nimport std.async;\nimport std.async.pool;\nasync int work(std::async::pool& workers) {\n  int n = 1;\n  int& r = n;\n  auto t = workers.run(async [&r]() -> int { return r; });\n  auto done = await std::move(t);\n  return done.has_value() ? 0 : 1;\n}\nint main() { return 0; }\n"},
+  {"form": "a virtual async method", "part": "async",
+   "codes": ["GTI-S2131"],
+   "program": "import std.async;\ninterface Look {\n  virtual async int look(int& n);\n};\nclass Real : public Look {\npublic:\n  Real() = default;\n  async int look(int& n) override {\n    await std::async::yield_now();\n    return n;\n  }\n};\nasync int go() {\n  int n = 1;\n  Real real{};\n  Look& l = real;\n  return await l.look(n);\n}\nint main() { return std::async::run(go()) - 1; }\n"}
  ],
  "only_rust": {
   "about": "Forms of Rust that GTI doesn't have, so no pair compares them. Nothing has to be done for the switch.",

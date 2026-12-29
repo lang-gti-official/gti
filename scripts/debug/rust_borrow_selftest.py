@@ -42,7 +42,7 @@ class ModelTest(unittest.TestCase):
             for text in model.render(case):
                 self.assertEqual(text.count("{"), text.count("}"), case.key)
                 # `name{}` and ` {}` are GTI; anything else is a hole nobody filled.
-                self.assertNotRegex(text, r"(?<![\w ])\{\}", case.key)
+                self.assertNotRegex(text, r"(?<![\w \"])\{\}", case.key)
         self.assertGreater(len(keys), 5000)
 
     def test_every_axis_value_is_used(self) -> None:
@@ -550,6 +550,11 @@ class VerdictTest(unittest.TestCase):
         rust = "static A: i32 = 1;\nthread_local! { static B: i32 = f(); }\nfn main() {}\n"
         self.assertEqual([name for _, name in comparison.rust_functions(rust)], ["module", "module", "main"])
 
+    def test_a_program_with_threads_gets_its_profile(self) -> None:
+        case = model.Case("int", "class", "workers.two_read", "once", "none", "value")
+        self.assertEqual(model.profile(model.render(case).gti), ["--execution-profile", "concurrent"])
+        self.assertEqual(model.profile(model.render(replace(case, route="hashed.protocol_moved")).gti), [])
+
     def test_a_wrong_function_that_is_accepted_beside_an_unsupported_body_is_found(self) -> None:
         def result(blamed: list[str], *bodies: tuple[str, str], functions: tuple[str, ...] = ()) -> comparison.Result:
             new = comparison.judge_new(0, report(bodies), "", None)[0]
@@ -955,7 +960,7 @@ class RunTest(unittest.TestCase):
         for name, events in by_route.items():
             route = model.find_route(name)
             if route.inner or route.unrelated:  # its own fault is the only one
-                self.assertEqual(events, {"none"} if name.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.")) else {"none", "write_after_use"}, name)
+                self.assertEqual(events, {"none"} if name.startswith(("statement_end.", "block_end.", "task_borrow.", "own_beside.", "constructor_lifetime.", "static_storage.", "kept_task.", *model.ADDED_FORMS)) else {"none", "write_after_use"}, name)
                 continue
             self.assertEqual("write_second" in events, bool(route.second), name)
             self.assertEqual("ends_second" in events,
