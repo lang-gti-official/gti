@@ -28,10 +28,10 @@ async int32_t functor() {
   return await task;
 }
 async int32_t erased_lambda(int32_t base) {
-  auto task = handler(async [base](int32_t n) -> int32_t {
+  auto task = handler(async [base](int32_t n) -> int32_t {  //~ ERROR GTI-S2045
     await std::async::yield_now();
     return base + n;
-  })(3);  //~ ERROR GTI-S2045
+  })(3);
   return await task;
 }
 async int32_t relayed() {
@@ -44,10 +44,10 @@ async int32_t combined() {
   return 0;
 }
 std::task<int32_t> returned() {
-  return Counter()();  //~ ERROR GTI-S2045
+  return Counter()();  //~ ERROR GTI-S2017
 }
 std::task<int32_t> returned_erased() {
-  return handler(twice)(3);  //~ ERROR GTI-S2045
+  return handler(twice)(3);  //~ ERROR GTI-S2017
 }
 
 int main() { return 0; }

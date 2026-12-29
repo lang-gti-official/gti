@@ -41,8 +41,8 @@ std::vector<View<a>> listOf<lifetime a>(int&<a> at) {
 
 std::vector<View<a>> list<lifetime a>(Growing<a> growing) {
   mut std::vector<View<a>> views{};
-  views.push_back(View<a>(growing.owner[0u64]));
-  return views;  //~ ERROR GTI-S2017
+  views.push_back(View<a>(growing.owner[0u64]));  //~ ERROR GTI-S2017
+  return views;
 }
 
 std::vector<View<a>> fromCall<lifetime a>(Growing<a> growing) {
@@ -51,14 +51,14 @@ std::vector<View<a>> fromCall<lifetime a>(Growing<a> growing) {
 
 Bag<a> member<lifetime a>(Growing<a> growing) {
   mut Bag<a> bag{};
-  bag.views.push_back(View<a>(growing.owner[0u64]));
-  return bag;  //~ ERROR GTI-S2017
+  bag.views.push_back(View<a>(growing.owner[0u64]));  //~ ERROR GTI-S2017
+  return bag;
 }
 
 Deep<a> nested<lifetime a>(Growing<a> growing) {
   mut Deep<a> deep{};
-  deep.bag.views.push_back(View<a>(growing.owner[0u64]));
-  return deep;  //~ ERROR GTI-S2017
+  deep.bag.views.push_back(View<a>(growing.owner[0u64]));  //~ ERROR GTI-S2017
+  return deep;
 }
 
 Slot<a> payload<lifetime a>(Growing<a> growing) {
