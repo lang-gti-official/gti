@@ -50,7 +50,7 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
     };
     std::vector<std::string> reasons;
     bool judged = false;
-    const bool native = kind == "accept" && source.contains("\n//! native\n");
+    const bool native = source.contains("\n//! native\n");
     options.nativeBorrowCheck = native;
     if (!native)
       options.inspectMir = [&](RegionSchemeProvider &schemes,
@@ -71,10 +71,10 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
     const auto result = Frontend(options).analyze(
         files[i], source, {library / "prelude.gti"}, {}, {library});
     if (native) {
-      judged = result.mirValid;
       for (const Diagnostic &error : result.diagnostics)
         if (error.severity == DiagnosticSeverity::Error)
           reasons.push_back(error.code + " " + error.message);
+      judged = result.mirValid || !reasons.empty();
     }
     const bool ok =
         judged &&

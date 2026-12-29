@@ -15084,7 +15084,7 @@ private:
       }
       if (derivedLoanEnds.rooted.contains(loan))
         output.loans[loan - 1].storedDependency = 0;
-      if (accessorResult != 0 &&
+      if (!nativeVerification && accessorResult != 0 &&
           output.loans[loan - 1].storedDependency !=
               output.loans[accessorResult - 1].storedDependency)
         valid = false;
@@ -26677,7 +26677,7 @@ private:
                 output.kind == MirBodyKind::Lambda &&
                 (value->info.type.kind == SemanticType::StringView ||
                  value->info.type.kind == SemanticType::CString);
-            if (!fieldRelay && !capturedTextReturn &&
+            if (!nativeVerification && !fieldRelay && !capturedTextReturn &&
                 (output.returnType.kind != SemanticType::Class ||
                  !value->info.traits.copyable || contents.groups.size() < 2 ||
                  !std::all_of(
