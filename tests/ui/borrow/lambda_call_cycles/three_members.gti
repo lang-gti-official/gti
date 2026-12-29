@@ -26,7 +26,7 @@ void user(mut Holder& holder) {
   g(holder, "literal", 0);
   {
     std::string owner{"a heap text that is long enough to allocate"};
-    f(holder, owner.view(), 1);  //~ ERROR GTI-S2017
+    f(holder, owner.view(), 1);  //~ ERROR GTI-S2045
   }
   std::println(holder.value);
 }

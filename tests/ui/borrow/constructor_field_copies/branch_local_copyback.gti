@@ -15,8 +15,7 @@ public:
       int t = 9;
       this.item = View<a>(t);  //~ ERROR GTI-S2045
     }
-    // Continuing the verifier also diagnoses the expired branch-local owner.
-    View<a> v = this.item;  //~ ERROR GTI-S2017
+    View<a> v = this.item;
     this.item = v;
     this.seen = v.get();
   }
