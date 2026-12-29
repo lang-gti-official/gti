@@ -195,3 +195,40 @@ int main() {
              ? 0
              : 1;
 }
+
+// A callable for one lifetime is told where it is made.
+GTI_UNIT_TEST(region_check_points_at_the_callable) {
+  return shows(R"(import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+void pass(std::string_view text) {}
+using Kept = std::function_ptr<void(std::string_view<static>)>;
+struct Calls<F> {
+  mut F call;
+  Calls(F call) : call(call) {}
+  void set(F next) mut { this.call = next; }
+  ~Calls() {
+    F call = this.call;
+    std::string text{"a text that is long enough to live on the heap"};
+    call(text.view());
+  }
+};
+int main() {
+  std::function_ptr<void(std::string_view)> first{pass};
+  Kept second{keep};
+  mut Calls<Kept> calls{first};
+  calls.set(second);
+  return 0;
+}
+)",
+               "21 '{keep}': GTI-S2145 Cannot prove the lifetime requirements "
+               "of main.\n"
+               "  A callable here takes borrows of one lifetime only, such as "
+               "'static', but it can be called with shorter ones.\n"
+               "  Use a function whose parameters name no lifetime.\n")
+             ? 0
+             : 1;
+}

@@ -561,6 +561,77 @@ void explainCallee(const RegionCheckError &error, const HirProgram &hir,
                             notes.end());
 }
 
+// Whether a written type names a lifetime, such as `static`.
+bool namesLifetime(const TypeRef &type) {
+  return type.referenceLifetime || !type.lifetimeArguments.empty() ||
+         (type.qualifiedOwner && namesLifetime(*type.qualifiedOwner)) ||
+         std::ranges::any_of(type.arguments, namesLifetime);
+}
+
+// Where a body turns a function or a closure into a callable, if only one such
+// place can be the one that is for one lifetime: the only one, or the only one
+// whose function names a lifetime. The library does it in a constructor.
+std::optional<SourceSpan> callableMade(const MirBody &code,
+                                       const HirBody &source,
+                                       const HirProgram &hir,
+                                       const MirProgram &mir) {
+  std::vector<SourceSpan> all;
+  std::vector<SourceSpan> naming;
+  const auto names = [](const std::vector<Parameter> &parameters) {
+    return std::ranges::any_of(parameters, [](const Parameter &one) {
+      return namesLifetime(one.type);
+    });
+  };
+  const auto converts = [](const MirInstruction &one) {
+    return !one.tombstone && (one.functionPointerFunctionTarget ||
+                              one.functionPointerLambdaTarget);
+  };
+  const auto conversion =
+      [&](const MirInstruction &one) -> const MirInstruction * {
+    if (one.tombstone || converts(one) || !one.constructorTarget)
+      return converts(one) ? &one : nullptr;
+    const MirBody *const made =
+        findMirBody(mir, {.kind = MirBodyKind::Constructor,
+                          .owner = *one.constructorTarget});
+    if (made)
+      for (const MirBlock &block : made->blocks)
+        for (const MirInstruction &inner : block.instructions)
+          if (converts(inner))
+            return &inner;
+    return nullptr;
+  };
+  for (const MirBlock &block : code.blocks)
+    for (const MirInstruction &one : block.instructions) {
+      const MirInstruction *const made = conversion(one);
+      if (!made)
+        continue;
+      const HirValue *const value = source.findValue(one.hirValue);
+      const auto place = value && value->source
+                             ? regions::writtenPlace(*value->source)
+                             : std::nullopt;
+      if (!place)
+        return std::nullopt;
+      if (std::ranges::find(all, *place) != all.end())
+        continue;
+      all.push_back(*place);
+      const auto *const function =
+          made->functionPointerFunctionTarget
+              ? hir.findFunctionInstance(*made->functionPointerFunctionTarget)
+              : nullptr;
+      const auto *const lambda =
+          made->functionPointerLambdaTarget
+              ? hir.findLambda(*made->functionPointerLambdaTarget)
+              : nullptr;
+      if ((function && function->source &&
+           names(function->source->parameters())) ||
+          (lambda && lambda->source && names(lambda->source->parameters())))
+        naming.push_back(*place);
+    }
+  if (all.size() == 1)
+    return all.front();
+  return naming.size() == 1 ? std::optional(naming.front()) : std::nullopt;
+}
+
 using Reports = std::map<Key, const RegionBodyReport *>;
 
 constexpr std::string_view callsUncovered =
@@ -772,6 +843,11 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
                          {body.name.empty() ? "this body" : body.name});
       if (!body.unsupported.empty()) {
         if (body.unsupported.contains(std::string(callableForOneLifetime))) {
+          const MirBody *const code = findMirBody(mir, body.address);
+          const HirBody *const source = writtenBody(hir, body.address);
+          if (!proofHints && code && source)
+            if (const auto place = callableMade(*code, *source, hir, mir))
+              diagnostic.primary = *place;
           diagnostic.hints.push_back(
               "A callable here takes borrows of one lifetime only, such as "
               "'static', but it can be called with shorter ones.");
