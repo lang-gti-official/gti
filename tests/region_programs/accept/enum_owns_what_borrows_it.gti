@@ -1,0 +1,7 @@
+// An enum can own an object that refers to such an enum, also if nothing makes
+// one.
+//! native
+import std.memory;
+enum Tree { leaf, node(std::unique_ptr<View> v) };
+class View { Tree& tree; public: View(Tree& t) : tree(t) {} };
+int main() { return 0; }
