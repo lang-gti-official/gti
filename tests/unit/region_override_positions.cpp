@@ -20,7 +20,7 @@
 #include <unistd.h>
 #endif
 
-GTI_UNIT_TEST(region_check_override_position_safety) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_override_position_safety) {
   using namespace lang;
   using namespace lang::regions;
   unsigned failures = 0, hooks = 0;
@@ -171,7 +171,7 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
 }
 
 // A resolved virtual root is discharged only after its signature is available.
-GTI_UNIT_TEST(region_check_override_missing_base_signature) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_override_missing_base_signature) {
   using namespace lang;
   using namespace lang::regions;
   unsigned failures = 0, hooks = 0, compared = 0;
@@ -246,7 +246,7 @@ int main() { Impl value{}; return send(value); }
   return static_cast<int>(failures);
 }
 
-GTI_UNIT_TEST(region_check_captured_override_bound_receiver) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_captured_override_bound_receiver) {
   using namespace lang;
   unsigned failures = 0, hooks = 0;
   const auto require = [&](bool ok, const char *what) {

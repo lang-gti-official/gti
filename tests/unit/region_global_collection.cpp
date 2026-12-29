@@ -12,7 +12,7 @@
 #include <string>
 #include <string_view>
 
-GTI_UNIT_TEST(region_global_effect_collection) {
+GTI_UNIT_TEST_OWN_CHECK(region_global_effect_collection) {
   using namespace lang;
   RegionCheckReport report;
   std::map<std::string, RegionGlobalEffects> propagated;
@@ -131,7 +131,7 @@ int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + ca
 
 // A C call can re-enter through a previously registered callback. No local
 // loan is needed for this dependency to reach callers in other packages.
-GTI_UNIT_TEST(region_global_native_boundary) {
+GTI_UNIT_TEST_OWN_CHECK(region_global_native_boundary) {
   using namespace lang;
   RegionCheckReport report;
   bool missingRejected = false;
@@ -203,7 +203,7 @@ int forwarding() { return external(); }
 
 // In a complete program C can only call the functions that the program gives
 // it.
-GTI_UNIT_TEST(region_global_native_boundary_of_a_program) {
+GTI_UNIT_TEST_OWN_CHECK(region_global_native_boundary_of_a_program) {
   using namespace lang;
   const auto verdict = [](std::string_view given,
                           std::string_view call = "notify();") {

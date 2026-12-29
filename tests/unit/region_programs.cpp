@@ -100,35 +100,99 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
 
 } // namespace
 
-GTI_UNIT_TEST(region_programs_accept_1) { return judge("accept", 0, 16); }
-GTI_UNIT_TEST(region_programs_accept_2) { return judge("accept", 1, 16); }
-GTI_UNIT_TEST(region_programs_accept_3) { return judge("accept", 2, 16); }
-GTI_UNIT_TEST(region_programs_accept_4) { return judge("accept", 3, 16); }
-GTI_UNIT_TEST(region_programs_accept_5) { return judge("accept", 4, 16); }
-GTI_UNIT_TEST(region_programs_accept_6) { return judge("accept", 5, 16); }
-GTI_UNIT_TEST(region_programs_accept_7) { return judge("accept", 6, 16); }
-GTI_UNIT_TEST(region_programs_accept_8) { return judge("accept", 7, 16); }
-GTI_UNIT_TEST(region_programs_accept_9) { return judge("accept", 8, 16); }
-GTI_UNIT_TEST(region_programs_accept_10) { return judge("accept", 9, 16); }
-GTI_UNIT_TEST(region_programs_accept_11) { return judge("accept", 10, 16); }
-GTI_UNIT_TEST(region_programs_accept_12) { return judge("accept", 11, 16); }
-GTI_UNIT_TEST(region_programs_accept_13) { return judge("accept", 12, 16); }
-GTI_UNIT_TEST(region_programs_accept_14) { return judge("accept", 13, 16); }
-GTI_UNIT_TEST(region_programs_accept_15) { return judge("accept", 14, 16); }
-GTI_UNIT_TEST(region_programs_accept_16) { return judge("accept", 15, 16); }
-GTI_UNIT_TEST(region_programs_refuse_1) { return judge("refuse", 0, 16); }
-GTI_UNIT_TEST(region_programs_refuse_2) { return judge("refuse", 1, 16); }
-GTI_UNIT_TEST(region_programs_refuse_3) { return judge("refuse", 2, 16); }
-GTI_UNIT_TEST(region_programs_refuse_4) { return judge("refuse", 3, 16); }
-GTI_UNIT_TEST(region_programs_refuse_5) { return judge("refuse", 4, 16); }
-GTI_UNIT_TEST(region_programs_refuse_6) { return judge("refuse", 5, 16); }
-GTI_UNIT_TEST(region_programs_refuse_7) { return judge("refuse", 6, 16); }
-GTI_UNIT_TEST(region_programs_refuse_8) { return judge("refuse", 7, 16); }
-GTI_UNIT_TEST(region_programs_refuse_9) { return judge("refuse", 8, 16); }
-GTI_UNIT_TEST(region_programs_refuse_10) { return judge("refuse", 9, 16); }
-GTI_UNIT_TEST(region_programs_refuse_11) { return judge("refuse", 10, 16); }
-GTI_UNIT_TEST(region_programs_refuse_12) { return judge("refuse", 11, 16); }
-GTI_UNIT_TEST(region_programs_refuse_13) { return judge("refuse", 12, 16); }
-GTI_UNIT_TEST(region_programs_refuse_14) { return judge("refuse", 13, 16); }
-GTI_UNIT_TEST(region_programs_refuse_15) { return judge("refuse", 14, 16); }
-GTI_UNIT_TEST(region_programs_refuse_16) { return judge("refuse", 15, 16); }
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_1) {
+  return judge("accept", 0, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_2) {
+  return judge("accept", 1, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_3) {
+  return judge("accept", 2, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_4) {
+  return judge("accept", 3, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_5) {
+  return judge("accept", 4, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_6) {
+  return judge("accept", 5, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_7) {
+  return judge("accept", 6, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_8) {
+  return judge("accept", 7, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_9) {
+  return judge("accept", 8, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_10) {
+  return judge("accept", 9, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_11) {
+  return judge("accept", 10, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_12) {
+  return judge("accept", 11, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_13) {
+  return judge("accept", 12, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_14) {
+  return judge("accept", 13, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_15) {
+  return judge("accept", 14, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_accept_16) {
+  return judge("accept", 15, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_1) {
+  return judge("refuse", 0, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_2) {
+  return judge("refuse", 1, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_3) {
+  return judge("refuse", 2, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_4) {
+  return judge("refuse", 3, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_5) {
+  return judge("refuse", 4, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_6) {
+  return judge("refuse", 5, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_7) {
+  return judge("refuse", 6, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_8) {
+  return judge("refuse", 7, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_9) {
+  return judge("refuse", 8, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_10) {
+  return judge("refuse", 9, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_11) {
+  return judge("refuse", 10, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_12) {
+  return judge("refuse", 11, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_13) {
+  return judge("refuse", 12, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_14) {
+  return judge("refuse", 13, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_15) {
+  return judge("refuse", 14, 16);
+}
+GTI_UNIT_TEST_OWN_CHECK(region_programs_refuse_16) {
+  return judge("refuse", 15, 16);
+}

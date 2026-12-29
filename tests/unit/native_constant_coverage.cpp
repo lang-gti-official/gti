@@ -16,7 +16,7 @@ struct NativeConstantCoverageTestAccess {
 } // namespace lang
 static_assert(!std::is_default_constructible_v<lang::NativeConstantCoverage>);
 
-GTI_UNIT_TEST(native_constant_coverage) {
+GTI_UNIT_TEST_OWN_CHECK(native_constant_coverage) {
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool condition, const char *message) {

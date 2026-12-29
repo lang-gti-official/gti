@@ -22,7 +22,7 @@ struct MirNativePolicyTestAccess {
 };
 } // namespace lang
 
-GTI_UNIT_TEST(native_pending_authority) {
+GTI_UNIT_TEST_OWN_CHECK(native_pending_authority) {
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {

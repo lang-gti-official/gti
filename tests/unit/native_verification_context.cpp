@@ -43,7 +43,7 @@ struct MirNativeVerificationTestAccess {
 static_assert(!std::is_default_constructible_v<
               lang::mir_detail::NativeBorrowVerification>);
 
-GTI_UNIT_TEST(native_verification_context) {
+GTI_UNIT_TEST_OWN_CHECK(native_verification_context) {
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool condition, const char *message) {

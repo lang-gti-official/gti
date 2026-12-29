@@ -8,7 +8,7 @@
 #include <iostream>
 #include <set>
 #include <tuple>
-GTI_UNIT_TEST(mir_caller_store_enumeration) {
+GTI_UNIT_TEST_OWN_CHECK(mir_caller_store_enumeration) {
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()

@@ -121,7 +121,7 @@ int waits(const std::string &source, std::string_view code) {
 }
 } // namespace
 
-GTI_UNIT_TEST(region_erased_storing_inside) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_storing_inside) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -324,7 +324,7 @@ int main() { return 0; }
                {});
 }
 
-GTI_UNIT_TEST(region_erased_other_places_to_store) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_other_places_to_store) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -572,7 +572,7 @@ int main() { return 0; }
                {});
 }
 
-GTI_UNIT_TEST(region_erased_a_mutex) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_a_mutex) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -612,7 +612,7 @@ int main() { return 0; }
                {}, true);
 }
 
-GTI_UNIT_TEST(region_erased_literals_and_names) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_literals_and_names) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -937,7 +937,7 @@ int main() { return 0; }
                {});
 }
 
-GTI_UNIT_TEST(region_erased_each_instance) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_each_instance) {
   return check(R"gti(import std.memory;
 import std.ref_cell;
 import std.string;
@@ -999,7 +999,7 @@ int main() { return 0; }
                {});
 }
 
-GTI_UNIT_TEST(region_erased_parameters_that_erase) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_parameters_that_erase) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -1214,7 +1214,7 @@ int main() { return 0; }
                {});
 }
 
-GTI_UNIT_TEST(region_erased_objects_that_escape) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_objects_that_escape) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -1396,7 +1396,7 @@ int main() { return 0; }
                {});
 }
 
-GTI_UNIT_TEST(region_erased_two_lifetimes) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_two_lifetimes) {
   return check(R"gti(import std.memory;
 import std.string;
 class Writer<lifetime a> {
@@ -1463,7 +1463,7 @@ int main() { return 0; }
                {});
 }
 
-GTI_UNIT_TEST(region_erased_a_byte_buffer) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_a_byte_buffer) {
   return check(R"gti(import std.memory;
 import std.string;
 class Writer<lifetime a> {
@@ -1508,7 +1508,7 @@ int main() { return 0; }
 // An object that holds a reference can be neither assigned nor moved to another
 // place. A borrow beside the reference can still be replaced, and unsafe code
 // can build another object in the storage of the first.
-GTI_UNIT_TEST(region_erased_beside_a_reference) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_beside_a_reference) {
   return check(R"gti(import std.functional;
 import std.memory;
 import std.span;
@@ -1560,7 +1560,7 @@ int main() { return 0; }
 }
 
 // `Named` shows no lifetime, but its field keeps a borrow.
-GTI_UNIT_TEST(region_erased_without_a_shown_lifetime) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_without_a_shown_lifetime) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.string_view;
@@ -1593,7 +1593,7 @@ int main() { return 0; }
 
 // What is read out of a restored object and kept can be used only as long as
 // the reference that was erased.
-GTI_UNIT_TEST(region_erased_keeping_what_was_read) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_keeping_what_was_read) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.string_view;
@@ -1653,7 +1653,7 @@ int main() { return 0; }
 
 // The rule has to hold for each instance, also in a generic body that both
 // restores and stores. `bad_texts` has to be stopped, the others need not be.
-GTI_UNIT_TEST(region_erased_waits_for_generic_store) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_waits_for_generic_store) {
   return waits(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -1684,7 +1684,7 @@ int main() { return 0; }
 
 // A restored callable that stores its argument. `bad_closure_cell_capture` has
 // to be stopped.
-GTI_UNIT_TEST(region_erased_waits_for_callable) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_waits_for_callable) {
   return waits(R"gti(import std.memory;
 import std.string;
 import std.vector;
@@ -1713,7 +1713,7 @@ int main() { return 0; }
 // What a function may do with a restored object whose lifetimes it does not
 // know: read, for as long as the erased reference, and keep what it read in
 // the same place. Nothing else goes in.
-GTI_UNIT_TEST(region_erased_unknown_lifetimes) {
+GTI_UNIT_TEST_OWN_CHECK(region_erased_unknown_lifetimes) {
   return check(R"gti(import std.memory;
 import std.string;
 import std.string_view;

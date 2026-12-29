@@ -8,7 +8,7 @@
 #include <filesystem>
 #include <optional>
 
-GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
+GTI_UNIT_TEST_OWN_CHECK(region_global_hosted_startup_comparison) {
   using namespace lang;
   std::optional<RegionCheckReport> checked;
   FrontendOptions options;
@@ -121,7 +121,7 @@ GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
 // Argument startup really contains constructor/append/drop operations. Until
 // all their private rows are available it remains incomplete, even with main's
 // row.
-GTI_UNIT_TEST(region_global_hosted_startup_argument_gap) {
+GTI_UNIT_TEST_OWN_CHECK(region_global_hosted_startup_argument_gap) {
   using namespace lang;
   const auto root =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();

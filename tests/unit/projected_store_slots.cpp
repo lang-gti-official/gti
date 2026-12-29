@@ -350,7 +350,7 @@ int check(std::string_view what, const std::string &function,
 }
 } // namespace
 
-GTI_UNIT_TEST(projected_store_slots) {
+GTI_UNIT_TEST_OWN_CHECK(projected_store_slots) {
   int failures = 0;
   failures += check("nested sibling mismatch", R"(
 void store<lifetime a, lifetime b>(mut Layer<a,b>& out, Layer<a,b>& input) {

@@ -107,7 +107,7 @@ void lastIsResult(SemanticVisitor &, IntrinsicUse &use) {
 
 // Storage of an owner may keep only what the owner's type shows (LC-10 leaves
 // the address itself to the unsafe author).
-GTI_UNIT_TEST(region_intrinsic_owned_storage) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_owned_storage) {
   const std::string imports = "import std.memory;\n" + owners;
   int failures = 0;
   // Regions: 1 the object's text, 2 the owner's reference, 3 its text, then
@@ -147,7 +147,7 @@ GTI_UNIT_TEST(region_intrinsic_owned_storage) {
   return failures;
 }
 
-GTI_UNIT_TEST(region_intrinsic_relocation) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_relocation) {
   // 1 the target's text, 2 the destination, 3 its text, 4 the source's object,
   // 5 the source, 6 its text.
   return related("import std.memory;\n" + owners + R"(
@@ -158,7 +158,7 @@ unsafe void sample(std::string_view* to, mut Named<std::string_view>& destinatio
 }
 
 // An erased object's borrows are behind one region and come back from it.
-GTI_UNIT_TEST(region_intrinsic_erased_references) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_erased_references) {
   const std::string source = "import std.functional;\n" + owners;
   const Adjust erased = [](SemanticVisitor &semantics, IntrinsicUse &use) {
     const RegionScheme &scheme = semantics.regionScheme(
@@ -182,7 +182,7 @@ GTI_UNIT_TEST(region_intrinsic_erased_references) {
 
 // LC-9: a base class shows the slots that the object gives it and hides the
 // rest.
-GTI_UNIT_TEST(region_intrinsic_upcasts) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_upcasts) {
   const std::string classes = R"(
 import std.memory;
 import std.meta;
@@ -251,7 +251,7 @@ public:
              own);
 }
 
-GTI_UNIT_TEST(region_intrinsic_constructions_and_calls) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_constructions_and_calls) {
   int failures = 0;
   failures +=
       withFlow("import std.memory;\n" + owners +
@@ -281,7 +281,7 @@ GTI_UNIT_TEST(region_intrinsic_constructions_and_calls) {
 // The same flows for an owner that a program writes over raw storage. What is
 // constructed in a slot goes into the slots of the pointer's element, which are
 // the ones that the owner's `T` shows.
-GTI_UNIT_TEST(region_intrinsic_user_storage) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_user_storage) {
   const std::string source = R"(
 import std.memory;
 struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
@@ -335,7 +335,7 @@ public:
 // What a restored object holds is a relation like any other. Only the type of a
 // function pointer can hide the object, and there the one region that carries
 // it is named, never the regions of ordinary arguments.
-GTI_UNIT_TEST(region_intrinsic_erased_trampolines) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_erased_trampolines) {
   std::size_t pointers = 0;
   const Adjust pointer = [&](SemanticVisitor &semantics, IntrinsicUse &use) {
     for (const SchemeOwner &owner : semantics.regionSchemeOwners())
@@ -367,7 +367,7 @@ GTI_UNIT_TEST(region_intrinsic_erased_trampolines) {
 
 // A typed pointer keeps its slots only as the same type. An untyped address
 // supplies none, which is reported rather than taken as "no borrow".
-GTI_UNIT_TEST(region_intrinsic_pointer_conversions) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_pointer_conversions) {
   const auto convert =
       [&](const std::string &from, const std::string &to,
           const std::function<bool(const IntrinsicFlow &)> &holds) {
@@ -403,7 +403,7 @@ GTI_UNIT_TEST(region_intrinsic_pointer_conversions) {
 
 // "The signature says everything" is a claim about every declaration that has
 // no other flow: whatever its result can hold, a parameter supplies.
-GTI_UNIT_TEST(region_intrinsic_signatures_show_every_borrow) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_signatures_show_every_borrow) {
   std::vector<std::string> unsupplied;
   std::vector<std::string> unseen;
   std::size_t declarations = 0;
@@ -543,7 +543,7 @@ GTI_UNIT_TEST(region_intrinsic_signatures_show_every_borrow) {
 
 // The new thread calls the task. Two functions declare the operation, and the
 // handle decides which; the one that keeps a result receives it.
-GTI_UNIT_TEST(region_intrinsic_thread_spawn) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_thread_spawn) {
   std::vector<std::size_t> declarations;
   int failures = 0;
   for (const std::size_t handle : {0u, 1u})
@@ -575,7 +575,7 @@ GTI_UNIT_TEST(region_intrinsic_thread_spawn) {
 
 // Procedural services copy text into evaluation-owned storage. An input's
 // lifetime must never supply the text result or be retained by the service.
-GTI_UNIT_TEST(region_intrinsic_procedural_text) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_procedural_text) {
   int failures = 0;
   for (const IntrinsicKind kind :
        {IntrinsicKind::SyntaxText, IntrinsicKind::SyntaxKind,
@@ -623,7 +623,7 @@ GTI_UNIT_TEST(region_intrinsic_procedural_text) {
 }
 
 // A copied result does not excuse reading an invalidated borrowed input.
-GTI_UNIT_TEST(region_intrinsic_procedural_input_read) {
+GTI_UNIT_TEST_OWN_CHECK(region_intrinsic_procedural_input_read) {
   int failures = 0;
   for (const bool invalid : {false, true}) {
     const std::string write = "  text = \"changed\";\n";

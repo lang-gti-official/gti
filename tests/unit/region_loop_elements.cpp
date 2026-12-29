@@ -302,7 +302,7 @@ int check(bool attribute) {
 }
 } // namespace
 
-GTI_UNIT_TEST(region_loop_elements) { return check(true) != 0; }
-GTI_UNIT_TEST(region_loop_elements_without_attribute) {
+GTI_UNIT_TEST_OWN_CHECK(region_loop_elements) { return check(true) != 0; }
+GTI_UNIT_TEST_OWN_CHECK(region_loop_elements_without_attribute) {
   return check(false) != 0;
 }

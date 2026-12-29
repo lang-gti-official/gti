@@ -57,7 +57,7 @@ bool verdict(const RegionCheckReport &report, std::string_view name,
 // The ordinary object holds its mutable reference directly. Give the
 // otherwise identical MIR an alternative layout to exercise the projection
 // that today's source language cannot declare on a consuming receiver.
-GTI_UNIT_TEST(region_check_alternative_lending) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_alternative_lending) {
   return inspect(R"(
 struct Box { mut int n; Box(int v): n(v) {} };
 struct Holder<lifetime o> {
@@ -90,7 +90,7 @@ int main(){ mut Box x{3}; int& r = Holder<_>(x).take(); return r; }
 
 // A missing end is not evidence that a destructor cannot use the mutable
 // reference. Keep the caller, its argument and all its other uses identical.
-GTI_UNIT_TEST(region_check_consumed_without_end) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_consumed_without_end) {
   return inspect(
       R"(
 struct Box { mut int n; Box(int v): n(v) {} };
@@ -131,7 +131,7 @@ int main() { mut Box x{3}; return Guard<_>(x).take(); }
 // Overwriting a borrowed object invalidates the borrow. Only a path that
 // follows a mutable reference can start naming another object after a store.
 // Inspect the retirement relation itself, before a conflict masks mistakes.
-GTI_UNIT_TEST(region_check_direct_borrow_retirement) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_direct_borrow_retirement) {
   return inspect(
       R"(
 struct Kept<lifetime a> {
@@ -175,7 +175,7 @@ int main() { int x=1; int y=2; mut Kept value{x}; int saved=read(value); value=K
 
 // A reference stored through a capture needs the enclosing closure even if
 // its local binding number also exists in the surrounding function.
-GTI_UNIT_TEST(region_check_missing_capture_context) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_missing_capture_context) {
   return inspect(R"(
 int main() { int value=1; int& held=value; return held; }
 )",
@@ -215,7 +215,7 @@ int main() { int value=1; int& held=value; return held; }
 // A mutable argument reserves its place before later inputs are evaluated.
 // Check both accesses directly: the final verdict can be identical if no
 // competing loan happens to be live at the reservation.
-GTI_UNIT_TEST(region_check_argument_reservation_access) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_argument_reservation_access) {
   return inspect(
       R"(
 void add(mut int& dst, int n) { dst += n; }
@@ -261,7 +261,7 @@ int main() { mut int x = 1; add(x, 2); return x; }
 
 // A real conflicting write keeps its exact future-use location when its own
 // lowered block has no source association. Only copied diagnostic links change.
-GTI_UNIT_TEST(region_check_cross_block_conflict_location) {
+GTI_UNIT_TEST_OWN_CHECK(region_check_cross_block_conflict_location) {
   const std::string source = "int tested(bool change) {\n"
                              "  mut int value = 1;\n"
                              "  int& held = value;\n"

@@ -21,7 +21,7 @@ static_assert(
         lang::NativeRegionProof, lang::MirSource,
         std::vector<std::pair<lang::MirBodyAddress, lang::RegionRelations>>>);
 
-GTI_UNIT_TEST(native_region_proof) {
+GTI_UNIT_TEST_OWN_CHECK(native_region_proof) {
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {

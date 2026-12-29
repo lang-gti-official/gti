@@ -4,7 +4,7 @@
 #include "unit_test.h"
 #include <algorithm>
 #include <iostream>
-GTI_UNIT_TEST(mir_accessor_replacement_lifetime) {
+GTI_UNIT_TEST_OWN_CHECK(mir_accessor_replacement_lifetime) {
   using namespace lang;
   int failures = 0;
   const auto lib = std::filesystem::path(__FILE__)
