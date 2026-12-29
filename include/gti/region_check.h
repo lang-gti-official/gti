@@ -76,6 +76,8 @@ struct RegionCheckError {
   std::string lender;
   std::string keeper;
   bool overriding = false;
+  // The body is an override, so only the base method can add the relation.
+  bool inOverride = false;
   // Where the body puts the borrow in something that outlives it.
   std::optional<SourceSpan> store;
   // What asks for the longer life there: the place that keeps the borrow, a

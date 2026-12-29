@@ -67,7 +67,7 @@ int main(int argc, std::vector<std::string> argv) {
   int divisor = argc == 3 || argc == 4 ? 0 : 1;
   // A combined region is acquired before construction; exhaustion cannot
   // begin the payload lifetime or run its destructor.
-  unsafe { gti_test_fail_scalar_allocation(fail_allocation); }  //~ WARN GTI-S2100
+  unsafe { gti_test_fail_scalar_allocation(fail_allocation); }
   mut auto first = std::make_shared<Item>(divisor);
   mut auto second = first.clone();
   first.reset();

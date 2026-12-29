@@ -2136,11 +2136,15 @@ private:
           by && source ? source->findStatement(by->hirStatement) : nullptr;
       if (last.what == "a written lifetime" ||
           (declares && declares->source &&
-           declares->source->stmtKind() == StmtKind::VariableDecl))
+           declares->source->stmtKind() == StmtKind::VariableDecl)) {
         error.demand = RegionCheckError::Demand::Written;
-      else if (by && conflict.holder == staticRegion &&
-               (by->kind == MirInstructionKind::Call ||
-                by->kind == MirInstructionKind::Construct))
+        if (returnedAt(key, last.instruction)) {
+          error.returned = true;
+          error.laterUse = error.store;
+        }
+      } else if (by && conflict.holder == staticRegion &&
+                 (by->kind == MirInstructionKind::Call ||
+                  by->kind == MirInstructionKind::Construct))
         error.demand = RegionCheckError::Demand::StaticCall;
     }
     for (const FlowIndex flow : conflict.path)
@@ -2151,6 +2155,20 @@ private:
           if (problem.blocks[b].first <= at && at <= problem.blocks[b].last)
             error.laterUse = sourceAt(key, body, generated, b, at);
       }
+  }
+
+  // Whether the instruction is part of a `return`.
+  bool returnedAt(const Key &key, MirInstructionId id) const {
+    const HirBody *const source = writtenBody(key);
+    const auto place = sourceOf(key, id, true);
+    return source && place &&
+           std::ranges::any_of(source->statements, [&](const auto &one) {
+             if (!one.source || one.source->stmtKind() != StmtKind::ReturnStmt)
+               return false;
+             const auto whole = one.source->extent();
+             return whole && whole->source == place->source &&
+                    whole->start <= place->start && place->end <= whole->end;
+           });
   }
 
   // Follows control from `at` to the closest point that still needs `holder`.
@@ -2599,6 +2617,9 @@ private:
       origin = declarationOf(key);
     if (!source)
       source = origin;
+    const auto *const function = key.first == MirBodyKind::Function
+                                     ? hir.findFunctionInstance(key.second)
+                                     : nullptr;
     const auto input = [&](auto position) {
       return position == generated.positionOf.end()
                  ? std::string{}
@@ -2620,7 +2641,14 @@ private:
          .borrow = std::move(origin),
          .path = explain(key, generated, missing.path),
          .lender = input(longer),
-         .keeper = input(shorter)});
+         // A lifetime that a `return` names is the result's.
+         .keeper = !missing.path.empty() &&
+                           generated.flows[missing.path.back()].what ==
+                               "a written lifetime" &&
+                           returnedAt(key, at)
+                       ? std::string{}
+                       : input(shorter),
+         .inOverride = function && function->overrideMethod});
   }
 };
 

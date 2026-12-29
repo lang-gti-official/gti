@@ -1,5 +1,5 @@
 // #1573: The lifetimes stay in order, by an alias of the parameter's type.
-//@ run-pass
+//! native
 enum class Both<lifetime a, lifetime b> { none, some(int&<a> first, int&<b> second) };
 using Flip<lifetime a, lifetime b> = Both<b, a>;
 

@@ -1317,6 +1317,20 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
     const auto relation = diagnostics(report);
     expect(relation.size() == 1 && relation.front().code == "GTI-S2127",
            "declared relation");
+    // Only the base method can say what an override keeps, and a result is not
+    // something that an override keeps.
+    body.errors[0].inOverride = true;
+    body.errors[0].lender = "text";
+    for (const auto &[keeper, code] :
+         {std::pair{"this", "GTI-S2017"}, std::pair{"", "GTI-S2127"}}) {
+      body.errors[0].keeper = keeper;
+      const auto kept = diagnostics(report);
+      expect(kept.size() == 1 && kept.front().code == code &&
+                 contains(kept.front().message, "An override cannot keep") ==
+                     (kept.front().code == "GTI-S2017"),
+             "what an override keeps");
+    }
+    body.errors[0].inOverride = false;
     body.verification = "deliberate verifier disagreement";
     const auto internal = diagnostics(report);
     expect(internal.size() == 1 && internal.front().code == "GTI-B0001",
@@ -1324,6 +1338,71 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
   };
   const auto result = Frontend(options).analyze("main.gti", source);
   return failures + int(!inspected || !result.canGenerateCode());
+}
+
+// A written lifetime in a `return` is the result's, and an override that keeps
+// its argument is told apart from a function that lacks a relation.
+GTI_UNIT_TEST(region_check_describes_returns_and_overrides) {
+  const std::string source = R"(import std.string;
+import std.string_view;
+import std.vector;
+class Text<lifetime a> {
+public:
+  std::string_view<a> text;
+  Text(std::string_view<a> text) : text(text) {}
+};
+Text<a> local<lifetime a>(std::string_view<a> other) {
+  std::string own = std::string("text long enough for the heap, not inline");
+  return Text<a>(own.view());
+}
+class Sink {
+public:
+  Sink() = default;
+  virtual void add(std::string_view text) mut {}
+};
+class Lines<lifetime a> : public Sink {
+  mut std::vector<std::string_view<a>> lines{};
+public:
+  Lines() = default;
+  void add(std::string_view text) mut override { this.lines.push_back(text); }
+  void put(std::string_view text) mut { this.lines.push_back(text); }
+};
+int main() { return 0; }
+)";
+  const auto library = std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib";
+  SourceManager sources;
+  sources.set("main.gti", source);
+  std::map<std::size_t, std::set<std::string>> codes;
+  FrontendOptions options;
+  // The compiler still refuses both for the same reasons.
+  options.overlook = [](const Diagnostic &error) {
+    return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+           error.code == "GTI-S2045";
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    auto report = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, schemes, report);
+    for (const Diagnostic &one :
+         regionCheckDiagnostics(report, hir, mir, sources, "main.gti", false))
+      codes[one.primary.line].insert(one.code);
+  };
+  const auto analyzed = Frontend(options).analyze(
+      "main.gti", source, {library / "prelude.gti"}, {}, {library});
+  const std::map<std::size_t, std::set<std::string>> expected{
+      {11, {"GTI-S2017"}}, {22, {"GTI-S2017"}}, {23, {"GTI-S2127"}}};
+  if (codes == expected)
+    return 0;
+  for (const auto &[line, found] : codes)
+    for (const auto &code : found)
+      std::cerr << line << ' ' << code << '\n';
+  for (const Diagnostic &error : analyzed.diagnostics)
+    std::cerr << error.primary.line << ": " << error.message << '\n';
+  return 1;
 }
 
 // Constant-specific evidence must identify the evaluated instance, not every

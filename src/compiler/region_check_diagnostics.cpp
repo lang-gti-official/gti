@@ -56,11 +56,19 @@ bool ends(const RegionCheckError &error) {
   return error.kind == "destroyed-while-borrowed";
 }
 
+// Whether an override keeps what it was passed. Lifetimes on the override alone
+// do not help, because calls go through the base.
+bool overrideKeeps(const RegionCheckError &error) {
+  return error.overriding ||
+         (error.inOverride && error.kind == "relation-missing" &&
+          !error.lender.empty() && !error.keeper.empty());
+}
+
 // What a signature or a base method leaves out.
 std::string relationMessage(const RegionCheckError &error) {
   const auto quoted = [](const std::string &name) { return "'" + name + "'"; };
-  if (error.overriding) {
-    if (error.message.find("result") != std::string::npos)
+  if (overrideKeeps(error)) {
+    if (error.overriding && error.message.find("result") != std::string::npos)
       return "This override's result borrows something that the method it "
              "overrides does not say.";
     return "An override cannot keep text or references it was passed, because "
@@ -185,7 +193,7 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
           {*error.borrow, error.overriding
                               ? "This is the method that it overrides."
                               : "The lifetime requirement originates here."});
-    if (error.overriding)
+    if (overrideKeeps(error))
       diagnostic.hints.push_back(
           "Store a copy instead, such as a std::string, or give the base "
           "method and the override lifetimes that allow the store.");
@@ -457,7 +465,7 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
         }
       }
       const DiagnosticId id =
-          error.kind == "relation-missing" && !error.overriding
+          error.kind == "relation-missing" && !overrideKeeps(error)
               ? DiagnosticId::LifetimeRelationship
           : (error.kind == "lifetime-too-short" && !error.returned) ||
                   error.kind == "not-static" ||

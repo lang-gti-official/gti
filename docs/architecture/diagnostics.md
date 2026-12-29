@@ -1371,7 +1371,9 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   operation used its permission. It carries group `unused-unsafe`, the
   `Unnecessary` tag, and a keyword-only removal fix that retains lexical scope.
   Nested unsafe blocks and lambda safety contexts do not use the outer block's
-  permission. Deferred, symbolic generic, compiler-trusted, and invalid bodies
+  permission. A call of a C function always uses it, because the block also
+  vouches for what the C code does with callbacks and stored borrows. Deferred,
+  symbolic generic, compiler-trusted, and invalid bodies
   are excluded from speculative advice.
 - `GTI-S2055` also owns calls to `unsafe` GTI functions outside lexical
   unsafe context. Point at the call's closing parenthesis and relate the
