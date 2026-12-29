@@ -1762,6 +1762,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (reused != nullptr && reused->depth >= depth &&
         context.work->steps + reused->steps <= compileLimits.constexprSteps &&
         (!reused->voidCompletion || context.allowVoidCompletion)) {
+      const StagedWorkScope replayWork(false, StagedWorkPhase::Replay);
       context.work->steps += reused->steps;
       appendStagedWarnings(reused->warnings);
       stagedConstants->noteEffects(reused->effects, true);
@@ -1857,6 +1858,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         answer->steps <= compileLimits.constexprSteps - context.work->steps &&
         bindings.value(answer->value) &&
         bindings.identity == answer->bindings) {
+      const StagedWorkScope replayWork(false, StagedWorkPhase::Replay);
       context.work->steps += answer->steps;
       if (answer->nativeObjectLayout)
         semanticModel.requireNativeObjectLayout();
@@ -2067,6 +2069,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         ++workMetrics->proceduralClosureReuses;
     }
   } else {
+    StagedWorkScope prepareWork(context.procedural != nullptr);
     const auto preparationStart = std::chrono::steady_clock::now();
     // A nested expansion inside preparation can add file dependencies
     // absent from the pre-staging key. Never publish that incomplete proof.
@@ -2406,6 +2409,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             "program storage.");
       return std::nullopt;
     }
+    prepareWork.prepared();
     if (lowered->macro && onMacroUnit)
       onMacroUnit(lowered->macro);
     lowered->root = root;
@@ -2486,6 +2490,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   const auto stageEnd = std::chrono::steady_clock::now();
   auto result = [&] {
     const PhaseTimeScope evaluateScope("constexpr-staged-evaluate");
+    StagedWorkScope executeWork(context.procedural != nullptr,
+                                StagedWorkPhase::Execute);
     if (context.procedural) {
       auto &request = *context.procedural;
       const auto executor = proceduralExecutor();
@@ -2526,6 +2532,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               : closure->macro->evaluate(request, limits.steps,
                                          limits.callDepth, nativeObjectLayout);
       const auto executeEnd = std::chrono::steady_clock::now();
+      if (replayed)
+        executeWork.replayed();
       if (workMetrics && executor) {
         if (replayed)
           ++workMetrics->proceduralExpansionReuses;

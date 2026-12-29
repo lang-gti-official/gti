@@ -5308,6 +5308,8 @@ private:
   // locks belong between these steps, outside that frame.
   template <class Work> static GuardedAnalysis isolatedStep(Work work) {
     GuardedAnalysis result;
+    // A signal may skip the inner frontend's request accounting guard.
+    const lang::WorkContextScope workContext(lang::WorkContext{});
     const bool completed = lang::runGuarded([&] {
       try {
         result.analysis = std::make_unique<DocumentAnalysis>(work());
@@ -5342,6 +5344,8 @@ private:
     // only scheduling and publication. As with primary analysis, no shared
     // server state is touched inside crash recovery.
     std::unique_ptr<lang::IncludeSuggestionResult> advice;
+    // A signal may skip the inner frontend's request accounting guard.
+    const lang::WorkContextScope workContext(lang::WorkContext{});
     const bool completed = lang::runGuarded([&] {
       try {
         advice = std::make_unique<lang::IncludeSuggestionResult>(
@@ -6472,10 +6476,36 @@ private:
     if (!frontendTracePath) {
       return;
     }
+    const auto programWork = [&](lang::WorkCategory category) {
+      using lang::WorkKind;
+      const auto &counts = metrics.programWork[category];
+      const auto count = [&](WorkKind field) {
+        return static_cast<std::int64_t>(counts[field]);
+      };
+      JsonObject work{{"analysed", count(WorkKind::SemanticFunctionBody)},
+                      {"generic", count(WorkKind::SemanticFunctionInstance)},
+                      {"hir", count(WorkKind::HirFunction)},
+                      {"mir", count(WorkKind::MirBody)},
+                      {"passes", count(WorkKind::MirProgramRound)},
+                      {"checked", count(WorkKind::MirBodyVerification)}};
+      if (category != lang::WorkCategory::Application) {
+        work["attempts"] = count(WorkKind::PreparationAttempt);
+        work["prepared"] = count(WorkKind::Prepared);
+        work["executions"] = count(WorkKind::Execution);
+        work["replays"] = count(WorkKind::Replay);
+        work["prepareUs"] = count(WorkKind::PrepareNanoseconds) / 1000;
+        work["executeUs"] = count(WorkKind::ExecuteNanoseconds) / 1000;
+        work["replayUs"] = count(WorkKind::ReplayNanoseconds) / 1000;
+      }
+      return work;
+    };
     JsonObject record{
         {"schema", 1},
         {"kind", std::string(kind)},
         {"uri", std::string(uri)},
+        {"macroWork", programWork(lang::WorkCategory::Macro)},
+        {"constantWork", programWork(lang::WorkCategory::Constant)},
+        {"applicationWork", programWork(lang::WorkCategory::Application)},
         {"generation", static_cast<std::int64_t>(generation)},
         {"elapsedMicroseconds", static_cast<std::int64_t>(elapsedMicroseconds)},
         // Monotonic time since server start, so concurrent work can be

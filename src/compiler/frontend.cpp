@@ -2356,6 +2356,9 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
   if (state->ran)
     return nullptr;
   state->ran = true;
+  // Background preambles can run outside the requesting frontend.
+  const WorkContextScope workContext(
+      {.request = workMetrics ? &workMetrics->programWork : nullptr});
   const auto buildStart = std::chrono::steady_clock::now();
   const auto build = [&](Program prefix) {
     SemanticVisitor builder(state->target, &state->sourceGraph,
@@ -2891,6 +2894,9 @@ FrontendResult
 Frontend::checkParsed(const std::filesystem::path &entryPath,
                       FrontendResult result,
                       const DiagnosticCheckpoint &observer) const {
+  const WorkContextScope workContext(
+      {.request =
+           options.workMetrics ? &options.workMetrics->programWork : nullptr});
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&

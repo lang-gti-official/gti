@@ -367,6 +367,11 @@ class Store final {
   std::string label;
   std::string accepted;
   Record kind;
+  const char *failure = "store-unavailable";
+  template <class T = bool> T failed(const char *why, T result = false) {
+    failure = why;
+    return result;
+  }
   static constexpr std::string_view authority = "gti-native-macro-v1:";
   static constexpr const char *producers = ".gti-macro-producers-v1",
                               *libraries = ".gti-macro-libraries-v1",
@@ -473,22 +478,27 @@ class Store final {
         if (kept <= target || (kept <= byteLimit && &one == &entries.back()) ||
             (cancelled && cancelled()))
           break;
-        const Lock held(lock);
-        Entry current{};
-        if (!held)
-          return false;
-        const int dir = stores[one.store].fd;
-        const auto kind = entry(dir, one.name.c_str(), current);
-        if (kind == Found::Gone)
+        {
+          const Lock held(lock);
+          Entry current{};
+          if (!held)
+            return false;
+          const int dir = stores[one.store].fd;
+          const auto kind = entry(dir, one.name.c_str(), current);
+          if (kind == Found::Gone)
+            kept -= one.bytes;
+          if (kind != Found::Record || current.inode != one.inode ||
+              current.bytes != one.bytes || before(one.used, current.used) ||
+              before(current.used, one.used) ||
+              unlinkat(dir, one.name.c_str(), 0))
+            continue;
           kept -= one.bytes;
-        if (kind != Found::Record || current.inode != one.inode ||
-            current.bytes != one.bytes || before(one.used, current.used) ||
-            before(current.used, one.used) ||
-            unlinkat(dir, one.name.c_str(), 0))
-          continue;
-        kept -= one.bytes;
-        ++removed;
-        reached("unlinked");
+          ++removed;
+          reached("unlinked");
+        }
+        if (!one.store && std::getenv("GTI_TRACE_MACRO_PROOFS"))
+          std::fprintf(stderr, "macro-proof-store op=evict slot=%s\n",
+                       one.name.c_str());
       }
     }
     if (removed && std::getenv("GTI_TRACE_MACRO_UNITS"))
@@ -579,6 +589,8 @@ public:
       root = File();
   }
   bool available() const { return root.fd >= 0; }
+  // For opt-in driver diagnostics after a failed read or publication only.
+  const char *failureReason() const { return failure; }
   const std::string &name() const { return key; }
   enum class Lookup { Miss, Invalid, Hit };
   // The HMAC covers the domain, namespace, full library key (which binds
@@ -586,19 +598,27 @@ public:
   Lookup read(size_t limit, std::string &image) {
     accepted.clear();
     auto file = openFile(root.fd, key.c_str());
-    if (file.fd < 0 && errno == ENOENT)
-      return Lookup::Miss;
+    if (file.fd < 0)
+      return errno == ENOENT ? failed("absent", Lookup::Miss)
+                             : failed("open", Lookup::Invalid);
     auto record = readFile(file.fd, limit + 64);
     if (!record || record->size() <= 64) {
       // Evicted or replaced between its opening and its reading.
       struct stat st{};
-      return !fstat(file.fd, &st) && !st.st_nlink ? Lookup::Miss
-                                                  : Lookup::Invalid;
+      if (fstat(file.fd, &st))
+        return failed("stat", Lookup::Invalid);
+      if (!st.st_nlink)
+        return failed("unlinked", Lookup::Miss);
+      if (st.st_size <= 64)
+        return failed("truncated", Lookup::Invalid);
+      if (static_cast<uint64_t>(st.st_size) > limit + 64)
+        return failed("read-limit", Lookup::Invalid);
+      return failed("read-refused", Lookup::Invalid);
     }
     const auto body = std::string_view(*record).substr(64);
     const auto tag = mac(secret, label, body);
     if (!matches(std::string_view(*record).substr(0, 64), tag))
-      return Lookup::Invalid;
+      return failed("authentication", Lookup::Invalid);
     image.assign(body);
     accepted = tag;
     // The record's time says when it was last used. Whether this succeeds,
@@ -613,30 +633,33 @@ public:
   bool publish(std::string_view image, const std::function<bool()> &cancelled) {
     const auto size = footprint(image.size() + 64);
     if (byteLimit && size > byteLimit)
-      return false;
+      return failed("byte-limit");
     const File guard = shared(), counted = sibling(expansions);
     Temporary tmp(root.fd);
-    if (guard.fd < 0 || counted.fd < 0 ||
-        !tmp.writeBytes(mac(secret, label, image), image, true))
-      return false;
+    if (guard.fd < 0 || counted.fd < 0)
+      return failed("directory");
+    if (!tmp.writeBytes(mac(secret, label, image), image, true))
+      return failed("write");
     reached("written");
     Usage usage;
     {
       Lock lock(guard.fd);
-      if (!lock || (cancelled && cancelled()))
-        return false;
+      if (!lock)
+        return failed("lock");
+      if (cancelled && cancelled())
+        return failed("cancelled");
       usage = Usage::read(counted.fd);
       usage.bytes += std::min(size, std::numeric_limits<std::uint64_t>::max() -
                                         usage.bytes);
       const bool raised = usage.write(counted.fd);
       // Where the total cannot be kept at all, every publication scans.
       if (!raised && Usage::read(counted.fd).scanned)
-        return false;
+        return failed("usage");
       if (!raised)
         usage.scanned = 0;
       reached("raised");
       if (!tmp.publish(key.c_str()))
-        return false;
+        return failed("rename");
       reached("renamed");
     }
     static std::atomic_flag swept[4];

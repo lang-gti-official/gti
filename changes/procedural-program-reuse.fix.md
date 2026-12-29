@@ -1,0 +1,1 @@
+- Verbose builds and language server traces report procedural macro preparation, constant evaluation and application work separately.

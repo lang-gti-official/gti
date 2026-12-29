@@ -301,6 +301,10 @@ path. Both paths run native admission before expansion or library lookup.
 With `GTI_TRACE_MACRO_UNITS=1`, join `macro-proof` and `macro-library`
 by request. Proof states `hit` and `memory` skip staging. A `miss` or
 `bypass` stages the producer. These counters do not imply expansion replay.
+`GTI_TRACE_MACRO_PROOFS=1` adds driver reads, writes and evictions. The
+query and instance digests identify the lookup. A project slot can hold a
+previous query for the same instance. Compare its last successful write
+before attributing an authentication refusal to corruption.
 
 #### Native producer identity and execution
 

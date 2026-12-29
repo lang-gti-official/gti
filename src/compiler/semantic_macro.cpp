@@ -672,6 +672,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         cache->retain(programKey, cache->find(programKey));
     }
     if (reused) {
+      const StagedWorkScope replayWork(true, StagedWorkPhase::Replay);
       if (std::getenv("GTI_TRACE_MACRO_UNITS"))
         std::fprintf(stderr, "macro-replay\n");
       if (workMetrics)

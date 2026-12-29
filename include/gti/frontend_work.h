@@ -71,6 +71,7 @@ struct FrontendWorkMetrics {
   // declaration is not compiler-trusted), and entries this analysis stored.
   bool traceInstanceRequests = false;
   WorkCensus instanceWork;
+  WorkBreakdown programWork;
   std::size_t semanticInstanceReuseHits = 0;
   std::size_t semanticInstanceReuseMisses = 0;
   std::size_t semanticInstanceReuseRejected = 0;
@@ -192,6 +193,7 @@ struct FrontendWorkMetrics {
     hirMicroseconds = 0;
     hirFunctionInstances = 0;
     instanceWork = {};
+    programWork = {};
     semanticInstanceReuseHits = 0;
     semanticInstanceReuseMisses = 0;
     semanticInstanceReuseRejected = 0;

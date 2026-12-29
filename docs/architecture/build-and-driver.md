@@ -1140,6 +1140,17 @@ unavailable reuse, ineligible keys, cold lookups, failed validation and local
 or session hits. These are events, so late demands can retry a lookup.
 `demandFallbacks` counts restarts in complete analysis.
 
+Three additional work lines split body counts between `macro`, `constant`
+and `application`. `attempts` counts fresh preparations including retries,
+`prepared` counts successful ones, `executions` counts evaluator entries
+and `replays` counts reused answers. `prepareUs`, `executeUs` and `replayUs`
+measure the corresponding intervals in microseconds, excluding nested
+staging work counted in its own category. The execution interval includes
+the native worker's library lookup and any required compilation. Proof
+lookup and caller checking are outside these intervals. The LSP frontend
+trace reports these categories for each request as `macroWork`,
+`constantWork` and `applicationWork`.
+
 The counts come from `gti/work_census.h`. They are process-wide and cover
 every frontend the command ran, so staged constant and macro programs and
 isolated body checks are included. A count rises when the work runs, whether

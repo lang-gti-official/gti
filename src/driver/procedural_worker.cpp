@@ -77,31 +77,58 @@ saved::Store projectProof(std::string_view input, std::string_view instance,
                                  ? std::string()
                                  : saved::lifetime(path, create));
 }
+// The query is binary and the instance can contain paths. Only log digests,
+// never the authentication tag, private binding, or record contents.
+void traceProof(const char *op, const char *scope, const char *result,
+                std::string_view query, std::string_view instance,
+                const saved::Store *store = nullptr) {
+  if (!std::getenv("GTI_TRACE_MACRO_PROOFS"))
+    return;
+  Sha256 q, i;
+  q.update(query);
+  i.update(instance);
+  std::fprintf(stderr,
+               "macro-proof-store op=%s scope=%s result=%s query=%s "
+               "instance=%s slot=%s\n",
+               op, scope, result, q.finishHex().c_str(), i.finishHex().c_str(),
+               store && store->available() ? store->name().c_str() : "-");
+}
 const MacroProofAccess proofAccess{
     []() { return cacheEnabled && !std::getenv("GTI_MACRO_DISABLE_CACHE"); },
     [](std::string_view key, std::string_view instance) {
       std::string bytes;
-      const auto read = [&](saved::Store store) {
-        return store.available() &&
-               store.read(64u << 20, bytes) == saved::Store::Lookup::Hit;
+      const auto read = [&](const char *scope, saved::Store store) {
+        const bool hit = store.available() && store.read(64u << 20, bytes) ==
+                                                  saved::Store::Lookup::Hit;
+        traceProof("read", scope, hit ? "hit" : store.failureReason(), key,
+                   instance, &store);
+        return hit;
       };
       // Only a process that already counts as having used an earlier build's
       // records looks at the project's proofs. That answer never changes back,
       // so nothing it derives from one can reach the shared proofs.
-      if (!read(saved::Store(proofKey(key), saved::Record::Producer)) &&
-          !ProjectRecords::ownOnly())
-        read(projectProof(key, instance, false));
+      if (!read("shared",
+                saved::Store(proofKey(key), saved::Record::Producer))) {
+        if (!ProjectRecords::ownOnly())
+          read("project", projectProof(key, instance, false));
+        else
+          traceProof("read", "project", "own-only", key, instance);
+      }
       return bytes;
     },
     [](std::string_view key, std::string_view instance, std::string_view bytes,
        MacroProofAccess::Reach reach) {
-      if (!savingAllowed)
+      const bool shared = reach == MacroProofAccess::Reach::Shared;
+      const char *scope = shared ? "shared" : "project";
+      if (!savingAllowed) {
+        traceProof("write", scope, "disabled", key, instance);
         return;
-      auto store = reach == MacroProofAccess::Reach::Shared
-                       ? saved::Store(proofKey(key), saved::Record::Producer)
-                       : projectProof(key, instance, true);
-      if (store.available())
-        store.publish(bytes, {});
+      }
+      auto store = shared ? saved::Store(proofKey(key), saved::Record::Producer)
+                          : projectProof(key, instance, true);
+      const bool published = store.available() && store.publish(bytes, {});
+      traceProof("write", scope, published ? "saved" : store.failureReason(),
+                 key, instance, &store);
     },
     []() {
       using Reach = MacroProofAccess::Reach;
