@@ -8371,6 +8371,7 @@ private:
                    .kind = kind,
                    .source = raw,
                    .unsafeOperation = model.unsafeOperation(*raw),
+                   .vouchedForeignCall = model.vouchedForeignCall(*raw),
                    .symbol = model.findResolvedSymbol(*raw),
                    .operands = std::move(operands),
                    .operation = operation,

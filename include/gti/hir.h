@@ -265,6 +265,8 @@ struct HirValue {
   OptionalPayload<HirWrittenUse> writtenUse;
   ExpressionInfo info;
   UnsafeOperationKind unsafeOperation = UnsafeOperationKind::None;
+  // See SemanticModel::vouchedForeignCall.
+  bool vouchedForeignCall = false;
   SymbolId symbol = 0;
   std::vector<HirValueId> operands;
   // A semantic result region executes statements at this expression's

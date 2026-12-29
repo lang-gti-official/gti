@@ -793,6 +793,8 @@ struct MirInstruction {
   // The successor must contain the unique matching Initialize instruction.
   std::optional<MirPlaceId> successResultDestination;
   UnsafeOperationKind unsafeOperation = UnsafeOperationKind::None;
+  // See SemanticModel::vouchedForeignCall.
+  bool vouchedForeignCall = false;
   bool rawMemoryAccess = false;
   std::optional<MirValueId> result;
   std::optional<MirPlaceId> destination;

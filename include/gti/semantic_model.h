@@ -2854,6 +2854,9 @@ public:
 
   [[nodiscard]] UnsafeOperationKind
   unsafeOperation(const Expr &expression) const;
+  // A call of a C function that needs no `unsafe` but stands in an `unsafe`
+  // block. The block answers for the callbacks that C has kept.
+  [[nodiscard]] bool vouchedForeignCall(const Expr &expression) const;
 
   [[nodiscard]] const DefinedFailureOperation *
   findDefinedFailure(const Expr &expression) const;
@@ -3501,6 +3504,7 @@ private:
 
   void recordConstant(const Expr &expression, ConstantValue value);
 
+  void recordVouchedForeignCall(const Expr &expression, bool vouched);
   void recordUnsafeOperation(const Expr &expression,
                              UnsafeOperationKind operation);
 
@@ -3824,6 +3828,7 @@ private:
   std::unordered_map<const ExpressionStmt *, ImmediateVoidCompletion>
       immediateVoidCompletions;
   std::unordered_map<const Expr *, UnsafeOperationKind> unsafeOperations;
+  std::unordered_map<const Expr *, bool> vouchedForeignCalls;
   std::unordered_map<const Expr *, DefinedFailureOperation> definedFailures;
   std::unordered_map<const Expr *, CallerLocationOrigin> callerLocations;
   ProgramInitializationPlan programInitialization;

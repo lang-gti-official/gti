@@ -8630,6 +8630,13 @@ auto SemanticVisitor::Impl::recordSelectedCallSafety(
            "Pointer-bearing C declaration is here."});
     }
   }
+  const bool vouched = unsafeDepth != 0 && function.declaration != nullptr &&
+                       function.declaration->hasCLinkage() &&
+                       function.declaration->body() == nullptr;
+  semanticModel.recordVouchedForeignCall(call, vouched);
+  if (vouched && !requestSession.activeUnsafeBlocks.empty())
+    requestSession.usedUnsafeBlocks.insert(
+        requestSession.activeUnsafeBlocks.back());
 }
 
 auto SemanticVisitor::Impl::recordResolvedCall(

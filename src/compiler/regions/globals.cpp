@@ -1128,8 +1128,9 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           node.invokes.clear();
           if (!callee || instruction.nativeCallbackAdapter ||
               callsBack(*callee,
-                        instruction.unsafeOperation !=
-                            UnsafeOperationKind::None,
+                        instruction.vouchedForeignCall ||
+                            instruction.unsafeOperation !=
+                                UnsafeOperationKind::None,
                         hir, program))
             node.invokes = calls->fromC();
           node.direct.accesses.readsForeign = true;

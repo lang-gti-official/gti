@@ -154,6 +154,7 @@ MIR_LABELED_RECORD(MirFullExpression, MIR_FULL_EXPRESSION_MEMBERS)
       designatedOrdinal, retainedOwnerPlace, defaultArgument,                 \
       preparedParameterDrop,                                                  \
       successResultDrop, successResultDestination, unsafeOperation,            \
+      vouchedForeignCall,                                                      \
       rawMemoryAccess, result, destination, receiver, operands,                \
       parameterTypes, closureCaptureTypes, closureCaptureModes, loan,          \
       borrowOrigin, borrowArgument, borrowAccess, borrowArguments,             \

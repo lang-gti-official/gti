@@ -5287,6 +5287,8 @@ private:
              instruction.kind == MirInstructionKind::Call)) {
           instruction.unsafeOperation = source->unsafeOperation;
         }
+        if (instruction.kind == MirInstructionKind::Call)
+          instruction.vouchedForeignCall = source->vouchedForeignCall;
         if (source->ownership) {
           instruction.ownership = source->ownership;
         }

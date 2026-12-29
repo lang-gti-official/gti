@@ -870,6 +870,8 @@ brk('no C function keeps a callback', GLOBALS,
     '  return !BROKEN && (unit == units.end() || unit->role == SourceUnitRole::Application);')
 brk('safe code answers for the callbacks that C kept', GLOBALS,
     '  if (unsafe)\n    return false;', '  if (unsafe || BROKEN)\n    return false;')
+brk('an `unsafe` block says nothing about a C call without pointers', GLOBALS,
+    'instruction.vouchedForeignCall ||', '(!BROKEN && instruction.vouchedForeignCall) ||')
 
 order = []
 
