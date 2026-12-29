@@ -2802,7 +2802,7 @@ private:
       if (!lifetimes.needsMoveState(item.type))
         throw BackendUnsupportedError(
             "a cleanup without a state that shows its object was moved out");
-      frame.beginCleanup(current->id, instruction.id, level);
+      frame.beginCleanup(current->id, instruction.id, plan->isMacro());
       // Like the evaluator, a field moved out of the local, or an object
       // moved out whole through its rvalue receiver, is charged and then
       // skipped. The object itself decides: one that still holds something

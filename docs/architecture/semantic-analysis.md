@@ -217,11 +217,18 @@ evidence before admitting its verified program.
 - In the defining unit, an invocation of a macro from that unit is illegal.
   For multiple procedural definitions with disjoint parser-owned body spans
   and no configuration directives or explicit invocations, keep every
-  signature, delimiter, position, shared helper and the selected body. Omit
-  sibling body interiors only if no other reachable unit can see the
-  defining unit. Missing lexical or span evidence keeps the full source.
+  signature, delimiter, shared helper and the selected body. Omit sibling
+  interiors only if no other reachable unit can see the defining unit. Hash
+  the retained segments with relative positions. Authenticate the original
+  spans and line counts. A live view translates declaration offsets,
+  warnings and diagnostic origins across changes in sibling widths or line
+  counts. It cannot move a reference inside an omitted body. Missing
+  lexical or span evidence keeps the full source.
 - Keep package aliases, checked type and function facts and the content digest
-  of supplied package records. Application `recordedBodies` schedules runtime
+  of each supplying archive on its own source units. A receipt without a
+  known owner stays a dependency of every producer. An unrelated package
+  using the same prelude cannot supply a declaration in this closure.
+  Application `recordedBodies` schedules runtime
   work and cannot supply a staged body. Check the effective thread-runtime
   requirement of each consulted declaration, including projected ones.
   Validate target layouts and the stores available for republication.
@@ -240,10 +247,20 @@ evidence before admitting its verified program.
   definitions, constructor ordinals and remaining call depth do not name
   a specialization. Bind consulted functions by unique source declaration,
   verify the required concrete constructors, and reissue intrinsic control
-  contracts against the same declaration in the live model. Request deferred
-  bodies through the ordinary retry mechanism. Reject a completed declaration
-  placeholder, stale contract or insufficient remaining depth or steps.
-  The old graph's private ordinals never identify a live diagnostic location.
+  contracts against the same declaration in the live model. Validate each
+  syntax capability by kind, compiler trust, source, offset and qualified
+  name before mapping it into the private graph for full type comparison.
+  Optional host handles outside the producer's imports give it no authority.
+  Request deferred bodies through the enclosing analysis's normal retry
+  mechanism, including from a nested staging worker. Reject a completed
+  declaration placeholder or a stale contract. The old graph's private
+  ordinals never identify a live diagnostic location.
+- Check the remaining step budget, call depth and separate staging nesting
+  bound. Each nested evaluation restricts the enclosing preparation to the
+  depth it proved sufficient, including cleanup and executions of other
+  macros. Reuse charges the original steps and propagates those bounds.
+  The invocation itself still runs or replays against its actual budget.
+  If a depth measurement is unavailable, do not infer extra room.
 
 **Publication.** Body transactions own prepared programs, their observations
 and publication. A retry or a cancelled speculative attempt cannot commit

@@ -1053,8 +1053,9 @@ std::string stagedSourceKey(const SourceUnit &unit, std::string_view text) {
 }
 
 // Keep every signature, delimiter, helper and parser input. Only the
-// interior of a different procedural body can be dropped. Requiring the
-// original offsets and token positions also keeps diagnostic spans exact.
+// interior of a different procedural body can be dropped. Each segment
+// owns its exact spelling and relative token positions. Its absolute base
+// is reconstructed from the live declaration boundaries on a proof hit.
 // Parse recovery, projected syntax and incomplete lexical evidence fall
 // back to the same whole-source digest used for ordinary imports.
 void stagedMacroDefinitions(SourceUnit &unit, std::string_view text,
@@ -1064,13 +1065,23 @@ void stagedMacroDefinitions(SourceUnit &unit, std::string_view text,
   BodyKeyWriter outline;
   outline.fields(path);
   auto bodies = std::make_shared<SourceUnit::MacroDefinitions>();
-  std::size_t cursor = 0, index = 0;
-  auto emit = [&](BodyKeyWriter &writer, std::size_t end) {
-    writer.fields(cursor, end, text.substr(cursor, end - cursor));
-    cursor = end;
-    while (index < tokens.size() && tokens[index].position < end)
-      writer.fields(true, tokens[index++]);
+  std::size_t cursor = 0, index = 0, omitted = 0;
+  int baseLine = 0;
+  auto emit = [&](BodyKeyWriter &writer, std::size_t end, bool last = false) {
+    writer.fields(text.substr(cursor, end - cursor));
+    while (index < tokens.size() && (last || tokens[index].position < end)) {
+      Token token = tokens[index++];
+      if (token.position < cursor || token.line < baseLine)
+        return false;
+      token.position -= cursor;
+      token.line -= baseLine;
+      writer.fields(true, token);
+    }
     writer.fields(false);
+    cursor = end;
+    if (index)
+      baseLine = tokens[index - 1].line;
+    return true;
   };
   for (const auto &token : tokens)
     if (token.generated || token.expansion || token.completion ||
@@ -1087,31 +1098,35 @@ void stagedMacroDefinitions(SourceUnit &unit, std::string_view text,
         span.end <= span.start + 1 || text[span.start] != '{' ||
         text[span.end - 1] != '}')
       return;
-    emit(outline, span.start + 1);
-    if (!index || tokens[index - 1].kind != TokenKind::LEFT_BRACE ||
+    if (!emit(outline, span.start + 1) || !index ||
+        tokens[index - 1].kind != TokenKind::LEFT_BRACE ||
         tokens[index - 1].position != span.start)
       return;
     BodyKeyWriter body;
-    emit(body, span.end - 1);
-    if (index == tokens.size() ||
+    const int firstLine = baseLine;
+    if (!emit(body, span.end - 1) || index == tokens.size() ||
+        tokens[index].line < firstLine ||
         tokens[index].kind != TokenKind::RIGHT_BRACE ||
         tokens[index].position != span.end - 1)
       return;
-    auto digest = body.finish('B');
-    if (digest.empty() || !bodies->emplace(at, std::move(digest)).second)
+    // The next segment starts at the closing brace, including when the
+    // previous body ends with comments or whitespace on several lines.
+    baseLine = tokens[index].line;
+    SourceUnit::MacroDefinition row{body.finish('B'), at - omitted,
+                                    span.start + 1, span.end - 1,
+                                    baseLine - firstLine};
+    outline.fields(row.name, row.begin - omitted);
+    omitted += row.end - row.begin;
+    if (row.key.empty() || !bodies->emplace(at, std::move(row)).second)
       return;
-    outline.fields(at, span.start, span.end);
   }
-  if (bodies->size() < 2)
+  if (bodies->size() < 2 || !emit(outline, text.size(), true))
     return;
-  emit(outline, text.size());
-  while (index < tokens.size())
-    outline.fields(tokens[index++]);
   const auto shared = outline.finish('D');
   if (shared.empty())
     return;
-  for (auto &[_, digest] : *bodies)
-    digest += shared;
+  for (auto &[_, row] : *bodies)
+    row.key += shared;
   unit.stagedMacroDefinitions = std::move(bodies);
 }
 

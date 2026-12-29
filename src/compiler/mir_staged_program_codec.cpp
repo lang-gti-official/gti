@@ -508,10 +508,15 @@ public:
   MIR_RECEIPT_FIELDS(ProducerFunction, id, source, offset, name, required,
                      requiresCThreadRuntime, control)
   MIR_RECEIPT_FIELDS(ProducerConstructor, source, offset)
-  MIR_RECEIPT_FIELDS(ProducerValidation, functions, constructors, preparation,
-                     declarationsRead, declarations, depth)
+  MIR_RECEIPT_FIELDS(ProducerSyntax, id, source, offset, name)
+  MIR_RECEIPT_FIELDS(ProducerValidation, syntax, functions, constructors,
+                     preparation, declarationsRead, declarations, depth,
+                     nesting)
   MIR_RECEIPT_FIELDS(ProducerExecution, caller, observations)
-  MIR_RECEIPT_FIELDS(ProducerRecord, dependencies, evidence, execution, program)
+  MIR_RECEIPT_FIELDS(ProducerPositions::Interior, begin, end, lines)
+  MIR_RECEIPT_FIELDS(ProducerPositions, path, omitted)
+  MIR_RECEIPT_FIELDS(ProducerRecord, dependencies, evidence, positions,
+                     execution, program)
   MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
                      storage, steps, nativeObjectLayout, source, start, line,
                      observations)
@@ -777,6 +782,92 @@ void producerType(Archive<false> &a, const SourceGraph &graph,
 }
 } // namespace
 
+bool ProducerLocations::bind(const ProducerPositions &from,
+                             const ProducerPositions *to) {
+  if (to &&
+      (from.path != to->path || from.omitted.size() != to->omitted.size()))
+    return false;
+  path = from.path;
+  if (to && from == *to)
+    return true;
+  std::size_t previous = 0, next = 0;
+  std::int64_t lines = 0;
+  for (std::size_t i = 0; i < from.omitted.size(); ++i) {
+    const auto &a = from.omitted[i];
+    if (a.end < a.begin || a.begin < previous || a.lines < 0 ||
+        static_cast<std::size_t>(a.lines) > a.end - a.begin)
+      return false;
+    const auto gap = a.begin - previous;
+    if (gap > std::numeric_limits<std::size_t>::max() - next)
+      return false;
+    next += gap;
+    lines -= a.lines;
+    if (to) {
+      const auto &b = to->omitted[i];
+      if (b.begin != next || b.end < b.begin || b.lines < 0 ||
+          static_cast<std::size_t>(b.lines) > b.end - b.begin)
+        return false;
+      next = b.end;
+      lines += b.lines;
+    }
+    if (lines < std::numeric_limits<int>::min() ||
+        lines > std::numeric_limits<int>::max())
+      return false;
+    shifts.push_back({a.begin, a.end, next, static_cast<int>(lines)});
+    previous = a.end;
+  }
+  return true;
+}
+
+bool ProducerLocations::move(std::string_view source, std::size_t &offset,
+                             int *line) const {
+  if (source != path || shifts.empty())
+    return true;
+  const auto end = std::ranges::upper_bound(shifts, offset, {}, &Shift::begin);
+  if (end == shifts.begin())
+    return true;
+  const auto &span = *std::prev(end);
+  // A referenced position inside an omitted body would contradict the
+  // independence proof. Do not approximate it with either boundary.
+  if (offset < span.end ||
+      offset - span.end > std::numeric_limits<std::size_t>::max() - span.next)
+    return false;
+  offset = span.next + (offset - span.end);
+  if (line) {
+    const auto adjusted = std::int64_t(*line) + span.lines;
+    if (adjusted < 1 || adjusted > std::numeric_limits<int>::max())
+      return false;
+    *line = static_cast<int>(adjusted);
+  }
+  return true;
+}
+
+bool ProducerLocations::move(SourceSpan &span) const {
+  return move(span.source, span.start, &span.line) &&
+         move(span.source, span.end) && span.start <= span.end;
+}
+bool ProducerLocations::move(ProducerValidation &facts) const {
+  for (auto &fn : facts.functions)
+    if (!move(fn.source, fn.offset))
+      return false;
+  for (auto &ctor : facts.constructors)
+    if (!move(ctor.source, ctor.offset))
+      return false;
+  for (auto &decl : facts.declarations)
+    if (!move(decl))
+      return false;
+  return true;
+}
+bool ProducerLocations::move(Diagnostic &warning) const {
+  for (auto &item : warning.related)
+    if (!move(item.span))
+      return false;
+  for (auto &fix : warning.fixes)
+    if (!move(fix.span))
+      return false;
+  return move(warning.primary);
+}
+
 std::string StagedProgramCodec::producerTarget(const TargetInfo &target) {
   try {
     Archive<false> a;
@@ -807,12 +898,23 @@ std::string StagedProgramCodec::producerIdentity(
         definition->name().generated || definition->name().expansion)
       return {};
     Archive<false> a;
-    a.fields(std::string("procedural-specialization-2"), target,
+    a.fields(std::string("procedural-specialization-3"), target,
              model.programKind(), rawAudit, std::string(limits),
              std::string(proceduralEngine()));
     owner(a, graph, entry.sourceUnit);
-    a.fields(entry.qualifiedName, definition->name().source,
-             definition->name().position);
+    auto position = definition->name().position;
+    bool outlined = false;
+    if (const auto *unit = graph.findUnit(entry.sourceUnit);
+        unit && unit->stagedMacroDefinitions &&
+        definition->name().source == unit->path.string()) {
+      const auto &rows = *unit->stagedMacroDefinitions;
+      if (auto it = rows.find(position); it != rows.end()) {
+        position = it->second.name;
+        outlined = true;
+      }
+    }
+    a.fields(entry.qualifiedName, definition->name().source, outlined,
+             position);
     // Parameter order, including empty packs and value arguments, is part
     // of the specialization. The order of the maps and their keys is not.
     a.fields(entry.genericParameters.size());
@@ -855,7 +957,7 @@ std::string StagedProgramCodec::producerInputs(
     SourceUnitId definition, const FunctionDecl *macro,
     std::string_view profile, std::string_view packages,
     std::vector<MacroObservation> &prior, std::string *sourceEvidence,
-    std::string_view sourceProfile) {
+    std::string_view sourceProfile, ProducerPositions *positions) {
   try {
     if (!definition || !graph.findUnit(definition))
       return {};
@@ -908,11 +1010,44 @@ std::string StagedProgramCodec::producerInputs(
             return {};
         }
       }
+      // A same-unit invocation is illegal. If an implementation partner
+      // or helper can see the definition, retain every sibling in full.
+      // Relocation requires a parser-owned outline and a consumer which
+      // will check all declaration and diagnostic coordinates.
+      const std::string *key = &u.stagedMacroSourceKey;
+      ProducerLocations outline;
+      if (positions && id == definition && macro && u.stagedMacroDefinitions &&
+          u.stagedMacroCallsKnownAbsent && !u.compiledTemplate &&
+          u.embeddedFiles.empty() && macro->name().source == u.path.string() &&
+          std::ranges::none_of(keep, [&](auto other) {
+            return other != id && graph.isVisible(other, id);
+          })) {
+        const auto &rows = *u.stagedMacroDefinitions;
+        if (auto it = rows.find(macro->name().position); it != rows.end()) {
+          key = &it->second.key;
+          positions->path = u.path.string();
+          for (const auto &[at, row] : rows)
+            if (at != it->first)
+              positions->omitted.push_back({row.begin, row.end, row.lines});
+          if (!outline.bind(*positions, nullptr))
+            return {};
+        }
+      }
       a.fields(u.prelude, u.compiledScalarInterface, u.declarationCount,
-               u.exportedDeclarations, u.exportedNamespaces);
-      supplied.fields(path, u.verifiedPackageBodies);
+               !outline.empty());
+      for (const auto *group :
+           {&u.exportedDeclarations, &u.exportedNamespaces}) {
+        a.fields(group->size());
+        for (auto span : *group) {
+          if (!outline.move(span))
+            return {};
+          a.fields(span);
+        }
+      }
+      supplied.fields(path, u.verifiedPackageBodies, u.checkedPackageRecords);
       if (sourceEvidence)
-        fromSource.fields(path, false, false, false);
+        fromSource.fields(path, false, std::vector<std::string>{}, false,
+                          false);
       const CompiledDeclarationFacts &facts = u.compiledDeclarations;
       a.fields(facts.noAmbientStorage, facts.relationPositions.size());
       for (const auto &[at, positions] : facts.relationPositions)
@@ -950,20 +1085,6 @@ std::string StagedProgramCodec::producerInputs(
       } else {
         if (u.stagedMacroSourceKey.empty())
           return {};
-        const std::string *key = &u.stagedMacroSourceKey;
-        // An invocation in the defining unit is illegal. A helper that
-        // could see this module (including an implementation partner)
-        // might call a sibling, so in that case keep every body.
-        if (id == definition && macro && u.stagedMacroDefinitions &&
-            u.stagedMacroCallsKnownAbsent &&
-            macro->name().source == u.path.string() &&
-            std::ranges::none_of(keep, [&](auto other) {
-              return other != id && graph.isVisible(other, id);
-            })) {
-          const auto &rows = *u.stagedMacroDefinitions;
-          if (auto it = rows.find(macro->name().position); it != rows.end())
-            key = &it->second;
-        }
         a.fields(*key);
       }
       for (const auto &edge : graph.dependencyEdges()) {
@@ -1046,7 +1167,8 @@ StagedProgramCodec::decodeRecord(const ProducerKey &key,
     a.fields(identity, record.dependencies);
     if (identity != key.identity || record.dependencies != key.dependencies)
       return {};
-    a.fields(record.evidence, record.execution, record.program);
+    a.fields(record.evidence, record.positions, record.execution,
+             record.program);
     if (!a.input.empty() || record.program.empty())
       return {};
     return record;
@@ -1114,7 +1236,8 @@ StagedProgramCodec::load(std::string_view key, std::string_view instance,
 std::optional<MacroProof>
 StagedProgramCodec::open(std::string_view bytes, const SemanticModel &model,
                          FunctionId root,
-                         const VerifiedMacroUnit::SyntaxTypes &types) {
+                         const VerifiedMacroUnit::SyntaxTypes &types,
+                         const ProducerLocations *locations) {
   if (bytes.empty() || bytes.size() > limit)
     return {};
   try {
@@ -1146,6 +1269,28 @@ StagedProgramCodec::open(std::string_view bytes, const SemanticModel &model,
         binding !=
             publicationBinding(unit->mir, proof.effects, proof.consulted))
       return {};
+    if (locations && !locations->empty()) {
+      // Keep the verified graph and its publication binding exactly as
+      // sealed. A source location materialized as a value is executable
+      // data, not a diagnostic, and requires fresh preparation.
+      for (const auto address : enumerateMirBodyAddresses(unit->mir)) {
+        const auto *body = findMirBody(unit->mir, address);
+        if (!body)
+          return {};
+        for (const auto &block : body->blocks)
+          for (const auto &op : block.instructions)
+            if (op.sourceLocation)
+              return {};
+      }
+      for (const auto &origin : unit->origins) {
+        auto token = origin.token;
+        if (!locations->move(token.source.text(), token.position, &token.line))
+          return {};
+      }
+      for (auto &warning : proof.warnings)
+        if (!locations->move(warning))
+          return {};
+    }
     proof.unit = std::move(unit);
     return proof;
   } catch (const BadArchive &) {

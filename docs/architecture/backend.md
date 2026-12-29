@@ -1272,8 +1272,16 @@ linked bytes, fresh identity, generation, limits, charged input and
 service table. The syntax archive carries spelling, text ranges, origins
 and lookup identities together. The response binds to the entire request.
 It carries a bounded derivation graph (at most 262144 edges), live failure
-frames, charges, observation count and the last service receipt. Each edge references only
-earlier nodes and permitted sites. The parent validates the derivation
+frames, charges, observation count and the last service receipt. On success
+the private reply also carries the peak call depth, including root and
+implicit cleanup levels. Each push writes a nonzero owner into a fresh
+or previously used caller slot. Cleanup marks its checked level even
+without a destructor. A pop leaves the slot marked. The worker counts
+these slots in the initially zeroed packet. Only the count crosses the
+wire on success. The parent bounds it by the requested limit and the
+authenticated replay preserves it. This lets an enclosing preparation
+prove whether its nested work fits at a different depth.
+Each edge references only earlier nodes and permitted sites. The parent validates the derivation
 against its own input in a scratch arena, including syntax work and the
 first error. This deliberately repeats syntax validation and parsing.
 Scalar control flow and arithmetic run only in the library. The parent

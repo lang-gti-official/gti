@@ -38,10 +38,20 @@ struct ProducerConstructor {
   std::size_t offset = 0;
 };
 
+// Slot order is the trusted SyntaxCategory order. A private class number
+// is meaningful only inside this graph, never as a live class reference.
+struct ProducerSyntax {
+  ClassId id = 0;
+  std::string source;
+  std::size_t offset = 0;
+  std::string name;
+};
+
 struct ProducerValidation {
   // The root and every definition consulted by the verifier are private
   // ordinals in the archive. Rebind uses that escape to this analysis only
   // after the definition-site evidence agrees.
+  std::vector<ProducerSyntax> syntax;
   std::vector<ProducerFunction> functions;
   std::vector<ProducerConstructor> constructors;
   std::vector<MacroObservation> preparation;
@@ -49,7 +59,9 @@ struct ProducerValidation {
   // Diagnostic suppression only. A private symbol number from the prepared
   // graph must never be used to find a variable in the consuming build.
   std::vector<SourceSpan> declarations;
+  // Greatest enclosing call depth and staging chain proven to fit.
   std::size_t depth = 0;
+  std::size_t nesting = 0;
 };
 
 // A build can use the same authenticated body for many invocations. Keep
@@ -60,9 +72,45 @@ struct ProducerExecution {
   std::vector<MacroObservation> observations;
 };
 
+// An outline keeps all spelling and tokens outside the omitted ranges.
+// These coordinates belong to the archived file, not the current build.
+struct ProducerPositions {
+  struct Interior {
+    std::size_t begin = 0, end = 0;
+    int lines = 0;
+    bool operator==(const Interior &) const = default;
+  };
+  std::string path;
+  std::vector<Interior> omitted;
+  bool operator==(const ProducerPositions &) const = default;
+};
+
+// Only translate caller-facing coordinates. Verified MIR, receipts and
+// the native image retain their original, private source domain.
+class ProducerLocations {
+public:
+  // Without a destination this maps to the shared outline.
+  bool bind(const ProducerPositions &from, const ProducerPositions *to);
+  bool empty() const { return shifts.empty(); }
+  bool move(std::string_view source, std::size_t &offset,
+            int *line = nullptr) const;
+  bool move(SourceSpan &) const;
+  bool move(ProducerValidation &) const;
+  bool move(Diagnostic &) const;
+
+private:
+  struct Shift {
+    std::size_t begin, end, next;
+    int lines;
+  };
+  std::string path;
+  std::vector<Shift> shifts;
+};
+
 struct ProducerRecord {
   std::string dependencies;
   ProducerValidation evidence;
+  ProducerPositions positions;
   std::vector<ProducerExecution> execution;
   std::string program;
 };
@@ -104,7 +152,8 @@ struct StagedProgramCodec {
                                     std::string_view packages,
                                     std::vector<MacroObservation> &prior,
                                     std::string *sourceEvidence = nullptr,
-                                    std::string_view sourceProfile = {});
+                                    std::string_view sourceProfile = {},
+                                    ProducerPositions *positions = nullptr);
   static std::string encodeRecord(const ProducerKey &, const ProducerRecord &);
   static std::optional<ProducerRecord> decodeRecord(const ProducerKey &,
                                                     std::string_view);
@@ -129,7 +178,8 @@ private:
   // Only authenticated host records or the private editor table may enter.
   static std::optional<MacroProof> open(std::string_view bytes,
                                         const SemanticModel &, FunctionId,
-                                        const VerifiedMacroUnit::SyntaxTypes &);
+                                        const VerifiedMacroUnit::SyntaxTypes &,
+                                        const ProducerLocations * = nullptr);
   // Decode must bind current failure metadata before this may escape.
   static std::optional<MirProgram>
   restore(std::string_view, const SemanticModel &, const StagedLocals &,

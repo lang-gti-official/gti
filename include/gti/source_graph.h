@@ -248,6 +248,10 @@ struct SourceUnit {
   // The driver matched this unit's full closure to a local, warning-free
   // package verification. This only affects scheduling unreachable bodies.
   bool verifiedPackageBodies = false;
+  // Content identities of the validated archives supplying this unit's
+  // checked declarations, receipts and staged programs, in resolution order.
+  // A dependency whose bodies are only scheduled elsewhere supplies no rows.
+  std::vector<std::string> checkedPackageRecords;
   // A previous build of this application verified every body in this unit,
   // except the functions edited since.
   bool recordedBodies = false;
@@ -263,7 +267,14 @@ struct SourceUnit {
   std::string stagedMacroSourceKey;
   // Optional parser-owned fingerprints for disjoint procedural definitions.
   // Always keep the whole source key above for all other consumers.
-  using MacroDefinitions = std::map<std::size_t, std::string>;
+  struct MacroDefinition {
+    std::string key;
+    // Byte position in the outline with all procedural interiors omitted.
+    std::size_t name = 0;
+    std::size_t begin = 0, end = 0;
+    int lines = 0;
+  };
+  using MacroDefinitions = std::map<std::size_t, MacroDefinition>;
   std::shared_ptr<const MacroDefinitions> stagedMacroDefinitions;
 };
 
@@ -332,7 +343,8 @@ public:
   void
   markVerifiedPackageBodies(SourceUnitId,
                             std::shared_ptr<const CheckedPackageFunctions>,
-                            std::shared_ptr<const CheckedPackageTypes> types);
+                            std::shared_ptr<const CheckedPackageTypes> types,
+                            std::string_view record = {});
   void attachPackageEntries(SourceUnitId,
                             std::shared_ptr<const CheckedPackageEntries>);
   // Binds every unit's unedited functions to the previous build's.

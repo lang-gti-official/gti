@@ -8,6 +8,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 
 namespace = secrets.token_hex(32)
 env = dict(os.environ, GTI_TRACE_MACRO_UNITS="1", GTI_MACRO_DISABLE_REPLAY="1",
@@ -22,7 +23,7 @@ def replace(name, old, new):
     path.write_text(text.replace(old, new))
 
 
-def run(label, result, *expected, compare=False, sibling=False):
+def run(label, result, *expected, compare=False, active=None):
     options = {**env, "GTI_EDIT_COMPARE": "1"} if compare else env
     process = subprocess.run([sys.argv[1], "run", "app", "-v", "--offline",
                               "--color=never", "--progress=never"], env=options,
@@ -37,7 +38,8 @@ def run(label, result, *expected, compare=False, sibling=False):
     assert prepared == Counter(expected), (label, prepared, expected, log[-3000:])
     count = re.findall(r"^gti: work: macro .*?\bprepared=(\d+) ", log, re.M)
     assert count == [str(len(expected))], (label, count, expected)
-    active = {"choose", "keep"} | ({"twin", "offset"} if sibling else set())
+    if active is None:
+        active = {"choose", "keep"}
     assert {name for _, name in calls} == active | set(expected), (label, calls)
 
 
@@ -71,7 +73,119 @@ def check_locations():
     path.write_text(valid)
 
 
+def check_depth(minimum, declaration_line):
+    # offset runs at top level first. The same executable used one level
+    # deeper must see the smaller budget, on both a cold and a warm run.
+    for depth, code in ((minimum - 1, 65), (minimum, 0)):
+        reports = []
+        for mode in ("interpreter", "aot", "aot"):
+            args = [sys.argv[1], "main.gti", "--emit-mir", "-o", os.devnull,
+                    "--color=never", "--constexpr-depth=" + str(depth)]
+            result = subprocess.run(args, text=True, capture_output=True, timeout=60 * scale,
+                                    env=dict(env, GTI_MACRO_ENGINE=mode))
+            assert result.returncode == code, result.stderr[-2000:]
+            report = [line for line in result.stderr.splitlines()
+                      if re.match(r"\S+:\d+:\d+: (error|note|warning|hint)", line)]
+            if code:
+                assert any("selection.gti:9:106: error[GTI-S2124]" in line for line in report), report
+                assert any(f"asset.gti:{declaration_line}:39: note:" in line for line in report), report
+            reports.append(report)
+        assert reports[0] == reports[1] == reports[2], reports
+
+
+def nested(early):
+    # The outer generic asks for a file-backed expansion while staging.
+    # One order discovers deferred helpers there. The other has a complete
+    # producer from an earlier, shallower invocation.
+    Path("number.txt").write_text("4")
+    Path("offset.txt").write_text("0")
+    replace("selection.gti", 'import "helper.gti";', 'import "helper.gti";\nimport "asset.gti";')
+    replace("selection.gti", "return candidate(true);", "return candidate(true) + offset!({0});")
+    replace("main.gti", 'import "selection.gti";', 'import "asset.gti";\nimport "selection.gti";')
+    replace("main.gti", "return ordinary()", "return offset!({0}) + ordinary()")
+    if early:
+        replace("main.gti", "int ordinary()", "int early() { return offset!({0}); }\nint ordinary()")
+        check_depth(4, 5)
+        # A third level prepares choose again if either the constant inside
+        # offset or its native execution loses the observed call depth.
+        replace("asset.gti", "export #macro", """constexpr int plus_one(int n) { return n + 1; }
+constexpr int amount<T>() {
+    if constexpr (plus_one(int(sizeof(T))) > 0) { return 4; }
+    else { return 1; }
+}
+export #macro""")
+        replace("asset.gti", "auto file =", "int m = amount<int>();\n    auto file =")
+        replace("asset.gti", "if (!file)", "if (m != 4 || !file)")
+        replace("sibling.gti", "export #macro", """import "selection.gti";
+constexpr int subtotal<T>() {
+    if constexpr (int(sizeof(T)) > 0) { return choose!({4}); }
+    else { return 0; }
+}
+export #macro""")
+        replace("sibling.gti", "auto file =", "int st = subtotal<int>();\n    auto file =")
+        replace("sibling.gti", "if (file)", "if (st != 0 && file)")
+        check_depth(5, 10)
+    active = {"offset", "choose", "keep"}
+    run("nested cold", 23, *sorted(active), active=active)
+    replace("main.gti", "alpha", "beta")
+    run("nested warm", 23, active=active)
+    Path("offset.txt").write_text("1")
+    changed = ("offset", "choose", "keep") if early else ("offset", "choose")
+    run("nested file", 30, *changed, active=active)
+    replace("main.gti", "beta", "gamma")
+    run("nested repeat", 30, active=active)
+
+
+def package():
+    Path("lib/src").mkdir(parents=True)
+    Path("lib/gti.toml").write_text("""manifest-version = 1
+[package]
+name = "scale"
+version = "1.0.0"
+[targets.scale]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"
+""")
+    Path("lib/src/lib.gti").write_text("""export module scale;
+import std.syntax;
+export int twice(int value) { return value * 2; }
+export #macro(proc) std::syntax::expr factor(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 1u64, 2u64);
+    return std::syntax::parse(std::syntax::literal("3", at));
+}
+""")
+    replace("gti.toml", "[targets.app]", '[dependencies]\nscale = { path = "lib" }\n[targets.app]')
+    Path("main.gti").write_text("""import "selection.gti";
+import scale;
+int main() {
+    auto message = "alpha";
+    return choose!({4}) + twice(factor!({1}));
+}
+""")
+    active = {"choose", "factor"}
+    run("package cold", 10, "choose", "factor", active=active)
+    replace("main.gti", "alpha", "beta")
+    run("package warm", 10, active=active)
+    replace("lib/src/lib.gti", 'literal("3"', 'literal("5"')
+    run("package macro", 14, "factor", active=active)
+    replace("lib/src/lib.gti", "value * 2", "value * 3")
+    run("package source", 19, "factor", active=active)
+    replace("main.gti", "import scale;", "import scale;\nimport std.macro;")
+    run("caller services", 19, active=active)
+
+
 try:
+    original = Path.cwd()
+    for scenario in (lambda: nested(False), lambda: nested(True), package):
+        with tempfile.TemporaryDirectory() as directory:
+            for source in [original / "gti.toml", *original.glob("*.gti")]:
+                shutil.copy2(source, directory)
+            os.chdir(directory)
+            try:
+                scenario()
+            finally:
+                os.chdir(original)
     number = Path("number.txt")
     number.write_text("4")
     run("cold", 23, "choose", "keep")
@@ -135,11 +249,19 @@ export #macro(proc) std::syntax::expr twin(std::syntax::tokens input) {
 }
 """)
     replace("main.gti", "return ordinary()", "return twin!({0}) + ordinary()")
-    run("sibling declaration", 34, "choose", "twin", sibling=True)
+    siblings = {"choose", "keep", "twin", "offset"}
+    run("sibling declaration", 34, "choose", "twin", active=siblings)
     replace("selection.gti", 'literal("3"', 'literal("5"')
-    run("sibling body", 36, "twin", sibling=True)
+    run("sibling body", 36, "twin", active=siblings)
     replace("selection.gti", 'literal("7"', 'literal("6"')
-    run("first body", 33, "choose", sibling=True)
+    run("first body", 33, "choose", active=siblings)
+    replace("selection.gti", 'literal("5"', 'literal("45"')
+    run("longer last sibling", 73, "twin", active=siblings)
+    chosen = 'if (n == 3) return std::syntax::parse(std::syntax::literal("'
+    replace("selection.gti", chosen + '6"', chosen + '12"')
+    run("longer first sibling", 91, "choose", active=siblings)
+    replace("selection.gti", "int n = selected", "// first body\n    int n = selected")
+    run("line in first sibling", 91, "choose", active=siblings)
 finally:
     for kind in ("producers", "libraries", "expansions"):
         root = Path(pwd.getpwuid(os.geteuid()).pw_dir) / (".gti-macro-" + kind + "-v1")

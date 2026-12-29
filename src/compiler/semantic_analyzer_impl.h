@@ -2384,6 +2384,21 @@ private:
   struct ConstexprWorkBudget {
     std::size_t steps = 0;
     std::size_t stagingDepth = 0;
+    // Additional enclosing calls and staging frames which every operation
+    // so far would also have admitted. Each child intersects its allowance
+    // into the parent, including deferred or replayed constant evaluations.
+    struct Headroom {
+      std::size_t calls = 0, stages = 0;
+      void restrictTo(Headroom other) {
+        calls = std::min(calls, other.calls);
+        stages = std::min(stages, other.stages);
+      }
+      Headroom above(std::size_t depth, std::size_t nesting) const {
+        return {calls - std::min(calls, depth),
+                stages - std::min(stages, nesting)};
+      }
+    };
+    Headroom headroom;
     // The staged evaluations currently being lowered, outermost first, by
     // target declaration (see stagedNestingLimit); also names a cycle.
     std::vector<const void *> stagingChain;
@@ -2460,6 +2475,9 @@ private:
       // The enclosing staging plus call depth the evaluation succeeded at; a
       // shallower or equal depth leaves every nested limit at least as wide.
       std::size_t depth = 0;
+      // Supplemental evidence for a macro that replays this constant while
+      // preparing. Does not affect eligibility of an ordinary result.
+      ConstexprWorkBudget::Headroom ceilings;
       std::vector<Diagnostic> warnings;
       bool nativeObjectLayout = false;
       // Of the closure it executed, for a closure that replays it.
@@ -9549,7 +9567,9 @@ private:
       const std::uint64_t startRevision = context->revision();
       BodyContext::AttemptNeeds needs{
           .resolving = resolving,
-          .canReschedule = resolving && round + 1 < bodyDemandRoundLimit};
+          .reschedulable = resolving && round + 1 < bodyDemandRoundLimit
+                               ? &deferredBodyIndex
+                               : nullptr};
       auto result = [&] {
         const BodyAttemptScope scope(*context, needs);
         return attempt();

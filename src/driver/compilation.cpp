@@ -108,7 +108,10 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     expansions.cache = &cache;
     cache.packageExpansions = std::move(inputs.packageExpansions);
     cache.packageRecords = std::move(inputs.packageRecords);
-    if (!cache.packageRecords.empty())
+    if (!cache.packageRecords.empty() ||
+        std::ranges::any_of(
+            inputs.sourceGraph.sourceUnits(),
+            [](const auto &u) { return !u.checkedPackageRecords.empty(); }))
       compiled_module::PackageStagedPrograms::bindProducers(cache, false);
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);

@@ -148,6 +148,21 @@ try:
     check("hit", "hit", 7)
     main.write_text(body)
 
+    # An earlier unit renumbers the trusted syntax classes and functions.
+    # Optional service handles visible only to this caller cannot change
+    # the macro's declaration domain.
+    earlier = Path("earlier.gti")
+    earlier.write_text('export module earlier;\nstruct Name { int member; };\n'
+                       'constexpr int first() { return 0; }\nexport int nothing() { return first(); }\n')
+    main.write_text('import "earlier.gti";\n' + body)
+    check("hit", "hit", 123)
+    earlier.write_text(earlier.read_text().replace("struct Name", "import std.macro;\nstruct Name"))
+    check("hit", "hit", 123)
+    main.write_text(body.replace('int main()', 'import "earlier.gti";\nint main()'))
+    check("hit", "hit", 123)
+    main.write_text(body)
+    check("hit", "hit", 123)
+
     # An edit inside an imported runtime caller does not change its producer.
     sidebar = Path("sidebar.gti")
     sidebar.write_text('export module sidebar;\nimport "library.gti";\n'

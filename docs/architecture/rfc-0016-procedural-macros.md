@@ -42,9 +42,10 @@ the prelude, package identities and checked inputs, embedded bytes,
 earlier expansions, and host observations. Preserve negative answers.
 For example, adding a better match or making a previously false
 `requires` expression true invalidates the old program even if every
-previously selected callee is unchanged. Covering every source and edge
-in the visibility domain is sufficient. A list of successful calls alone
-is insufficient.
+previously selected callee is unchanged. Preserve the complete visibility
+domain, including declaration order. Omit an unrelated macro body only
+when the compiler proves it unreachable and can rebind all affected
+source locations. Preserve the signature in that case.
 
 A restored unit owns its internal numbering. Every reference crossing
 into a live analysis must resolve uniquely and satisfy its original
@@ -52,7 +53,9 @@ contract. Request a deferred body by the normal body-demand mechanism.
 A proof cannot finish a definition, turn a declaration into an
 executable body or override a failed proof. Missing evidence, ambiguous
 rebinding, changed dependencies, invalid authentication, insufficient
-budget and an incomplete analysis all require ordinary checking.
+budget and an incomplete analysis all require ordinary checking. A nested
+invocation contributes its observed work and depth to the enclosing
+preparation. Each new invocation retains its own execution limits.
 
 ## Records, diagnostics and tooling
 

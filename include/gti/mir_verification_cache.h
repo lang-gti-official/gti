@@ -56,8 +56,8 @@ public:
   std::map<std::size_t, std::shared_ptr<StagedDependencyCache>>
       packageExpansions;
   std::size_t packageExpansionHits = 0;
-  // Names by content all that packages added here for this analysis. A macro
-  // proof that rests on package data is saved under it.
+  // Unscoped package records apply to every producer. Source-owned package
+  // evidence stays on the supplying units in the source graph.
   std::string packageRecords;
   // A speculative editor query may only consume producer records.
   bool speculative = false;

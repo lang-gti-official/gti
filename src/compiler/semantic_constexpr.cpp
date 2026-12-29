@@ -859,7 +859,10 @@ auto SemanticVisitor::Impl::StagedConstantResults::record(Result result)
       });
   if (found != bucket.end()) {
     // A deeper success proves the shallower ones too.
-    found->depth = std::max(found->depth, result.depth);
+    if (result.depth > found->depth) {
+      found->depth = result.depth;
+      found->ceilings = result.ceilings;
+    }
     return;
   }
   if (size >= capacity)
@@ -928,17 +931,73 @@ std::size_t programBytes(const MirProgram &program) {
     bytes += bodyBytes(storage.initializer);
   return bytes;
 }
+// The locator already covers canonical types, owners and source domains.
+// Record the capability declarations separately as the bridge to the private
+// graph's numbering. Never accept a class just because its number matches.
+using ProducerSyntaxBindings = std::vector<mir_detail::ProducerSyntax>;
+std::optional<ProducerSyntaxBindings>
+producerSyntax(const SourceGraph &graph, const SemanticModel &model,
+               const VerifiedMacroUnit::SyntaxTypes &types) {
+  ProducerSyntaxBindings result;
+  std::unordered_set<ClassId> used;
+  for (std::size_t i = 0; i < types.size(); ++i) {
+    const auto &type = types[i];
+    if (type.kind == SemanticType::Unknown &&
+        i >= static_cast<std::size_t>(SyntaxCategory::MacroPackage)) {
+      result.emplace_back();
+      continue;
+    }
+    if (type.kind != SemanticType::Class || !type.classId ||
+        !used.insert(type.classId).second)
+      return {};
+    const auto *info = model.findClassType(type.classId);
+    if (!info || !info->declaration || info->id != type.classId ||
+        info->syntaxKind != static_cast<CompileTimeSyntaxKind>(i + 1) ||
+        !graph.isCompilerTrusted(info->sourceUnit))
+      return {};
+    const auto &token = info->declaration->name();
+    if (token.generated || token.expansion || token.source.text().empty())
+      return {};
+    result.push_back(
+        {info->id, token.source.text(), token.position, info->qualifiedName});
+  }
+  return result;
+}
+
+// Check the live capabilities just as extraction does. Translate only the
+// expected class numbers into the program's domain, then open() must still
+// compare every complete type. Evaluators use the verified unit's own types.
+std::optional<VerifiedMacroUnit::SyntaxTypes>
+producerSyntaxInArchive(const SourceGraph &graph, const SemanticModel &model,
+                        const VerifiedMacroUnit::SyntaxTypes &types,
+                        const ProducerSyntaxBindings &saved) {
+  auto live = producerSyntax(graph, model, types);
+  if (!live || live->size() != saved.size())
+    return {};
+  auto result = types;
+  std::unordered_set<ClassId> used;
+  for (std::size_t i = 0; i < saved.size(); ++i) {
+    const auto &a = (*live)[i];
+    const auto &b = saved[i];
+    if (a.source != b.source || a.name != b.name || a.offset != b.offset ||
+        bool(a.id) != bool(b.id) || (b.id && !used.insert(b.id).second))
+      return {};
+    result[i].classId = b.id;
+  }
+  return result;
+}
+
 // A proof can demand concrete definitions, but must never import the order
 // in which this caller's unrelated bodies happened to finish. Remember the
 // exact functions whose availability HIR tested, plus consultation records
 // for bounded analysis. Missing identity evidence suppresses publication.
-std::optional<mir_detail::ProducerValidation> producerValidation(
-    const SemanticModel &model, const HirProgram &hir, const MirProgram &mir,
-    const std::vector<FunctionId> &consulted,
-    const std::vector<FunctionId> &completed,
-    const std::vector<ConstructorId> &constructors, std::size_t depth) {
+std::optional<mir_detail::ProducerValidation>
+producerValidation(const SemanticModel &model, const HirProgram &hir,
+                   const MirProgram &mir,
+                   const std::vector<FunctionId> &consulted,
+                   const std::vector<FunctionId> &completed,
+                   const std::vector<ConstructorId> &constructors) {
   mir_detail::ProducerValidation result;
-  result.depth = depth;
   std::set<FunctionId> used;
   for (const auto &instance : hir.functionInstances())
     if (instance.declaration)
@@ -1071,6 +1130,7 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   // still fit, exactly like a replayed result.
   std::size_t steps = 0;
   std::size_t depth = 0;
+  ConstexprWorkBudget::Headroom ceilings;
   // The pending constexpr definitions it calls, sorted: HIR lowered them as
   // declarations, so the closure is stale once any of them is complete.
   std::vector<FunctionId> pendingCallees;
@@ -1083,6 +1143,21 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   struct Producer {
     mir_detail::ProducerKey key;
     mir_detail::ProducerRecord record;
+    // The original coordinates must stay with the proof if a new host
+    // observation is saved. A moved sibling needs a private, live view.
+    mir_detail::ProducerLocations locations;
+    std::optional<mir_detail::ProducerValidation> relocated;
+    const mir_detail::ProducerValidation &facts() const {
+      return relocated ? *relocated : record.evidence;
+    }
+    bool bindLocations(const mir_detail::ProducerPositions &current) {
+      if (!locations.bind(record.positions, &current))
+        return false;
+      if (locations.empty())
+        return true;
+      relocated = record.evidence;
+      return locations.move(*relocated);
+    }
     // Only the caller-facing uses are translated. A sealed program and its
     // native plan keep one internally consistent, private ID space.
     std::unordered_map<FunctionId, FunctionId> bindings;
@@ -1735,6 +1810,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       : function     ? static_cast<const void *>(*function)
                      : static_cast<const void *>(construction->declaration);
   if (context.work->stagingChain.size() >= stagedNestingLimit) {
+    context.work->headroom.stages = 0;
     // A fixed implementation limit, not a CompileLimits entry: no limit to
     // attribute and no configuration hint (see stagedNestingLimit).
     recordLimitExhaustion(context, nullptr);
@@ -1760,6 +1836,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                           "from the call-depth limit."));
   }
   if (enclosingDepth + context.callDepth >= compileLimits.constexprDepth) {
+    context.work->headroom.calls = 0;
     recordLimitExhaustion(context, &CompileLimits::constexprDepth);
     return constexprFailure(
         callSite, ConstantEvaluationFailure::ResourceLimit,
@@ -1768,13 +1845,24 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   struct StagingDepthGuard {
     ConstexprWorkBudget &work;
     std::size_t saved;
+    ConstexprWorkBudget::Headroom parent;
     ~StagingDepthGuard() {
       work.stagingDepth = saved;
       work.stagingChain.pop_back();
+      parent.restrictTo(work.headroom);
+      work.headroom = parent;
     }
-  } depthGuard{*context.work, enclosingDepth};
+  } depthGuard{*context.work, enclosingDepth, context.work->headroom};
   context.work->stagingDepth += context.callDepth + 1;
   context.work->stagingChain.push_back(stagedTarget);
+  const auto nesting = context.work->stagingChain.size();
+  auto &headroom = context.work->headroom;
+  headroom = {compileLimits.constexprDepth - context.work->stagingDepth,
+              stagedNestingLimit - nesting};
+  const auto ceilings = [&]() -> ConstexprWorkBudget::Headroom {
+    return {context.work->stagingDepth - 1 + headroom.calls,
+            nesting + headroom.stages};
+  };
   const auto &verificationCache =
       requestSession.stagedConstants
           ? requestSession.stagedConstants->proceduralVerificationCache
@@ -1949,6 +2037,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         (!reused->voidCompletion || context.allowVoidCompletion)) {
       const StagedWorkScope replayWork(false, StagedWorkPhase::Replay);
       context.work->steps += reused->steps;
+      headroom.restrictTo(reused->ceilings.above(depth, nesting));
       appendStagedWarnings(reused->warnings);
       stagedConstants->noteEffects(reused->effects, true);
       stagedConstants->noteResident(resultIdentity, reused->depth);
@@ -2045,6 +2134,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         bindings.identity == answer->bindings) {
       const StagedWorkScope replayWork(false, StagedWorkPhase::Replay);
       context.work->steps += answer->steps;
+      // A dependency result carries no nested staging evidence. It can
+      // only be loaded at the outermost level.
+      headroom = {};
       if (answer->nativeObjectLayout)
         semanticModel.requireNativeObjectLayout();
       if (workMetrics)
@@ -2113,7 +2205,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const FunctionDemandScope pause(stagingModel, nullptr);
     FunctionId entry = 0;
     std::unordered_set<FunctionId> used;
-    for (const auto &fact : producer.record.evidence.functions) {
+    for (const auto &fact : producer.facts().functions) {
       const auto *f = stagingModel.findFunction(fact.id);
       if (!matches(f, fact)) {
         if (fact.control)
@@ -2146,8 +2238,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   };
   const auto available = [&](const Closure::Producer &producer,
                              const auto &pendingCallees) {
-    const auto &evidence = producer.record.evidence;
-    if (evidence.depth < depth)
+    const auto &evidence = producer.facts();
+    if (evidence.depth < depth || evidence.nesting < nesting)
       return refused("depth");
     const std::unordered_set<FunctionId> ready(completed.begin(),
                                                completed.end());
@@ -2164,11 +2256,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         continue;
       const auto &bodies = requestSession.bodyContext;
       const auto found = pendingMacroDefinitions.find(id);
-      if (!bodies || !bodies->ownedBy(this) ||
-          !bodies->canRescheduleAttempt() ||
-          found == pendingMacroDefinitions.end() ||
-          bodies->state(found->second) != BodyState::Deferred ||
-          !deferredBodyIndex.contains(found->second))
+      if (!bodies || found == pendingMacroDefinitions.end() ||
+          !bodies->canReschedule(found->second))
         return refused("required-function");
       needs.push_back(found->second);
     }
@@ -2231,6 +2320,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   const bool inheritedLayout =
       context.procedural && stagingModel.requiresNativeObjectLayout();
   std::string sourceEvidence;
+  mir_detail::ProducerPositions positions;
   if (!closure && !proofKey.empty() && (proofHost || command)) {
     std::string profile, sourceProfile;
     if (verificationCache)
@@ -2245,7 +2335,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         profile,
         verificationCache ? std::string_view(verificationCache->packageRecords)
                           : std::string_view{},
-        declarationInputs, command ? &sourceEvidence : nullptr, sourceProfile);
+        declarationInputs, command ? &sourceEvidence : nullptr, sourceProfile,
+        &positions);
   }
   if (traceProof && !closure)
     std::fprintf(
@@ -2305,11 +2396,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           return stale("observations");
       auto candidate = std::make_shared<Closure::Producer>();
       candidate->record = std::move(*record);
+      if (!candidate->bindLocations(positions))
+        return refused("locations");
       auto root = rebind(*candidate);
       if (!root)
         return refused("binding");
+      auto types = producerSyntaxInArchive(*sourceGraph, stagingModel,
+                                           context.procedural->types,
+                                           candidate->record.evidence.syntax);
+      if (!types)
+        return refused("syntax-binding");
       auto proof = Codec::open(candidate->record.program, stagingModel, root,
-                               context.procedural->types);
+                               *types, &candidate->locations);
       if (!proof)
         return refused("program");
       if (proof->steps > compileLimits.constexprSteps - context.work->steps)
@@ -2441,6 +2539,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   bool leavesClosure = false;
   if (closure != nullptr) {
     context.work->steps += closure->steps;
+    if (closure->producer) {
+      const auto &proof = closure->producer->facts();
+      headroom.restrictTo({proof.depth - depth, proof.nesting - nesting});
+    } else {
+      headroom.restrictTo(closure->ceilings.above(depth, nesting));
+    }
     appendStagedWarnings(closure->warnings);
     stagedConstants->noteEffects(closure->effects, !restoredProducer);
     stagedConstants->noteResident(closureIdentity, closure->depth,
@@ -2692,17 +2796,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
     // lowering an incomplete program. The owning attempt restores its charges
-    // and rebuilds HIR with the normal body checks. A worker, a held-back
-    // preamble or the final attempt must still produce an ordinary result.
+    // and rebuilds HIR with the normal body checks. Sharing workers pass
+    // needs up to that owner, never completing an unavailable body.
     if (const auto &bodies = requestSession.bodyContext;
-        !pendingMacroDefinitions.empty() && bodies && bodies->ownedBy(this) &&
-        bodies->canRescheduleAttempt()) {
+        !pendingMacroDefinitions.empty() && bodies) {
       bool requested = false;
       for (const auto &instance : hir.program.functionInstances()) {
         auto found = pendingMacroDefinitions.find(instance.declaration);
         if (found == pendingMacroDefinitions.end() ||
-            bodies->state(found->second) != BodyState::Deferred ||
-            !deferredBodyIndex.contains(found->second))
+            !bodies->canReschedule(found->second))
           continue;
         noteBodyNeed(found->second);
         requested = true;
@@ -2895,6 +2997,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         context.procedural || stagedClosureRequiresMir(lowered->program());
     lowered->steps = context.work->steps - stepsBefore;
     lowered->depth = depth;
+    lowered->ceilings = ceilings();
     // The key counts these as available (keyCompleted); HIR did not.
     for (const HirFunctionInstance &instance : hir.program.functionInstances())
       if (std::ranges::find(keyCompleted, instance.declaration) !=
@@ -2921,7 +3024,18 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         const FunctionDemandScope pause(stagingModel, nullptr);
         auto facts = producerValidation(stagingModel, hir.program,
                                         lowered->macro->program(), consulted,
-                                        completed, constructors, depth);
+                                        completed, constructors);
+        if (facts) {
+          // Only preparation is skipped. Execution below always receives
+          // the actual remaining depth of the current invocation.
+          facts->depth = lowered->ceilings.calls;
+          facts->nesting = lowered->ceilings.stages;
+          if (auto syntax = producerSyntax(*sourceGraph, stagingModel,
+                                           lowered->macro->syntaxTypes()))
+            facts->syntax = std::move(*syntax);
+          else
+            facts.reset();
+        }
         if (captureInputs && facts) {
           if (auto reads = captureInputs->observations())
             facts->preparation = std::move(*reads);
@@ -2936,6 +3050,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               producerDeclarations(semanticModel, *lowered->macro);
           facts->declarationsRead = std::move(declarationInputs);
           producer->record.evidence = std::move(*facts);
+          producer->record.positions = std::move(positions);
           producer->editorOnly =
               !proofHost || proofHost->saves() == Reach::None;
           producer->commandSource = command &&
@@ -3034,6 +3149,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                          reuseConstantEvaluations ? &replayed : nullptr)
               : closure->macro->evaluate(request, limits.steps,
                                          limits.callDepth, nativeObjectLayout);
+      // This execution belongs to any enclosing producer's preparation,
+      // never to this producer's proof. A hit must fit the same calls.
+      headroom.calls = std::min(headroom.calls, execution.callHeadroom);
       const auto executeEnd = std::chrono::steady_clock::now();
       if (const auto &producer = closure->producer;
           producer && (proofHost || command) && !speculative &&
@@ -3134,9 +3252,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       context.refusalExplained =
           execution.unsupportedProgram &&
           (closure->producer
-               ? errorReportedIn(
-                     closure->producer->record.evidence.declarations,
-                     diagnostics)
+               ? errorReportedIn(closure->producer->facts().declarations,
+                                 diagnostics)
                : errorReportedIn(
                      producerDeclarations(semanticModel, *closure->macro),
                      diagnostics));
@@ -3193,7 +3310,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                           .alignment = layout.abiAlignmentBytes};
     };
     return closure->staged->evaluate(root, arguments, limits,
-                                     construction ? std::nullopt : receiver);
+                                     construction ? std::nullopt : receiver,
+                                     &headroom.calls);
   }();
   context.work->steps += result.steps;
   if (result.failure == ConstantEvaluationFailure::ResourceLimit &&
@@ -3258,6 +3376,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                 .voidCompletion = true,
                                 .steps = context.work->steps - stepsBefore,
                                 .depth = depth,
+                                .ceilings = ceilings(),
                                 .warnings = closure->warnings,
                                 .nativeObjectLayout = nativeObjectLayout,
                                 .effects = closure->effects}]() mutable {
@@ -3272,8 +3391,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           MirInstructionId instructionId) -> std::optional<Token> {
     if (closure->macro) {
       if (const auto *site =
-              closure->macro->location(address, blockId, instructionId))
-        return *site;
+              closure->macro->location(address, blockId, instructionId)) {
+        auto token = *site;
+        if (closure->producer &&
+            !closure->producer->locations.move(token.source.text(),
+                                               token.position, &token.line))
+          throw std::logic_error("Unvalidated procedural source origin");
+        return token;
+      }
       return std::nullopt;
     }
     const auto *mirBody = findMirBody(mirProgram, address);
@@ -3349,6 +3474,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                 .value = *result.value,
                                 .steps = context.work->steps - stepsBefore,
                                 .depth = depth,
+                                .ceilings = ceilings(),
                                 .warnings = closure->warnings,
                                 .nativeObjectLayout = nativeObjectLayout,
                                 .effects = closure->effects}]() mutable {

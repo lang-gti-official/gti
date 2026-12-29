@@ -408,6 +408,7 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                                        return false;
                                      },
                                  .inputs = &fileInputs};
+    std::optional<std::unordered_set<SourceUnitId>> producerUnits;
     for (std::size_t i = 0; i < request.types.size(); ++i) {
       const auto kind = static_cast<CompilerTypeKind>(
           static_cast<std::size_t>(CompilerTypeKind::SyntaxTokens) + i);
@@ -420,7 +421,23 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         reject("The trusted syntax capability declarations are unavailable.");
         return true;
       }
-      request.types[i] = openClassType(found->second);
+      const auto type = openClassType(found->second);
+      if (kind >= CompilerTypeKind::MacroPackage && sourceGraph &&
+          sourceGraph->findUnit(function->sourceUnit)) {
+        // Optional file handles from an unrelated caller cannot occur in
+        // the producer. Keep any reachable service, including transitive
+        // private imports and implementation partners. Unknown ownership
+        // leaves the original type in place.
+        if (const auto *info = semanticModel.findClassType(type.classId);
+            info && sourceGraph->findUnit(info->sourceUnit)) {
+          if (!producerUnits)
+            producerUnits =
+                sourceGraph->proceduralDependencies(function->sourceUnit);
+          if (!producerUnits->contains(info->sourceUnit))
+            continue;
+        }
+      }
+      request.types[i] = type;
     }
     // Identity is conservative: exact text/origins, incoming hygiene, lexical
     // declarations and generic substitutions. The immutable analysis itself

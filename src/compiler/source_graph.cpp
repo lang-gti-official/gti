@@ -210,12 +210,14 @@ SourceUnitId SourceGraph::sourceUnitForPath(std::string_view path) const {
 
 void SourceGraph::markVerifiedPackageBodies(
     SourceUnitId id, std::shared_ptr<const CheckedPackageFunctions> functions,
-    std::shared_ptr<const CheckedPackageTypes> types) {
+    std::shared_ptr<const CheckedPackageTypes> types, std::string_view record) {
   auto *unit = findUnit(id);
   if (!unit || unit->entry || unit->role != SourceUnitRole::Application ||
       !unit->packageIdentity || unit->compiledScalarInterface)
     throw std::invalid_argument("invalid verified package body provenance");
   unit->verifiedPackageBodies = true;
+  if (!record.empty())
+    unit->checkedPackageRecords.emplace_back(record);
   unit->checkedFunctions = std::move(functions);
   unit->checkedTypes = std::move(types);
 }
@@ -244,6 +246,7 @@ void SourceGraph::attachApplicationEntries(
 void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
+    unit.checkedPackageRecords.clear();
     unit.recordedBodies = false;
     std::erase_if(unit.packageEntries, [&](const auto &entries) {
       return !keepToolchainEntries || !entries->toolchain;
