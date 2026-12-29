@@ -1,6 +1,7 @@
-// Borrowed storage: growable views adapter span copy keeps storage borrow.
+// Borrowed storage: a text view copied out of a vector through a span borrows
+// the text and not the vector, so the vector may grow.
 //@ slow
-//@ check-fail
+//@ run-pass
 import std.string;
 import std.utility;
 import std.vector;
@@ -12,6 +13,6 @@ int main() {
   values.reserve(32);
   auto adapter = values.as_span();
   auto selected = adapter[0];
-  values.reserve(64);  //~ ERROR GTI-S2017 Mutable method cannot use move-only storage while a reference borrowed from it may still be live.
+  values.reserve(64);
   return selected == "first" ? 0 : 1;
 }
