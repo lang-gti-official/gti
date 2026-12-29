@@ -1,0 +1,22 @@
+// Each call returns what it is given. Following every way back to where the
+// borrow comes from would take as long as twice the calls before it.
+//! native
+class Sum {
+  mut int value = 0;
+
+public:
+  Sum() = default;
+  mut Sum& add(int more) mut {
+    this.value += more;
+    return this;
+  }
+  int get() { return this.value; }
+};
+
+mut Sum& plus(mut Sum& sum, int more) { return sum.add(more); }
+
+int main() {
+  mut Sum sum{};
+  int total = plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(plus(sum, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1).get();
+  return total - 48;
+}

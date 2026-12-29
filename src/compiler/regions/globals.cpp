@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -67,7 +68,14 @@ class Origins {
   TypeTable &types;
   const HirProgram &hir;
   bool complete = true;
-  std::set<LoanIndex> expanding;
+  // How deep the walk was at each loan that it is still following.
+  std::map<LoanIndex, std::size_t> expanding;
+  // The first of those that what is being followed came back to.
+  std::size_t returnedTo = std::numeric_limits<std::size_t>::max();
+  // Many ways can lead to one loan, as in a chain of calls that each return
+  // their argument. The answer is the same for all of them, unless it stopped
+  // at a loan that the walk came from.
+  std::map<LoanIndex, std::vector<GlobalOrigin>> answers;
 
   using Origin = GlobalOrigin;
   using References = std::span<const std::pair<std::size_t, Region>>;
@@ -167,17 +175,29 @@ class Origins {
       complete = false;
       return {};
     }
-    if (!expanding.insert(index).second)
+    if (const auto known = answers.find(index); known != answers.end())
+      return known->second;
+    if (const auto open = expanding.find(index); open != expanding.end()) {
+      returnedTo = std::min(returnedTo, open->second);
       return wholeGlobals(index);
-    if (const auto canonical = body.canonicalGlobalLoans.find(index);
-        canonical != body.canonicalGlobalLoans.end()) {
-      expanding.erase(index);
-      return {canonical->second};
     }
+    if (const auto canonical = body.canonicalGlobalLoans.find(index);
+        canonical != body.canonicalGlobalLoans.end())
+      return {canonical->second};
+    const std::size_t depth = expanding.size();
+    expanding.emplace(index, depth);
+    const std::size_t before =
+        std::exchange(returnedTo, std::numeric_limits<std::size_t>::max());
     const auto &source = body.problem.loans[index];
-    auto result = place(source.place, body.loanReferences[index], source.issued,
-                        body.loanWidenAt[index], index);
+    std::vector<Origin> result;
+    for (Origin &origin : place(source.place, body.loanReferences[index],
+                                source.issued, body.loanWidenAt[index], index))
+      if (std::ranges::find(result, origin) == result.end())
+        result.push_back(std::move(origin));
     expanding.erase(index);
+    if (returnedTo >= depth)
+      answers.emplace(index, result);
+    returnedTo = std::min(before, returnedTo);
     return result;
   }
 
