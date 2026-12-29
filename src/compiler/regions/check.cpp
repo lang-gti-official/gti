@@ -2470,7 +2470,17 @@ private:
       return b;
     };
     std::vector<Point> work{at};
+    // The step of `work` that each one comes from.
+    std::vector<std::size_t> from{0};
     std::set<Point> met;
+    const auto again = [&](std::size_t step) {
+      const std::size_t use = blockAt(work[step]);
+      for (; step != 0; step = from[step])
+        if (loopHolds(problem, blockAt(work[from[step]]), blockAt(work[step]),
+                      {blockAt(at), use}))
+          return true;
+      return false;
+    };
     for (std::size_t next = 0; next < work.size(); ++next) {
       const std::size_t b = blockAt(work[next]);
       if (b == problem.blocks.size())
@@ -2483,7 +2493,7 @@ private:
         }
         if (variable ? has(variable->uses, p) : flows.contains(p)) {
           error.laterUse = sourceAt(key, body, generated, b, p);
-          error.laterIteration = p < at && leadsTo(problem, b, blockAt(at));
+          error.laterIteration = again(next);
           for (std::size_t i = 0; i < problem.flows.size(); ++i)
             error.laterReturn |= problem.flows[i].at == p &&
                                  generated.flows[i].what == "a return";
@@ -2512,8 +2522,10 @@ private:
         }
       }
       if (!ended)
-        for (const std::uint32_t after : problem.blocks[b].successors)
+        for (const std::uint32_t after : problem.blocks[b].successors) {
           work.push_back(problem.blocks[after].first);
+          from.push_back(next);
+        }
     }
   }
 
@@ -2540,19 +2552,39 @@ private:
     return first.value_or(std::move(statement));
   }
 
-  // Whether control can go from one block to another.
-  static bool leadsTo(const Problem &problem, std::size_t from,
-                      std::size_t to) {
-    std::vector<std::size_t> work{from};
-    std::set<std::size_t> met;
-    for (std::size_t next = 0; next < work.size(); ++next)
-      for (const std::uint32_t after : problem.blocks[work[next]].successors) {
-        if (after == to)
-          return true;
-        if (met.insert(after).second)
-          work.push_back(after);
-      }
-    return from == to;
+  // Whether the step from one block to another goes back to the start of a
+  // loop that has all of `members`. A use after such a step is one of a later
+  // iteration, wherever it stands in the source.
+  static bool loopHolds(const Problem &problem, std::size_t from,
+                        std::size_t to, const std::set<std::size_t> &members) {
+    // Every way from the entry to `from` has to pass `to`.
+    std::set<std::size_t> reached;
+    std::vector<std::size_t> work;
+    const auto visit = [&](std::size_t block) {
+      if (block != to && reached.insert(block).second)
+        work.push_back(block);
+    };
+    visit(0);
+    while (!work.empty()) {
+      const std::size_t block = work.back();
+      work.pop_back();
+      for (const std::uint32_t after : problem.blocks[block].successors)
+        visit(after);
+    }
+    if (reached.contains(from))
+      return false;
+    // What gets to `from` without `to` is in the loop.
+    reached = {to};
+    visit(from);
+    while (!work.empty()) {
+      const std::size_t block = work.back();
+      work.pop_back();
+      for (std::size_t before = 0; before < problem.blocks.size(); ++before)
+        if (std::ranges::find(problem.blocks[before].successors, block) !=
+            problem.blocks[before].successors.end())
+          visit(before);
+    }
+    return std::ranges::includes(reached, members);
   }
 
   // The statement that runs at a point.
