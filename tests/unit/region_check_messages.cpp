@@ -1,0 +1,91 @@
+// What an error names and where it points, as the compiler shows it.
+#include "gti/frontend.h"
+#include "gti/region_check.h"
+#include "unit_test.h"
+
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace lang;
+
+namespace {
+
+// Each error on a line, with its notes and hints on the lines after it.
+bool shows(const std::string &source, const std::string &expected) {
+  const auto library = std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib";
+  SourceManager sources;
+  sources.set("main.gti", source);
+  std::string shown;
+  const auto at = [&](const SourceSpan &place) {
+    return std::to_string(place.line) + " '" +
+           (place.source.ends_with("main.gti")
+                ? source.substr(place.start, place.end - place.start)
+                : place.source) +
+           "': ";
+  };
+  FrontendOptions options;
+  // The compiler can refuse them without this checker too.
+  options.overlook = [](const Diagnostic &error) {
+    return error.code == "GTI-S2127" || error.code == "GTI-S2017" ||
+           error.code == "GTI-S2045";
+  };
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    auto report = checkRegions(hir, mir, schemes);
+    settleRegionBodies(hir, mir, schemes, report);
+    for (const Diagnostic &one :
+         regionCheckDiagnostics(report, hir, mir, sources, "main.gti", false)) {
+      shown += at(one.primary) + one.code + ' ' + one.message + '\n';
+      for (const auto &note : one.related)
+        shown += "  " + at(note.span) + note.message + '\n';
+      for (const std::string &hint : one.hints)
+        shown += "  " + hint + '\n';
+    }
+  };
+  const auto analyzed = Frontend(options).analyze(
+      "main.gti", source, {library / "prelude.gti"}, {}, {library});
+  if (shown == expected)
+    return true;
+  std::cerr << shown;
+  for (const Diagnostic &error : analyzed.diagnostics)
+    std::cerr << error.primary.line << ": " << error.message << '\n';
+  return false;
+}
+
+} // namespace
+
+// The last use of a borrow is not the end of it if a destructor needs it too.
+GTI_UNIT_TEST(region_check_names_the_destructor_that_waits) {
+  return shows(R"(import std.string;
+mut uint64_t seen = 0;
+class Guard<lifetime a> {
+public:
+  std::string&<a> text;
+  Guard(std::string&<a> text) : text(text) {}
+  ~Guard() { seen = seen + this.text.size(); }
+  uint64_t size() { return this.text.size(); }
+};
+int main() {
+  mut std::string owner{"text that is long enough for the heap"};
+  Guard<_> guard{owner};
+  owner.clear();
+  return int(guard.size());
+}
+)",
+               "13 'owner': GTI-S2017 Mutable method cannot use move-only "
+               "storage while a reference borrowed from it may still be live.\n"
+               "  12 'owner': Retained borrow originates here. This borrows "
+               "'owner'.\n"
+               "  14 'return int(guard.size());': The borrowed value is used "
+               "later here.\n"
+               "  The destructor of 'guard' can still use the borrow. End the "
+               "scope of 'guard' before using 'owner' again.\n")
+             ? 0
+             : 1;
+}

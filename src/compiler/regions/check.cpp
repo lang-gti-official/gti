@@ -2446,7 +2446,8 @@ private:
            });
   }
 
-  // Follows control from `at` to the closest point that still needs `holder`.
+  // Follows control from `at` to the closest point that still needs `holder`,
+  // and to a destructor that does, which holds on to it whatever is used last.
   template <class Named>
   void findLaterUse(const Key &key, const MirBody &body,
                     const GeneratedBody &generated, Point at, Region holder,
@@ -2491,7 +2492,8 @@ private:
           ended = true;
           break;
         }
-        if (variable ? has(variable->uses, p) : flows.contains(p)) {
+        if (!error.laterUse &&
+            (variable ? has(variable->uses, p) : flows.contains(p))) {
           error.laterUse = sourceAt(key, body, generated, b, p);
           error.laterIteration = again(next);
           for (std::size_t i = 0; i < problem.flows.size(); ++i)
@@ -2505,8 +2507,6 @@ private:
               if (storage.variable == index && index != noVariable)
                 error.laterUse =
                     useOf(key, storage.binding, *std::move(error.laterUse));
-          if (error.laterUse)
-            return;
         }
         if (variable && has(variable->drops, p) &&
             std::ranges::find(variable->observed, holder) !=
@@ -2564,7 +2564,7 @@ private:
       if (block != to && reached.insert(block).second)
         work.push_back(block);
     };
-    visit(0);
+    visit(problem.entry);
     while (!work.empty()) {
       const std::size_t block = work.back();
       work.pop_back();

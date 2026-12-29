@@ -397,7 +397,10 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
              : "The borrowed value is used later here."});
   const std::string owner =
       error.borrowed.empty() ? "the owner" : "'" + error.borrowed + "'";
-  if (!error.holder.empty() && error.holder == error.borrowed)
+  if (error.temporary && ends(error))
+    diagnostic.hints.push_back("Store the temporary in a named local that "
+                               "outlives every use of the borrowed value.");
+  else if (!error.holder.empty() && error.holder == error.borrowed)
     diagnostic.hints.push_back("'" + error.holder +
                                "' keeps a borrow of itself, which its "
                                "destructor can still use.");
@@ -407,9 +410,6 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
         (ends(error) ? "Declare " + owner + " before '" + error.holder + "'."
                      : "End the scope of '" + error.holder + "' before using " +
                            owner + " again."));
-  else if (error.temporary && ends(error))
-    diagnostic.hints.push_back("Store the temporary in a named local that "
-                               "outlives every use of the borrowed value.");
   else if (error.access == RegionCheckError::Access::Callee)
     diagnostic.hints.push_back("End the borrow of persistent storage before "
                                "this call, or avoid accessing the same storage "
