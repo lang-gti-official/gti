@@ -1154,8 +1154,7 @@ private:
       };
       if (auto value =
               of(source->values, one.hirValue, [](const Expr &expression) {
-                const auto &origin = expression.writtenOrigin();
-                return origin ? std::optional(*origin) : std::nullopt;
+                return writtenPlace(expression);
               }))
         return value;
       return of(source->statements, one.hirStatement,

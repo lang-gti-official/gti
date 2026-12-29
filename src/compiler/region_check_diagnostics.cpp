@@ -6,6 +6,7 @@
 #include "mir_invocation_queries.h"
 #include "mir_text_contracts.h"
 #include "regions/body.h"
+#include "regions/suggestion.h"
 
 #include <algorithm>
 #include <map>
@@ -440,9 +441,8 @@ std::optional<SourceSpan> globalAccess(const RegionCheckError &error,
                                        const MirBody &code) {
   const auto written = [](const HirBody &body, HirValueId id) {
     const HirValue *const value = id ? body.findValue(id) : nullptr;
-    return value && value->source && value->source->writtenOrigin()
-               ? std::optional(*value->source->writtenOrigin())
-               : std::nullopt;
+    return value && value->source ? regions::writtenPlace(*value->source)
+                                  : std::nullopt;
   };
   const auto symbol = [](const MirBody &body, MirPlaceId id) -> SymbolId {
     const MirPlace *const place = id ? body.findPlace(id) : nullptr;
@@ -748,9 +748,27 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
         continue;
       // The end of an owner is not another mistake when its borrow is already
       // reported: the owner was moved or changed, or the borrow gets out.
-      if (ends(error) &&
+      const auto toldElsewhere = [&](const RegionCheckError &ended) {
+        return std::ranges::any_of(
+            body.errors, [&](const RegionCheckError &other) {
+              return !ends(other) && other.borrow == ended.borrow;
+            });
+      };
+      if (ends(error) && toldElsewhere(error))
+        continue;
+      // A call borrows again what its argument borrowed. The argument is told.
+      const auto within = [](const SourceSpan &inner, const SourceSpan &outer) {
+        return inner != outer && inner.source == outer.source &&
+               outer.start <= inner.start && inner.end <= outer.end;
+      };
+      if (!proofHints && ends(error) && error.borrow &&
+          !error.borrowed.empty() &&
           std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
-            return !ends(other) && other.borrow == error.borrow;
+            return ends(other) && other.borrow &&
+                   within(*other.borrow, *error.borrow) &&
+                   other.borrowed == error.borrowed &&
+                   other.holder == error.holder &&
+                   other.laterUse == error.laterUse && !toldElsewhere(other);
           }))
         continue;
       // A borrow that is kept too long is one mistake, however many paths lead
