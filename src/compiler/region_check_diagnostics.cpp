@@ -192,6 +192,108 @@ SourceSpan conflictPlace(const RegionCheckError &error, SourceSpan site) {
   return error.source.value_or(std::move(site));
 }
 
+// The source of a body, if the program's author or a library wrote one.
+const HirBody *writtenBody(const HirProgram &hir, MirBodyAddress address) {
+  const auto of = [](const auto *instance) -> const HirBody * {
+    return instance ? &instance->body : nullptr;
+  };
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    return of(hir.findFunctionInstance(address.owner));
+  case MirBodyKind::Constructor:
+    return of(hir.findConstructorInstance(address.owner));
+  case MirBodyKind::Destructor:
+    return of(hir.findDestructorInstance(address.owner));
+  case MirBodyKind::Lambda:
+    return of(hir.findLambda(address.owner));
+  case MirBodyKind::Module:
+    return &hir.module();
+  case MirBodyKind::FieldInitializers:
+    if (address.owner && address.owner <= hir.classInstances().size())
+      return &hir.classInstances()[address.owner - 1].fieldInitializers;
+    break;
+  case MirBodyKind::StaticFieldInitializers:
+    if (address.owner && address.owner <= hir.classInstances().size())
+      return &hir.classInstances()[address.owner - 1].staticFieldInitializers;
+    break;
+  case MirBodyKind::ThreadLocalInitializer:
+    for (const auto &storage : hir.threadLocalStorage())
+      if (storage.symbol == address.owner)
+        return &storage.initializer;
+    break;
+  case MirBodyKind::HostedStartup:
+    break;
+  }
+  return nullptr;
+}
+
+const MirInstruction *findInstruction(const MirBody &body,
+                                      MirInstructionId id) {
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &one : block.instructions)
+      if (id != 0 && one.id == id)
+        return &one;
+  return nullptr;
+}
+
+// What an operation is done to: `x` of `x = 2` and `v` of `v.clear()`. Without
+// such a part, or if the source has another shape, the whole operation.
+SourceSpan operand(const RegionCheckError &error, const HirBody *source,
+                   const MirBody *code, SourceSpan whole) {
+  using Access = RegionCheckError::Access;
+  if (!source)
+    return whole;
+  const auto assigns = [&](const HirValue &value) {
+    if (!value.source)
+      return false;
+    switch (value.source->exprKind()) {
+    case ExprKind::Assign:
+    case ExprKind::PlaceSet:
+    case ExprKind::Set:
+    case ExprKind::IndexSet:
+    case ExprKind::DereferenceSet:
+      return value.source->writtenOrigin() &&
+             *value.source->writtenOrigin() == whole;
+    default:
+      return false;
+    }
+  };
+  const auto assignment = std::ranges::find_if(source->values, assigns);
+  const HirValue *value =
+      assignment == source->values.end() ? nullptr : &*assignment;
+  const bool calls = error.access == Access::MutableCall ||
+                     error.access == Access::MoveOnlyReceiver ||
+                     error.access == Access::SharedBorrow ||
+                     error.access == Access::Read;
+  if (!value && code && calls && !ends(error) && !error.returned &&
+      whole == error.source) {
+    const MirInstruction *one = findInstruction(*code, error.instruction);
+    // A receiver may be borrowed in the call itself, after the arguments.
+    if (one && one->kind == MirInstructionKind::Call && one->receiver &&
+        one->receiver->kind == MirOperandKind::Value) {
+      const MirValueId receiver = one->receiver->value;
+      for (const MirBlock &block : code->blocks)
+        for (const MirInstruction &input : block.instructions)
+          if (input.kind == MirInstructionKind::CallInput && input.result &&
+              *input.result == receiver)
+            one = &input;
+    }
+    if (one && one->kind == MirInstructionKind::CallInput)
+      value = source->findValue(one->hirValue);
+  }
+  if (!value || !value->source)
+    return whole;
+  const Token name = writtenPlaceToken(*value->source);
+  if (name.kind != TokenKind::IDENTIFIER && name.kind != TokenKind::THIS)
+    return whole;
+  SourceSpan part = tokenSpan(name);
+  // What a macro writes has its place in the macro.
+  return part.source == whole.source && whole.start <= part.start &&
+                 part.end <= whole.end
+             ? part
+             : whole;
+}
+
 // Where the borrow was made, and of what.
 std::optional<RelatedDiagnostic> originNote(const RegionCheckError &error,
                                             const SourceSpan &primary) {
@@ -495,6 +597,8 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
     std::map<std::tuple<std::string, std::size_t, std::size_t>, std::size_t>
         operations;
     std::set<std::pair<std::string, std::size_t>> kept;
+    const HirBody *const source = writtenBody(hir, body.address);
+    const MirBody *const code = findMirBody(mir, body.address);
     for (const RegionCheckError &error : body.errors) {
       const auto primary = conflictPlace(error, site);
       const auto borrowLine = error.borrow ? error.borrow->line : 0;
@@ -558,6 +662,9 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
               : DiagnosticId::RegionBorrowConflict;
       auto diagnostic = makeDiagnostic(id, primary, {message});
       explainConflict(error, diagnostic);
+      // Errors are told apart by the whole operation, and shown at its part.
+      if (!proofHints)
+        diagnostic.primary = operand(error, source, code, primary);
       if (proofHints)
         diagnostic.hints.push_back(
             identify() + " verdict=rejected kind=" + std::string(error.kind) +
