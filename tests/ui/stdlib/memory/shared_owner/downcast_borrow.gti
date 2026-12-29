@@ -10,8 +10,8 @@ struct Names : public Slot {
 };
 int main() {
   mut std::string owner{"text"};
-  auto handle = std::upcast_shared<Slot, Names>(std::make_shared<Names>(owner.view()));
-  auto clone = handle.downcast<Names>();  //~ ERROR GTI-S2017
-  owner.clear();
+  auto handle = std::upcast_shared<Slot, Names>(std::make_shared<Names>(owner.view()));  //~ ERROR GTI-S2045
+  auto clone = handle.downcast<Names>();
+  owner.clear();  //~ ERROR GTI-S2017
   return int(clone->size());
 }
