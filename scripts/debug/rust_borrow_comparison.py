@@ -32,6 +32,14 @@ one of its programs fails the run too.
 and stand beside today's; neither replaces the other. A run fails if the new checker
 accepts a program that Rust rejects or that misbehaves, if either compiler crashes, or if a
 function with rustc's error is accepted in a program that cannot be judged as a whole.
+The report runs beside today's checker, so an error of that one can stop a body before the new
+one sees all of it. `--enforce` takes the verdict from a compilation in which the new checker
+decides alone (`GTI_NATIVE_BORROW_CHECK=1`): from its exit status and its error codes, which is
+what users get. `GTI-S2145` means that a lifetime could not be proved. It counts as no verdict,
+never as agreement, unless the program has a borrow error as well. The report of a second
+compilation in the same mode names the functions. A run fails if the two contradict each other,
+and on every internal error. Accepted programs are built and run in the same mode.
+
 `rust_borrow_judged.json` says how many pairs of each shape it judged as rustc does on a
 named commit, and which right pairs it rejects; a full run fails if the first number falls
 or the second list is not exact. `rust_borrow_without_proof.json` lists the shapes of which
@@ -87,6 +95,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug.borrow_checker_budget import own_usage
@@ -95,7 +104,7 @@ from debug.rust_borrow_model import shapes
 from debug.memory_check import BAD_ACCESS, CLEAN, NOT_RUN, WRONG_VALUE, Finding, MemoryCheck
 from debug.rust_borrow_model import (BESIDE_UNSAFE, CALLED, FIRST_SET, ROUTES, Case,
                                      beside_unsafe, cases, find_route, group_of, parse_key,
-                                     render, render_raw, sample, shape_of, shapes)
+                                     profile, render, render_raw, sample, shape_of, shapes)
 from debug.rust_borrow_shapes import partner
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -112,6 +121,15 @@ WITHOUT_PROOF = Path(__file__).resolve().parent / "rust_borrow_without_proof.jso
 # Codes GTI uses for a borrow that is unsound or that it cannot prove.
 GTI_BORROW = frozenset({"GTI-S2017", "GTI-S2045", "GTI-S2081", "GTI-S2085", "GTI-S2127"})
 GTI_ICE = "GTI-B0001"
+# With `--enforce`: the new checker decides, and these are its and the frontend's borrow errors.
+ENFORCING = "GTI_NATIVE_BORROW_CHECK=1"
+ENFORCED_BORROW = frozenset({"GTI-S2017", "GTI-S2045", "GTI-S2085", "GTI-S2127", "GTI-S2141"})
+GTI_NO_PROOF = "GTI-S2145"
+# Borrow codes for a type that GTI lets hold no borrow, whatever its lifetime is. Such an error does
+# not show that the checker sees the fault of a program.
+RESTRICTED_STORAGE = re.compile(
+    r"Values carrying stored references cannot have global or static storage duration"
+    r"|Thread-local storage cannot retain a checked reference")
 RUST_BORROW = frozenset({
     "E0106", "E0373", "E0499", "E0502", "E0503", "E0505", "E0506", "E0515", "E0521",
     "E0597", "E0621", "E0700", "E0712", "E0713", "E0716"})
@@ -210,6 +228,11 @@ class Verdict:
     accepted: list[str] = field(default_factory=list)
     unjudged: list[str] = field(default_factory=list)
 
+    # The verdict of the mode in which the new checker decides alone, and what is wrong if the
+    # report of the same mode contradicts it.
+    enforced: bool = False
+    contradiction: str = ""
+
     primary_codes: list[str] | None = None
     rejection_sites: list[dict] | None = None
 
@@ -269,7 +292,7 @@ class Result:
 
     def agreed(self, ours: list[str]) -> dict | None:
         return next((one for one in agreed_places() if fnmatchcase(self.key, one["match"])
-                     and ours == [one["gti"]] and self.rust.functions == [one["rust"]]), None)
+                     and ours == ([one["gti"]] if isinstance(one["gti"], str) else one["gti"]) and self.rust.functions == [one["rust"]]), None)
 
     @property
     def other_place(self) -> bool:
@@ -414,6 +437,48 @@ def judge_new(status: int, output: str, source: str, mir: str | None
     return Verdict(kind, message=message, accepted=accepted, unjudged=unjudged), report
 
 
+def classify_enforced(status: int, output: str) -> Verdict:
+    """What a compilation says in which the new checker decides alone. Nothing but the exit
+    status and the error codes counts."""
+    errors = re.findall(r"error\[(GTI-[A-Z]\d+)\]: (.*)", output)
+    codes, found = sorted({code for code, _ in errors}), classify_gti(status, output)
+    found.enforced = True
+    if found.kind in BROKEN or found.kind == ACCEPT:
+        return found
+    if status != 65:
+        return Verdict(ICE, codes, f"unexpected compiler exit status {status}", enforced=True)
+    foreign = [text for code, text in errors if code not in ENFORCED_BORROW | {GTI_NO_PROOF}]
+    if foreign:
+        found.kind, found.message = RESTRICTED if all(map(RESTRICTIONS.match, foreign)) else OTHER, foreign[0]
+        return found
+    if all(RESTRICTED_STORAGE.match(text) for _, text in errors):
+        found.kind, found.message = RESTRICTED, errors[0][1]
+        return found
+    if rejected := [(code, text) for code, text in errors if code != GTI_NO_PROOF]:
+        return Verdict(REJECT, codes, rejected[0][1], enforced=True, primary_codes=[code for code, _ in errors])
+    return Verdict(UNSUPPORTED, codes, errors[0][1], enforced=True)
+
+
+def judge_enforced(status: int, output: str, reported: tuple[int, str], source: str, mir: str | None) -> Verdict:
+    """The enforced verdict, with the functions that the report of the same mode names."""
+    verdict = classify_enforced(status, output)
+    if verdict.kind not in (ACCEPT, REJECT, UNSUPPORTED):
+        return verdict
+    again = classify_enforced(*reported)
+    if (again.kind, again.codes) != (verdict.kind, verdict.codes):
+        verdict.contradiction = f"with a report it says {again.kind} {' '.join(again.codes)}".strip()
+        return verdict
+    said, _ = judge_new(*reported, source, mir)
+    verdict.functions, verdict.accepted, verdict.unjudged = said.functions, said.accepted, said.unjudged
+    if verdict.kind == REJECT and not verdict.functions:
+        # The frontend refused the program, so no body has a verdict. The place of the error is what is left.
+        verdict.functions = functions_at(source, output)
+    if said.kind.removesuffix(f", {UNCONFIRMED}") not in {
+            ACCEPT: (ACCEPT,), REJECT: (REJECT, NOT_REACHED), UNSUPPORTED: (UNSUPPORTED,)}[verdict.kind]:
+        verdict.contradiction = f"its report says {said.kind}: {said.message[:150]}"
+    return verdict
+
+
 # How the methods are called that Rust's traits have instead of GTI's own forms.
 RUST_NAMES = {"constructor": "new", "destructor": "drop", "use": "use_"}
 
@@ -434,20 +499,65 @@ def functions_by_verdict(report: region_check.Report) -> tuple[list[str], list[s
     return tuple(sorted(name for name, accepted in found if accepted == wanted) for wanted in (True, False))
 
 
+# What the new checker calls the initializers of the program's variables.
+INITIALIZER = "module"
+GTI_BLOCK = re.compile(
+    r"^\s*(?:(?:export|abstract) )*(?:class|struct|interface|for (?:<[^>]*> )?concept) ([\w:]+)[^{;]*\{"
+    r"|(?:(?:operator *(\S+?)|(~?\w+))(?:<[^<>(){};]*(?:<[^<>(){};]*>[^<>(){};]*)*>)?\((?:[^(){};]|\((?:[^(){};]|\([^(){};]*\))*\))*\)"
+    r"(?: (?:mut|override|const|requires)\b[^{};]*)?(?: ?: ?[^;]*?\)| ?&&)*\s*)\{|[{}]", re.M)
+
+
+def gti_functions(source: str) -> list[tuple[int, str]]:
+    """The same for a GTI program. A closure belongs to the function around it."""
+    found, blocks = [], []
+    for token in GTI_BLOCK.finditer(source):
+        if token[0] == "}":
+            blocks[-1:] = []
+            if not blocks:
+                found.append((token.start() + 1, INITIALIZER))
+            continue
+        name = token[3] or token[2] and f"operator{token[2]}"
+        inside = any(kind == "function" for kind, _ in blocks)
+        if name in ("if", "for", "while", "switch", "catch") or inside or not (name or token[1]):
+            blocks.append(("", ""))
+        elif token[1]:
+            blocks.append(("class", token[1].rsplit("::", 1)[-1]))
+        else:
+            owner = next((own for _, own in reversed(blocks) if own), "")
+            name = "drop" if name.startswith("~") else "new" if name == owner else name
+            blocks.append(("function", ""))
+            found.append((token.start(), f"{owner}::{name}" if owner else name))
+    return found
+
+
+def functions_at(source: str, output: str) -> list[str]:
+    """The functions of the entry file in which GTI's errors are."""
+    lines = [0, *(at.end() for at in re.finditer("\n", source))]
+    starts, found = gti_functions(source), set()
+    for line, column in re.findall(r":(\d+):(\d+): error\[GTI-\w+\]:", output):
+        if int(line) < len(lines):
+            at = lines[int(line) - 1] + int(column) - 1
+            found.update([RUST_NAMES.get(name, name) for start, name in starts if start <= at][-1:])
+    return sorted(found)
+
+
 def rust_functions(source: str) -> list[tuple[int, str]]:
     """Where each function starts, and its name with the class or trait that it is in."""
     found, blocks = [], []  # the class of every open brace, or "" for another one
-    for token in re.finditer(r"^\s*(?:unsafe )?impl\b([^{;]*)\{|\btrait (\w+)[^{;]*\{|\bfn (\w+)|[{}]", source, re.M):
+    for token in re.finditer(r"^(?:(thread_local! \{) )?static \w+:|^\s*(?:unsafe )?impl\b([^{;]*)\{|\btrait (\w+)[^{;]*\{|\bfn (\w+)|[{}]", source, re.M):
         if token[0] == "}":
             blocks[-1:] = []
-        elif token[3]:
+        elif token[0].startswith(("static", "thread_local!")):  # what starts a variable is in no function
+            blocks += [""] * bool(token[1])
+            found.append((token.start(), INITIALIZER))
+        elif token[4]:
             owner = next((name for name in reversed(blocks) if name), "")
-            found.append((token.start(), f"{owner}::{token[3]}" if owner else token[3]))
+            found.append((token.start(), f"{owner}::{token[4]}" if owner else token[4]))
         else:
             # `impl<'a> Trait<X> for path::Type<'a>` is about `Type`.
-            head = re.sub(r"^\s*<(?:[^<>]|<[^<>]*>)*>", "", (token[1] or "").replace("->", "  "))
+            head = re.sub(r"^\s*<(?:[^<>]|<[^<>]*>)*>", "", (token[2] or "").replace("->", "  "))
             named = re.match(r"[&'\w\s]*?\b(?:\w+::)*(\w+)\s*(?:<|$|where\b)", re.split(r"\bfor\b(?!\s*<)", head)[-1].strip())
-            blocks.append(token[2] or (named[1] if named else ""))
+            blocks.append(token[3] or (named[1] if named else ""))
     return found
 
 
@@ -597,6 +707,16 @@ def invoke(command: list[str], cwd: Path, seconds: int = 0) -> tuple[int, str]:
         return process.returncode, output.read().decode("utf-8", "replace")
 
 
+def invoke_with(compiler: str, before: list[str] | None = None) -> Callable[[list[str], Path], tuple[int, str]]:
+    """`invoke` that adds what the compiler needs for the program: arguments, and the environment `before` it."""
+    def start(command: list[str], cwd: Path) -> tuple[int, str]:
+        if command[0] == compiler:
+            source = (cwd / command[1]).read_text(encoding="utf-8")
+            command = [*(before or []), *command, *profile(source)]
+        return invoke(command, cwd)
+    return start
+
+
 @dataclass
 class Tools:
     compiler: str
@@ -611,6 +731,14 @@ class Tools:
     execute_accepted: bool = False
     library: str = ""
     new_library: str = ""
+    # The verdict of `new` is what it says when it decides alone.
+    enforce: bool = False
+    memory_enforced: MemoryCheck | None = None
+
+    @property
+    def enforcing(self) -> list[str]:
+        return ["/usr/bin/env", "-u", "GTI_REGION_CHECK", ENFORCING,
+                *([f"GTI_STDLIB_PATH={self.new_library}"] if self.new_library else [])]
 
 
 # The variables whose end the memory check has to be told about.
@@ -669,7 +797,7 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
     file.write_text(source, encoding="utf-8")
     status, output = invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK",
                              *([f"GTI_STDLIB_PATH={tools.library}"] if tools.library else []),
-                             tools.compiler, file.name, "--emit-mir", "-o", os.devnull], tools.work)
+                             tools.compiler, file.name, *profile(source), "--emit-mir", "-o", os.devnull], tools.work)
     gti = classify_gti(status, output)
     if gti.kind == REJECT:
         library = Path(tools.library) if tools.library else None
@@ -683,8 +811,20 @@ def judge_gti(name: str, source: str, tools: Tools) -> tuple[Verdict, Verdict | 
             gti.rejection_sites = None
     if not tools.new:
         return gti, None
+    if tools.enforce:
+        arguments = [tools.new, file.name, *profile(source), "--emit-mir", "-o"]
+        plain = invoke([*tools.enforcing, *arguments, os.devnull], tools.work)
+        reported = invoke([*tools.enforcing, region_check.ENVIRONMENT, *arguments, mir.name], tools.work)
+        new = judge_enforced(*plain, reported, source, mir.read_text(encoding="utf-8") if mir.exists() else None)
+        mir.unlink(missing_ok=True)
+        try:
+            new.rejection_sites = region_check.rejection_evidence(
+                region_check.read(reported[1]), file, Path(tools.new_library) if tools.new_library else None)
+        except (region_check.NotJudged, ValueError, OSError):
+            new.rejection_sites = None
+        return gti, new
     def ask(words: str) -> tuple[int, str]:
-        return invoke(["/usr/bin/env", region_check.ENVIRONMENT + words, *([f"GTI_STDLIB_PATH={tools.new_library}"] if tools.new_library else []), tools.new, file.name, "--emit-mir", "-o", mir.name], tools.work)
+        return invoke(["/usr/bin/env", region_check.ENVIRONMENT + words, *([f"GTI_STDLIB_PATH={tools.new_library}"] if tools.new_library else []), tools.new, file.name, *profile(source), "--emit-mir", "-o", mir.name], tools.work)
 
     # `past-refusals` makes the check an analysis of its own. The verdict is that of the build's.
     status, output = ask(",beside-errors")
@@ -749,14 +889,26 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
                 binary.unlink(missing_ok=True)
                 status, output = invoke(["/usr/bin/env", "-u", "GTI_REGION_CHECK",
                                          *([f"GTI_STDLIB_PATH={library}"] if library else []),
-                                         compiler, runs_file.name, "-" + level, "-o", str(binary)], work)
+                                         compiler, runs_file.name, *profile(whole), "-" + level, "-o", str(binary)], work)
                 code = invoke([str(binary)], work)[0] if status == 0 and binary.is_file() else None
                 result.execution[label][level] = {"build_status": status, "run_status": code, "message": output[-1000:]}
                 binary.unlink(missing_ok=True)
-    if result.outcome == UNSOUND and not tools.execute_accepted:
+    if tools.enforce and result.new_outcome == UNSOUND:
         for level in ("-O0", "-O3"):
             binary = work / f"{name}{level}"
-            status, output = invoke([tools.compiler, runs_file.name, level, "-o", str(binary)],
+            status, output = invoke([*tools.enforcing, tools.new, runs_file.name, *profile(whole), level, "-o", str(binary)], work)
+            if status != 0:
+                later = classify_enforced(status, output)
+                if later.kind != ICE or later.codes:
+                    result.new, result.new_outcome = later, outcome(later, rust)
+                result.runs.clear()
+                break
+            result.runs[level] = invoke([str(binary)], work)[0]
+            binary.unlink(missing_ok=True)
+    elif result.outcome == UNSOUND and not tools.execute_accepted:
+        for level in ("-O0", "-O3"):
+            binary = work / f"{name}{level}"
+            status, output = invoke([tools.compiler, runs_file.name, *profile(whole), level, "-o", str(binary)],
                                     work)
             if status != 0:
                 # Borrow checking passed and a later stage did not. Without a diagnostic of GTI, only
@@ -769,10 +921,12 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
             result.runs[level] = invoke([str(binary)], work)[0]
             binary.unlink(missing_ok=True)
     if tools.memory and run_memory:
-        if result.gti.kind == ACCEPT:
-            result.memory = tools.memory.run(name, whole, WATCHED)
+        enforced = tools.enforce and result.new and result.new.kind == ACCEPT
+        if enforced or result.gti.kind == ACCEPT:
+            result.memory = (tools.memory_enforced if enforced else tools.memory).run(name, whole, WATCHED)
             if wrong(result.memory):
-                result.outcome = UNSOUND
+                if result.gti.kind == ACCEPT:
+                    result.outcome = UNSOUND
                 if result.new and result.new.kind.startswith(ACCEPT):
                     result.new_outcome = UNSOUND
         # A shape's own use may be only the container, which reads nothing that ended.
@@ -929,13 +1083,14 @@ def expired(entries: list[Entry], tools: Tools) -> list[Entry]:
     return found
 
 
-def opened(listed: dict, compiler: str, work: Path) -> list[str]:
+def opened(listed: dict, compiler: str | list[str], work: Path) -> list[str]:
     """The refused forms that the compiler takes now, or refuses for another reason."""
+    compiler = [compiler] if isinstance(compiler, str) else compiler
     found = []
     for number, entry in enumerate(listed["refused"]):
         file = work / f"refused-{number}.gti"
         file.write_text(entry["program"], encoding="utf-8")
-        status, output = invoke([compiler, file.name, "--emit-mir", "-o", os.devnull], work)
+        status, output = invoke([*compiler, file.name, *profile(entry["program"]), "--emit-mir", "-o", os.devnull], work)
         codes = sorted(set(re.findall(r"error\[([^\]]+)\]", output)))
         if status == 0 or codes != entry["codes"]:
             found.append(f"no pair contains {entry['form']}, and GTI "
@@ -944,6 +1099,9 @@ def opened(listed: dict, compiler: str, work: Path) -> list[str]:
 
 
 def analyses(results: list[Result]) -> str:
+    if any(r.new and r.new.enforced for r in results):
+        return (f"  {NEW} decided alone, and its verdicts are the exit status and the error codes. "
+                f"{sum(bool(r.new.contradiction) for r in results)} contradict its report")
     own = sum(r.new.kind not in BROKEN and r.new.kind != NOT_REACHED for r in results if r.new)
     beside = sum(bool(r.new.beside_error) and not r.new.behind_refusal for r in results if r.new)
     second = sum(bool(r.new.behind_refusal) for r in results if r.new)
@@ -1269,8 +1427,8 @@ def crashes(result: Result) -> list[str]:
     error, or a compilation over the limit of time or memory."""
     return [f"crash of {checker} ({result.judged(checker)[0].message})" for checker in
             ((CURRENT, NEW) if result.new else (CURRENT,)) if result.judged(checker)[1] == CRASHED] + (
-        [f"an internal error only with {NEW}: {result.new.message[:110]}"]
-        if result.new_outcome == CRASH and result.outcome != CRASH else []) + (
+        [f"an internal error {'of' if result.new.enforced else 'only with'} {NEW}: {result.new.message[:110]}"]
+        if result.new_outcome == CRASH and (result.new.enforced or result.outcome != CRASH) else []) + (
         [f"over the limit of time or memory only with {NEW}"]
         if result.new_outcome == OVER_LIMIT != result.outcome else [])
 
@@ -1444,6 +1602,9 @@ def load_rust(file: Path) -> tuple[str, dict[str, Verdict]]:
 
 
 def run(args: argparse.Namespace) -> int:
+    if getattr(args, "enforce", False) and not args.new:
+        print("--enforce is about the compiler that --new names", file=sys.stderr)
+        return 2
     version, recorded = load_rust(Path(args.rust_verdicts)) if args.rust_verdicts else ("", None)
     rustc = "recorded" if args.rust_verdicts else shutil.which(args.rustc)
     if rustc is None:
@@ -1492,14 +1653,17 @@ def run(args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory(prefix="gti-rust-") as temporary:
         work = keep or Path(temporary)
         tools = Tools(compiler, rustc, work, str(Path(args.new).resolve()) if args.new else "",
-                      MemoryCheck(compiler, clang, work, invoke) if clang else None, recorded)
+                      MemoryCheck(compiler, clang, work, invoke_with(compiler)) if clang else None, recorded)
         tools.execute_accepted = getattr(args, "execute_accepted", False)
         tools.library, tools.new_library = getattr(args, "library", "") or "", getattr(args, "new_library", "") or ""
+        tools.enforce = getattr(args, "enforce", False)
+        if tools.enforce and clang:
+            tools.memory_enforced = MemoryCheck(tools.new, clang, work, invoke_with(tools.new, tools.enforcing))
         checked = set(selected) if args.memory == "all" else sample(selected)
         listed = load_reviewed(REVIEWED) if REVIEWED.exists() else []
         over = expired(listed, tools)
         unwritten = json.loads(NOT_GENERATED.read_text(encoding="utf-8"))
-        open_forms = opened(unwritten, tools.new or compiler, work) if args.only == ["*"] and not getattr(args, "keys", None) else []
+        open_forms = opened(unwritten, [*(tools.enforcing if tools.enforce else []), tools.new or compiler], work) if args.only == ["*"] and not getattr(args, "keys", None) else []
         with ThreadPoolExecutor(args.jobs) as pool:
             progress = Progress(len(selected), args.json)
             results = list(pool.map(lambda c: progress(compare(c, tools, c in checked)), selected))
@@ -1681,6 +1845,8 @@ def run(args: argparse.Namespace) -> int:
               for r in results if r.new and r.new.kind != r.rust.kind
               and find_route(parse_key(r.key).route).required
               and not (r.key in approved and decisions[r.key].get("compatibility_review", "").strip())]
+    kinds += [f"the enforced verdict of {NEW}, {r.new.kind}, contradicts its report: {r.key}: {r.new.contradiction}"
+              for r in results if r.new and r.new.contradiction]
     kinds += [f"{UNCHECKED}: {r.key}" for r in results if r.new_outcome == UNCHECKED]
     # A checker that sees only one of two faults would still be right about the program.
     kinds += [f"two faults: {r.second_fault}: {r.key}" for r in results if r.second_fault]
@@ -1741,6 +1907,8 @@ def main() -> int:
     runner.add_argument("--library", help="previous compiler standard library")
     runner.add_argument("--new-library", help="candidate standard library")
     runner.add_argument("--new", help="a gti with RFC 0021's checker; it is reported separately")
+    runner.add_argument("--enforce", action="store_true",
+                        help="take the verdict of --new from the mode in which its checker decides alone")
     runner.add_argument("--memory", choices=("sample", "all", "none"), default="sample",
                         help="which accepted programs run under AddressSanitizer")
     runner.add_argument("--clang", help="clang for the memory check")

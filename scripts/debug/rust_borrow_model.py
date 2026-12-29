@@ -373,6 +373,8 @@ class Route:
     direct: "Route | None" = None
     # `main` is an async function, so the store and the last read may await.
     awaits: bool = False
+    # The program needs threads, which GTI has only in its concurrent execution profile.
+    concurrent: bool = False
     # The new checker has to judge every program of the route as rustc does.
     required: bool = False
     # The route whose text the raw twin uses. Written lifetimes would still be checked there.
@@ -901,7 +903,7 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
     main = Pair("int main()", "fn main()")
     if route.awaits:  # nothing runs the Rust program, which is only checked
         main = Pair("async int main()", "async fn main_task()")
-    gti = ("import std.string;\nimport std.string_view;\nimport std.utility;\n"
+    gti = (CONCURRENT * route.concurrent + "import std.string;\nimport std.string_view;\nimport std.utility;\n"
            "import std.vector;\n" + "".join(f"import {name};\n" for name in route.imports)
            + "\nbool yes() { return true; }\n"
            f"{decls.gti}\n\n{main.gti} {{\n{body.gti}\n  return seen - 1;\n}}\n")
@@ -909,6 +911,15 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
             f"{decls.rust}\n\n{main.rust} {{\n{body.rust}\n"
             "  std::process::exit(seen - 1);\n}\n" + ("fn main() {}\n" if route.awaits else ""))
     return Pair(gti, rust)
+
+
+# The first line of a program with threads, as in the tests of GTI.
+CONCURRENT = "//@ execution-profile: concurrent\n"
+
+
+def profile(source: str) -> list[str]:
+    """The arguments that `gti` needs for the program."""
+    return ["--execution-profile", "concurrent"] if CONCURRENT in source else []
 
 
 # The shapes whose bodies are closures, stored callables, methods or overrides.
