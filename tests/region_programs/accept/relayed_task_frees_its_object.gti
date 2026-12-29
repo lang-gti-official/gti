@@ -1,0 +1,8 @@
+// The task of a method that is not async borrows what its body ties it to.
+//! native
+import std.async;
+import std.utility;
+async int32_t send(int32_t t) { await std::async::yield_now(); return t; }
+class Desk { mut int32_t next = 0; public: Desk() = default; std::task<int32_t> take() mut { this.next += 1; return send(this.next); } };
+async int32_t queue() { mut Desk d{}; mut std::async::task_group<int32_t> g{}; g.spawn(d.take()); g.spawn(d.take()); await std::move(g); return 0; }
+int main() { return std::async::run(queue()); }

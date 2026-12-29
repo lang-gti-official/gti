@@ -19,8 +19,6 @@ $ gti persistent.gti --emit-mir -o persistent.mir
 stderr: GTI-S2045
 stderr: overlapping path
 !stderr: GTI-B0001
+// The function behind the pointer changes another global, which is fine.
 $ gti unrelated.gti --emit-mir -o unrelated.mir
-? 65
-stderr: GTI-S2145
-!stderr: GTI-S2045
-!stderr: GTI-B0001
+!stderr: GTI-

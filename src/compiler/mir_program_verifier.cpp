@@ -11944,7 +11944,8 @@ verifyMirOpaqueReturn(const MirProgram &program,
   }
   if (instance.explicitReturnBorrowOrigin &&
       instance.returnBorrowOrigin != BorrowOriginKind::None &&
-      instance.definitionKind == MirDefinitionKind::Source &&
+      (instance.definitionKind == MirDefinitionKind::Source ||
+       instance.definitionKind == MirDefinitionKind::Declaration) &&
       exactMirCapabilityClass(program, instance.returnType,
                               CompilerCapabilityTypeKind::AsyncTask))
     return verifyMirTaskReturn(program, instance);

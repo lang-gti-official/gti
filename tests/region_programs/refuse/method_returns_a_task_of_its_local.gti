@@ -1,0 +1,6 @@
+// The task of a method that is not async borrows what its body ties it to.
+//! R::run: the end of its storage
+import std.async;
+async int32_t look(int32_t& n) { await std::async::yield_now(); return n; }
+class R { public: R() = default; std::task<int32_t> run(int32_t& a) { int32_t local = a; return look(local); } };
+int main() { mut int32_t x = 0; mut R r{}; return std::async::run(r.run(x)); }

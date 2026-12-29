@@ -30,5 +30,7 @@ for name in negatives:
     result = compile(name, ["--emit-mir", "-o", name + ".mir"], native)
     errors = set(re.findall(r"error\[(GTI-[A-Z][0-9]+)\]", result.stderr))
     assert result.returncode == 65 and errors and errors <= {
-        "GTI-S2017", "GTI-S2045", "GTI-S2127"
+        "GTI-S2017", "GTI-S2045", "GTI-S2127",
+        # The pointer's type cannot say that `set` keeps its second argument.
+        *(["GTI-S2145"] if name == "indirect_store" else []),
     }, (name, result.returncode, result.stderr)

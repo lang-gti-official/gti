@@ -8173,10 +8173,13 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
               !containsBorrowedState(returnType) &&
               !containsBorrowedState(type) && holdsOpaqueBorrows(returnType) &&
               holdsOpaqueBorrows(type);
-          const bool borrows = type.kind == SemanticType::Reference ||
-                               (inventory && !inventory->empty()) ||
-                               (inlineTextResult && inlineTextStorage(type)) ||
-                               opaqueSupplier;
+          const bool borrows =
+              type.kind == SemanticType::Reference ||
+              (inventory && !inventory->empty()) ||
+              (inlineTextResult && inlineTextStorage(type)) ||
+              // A task keeps a text it was given, too.
+              (isAsyncTaskType(returnType) && suppliesTask(type)) ||
+              opaqueSupplier;
           // A carrier result keeps every borrowing supplier, each at its own
           // access; only a mutable reference result needs a mutable one.
           if (borrows &&
