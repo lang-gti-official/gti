@@ -1118,6 +1118,9 @@ const SignatureShape *TypeTable::signature(
 void TypeTable::bindCallables(MirBodyKind kind, std::size_t instance) {
   binding.emplace(kind, instance);
 }
+void TypeTable::unbindCallables(MirBodyKind kind, std::size_t instance) {
+  binding.erase({kind, instance});
+}
 bool TypeTable::bindsCallables(MirBodyKind kind, std::size_t instance) const {
   if (binding.contains({kind, instance}))
     return true;

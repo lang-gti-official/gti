@@ -161,10 +161,11 @@ public:
         const bool binds = bindCallables(key, report);
         if (binds)
           check(key, report);
+        const bool any = updateForAny(key, report);
         for (const Key &maker : updateCreation(key))
           if (queued.insert(maker).second)
             pending.push_back(maker);
-        if (!binds && report.inferred == before &&
+        if (!binds && !any && report.inferred == before &&
             lent == lending.contains(key))
           continue;
         const auto revisit = [&](const Key &changed) {
@@ -292,6 +293,91 @@ private:
     inferred.erase(key);
     keeping.erase(key);
     return true;
+  }
+
+  // `upcast_shared<T, M<F>>` needs what is in `F` to be `static`, as nobody can
+  // see it later. A callable in it that is for any lifetime meets that, but
+  // then the body has one too, and not one for `static`. So the body is judged
+  // with that as well, and a caller has either all or none of them
+  // (`applySignature`). True if the answer changed. A body that lost it once
+  // does not get it back, so that bodies which call each other settle.
+  bool updateForAny(const Key &key, const RegionBodyReport &report) {
+    const auto signature = signatures.find(key);
+    const bool had = types.alsoForAny(key);
+    bool any = report.verdict == RegionVerdict::Accepted &&
+               signature != signatures.end() && signature->second &&
+               signature->second->passesCallables &&
+               !types.bindsCallables(key.first, key.second) &&
+               !notForAny.contains(key) &&
+               std::ranges::any_of(signature->second->generic,
+                                   [&](const Region number) {
+                                     return isNeeded(&report.inferred, number);
+                                   });
+    if (any) {
+      types.bindCallables(key.first, key.second);
+      const GeneratedBody generated = generateBody(
+          hir, program, types, {.kind = key.first, .owner = key.second},
+          inferred, lending, sourceBody(key), writesOf(key));
+      types.unbindCallables(key.first, key.second);
+      const std::map<Region, std::size_t> known =
+          positionsIn(generated, *signature->second);
+      const Solution solution = solve(generated.problem);
+      any = generated.unsupported.empty() && solution.conflicts.empty() &&
+            !verifySolution(generated.problem, solution) &&
+            generated.signature &&
+            std::ranges::all_of(
+                solution.missing, [&](const MissingRelation &missing) {
+                  const auto longer = known.find(missing.longer);
+                  const auto shorter = known.find(missing.shorter);
+                  // Callers provide this one already.
+                  return longer != known.end() && shorter != known.end() &&
+                         std::ranges::find(
+                             report.inferred,
+                             std::pair{longer->second, shorter->second}) !=
+                             report.inferred.end();
+                });
+      for (const HirClassInstanceId object : generated.created)
+        creators[object].insert(key);
+    }
+    if (any == had)
+      return false;
+    if (had)
+      notForAny.insert(key);
+    types.setAlsoForAny(key, any);
+    return true;
+  }
+  std::set<Key> notForAny;
+
+  // The position in `shape` of each lifetime that callers of a body name, where
+  // the body was generated for another shape of the same signature: one with
+  // callables for any lifetime, which are not numbered.
+  static std::map<Region, std::size_t>
+  positionsIn(const GeneratedBody &generated, const SignatureShape &shape) {
+    std::map<std::size_t, std::size_t> renumbered;
+    const auto match = [&](const Typed &from, const Typed &to) {
+      if (from.regions.size() != to.regions.size())
+        return;
+      for (std::size_t i = 0; i < from.regions.size(); ++i)
+        if (from.regions[i] != boundRegion && from.regions[i] != staticRegion &&
+            to.regions[i] != boundRegion && to.regions[i] != staticRegion)
+          renumbered.emplace(from.regions[i] - 1, to.regions[i] - 1);
+    };
+    std::map<Region, std::size_t> result{{staticRegion, staticSlotPosition}};
+    if (!generated.signature)
+      return result;
+    const SignatureShape &own = *generated.signature;
+    if (own.receiver && shape.receiver)
+      match(*own.receiver, *shape.receiver);
+    if (own.parameters.size() == shape.parameters.size())
+      for (std::size_t i = 0; i < own.parameters.size(); ++i)
+        match(own.parameters[i], shape.parameters[i]);
+    if (own.result && shape.result)
+      match(*own.result, *shape.result);
+    for (const auto &[region, position] : generated.positionOf)
+      if (const auto found = renumbered.find(position);
+          found != renumbered.end())
+        result.emplace(region, found->second);
+    return result;
   }
 
   // The bodies that make an object of each class.
@@ -430,7 +516,8 @@ private:
       };
       const auto needs = needOf();
       updateCreation(key);
-      if (again.verdict != reports.at(key).verdict || !published ||
+      if (updateForAny(key, again) ||
+          again.verdict != reports.at(key).verdict || !published ||
           lent != lending.contains(key) || kept != keeping.contains(key) ||
           effects != localGlobals[key] || needs != needOf() ||
           !askedOfBases(key, again.inferred))

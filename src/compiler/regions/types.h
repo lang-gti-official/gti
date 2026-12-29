@@ -336,6 +336,18 @@ public:
   // From now on the signatures inside type arguments of this body are for any
   // lifetime: it calls one with what its caller can't name.
   void bindCallables(MirBodyKind kind, std::size_t instance);
+  void unbindCallables(MirBodyKind kind, std::size_t instance);
+  // Bodies that ask something of the callables in their type arguments, and
+  // were also judged and accepted with those for any lifetime.
+  void setAlsoForAny(const BodyKey &body, bool any) {
+    if (any)
+      forAny.insert(body);
+    else
+      forAny.erase(body);
+  }
+  [[nodiscard]] bool alsoForAny(const BodyKey &body) const {
+    return forAny.contains(body);
+  }
   [[nodiscard]] bool bindsCallables(MirBodyKind kind,
                                     std::size_t instance) const;
   // What a virtual method or a destructor asks of the callables inside its
@@ -501,6 +513,7 @@ private:
   std::map<std::pair<BodyKey, bool>, std::optional<SignatureShape>> signatures;
   std::map<HirClassInstanceId, std::map<BodyKey, CreationNeeds>> creationNeeds;
   std::optional<BodyKey> asCreated;
+  std::set<BodyKey> forAny;
   ByType<std::optional<SignatureShape>> callables;
   ByType<std::set<std::string>> callableFailures;
   ByType<std::optional<SignatureShape>> writtenCallables;

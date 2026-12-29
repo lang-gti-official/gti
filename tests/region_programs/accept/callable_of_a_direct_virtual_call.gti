@@ -1,0 +1,9 @@
+// The object keeps callables for one lifetime where its own class is known.
+import std;
+class T3 { public: T3() {} virtual int invoke(std::string_view<static> t) { return 0; } };
+class M3<std::copy_constructible F> : public T3 { public: F f; M3(F f) : T3(), f(f) {} int invoke(std::string_view<static> t) override { return this.f(t); } virtual int twice() { int a = this.f("a"); int b = this.f("b"); return a + b; } };
+int k(std::string_view<static> t) { return 1; }
+using L = std::function_ptr<int(std::string_view<static>)>;
+int via(T3& t) { return t.invoke("x"); }
+int go() { M3<L> m = M3<L>(L(k)); return m.invoke("abc") + m.twice() + via(m); }
+int main() { return go() - 4; }

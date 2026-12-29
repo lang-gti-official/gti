@@ -682,6 +682,14 @@ private:
     bool need = false;
   };
   std::vector<CallableFlow> callableFlows;
+  // The callables in the type arguments of a call, and those of them that the
+  // callee needs something of. It was judged for lifetimes that meet this, and
+  // with all of `all` for any lifetime (`alsoForAny`), but not for a mixture.
+  struct CallableGroup {
+    std::vector<Region> all;
+    std::vector<Region> needed;
+  };
+  std::vector<CallableGroup> groups;
 
   [[nodiscard]] bool isUndecided(Region region) const {
     return region < undecided.size() && undecided[region];
@@ -824,6 +832,11 @@ private:
         if (flow.kind == SlotKind::FixedCallable)
           spread(flow.to, flow.from);
       }
+      for (const CallableGroup &group : groups)
+        if (const auto one = std::ranges::find_if(group.all, named);
+            one != group.all.end())
+          for (const Region region : group.needed)
+            spread(*one, region);
       if (!openedLate.empty())
         for (const auto &flow : output.problem.flows)
           if (openedLate.contains(flow.longer) &&
@@ -2256,6 +2269,15 @@ private:
       unsupported("a flow between types with different slots");
   }
 
+  // Nobody can call through a slot that disappeared, so a callable's needs no
+  // more than the others: to live long enough.
+  void hides(Point at, Region region, Region hidden, std::string_view what) {
+    if (isCallable(region))
+      joinCallables(at, region, hidden, SlotKind::Value, what);
+    else
+      flow(at, region, hidden, what);
+  }
+
   // A class value seen as one of its bases. The slots that disappear from
   // the type must outlive `hidden`.
   std::optional<Typed> asBase(Point at, const Typed &object,
@@ -2277,7 +2299,7 @@ private:
             for (const Region region : object.regions)
               if (std::find(found->regions.begin(), found->regions.end(),
                             region) == found->regions.end())
-                flow(at, region, hidden, what);
+                hides(at, region, hidden, what);
             // From here on, its virtual methods can run.
             meetCreationNeeds(object, at);
             return found;
@@ -3851,9 +3873,18 @@ private:
         neededPairs.emplace_back(longer, shorter);
     };
     const InferredRelations *const needs = needsOf(callee);
-    for (const Region number : shape.generic)
-      if (!isNeeded(needs, number))
-        leaveUndecided(positions[number - 1]);
+    CallableGroup group;
+    for (const Region number : shape.generic) {
+      group.all.push_back(positions[number - 1]);
+      if (isNeeded(needs, number)) {
+        if (!types.alsoForAny(callee))
+          continue;
+        group.needed.push_back(positions[number - 1]);
+      }
+      leaveUndecided(positions[number - 1]);
+    }
+    if (!group.needed.empty())
+      groups.push_back(std::move(group));
     const auto region = [&](Region number) {
       return number == staticRegion || number == boundRegion
                  ? number
@@ -3875,6 +3906,11 @@ private:
       for (const auto &[longer, shorter] : *needs) {
         const Region other =
             shorter == staticSlotPosition ? staticRegion : positions[shorter];
+        if (isCallable(positions[longer]) || isCallable(other)) {
+          joinCallables(at, positions[longer], other, SlotKind::Value,
+                        "a store in the callee");
+          continue;
+        }
         need(positions[longer], other);
         flow(at, positions[longer], other, "a store in the callee");
       }
@@ -4267,6 +4303,30 @@ private:
     }
   }
 
+  // The signature of a virtual method has the callables in its object for any
+  // lifetime, because a call through a base sees nothing else of them. What the
+  // bodies need is met where the object was made (`created`), so an object of
+  // the class itself can keep callables for one lifetime. It cannot where the
+  // method takes or gives a callable too: that could be one of the object's.
+  void keepAsCreated(const SignatureShape &signature, Typed &receiver,
+                     const Typed &given,
+                     std::pair<MirBodyKind, std::size_t> callee, Point at) {
+    const auto bound = [](const Typed &value) {
+      return std::ranges::find(value.regions, boundRegion) !=
+             value.regions.end();
+    };
+    if (!types.dispatches(callee.first, callee.second) || !bound(receiver) ||
+        !sameShape(given.type, receiver.type) ||
+        given.regions.size() != receiver.regions.size() ||
+        std::ranges::any_of(signature.parameters, bound) ||
+        (signature.result && bound(*signature.result)))
+      return;
+    for (std::size_t i = 0; i < receiver.regions.size(); ++i)
+      if (receiver.regions[i] == boundRegion)
+        receiver.regions[i] = given.regions[i];
+    meetCreationNeeds(receiver, at);
+  }
+
   // Passes the values and takes the result. False if there is none.
   bool applyCall(const MirInstruction &instruction,
                  const std::vector<Typed> &values,
@@ -4282,6 +4342,7 @@ private:
       if (signature.receiver) {
         const auto before = callableFlows.size();
         Typed receiver = renamed(*signature.receiver, positions);
+        keepAsCreated(signature, receiver, values[0], callee, at);
         chooseSlots(signature, receiver, at);
         pass(at, receiver, values[0], *instruction.receiver);
         // Only the receiver pass, never the argument, return, or storage
