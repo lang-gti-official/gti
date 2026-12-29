@@ -70,8 +70,9 @@ bool outlivesDestructor(const RegionCheckError &error) {
 // do not help, because calls go through the base.
 bool overrideKeeps(const RegionCheckError &error) {
   return error.overriding ||
-         (error.inOverride && error.kind == "relation-missing" &&
-          !error.lender.empty() && !error.keeper.empty());
+         (error.inOverride && !error.lender.empty() &&
+          (error.kind == "not-static" ||
+           (error.kind == "relation-missing" && !error.keeper.empty())));
 }
 
 // What a signature or a base method leaves out.
@@ -108,6 +109,8 @@ std::string relationMessage(const RegionCheckError &error) {
 std::string conflictMessage(const RegionCheckError &error) {
   using Access = RegionCheckError::Access;
   if (error.kind == "relation-missing")
+    return relationMessage(error);
+  if (error.kind == "not-static" && error.inOverride && overrideKeeps(error))
     return relationMessage(error);
   if (error.kind == "not-static")
     return "This use requires a borrow with static lifetime.";
@@ -847,7 +850,8 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
           error.kind == "relation-missing" && !overrideKeeps(error)
               ? DiagnosticId::LifetimeRelationship
           : (error.kind == "lifetime-too-short" && !error.returned) ||
-                  error.kind == "not-static" ||
+                  (error.kind == "not-static" &&
+                   !(error.inOverride && overrideKeeps(error))) ||
                   (ends(error) && error.temporary) ||
                   error.access == RegionCheckError::Access::Callee ||
                   error.access == RegionCheckError::Access::Suspension

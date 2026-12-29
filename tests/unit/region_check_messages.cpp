@@ -121,3 +121,35 @@ int main() { return 0; }
              ? 0
              : 1;
 }
+
+// Callers of a base method cannot know that an override needs `static`.
+GTI_UNIT_TEST(region_check_override_keeps_for_the_program) {
+  return shows(R"(import std.string_view;
+mut std::string_view<static> last = "";
+class Sink {
+public:
+  Sink() = default;
+  virtual void put(std::string_view text) mut {}
+};
+class Kept : public Sink {
+public:
+  Kept() = default;
+  void put(std::string_view text) mut override {
+    last = text;
+  }
+};
+int main() {
+  mut Kept kept{};
+  kept.put("literal");
+  return 0;
+}
+)",
+               "12 'last': GTI-S2017 An override cannot keep text or "
+               "references it was passed, because a call through the base type "
+               "cannot tell that it does.\n"
+               "  12 'text': The lifetime requirement originates here.\n"
+               "  Store a copy instead, such as a std::string, or give the "
+               "base method and the override lifetimes that allow the store.\n")
+             ? 0
+             : 1;
+}
