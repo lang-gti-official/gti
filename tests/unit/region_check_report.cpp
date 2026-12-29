@@ -1273,6 +1273,21 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
     const auto escape = diagnostics(report);
     expect(escape.size() == 1 && escape.front().code == "GTI-S2045",
            "a stored borrow cannot outlive its owner");
+    // Neither is storage that the function owns.
+    for (const bool returned : {false, true})
+      for (const auto &[lender, words] :
+           {std::pair{RegionCheckError::Persistent::Global, "mutable global"},
+            std::pair{RegionCheckError::Persistent::ThreadLocal,
+                      "'thread_local' variable"}}) {
+        body.errors[0].returned = returned;
+        body.errors[0].persistent = lender;
+        const auto kept = diagnostics(report);
+        expect(kept.size() == 1 && contains(kept.front().message, words) &&
+                   !contains(kept.front().message, "the function owns"),
+               "a global or thread-local variable is named as the lender");
+      }
+    body.errors[0].returned = false;
+    body.errors[0].persistent = RegionCheckError::Persistent::No;
     body.errors[0].kind = "relation-missing";
     body.errors[0].message = "a must outlive b";
     const auto relation = diagnostics(report);

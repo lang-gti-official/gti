@@ -1,0 +1,23 @@
+// A class between the root and the override promises a `static` result.
+//! Bottom::constant: the override needs 'this' to outlive static
+import std.string;
+class Root {
+public:
+  mut std::string own;
+  Root() : own("text that is long enough to be on the heap for sure") {}
+  virtual std::string_view constant() { return this.own.view(); }
+};
+class Middle : public Root {
+public:
+  Middle() : Root() {}
+  std::string_view<static> constant() override { return "constant"; }
+};
+class Bottom : public Middle {
+public:
+  Bottom() : Middle() {}
+  std::string_view<this> constant() override { return this.own.view(); }
+};
+int main() {
+  Bottom bottom{};
+  return bottom.constant().empty() ? 1 : 0;
+}

@@ -92,6 +92,14 @@ std::string conflictMessage(const RegionCheckError &error) {
     return relationMessage(error);
   if (error.kind == "not-static")
     return "This use requires a borrow with static lifetime.";
+  if (error.returned || error.kind == "lifetime-too-short") {
+    if (error.persistent == RegionCheckError::Persistent::Global)
+      return "A borrow of a mutable global cannot leave this function, because "
+             "other code can change the global while it is held.";
+    if (error.persistent == RegionCheckError::Persistent::ThreadLocal)
+      return "A borrow of a 'thread_local' variable cannot leave this "
+             "function, because the variable ends with its thread.";
+  }
   if (error.returned)
     return "A returned borrow does not outlive the function: it depends on "
            "storage the function owns.";
@@ -189,8 +197,12 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
   if (auto origin = originNote(error, diagnostic.primary))
     diagnostic.related.push_back(std::move(*origin));
   if (error.returned) {
-    diagnostic.hints.push_back("Return an owned value, or return a borrow of "
-                               "storage the caller provides.");
+    diagnostic.hints.push_back(
+        error.persistent == RegionCheckError::Persistent::No
+            ? "Return an owned value, or return a borrow of storage the caller "
+              "provides."
+            : "Return an owned value, or use the variable where it is needed "
+              "instead of a borrow of it.");
     return;
   }
   if (error.kind == "lifetime-too-short") {

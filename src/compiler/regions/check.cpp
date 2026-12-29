@@ -1193,6 +1193,11 @@ private:
            .source = sourceOf(key, access.instruction),
            .path = explain(key, generated, conflict.path)});
       RegionCheckError &error = report.errors.back();
+      if (thread != generated.threadLocals.end())
+        error.persistent = RegionCheckError::Persistent::ThreadLocal;
+      else if (problem.accesses[conflict.access].kind == AccessKind::EndBody &&
+               generated.canonicalGlobalLoans.contains(conflict.loan))
+        error.persistent = RegionCheckError::Persistent::Global;
       // A compiler-made operand is written where its operation is; what a
       // scope's end destroys has no place, so the borrow stands for it.
       const AccessKind kind = problem.accesses[conflict.access].kind;

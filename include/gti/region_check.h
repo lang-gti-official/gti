@@ -80,6 +80,10 @@ struct RegionCheckError {
   std::optional<SourceSpan> store;
   // The body hands the borrow to its caller with `return`.
   bool returned = false;
+  // The body keeps the borrow past what a mutable global or a `thread_local`
+  // variable can lend for.
+  enum class Persistent { No, Global, ThreadLocal };
+  Persistent persistent = Persistent::No;
 };
 
 inline constexpr std::size_t staticSlotPosition =
