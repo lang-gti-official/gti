@@ -83,9 +83,15 @@ GTI_UNIT_TEST(native_region_observation) {
                  .starts_with("region-check NOT JUDGED"),
             "actual native rejection was replaced by an absent judgment");
   auto unsupported = analyze(
-      "import std.assert;\n"
-      "int never(int x) { if (x > 0) { return x; } std::assert!(false); }\n"
-      "int main() { return never(1) - 1; }");
+      "import std.memory;\n"
+      "struct Writer { mut int& value; Writer(mut int& to) : value(to) {} };\n"
+      "unsafe mut Writer& relay(mut std::erased_object& object) {\n"
+      "  unsafe {\n"
+      "    mut Writer& found = std::restore_mut<Writer>(object);\n"
+      "    return found;\n"
+      "  }\n"
+      "}\n"
+      "int main() { return 0; }");
   require(!unsupported.canGenerateCode() && !unsupported.nativeRegionProof() &&
               unsupported.regionObservation &&
               std::ranges::any_of(unsupported.regionObservation->report->bodies,

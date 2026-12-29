@@ -181,6 +181,11 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
       diagnostic.hints.push_back(
           "Store a copy instead, such as a std::string, or give the base "
           "method and the override lifetimes that allow the store.");
+    else if (error.kind == "not-static")
+      diagnostic.hints.push_back(
+          "Pass something that lives for the whole program, or store an owned "
+          "value. If the borrow is kept in an object, let the object's type "
+          "name its lifetime.");
     else if (!error.lender.empty() && !error.keeper.empty() &&
              error.lender != error.keeper)
       diagnostic.hints.push_back("Give '" + error.lender +

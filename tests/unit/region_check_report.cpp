@@ -1288,6 +1288,14 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
       }
     body.errors[0].returned = false;
     body.errors[0].persistent = RegionCheckError::Persistent::No;
+    // The help must not speak of a result, because nothing is returned.
+    body.errors[0].kind = "not-static";
+    body.errors[0].lender = "input";
+    const auto lasting = diagnostics(report);
+    expect(lasting.size() == 1 && !lasting.front().hints.empty() &&
+               contains(lasting.front().hints.back(), "whole program"),
+           "help for a borrow that has to be static");
+    body.errors[0].lender.clear();
     body.errors[0].kind = "relation-missing";
     body.errors[0].message = "a must outlive b";
     const auto relation = diagnostics(report);

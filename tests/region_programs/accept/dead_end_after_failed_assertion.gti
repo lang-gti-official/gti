@@ -1,0 +1,18 @@
+// A path that ends in an assertion that always fails doesn't reach the end.
+import std.assert;
+constexpr bool enabled = false;
+int never() { std::assert!(false); }
+int sometimes(int& value) {
+  if (value > 0)
+    return value;
+  std::assert!(enabled, "no {}", value);
+}
+int choose(int n) {
+  switch (n) {
+  case 1:
+    return 1;
+  default:
+    std::assert!(false);
+  }
+}
+int main() { return sometimes(1) - choose(1); }

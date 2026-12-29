@@ -2932,9 +2932,11 @@ ownershipSuccessors(const MirBody &body, const MirTerminator &terminator) {
     // A literal boolean condition has only one executable successor. Keep
     // both structural CFG edges for dominance and loan checking, but do not
     // merge a semantically unreachable loop exit into ownership availability.
-    // This is a typed MIR literal proof, not general constant evaluation.
+    // This is a typed MIR literal proof, not general constant evaluation. It
+    // sees through `!`, which an assertion puts around its condition.
     if (terminator.value && terminator.value->type == SemanticType::Bool) {
       const MirOperand *condition = &*terminator.value;
+      bool negated = false;
       std::unordered_set<MirValueId> visited;
       while (condition->kind == MirOperandKind::Value &&
              visited.insert(condition->value).second) {
@@ -2961,10 +2963,17 @@ ownershipSuccessors(const MirBody &body, const MirTerminator &terminator) {
           condition = &definition->operands.front();
           continue;
         }
+        if (definition->operation == MirOperation::LogicalNot &&
+            definition->operands.size() == 1) {
+          negated = !negated;
+          condition = &definition->operands.front();
+          continue;
+        }
         if (definition->operation == MirOperation::Literal &&
             definition->literal) {
           if (const bool *literal = std::get_if<bool>(&*definition->literal)) {
-            append(*literal ? terminator.target : terminator.elseTarget);
+            append(*literal != negated ? terminator.target
+                                       : terminator.elseTarget);
             return result;
           }
         }
@@ -2972,7 +2981,8 @@ ownershipSuccessors(const MirBody &body, const MirTerminator &terminator) {
       }
       if (condition->kind == MirOperandKind::Constant && condition->literal) {
         if (const bool *literal = std::get_if<bool>(&*condition->literal)) {
-          append(*literal ? terminator.target : terminator.elseTarget);
+          append(*literal != negated ? terminator.target
+                                     : terminator.elseTarget);
           return result;
         }
       }

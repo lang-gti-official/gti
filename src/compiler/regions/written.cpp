@@ -397,9 +397,23 @@ public:
       values.insert(name.lexeme);
       variables.insert(&name);
     };
+    // Whatever the name of a number's type is here, it has no lifetime. An
+    // initializer outside of a function has no scheme that says so for a
+    // macro's type parameter.
+    const auto number = [&](const TypeRef &type) {
+      if (type.arguments.empty() && type.lifetimeArguments.empty() &&
+          !type.qualifiedOwner) {
+        numbers.insert(&type);
+        for (const Token &segment : type.name.segments)
+          variables.insert(&segment);
+      }
+    };
     for (const HirBinding &binding : body.bindings) {
-      if (binding.variable)
+      if (binding.variable) {
         bind(binding.variable->name());
+        if (isPassiveScalarValueType(binding.info.type))
+          number(binding.variable->type());
+      }
       if (binding.parameter)
         bind(binding.parameter->name);
       if (binding.payloadPattern)
@@ -416,6 +430,14 @@ public:
         if (const auto *name = exprAs<Variable>(value.source);
             name && bound.contains(value.symbol))
           variables.insert(&name->name());
+        // The same for `T(1)`.
+        if (const auto *call = exprAs<Call>(value.source);
+            call &&
+            value.intrinsic == IntrinsicKind::NumericTypeParameterConversion)
+          if (const auto *name = exprAs<Variable>(call->callee().get())) {
+            variables.insert(&name->name());
+            numbers.insert(name);
+          }
       }
     // The program has nothing of a branch that `if constexpr` did not select.
     std::unordered_set<const Stmt *> selected;
@@ -436,7 +458,7 @@ public:
       return discarded.contains(&branch);
     };
     options.type = [this](const TypeRef &type) {
-      if (!this->judged.contains(&type))
+      if (!this->judged.contains(&type) && !numbers.contains(&type))
         note(this->names.harm(type, scope));
     };
     options.token = [this](const Token &token) {
@@ -482,7 +504,7 @@ public:
         // where this body doesn't run it, as in a branch that was discarded,
         // and where the scheme could read it, as a macro's type parameter.
         if (const auto *name = exprAs<Variable>(call->callee().get());
-            name && !this->judged.contains(name) &&
+            name && !this->judged.contains(name) && !numbers.contains(name) &&
             !values.contains(name->name().lexeme) &&
             (this->names.find(name->name().lexeme, true, scope) ||
              (lowered.contains(&expression) &&
@@ -570,6 +592,8 @@ private:
   Scope scope;
   NameSet values;
   std::unordered_set<const Token *> variables;
+  // Where the body names the type of a number.
+  std::unordered_set<const void *> numbers;
   // What this body runs, and what it leaves out.
   std::unordered_set<const Expr *> lowered;
   std::unordered_set<const Stmt *> discarded;

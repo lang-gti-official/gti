@@ -1,0 +1,19 @@
+// A macro's type parameter names a number in initializers outside of functions.
+#macro T next<T>(T value) {
+  mut auto sum = value;
+  T one = T(1);
+  sum += one;
+  return sum;
+}
+int global = next!(3);
+struct Record {
+  static int shared = next!(4);
+  int field = next!(5);
+
+public:
+  Record() = default;
+};
+int main() {
+  Record record{};
+  return global + Record::shared + record.field - 15;
+}
