@@ -43,7 +43,7 @@ int other_owner_changed_while_aliased() {
   out.clear();  //~ ERROR GTI-S2017
   return alias.count();
 }
-int copied_view_outlives_owner() {  //~ ERROR GTI-S2017
+int copied_view_outlives_owner() {
   int first = 1;
   mut View<_> kept{first};
   {
@@ -55,9 +55,9 @@ int copied_view_outlives_owner() {  //~ ERROR GTI-S2017
     Writes<_> &alias = object;
     kept = View<_>(alias.held[0u64].value);
   }
-  return kept.value;
+  return kept.value;  //~ ERROR GTI-S2017
 }
-int element_outlives_object() {  //~ ERROR GTI-S2017
+int element_outlives_object() {
   mut std::vector<int> x = one();
   mut std::vector<View<_>> kept{};
   {
@@ -68,8 +68,8 @@ int element_outlives_object() {  //~ ERROR GTI-S2017
     Writes<_> &alias = object;
     kept.push_back(View<_>(alias.held[0u64].value));
   }
-  x.clear();
-  return kept[0u64].value;
+  x.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].value;  //~ ERROR GTI-S2017
 }
 
 int main() {

@@ -1,4 +1,4 @@
-// A method that keeps its text in a list of records may keep it in the receiver: a local owner's text is rejected at the call, since no summary represents that store.
+// A method that keeps its text in a list of records may keep it in the receiver: the receiver cannot be read after a local owner of the text has ended.
 import std.string;
 import std.utility;
 import std.vector;
@@ -12,7 +12,7 @@ public:
 };
 int main() {
   mut Store store{};
-  { std::string local = std::string("text on the heap, long enough to be there"); store.add(local.view()); }  //~ ERROR GTI-S2017
-  std::println(store.first());
+  { std::string local = std::string("text on the heap, long enough to be there"); store.add(local.view()); }
+  std::println(store.first());  //~ ERROR GTI-S2017
   return 0;
 }
