@@ -19,15 +19,15 @@ class Reader {
   int32_t base = 0;
 public:
   Reader() = default;
-  std::task<int32_t> one(Name& name) { return length(name); }
+  std::task<int32_t, a> one<lifetime a>(Name&<a> name) { return length(name); }
 };
 
 async int32_t kept(Reader& reader) {
-  auto task = reader.one(make());  //~ ERROR GTI-S2045
+  auto task = reader.one(make());  //~ ERROR GTI-S2017
   return await task;
 }
 std::task<int32_t> returned(Reader& reader) {
-  return reader.one(make());  //~ ERROR GTI-S2045
+  return reader.one(make());  //~ ERROR GTI-S2017
 }
 
 int main() { return 0; }
