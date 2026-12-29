@@ -1,5 +1,6 @@
-// Borrowed storage: growable records adapter user copy rejects ended storage.
-//@ check-fail
+// Borrowed storage: an object copied out of a vector through a class of the user's borrows
+// what the object refers to and not the vector, so the vector may end first.
+//@ run-pass
 import std.string;
 import std.utility;
 import std.vector;
@@ -26,5 +27,5 @@ int main() {
   auto adapter = BorrowedAccess<Reading>(values);
   selected = adapter.get(0);
   }
-  return selected.read() == 11 ? 0 : 1;  //~ ERROR GTI-S2017 Cannot use a borrowed value after its owner or retained dependency has become unavailable.
+  return selected.read() == 11 ? 0 : 1;
 }

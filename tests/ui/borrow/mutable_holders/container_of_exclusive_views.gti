@@ -1,4 +1,6 @@
-// A container of exclusive views does not keep the reference its elements were made through, so its elements cannot be used.
+// A container of exclusive views keeps the reference its elements were made
+// through, so its elements can be used while that reference is left alone.
+//@ run-pass
 import std.vector;
 
 class Editor<lifetime a> {
@@ -25,14 +27,14 @@ int from_a_field() {
   mut int owner = 41;
   mut Holder<_> holder{owner};
   std::vector<Editor<_>> kept = editors(holder.item);
-  return kept[0u64].get() - 41;  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
 }
 
 int from_an_accessor() {
   mut int owner = 41;
   mut Holder<_> holder{owner};
   std::vector<Editor<_>> kept = editors(holder.lend());
-  return kept[0u64].get() - 41;  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
 }
 
 int main() { return from_a_field() + from_an_accessor(); }
