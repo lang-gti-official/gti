@@ -35,7 +35,7 @@ def run(*args, error=None):
         assert result.returncode != 0 and error in output, (args, output)
     else:
         assert result.returncode == 0, (args, output)
-    return result.stdout
+    return output if error else result.stdout
 
 
 manifest({})
@@ -44,6 +44,13 @@ git('add', 'gti.toml', 'src')
 local = json.loads(run('metadata'))
 assert all(local['package'][key] is None for key in ('description', 'license', 'licenseFile'))
 run('check')
+(PACKAGE / 'gti.toml').write_text(BASE.replace('fixture', 'Agency'))
+for option in [('--publisher', 'gti-development'), ('--name', 'gti-development/Agency')]:
+    error = run('publish', *option, '--dry-run', error='Shelf package names must be lowercase')
+    assert "gti.toml:3:8:" in error and "Use 'agency'" in error, error
+manifest({})
+assert "gti.toml:2:1:" in run('publish', '--publisher', 'acme', '--dry-run',
+                             error='requires a non-empty [package] description')
 run('publish', '--dry-run', error='requires a non-empty [package] description')
 manifest({'description': 'Description'})
 run('publish', '--dry-run', error='requires [package] license')

@@ -616,6 +616,56 @@ RegistryCommandResult registryTagCommand(std::string_view registry,
 }
 
 namespace {
+struct PublicationIssue {
+  std::string field;
+  std::string message;
+  std::string hint{};
+  std::optional<SourceSpan> declaration{};
+};
+
+void reportPublicationIssue(RegistryCommandResult &result,
+                            const std::filesystem::path &path,
+                            const PublicationIssue &issue) {
+  SourceSpan span{path.string(), 0, 1, 1};
+  if (issue.declaration)
+    span = *issue.declaration;
+  else if (const auto *source = result.sources.find(span.source)) {
+    // Use the already loaded snapshot. Missing keys belong to the package
+    // header, even when the manifest starts with an approval table.
+    auto parsed = toml::parse(*source);
+    if (parsed)
+      if (const auto *table = parsed.table()["package"].as_table()) {
+        const auto *field = table->get(issue.field);
+        auto region = field ? field->source() : table->source();
+        span.start = offset(*source, region.begin);
+        span.end = field ? offset(*source, region.end) : span.start + 1;
+        span.line = static_cast<int>(region.begin.line);
+      }
+  }
+  auto diagnostic =
+      makeDiagnostic("GTI-B1710", DiagnosticPhase::Driver, span, issue.message);
+  if (!issue.hint.empty())
+    diagnostic.hints.push_back(issue.hint);
+  result.diagnostics.push_back(std::move(diagnostic));
+}
+
+void checkPackageName(std::string_view registry, const std::string &name) {
+  if (validRegistryName(name) && (registry != "shelf" || name.size() <= 63))
+    return;
+  auto lower = name;
+  for (char &c : lower)
+    if (c >= 'A' && c <= 'Z')
+      c = char(c - 'A' + 'a');
+  const auto limit = registry == "shelf" ? 63U : 64U;
+  throw PublicationIssue{
+      "name",
+      std::string(registry == "shelf" ? "Shelf" : "Registry") +
+          " package names must be lowercase and at most " +
+          std::to_string(limit) + " characters. Found '" + name + "'.",
+      lower.size() <= limit && validRegistryName(lower)
+          ? "Use '" + lower + "' as the [package] name."
+          : ""};
+}
 struct PreparedPackage {
   RegistryPackageMetadata metadata;
   std::string archive;
@@ -627,6 +677,8 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
                                std::string_view publicName) {
   const auto name =
       publicName.empty() ? manifest.package().name : std::string(publicName);
+  if (publicName.empty())
+    checkPackageName(registry, name);
   if (!validRegistryPackage(registry, name) || !validRegistryName(registry) ||
       !parsePackageVersion(manifest.package().version) ||
       manifest.workspace()) {
@@ -638,27 +690,28 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
   const auto &package = manifest.package();
   if (!package.description ||
       !detail::nonblankPackageText(*package.description)) {
-    throw RegistryError(
-        "GTI-B1710", "Publishing requires a non-empty [package] description.");
+    throw PublicationIssue{
+        "description",
+        "Publishing requires a non-empty [package] description."};
   }
   if (!package.license && !package.licenseFile) {
-    throw RegistryError("GTI-B1710",
-                        "Publishing requires [package] license (an SPDX "
-                        "expression) or license-file.");
+    throw PublicationIssue{"license",
+                           "Publishing requires [package] license (an SPDX "
+                           "expression) or license-file."};
   }
   if (package.licenseFile &&
       !detail::validPackageLicenseFile(*package.licenseFile)) {
-    throw RegistryError("GTI-B1710",
-                        "Package license-file must be a relative file path "
-                        "inside the package, without '.' or '..' components.");
+    throw PublicationIssue{
+        "license-file", "Package license-file must be a relative file path "
+                        "inside the package, without '.' or '..' components."};
   }
   if (package.license && !detail::PackageLicenseParser(
                               *package.license, package.licenseFile.has_value())
                               .valid()) {
-    throw RegistryError("GTI-B1710",
-                        "Package license must be a valid SPDX expression "
-                        "using SPDX License List 3.29.0 identifiers; custom "
-                        "LicenseRef identifiers also require license-file.");
+    throw PublicationIssue{"license",
+                           "Package license must be a valid SPDX expression "
+                           "using SPDX License List 3.29.0 identifiers; custom "
+                           "LicenseRef identifiers also require license-file."};
   }
   RegistryPackageMetadata metadata{.key = {std::string(registry), name},
                                    .name = manifest.package().name,
@@ -666,35 +719,44 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
                                    .description = package.description,
                                    .license = package.license,
                                    .licenseFile = package.licenseFile};
-  if (!manifest.buildDependencies().empty()) {
-    // Registry metadata records only ordinary dependencies, so a consumer
-    // could not resolve the program's imports.
-    throw RegistryError(
-        "GTI-B1710",
-        "Published packages cannot declare [build-dependencies] yet; keep "
-        "build-time code generation in the consuming project.");
-  }
-  for (const auto &dep : manifest.dependencies()) {
-    if (!dep.registry) {
-      throw RegistryError(
-          "GTI-B1710",
-          "Published packages require registry-only dependencies; replace "
-          "path/Git sources with registry requirements first.");
+  if (!manifest.buildDependencies().empty() && package.buildScript &&
+      !package.buildScript->source)
+    throw PublicationIssue{"",
+                           "Only a GTI build program (source) can import "
+                           "[build-dependencies], not a command.",
+                           {},
+                           manifest.buildDependencies().front().declaration};
+  for (bool build : {false, true})
+    for (const auto &dep :
+         build ? manifest.buildDependencies() : manifest.dependencies()) {
+      if (!dep.registry)
+        throw PublicationIssue{
+            "",
+            "Published packages require registry-only dependencies; replace "
+            "path/Git sources with registry requirements first.",
+            {},
+            dep.declaration};
+      if (metadata.dependencies.size() >= 256)
+        throw PublicationIssue{"",
+                               "Published packages support at most 256 "
+                               "ordinary and build dependencies combined.",
+                               {},
+                               dep.declaration};
+      metadata.dependencies.push_back(
+          {dep.alias,
+           {dep.registry->registry, dep.registry->package},
+           dep.registry->requirement,
+           build});
     }
-    metadata.dependencies.push_back(
-        {dep.alias,
-         {dep.registry->registry, dep.registry->package},
-         dep.registry->requirement});
-  }
   auto entries = trackedFiles(manifest.packageRoot());
   if (package.licenseFile &&
       std::none_of(entries.begin(), entries.end(), [&](const auto &entry) {
         return entry.path == *package.licenseFile &&
                detail::nonblankPackageText(entry.contents);
       })) {
-    throw RegistryError("GTI-B1710",
-                        "Package license-file must name a non-empty "
-                        "Git-tracked regular file included in the archive.");
+    throw PublicationIssue{"license-file",
+                           "Package license-file must name a non-empty "
+                           "Git-tracked regular file included in the archive."};
   }
   const auto count = entries.size();
   auto archive = encodePackageArchive(std::move(entries));
@@ -736,10 +798,13 @@ publishRegistryPackage(const std::filesystem::path &start,
     if (registry == "shelf") {
       if (!tags.empty())
         throw RegistryError("GTI-B1710", "Shelf does not yet support tags.");
+      checkPackageName(registry, loaded.manifest->package().name);
       if (!publisher.empty()) {
-        if (!qualified.empty() || !validRegistryName(publisher))
+        if (!qualified.empty() || !validRegistryName(publisher) ||
+            publisher.size() > 63)
           throw RegistryError("GTI-B1710",
-                              "Use one publisher slug with --publisher.");
+                              "Use one lowercase publisher slug of at most 63 "
+                              "characters with --publisher, without --name.");
         qualified =
             std::string(publisher) + "/" + loaded.manifest->package().name;
       }
@@ -802,6 +867,8 @@ publishRegistryPackage(const std::filesystem::path &start,
         }
       }
     }
+  } catch (const PublicationIssue &issue) {
+    reportPublicationIssue(result, path, issue);
   } catch (const RegistryError &error) {
     fail(result, path, error);
   } catch (const std::filesystem::filesystem_error &) {
@@ -879,6 +946,8 @@ RegistryCommandResult packageLocal(const std::filesystem::path &start,
     result.summary = "Packaged " + manifest.package().name + "@" +
                      manifest.package().version + " to " +
                      destination.string() + " (" + checksum + ").";
+  } catch (const PublicationIssue &issue) {
+    reportPublicationIssue(result, manifestPath, issue);
   } catch (const RegistryError &error) {
     fail(result, manifestPath, error);
   } catch (const std::filesystem::filesystem_error &) {
@@ -976,8 +1045,7 @@ RegistryCommandResult inspectLocalPackage(const std::filesystem::path &archive,
          !detail::PackageLicenseParser(
               *project.package().license,
               project.package().licenseFile.has_value())
-              .valid()) ||
-        !project.buildDependencies().empty())
+              .valid()))
       throw RegistryError("GTI-B1714",
                           "Archive manifest is not a publishable package.");
     RegistryPackageMetadata metadata{
@@ -987,15 +1055,18 @@ RegistryCommandResult inspectLocalPackage(const std::filesystem::path &archive,
         .description = project.package().description,
         .license = project.package().license,
         .licenseFile = project.package().licenseFile};
-    for (const auto &dep : project.dependencies()) {
-      if (!dep.registry)
-        throw RegistryError("GTI-B1714",
-                            "Archive contains a non-registry dependency.");
-      metadata.dependencies.push_back(
-          {dep.alias,
-           {dep.registry->registry, dep.registry->package},
-           dep.registry->requirement});
-    }
+    for (bool build : {false, true})
+      for (const auto &dep :
+           build ? project.buildDependencies() : project.dependencies()) {
+        if (!dep.registry)
+          throw RegistryError("GTI-B1714",
+                              "Archive contains a non-registry dependency.");
+        metadata.dependencies.push_back(
+            {dep.alias,
+             {dep.registry->registry, dep.registry->package},
+             dep.registry->requirement,
+             build});
+      }
     detail::validateRegistryManifest(root, metadata);
     result.summary =
         "Verified " + project.package().name + "@" + project.package().version +

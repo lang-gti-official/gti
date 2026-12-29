@@ -170,7 +170,7 @@ lockedBuildScriptRequest(const ProjectWorkspace &workspace,
           .dependency = dependency.alias,
           .resolved = {root->identity() + " " + *root->sourceIdentity()}}};
   std::set<std::string> seen;
-  std::map<std::string, std::string> scripts;
+  std::map<std::string, std::string> scripts, helpers;
   std::vector<const ResolvedProjectPackage *> pending{root};
   while (!pending.empty()) {
     const auto *package = pending.back();
@@ -181,6 +181,13 @@ lockedBuildScriptRequest(const ProjectWorkspace &workspace,
       continue;
     if (package->manifest.package().buildScript) {
       scripts.emplace(package->identity(), *package->sourceIdentity());
+      // The host executes imported code too. A compatible helper update must
+      // invalidate review even when the script's own archive is unchanged.
+      for (const auto *helper : workspace.buildDependencyClosure(*package)) {
+        if (!helper->registrySource)
+          return std::nullopt;
+        helpers.emplace(helper->identity(), *helper->sourceIdentity());
+      }
     }
     for (const auto &edge : package->dependencies) {
       const auto *child = workspace.findPackage(edge.targetIdentity);
@@ -195,6 +202,8 @@ lockedBuildScriptRequest(const ProjectWorkspace &workspace,
     request.approval.resolved.push_back(identity + " " + source);
     request.scriptPackages.push_back(identity);
   }
+  for (const auto &[identity, source] : helpers)
+    request.approval.resolved.push_back(identity + " " + source);
   return request;
 }
 
@@ -875,6 +884,8 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
           }
           packages[*index].registrySource = std::move(source);
           selectedIndices.emplace(key, *index);
+          for (const auto &dep : packages[*index].manifest.buildDependencies())
+            registryRequests.push_back({*index, dep, true});
           for (const auto &dep : packages[*index].manifest.dependencies()) {
             registryRequests.push_back({*index, dep});
           }

@@ -160,6 +160,11 @@ unit = "src/unit.gti"
             'import os\n'
             'with open(os.environ["APPROVAL_SCRIPT_LOG"], "a") as marker:\n'
             f'    marker.write("{version} {script_suffix}\\n")\n')
+    if name == "generator":
+        manifest += '[package.build-script]\nsource = "src/build.gti"\n'
+        (package / "src").mkdir(exist_ok=True)
+        (package / "src/build.gti").write_text('import helper.unit;\nint main() { return 0; }\n')
+        manifest += '[build-dependencies]\nhelper = "^1.0.0"\n'
     if dependency:
         manifest += "\n[dependencies]\n" + dependency + "\n"
     if name == "casement":
@@ -302,6 +307,19 @@ def main():
         assert "Approved the resolved scripts requested through 'glazier'" in output
         run(fresh_env, app, "build")
         assert marker.read_text().endswith("0.2.2 fetched\n")
+
+        # An unchanged script can import different host code after re-locking.
+        publish(env, "helper", "1.0.0")
+        publish(env, "generator", "1.0.0")
+        run(fresh_env, app, "add", "generator", terminal="y")
+        assert "helper@1.0.0" in manifest.read_text()
+        publish(env, "helper", "1.0.1")
+        lock.unlink()
+        run(fresh_env, app, "fetch")
+        run(fresh_env, app, "build", expect="GTI-B2002")
+        output = run(fresh_env, app, "fetch", terminal="y")
+        assert "helper@1.0.0" in output and "helper@1.0.1" in output, output
+        run(fresh_env, app, "build")
 
 
 if __name__ == "__main__":
