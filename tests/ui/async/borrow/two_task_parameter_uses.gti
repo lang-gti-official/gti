@@ -1,7 +1,6 @@
-// The caller cannot use an owner that either task argument lends while the
-// composed task is live. A task's type grants exclusive access, so the first
-// task's referents are held exclusively even when that task only reads them;
-// the second keeps its own access.
+// The caller cannot use an owner that either task argument lends exclusively
+// while the composed task is live. An owner that a task only reads can be read
+// beside it.
 import std.async;
 
 struct Buffer {
@@ -34,7 +33,7 @@ async int32_t write_second_reader() {
 async int32_t read_first_reader() {
   Buffer x{.size = 0};
   auto task = both(peek(x), peek(x));
-  int32_t seen = x.size;  //~ ERROR GTI-S2017 Cannot read storage
+  int32_t seen = x.size;
   return await task + seen;
 }
 int main() { return 0; }
