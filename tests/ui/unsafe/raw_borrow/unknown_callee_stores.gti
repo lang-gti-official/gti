@@ -1,5 +1,6 @@
-// A callee that keeps text or an object's text through a raw pointer is
-// rejected at the call, whatever kind of callee or caller it is.
+// A callee that keeps text or an object's text through a raw pointer keeps the
+// text's owner borrowed, whatever kind of callee or caller it is. The text must
+// outlive every use of what holds it.
 import std.string;
 
 struct Slot {
@@ -33,9 +34,9 @@ int construct() {
   mut Slot slot{};
   {
     std::string title{"text"};
-    Keeper keeper{slot, title.view()};  //~ ERROR GTI-S2017
+    Keeper keeper{slot, title.view()};
   }
-  return int(slot.label.size());
+  return int(slot.label.size());  //~ ERROR GTI-S2017
 }
 
 int lambda() {
@@ -46,9 +47,9 @@ int lambda() {
   };
   {
     std::string title{"text"};
-    store(slot, title.view());  //~ ERROR GTI-S2017
+    store(slot, title.view());
   }
-  return int(slot.label.size());
+  return int(slot.label.size());  //~ ERROR GTI-S2017
 }
 
 // The text and its destination are captured.
@@ -61,9 +62,9 @@ int captured() {
       Slot* place = &slot;
       unsafe { place->label = text; }
     };
-    store();  //~ ERROR GTI-S2017
+    store();
   }
-  return int(slot.label.size());
+  return int(slot.label.size());  //~ ERROR GTI-S2017
 }
 
 // The callee's own callee stores what its receiver or closure holds.
@@ -88,7 +89,7 @@ class Raw : public Draw {
 public:
   Raw() = default;
   int draw(Surface surface) override {
-    unsafe { surface.slot->label = surface.label; }
+    unsafe { surface.slot->label = surface.label; }  //~ ERROR GTI-S2017
     return 0;
   }
 };
@@ -121,19 +122,19 @@ int show_dispatch(mut Slot& slot, std::string_view text) {
 int through_method() {
   mut Slot slot{};
   std::string title{"text"};
-  return show_method(slot, title.view());  //~ ERROR GTI-S2017
+  return show_method(slot, title.view());
 }
 
 int through_closure() {
   mut Slot slot{};
   std::string title{"text"};
-  return show_closure(slot, title.view());  //~ ERROR GTI-S2017
+  return show_closure(slot, title.view());
 }
 
 int through_dispatch() {
   mut Slot slot{};
   std::string title{"text"};
-  return show_dispatch(slot, title.view());  //~ ERROR GTI-S2017
+  return show_dispatch(slot, title.view());
 }
 
 // An object passed by reference supplies the text it holds or owns.
@@ -154,18 +155,18 @@ int object() {
   {
     std::string title{"text"};
     Slot from{title.view()};
-    [[discard]] from_object(slot, from);  //~ ERROR GTI-S2017
+    [[discard]] from_object(slot, from);
   }
-  return int(slot.label.size());
+  return int(slot.label.size());  //~ ERROR GTI-S2017
 }
 
 int owner() {
   mut Slot slot{};
   {
     std::string title{"text"};
-    [[discard]] from_owner(slot, title);  //~ ERROR GTI-S2017
+    [[discard]] from_owner(slot, title);
   }
-  return int(slot.label.size());
+  return int(slot.label.size());  //~ ERROR GTI-S2017
 }
 
 // The caller may be a constructor, a destructor or a lambda, and the
@@ -174,7 +175,7 @@ struct Caller {
   mut Slot slot{};
   Caller() {
     std::string title{"text"};
-    [[discard]] keep(this.slot, title.view());  //~ ERROR GTI-S2017
+    [[discard]] keep(this.slot, title.view());  //~ ERROR GTI-S2045
   }
 };
 
@@ -184,7 +185,7 @@ public:
   ~Closer() {
     mut Slot slot{};
     std::string title{"text"};
-    [[discard]] keep(slot, title.view());  //~ ERROR GTI-S2017
+    [[discard]] keep(slot, title.view());
   }
 };
 
@@ -192,7 +193,7 @@ int main() {
   auto called = []() -> int {
     mut Slot slot{};
     std::string title{"text"};
-    return keep(slot, title.view());  //~ ERROR GTI-S2017
+    return keep(slot, title.view());
   };
   Caller caller{};
   Closer closer{};
