@@ -1,0 +1,31 @@
+// A call through a pointer to a C function has the lifetimes that the pointer's
+// type says: the result borrows from the argument, and nothing is kept.
+//! native
+import std.string;
+
+using Show = (std::string_view) -> void;
+using Cut = (c_string) -> c_string;
+using Name = () -> c_string;
+
+void show(std::string_view text) { std::println(text); }
+c_string same(c_string text) { return text; }
+
+void run(Show shown) {
+  std::string text = std::string("text");
+  unsafe { shown(text.view()); }
+}
+
+c_string cut(Cut chosen, c_string text) {
+  unsafe { return chosen(text); }
+}
+
+// No argument lends this one.
+c_string<static> name(Name given) {
+  unsafe { return given(); }
+}
+
+int main() {
+  run(show);
+  Cut chosen = same;
+  return 0;
+}

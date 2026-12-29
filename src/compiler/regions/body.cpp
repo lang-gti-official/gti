@@ -3954,7 +3954,11 @@ private:
       return;
     }
     if (!callee) {
-      if (!borrowsNothing(values, instruction))
+      if (borrowsNothing(values, instruction))
+        return;
+      if (instruction.nativeCalleeType)
+        callNative(instruction, values, at);
+      else
         unsupported("a call through a callable");
       return;
     }
@@ -3995,6 +3999,42 @@ private:
                   {MirBodyKind::Function, callee->id}, callee->returnType, at))
       if (twoPhase && reservation && instruction.result)
         loanReservations.insert_or_assign(*instruction.loan, *reservation);
+  }
+
+  // The type of a pointer to a C function has a signature, and nothing becomes
+  // such a pointer that needs more than it says (`convertFunction`).
+  static SemanticType nativeSignature(const SemanticType &type) {
+    const auto parameters = type.nativeFunctionParameterTypes();
+    const SemanticType *const result = type.nativeFunctionReturnType();
+    return SemanticType::functionSignature(
+        result ? *result : SemanticType(Kind::Unknown),
+        {parameters.begin(), parameters.end()}, ReceiverMutability::ReadOnly);
+  }
+
+  void callNative(const MirInstruction &instruction,
+                  const std::vector<Typed> &values, Point at) {
+    const SignatureShape *const shape =
+        types.callable(nativeSignature(*instruction.nativeCalleeType));
+    if (!shape)
+      return unsupported("a call through a callable without its signature");
+    const std::size_t first = instruction.receiver ? 1 : 0;
+    if (values.size() != first + shape->parameters.size())
+      return unsupported("a call with a different number of arguments");
+    std::vector<Region> positions;
+    for (std::size_t i = 0; i < shape->unwritten.size(); ++i)
+      positions.push_back(temporaryRegion());
+    const auto region = [&](Region number) {
+      return number == staticRegion || number == boundRegion
+                 ? number
+                 : positions[number - 1];
+    };
+    for (const auto &[longer, shorter] : shape->declared)
+      flow(at, region(longer), region(shorter), "what the signature says");
+    for (std::size_t i = 0; i < shape->parameters.size(); ++i)
+      pass(at, renamed(shape->parameters[i], positions), values[first + i],
+           instruction.operands[i]);
+    if (instruction.result && shape->result)
+      finishResult(instruction, renamed(*shape->result, positions), at);
   }
 
   // A call of a closure names the function it runs, so it is a call of that
@@ -4980,17 +5020,9 @@ private:
                       *instruction.nativeCallbackAdapter)
                 : nullptr;
         // C gives and gets what the signature says, like any other caller.
-        const auto parameters =
-            instruction.info.type.nativeFunctionParameterTypes();
-        const SemanticType *const result =
-            instruction.info.type.nativeFunctionReturnType();
         const auto slots = convertFunction(
             adapter ? program.findFunctionInstance(adapter->target) : nullptr,
-            SemanticType::functionSignature(
-                result ? *result : SemanticType(Kind::Unknown),
-                {parameters.begin(), parameters.end()},
-                ReceiverMutability::ReadOnly),
-            at);
+            nativeSignature(instruction.info.type), at);
         // C keeps nothing about the lifetimes that a callback names.
         if (slots && std::ranges::any_of(*slots, [](Region region) {
               return region != boundRegion && region != staticRegion;

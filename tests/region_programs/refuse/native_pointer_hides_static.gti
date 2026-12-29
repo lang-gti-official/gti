@@ -1,0 +1,17 @@
+// The type of a pointer to a C function has no place for what `keep` needs. A
+// call through it would pass text that ends.
+//! Cannot prove the lifetime requirements of main
+//! native
+import std.string;
+
+using Show = (std::string_view) -> void;
+
+mut std::string_view<static> kept = "a";
+void keep(std::string_view<static> text) { kept = text; }
+
+int main() {
+  Show shown = keep;
+  std::string text = std::string("text");
+  unsafe { shown(text.view()); }
+  return 0;
+}

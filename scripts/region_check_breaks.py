@@ -879,6 +879,10 @@ brk('a call through a callable never ties it to what the call is given', BODY,
     '      if (one.chosen && decided(one.from) == boundRegion)\n', '      if (one.chosen && (BROKEN || decided(one.from) == boundRegion))\n')
 brk('a call through a callable gives it what the call is given', BODY,
     '    for (const std::size_t slot : signature.chosenSlots) {\n', '    for (const std::size_t slot : signature.chosenSlots) {\n      if (BROKEN)\n        break;\n')
+brk('a call through a pointer to a C function takes its text for good', BODY,
+    '        callNative(instruction, values, at);', '        BROKEN ? (void)0 : callNative(instruction, values, at);')
+brk('a C function gives back what nothing lends', BODY,
+    '      flow(at, region(longer), region(shorter), "what the signature says");', '      if (!BROKEN) flow(at, region(longer), region(shorter), "what the signature says");')
 
 order = []
 

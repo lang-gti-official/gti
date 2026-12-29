@@ -1,0 +1,13 @@
+// The result of the C function can be the argument, which does not live as long
+// as the function says.
+//! This use requires a borrow with static lifetime
+//! native
+import std.string;
+
+using Cut = (c_string) -> c_string;
+
+c_string<static> cut(Cut chosen, c_string text) {
+  unsafe { return chosen(text); }
+}
+
+int main() { return 0; }

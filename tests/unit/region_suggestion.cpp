@@ -121,9 +121,8 @@ const std::string box = "struct Box { mut int value; Box(int v) : value(v) {} "
                         "};\n";
 const std::string start = "int main() { return 0; }\n";
 
-} // namespace
-
-GTI_UNIT_TEST(region_suggestion_is_right) {
+// Every fourth case, so that no test comes near its time limit.
+int judgeSuggestions(std::size_t group) {
   const std::vector<Case> cases = {
       {"a method that promises more than its receiver gives",
        box +
@@ -541,7 +540,8 @@ int main() { return 0; }
        "a:3 "},
   };
   int failures = 0;
-  for (const Case &item : cases) {
+  for (std::size_t each = group; each < cases.size(); each += 4) {
+    const Case &item = cases[each];
     const Checked first = check(item.source);
     const auto fail = [&](std::string_view why, const std::string &text) {
       std::cerr << item.what << ": " << why << '\n' << text;
@@ -581,6 +581,13 @@ int main() { return 0; }
   }
   return failures;
 }
+
+} // namespace
+
+GTI_UNIT_TEST(region_suggestion_is_right_1) { return judgeSuggestions(0); }
+GTI_UNIT_TEST(region_suggestion_is_right_2) { return judgeSuggestions(1); }
+GTI_UNIT_TEST(region_suggestion_is_right_3) { return judgeSuggestions(2); }
+GTI_UNIT_TEST(region_suggestion_is_right_4) { return judgeSuggestions(3); }
 
 // No signature can make the consumed object last for what is returned. With a
 // destructor that uses the borrow, no lifetime is missing at all. Today's
