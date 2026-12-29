@@ -1080,25 +1080,25 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
   (void)Frontend(options).analyze("symbolic-caller-obligations.gti", R"(
 mut int number = 1;
 extern "C" { void boundary(); int tick(); }
-int sharedLive() { int& kept = number; unsafe { boundary(); } return kept; }
-int sharedDead() { int& kept = number; int copy = kept; unsafe { boundary(); } return copy; }
-int exclusiveLive() { mut int& kept = number; kept = 2; unsafe { boundary(); } kept = 3; return kept; }
-mut int& resultAfter() { unsafe { boundary(); } return number; }
+int sharedLive() { int& kept = number; boundary(); return kept; }
+int sharedDead() { int& kept = number; int copy = kept; boundary(); return copy; }
+int exclusiveLive() { mut int& kept = number; kept = 2; boundary(); kept = 3; return kept; }
+mut int& resultAfter() { boundary(); return number; }
 struct State {
   mut int n = 1;
   State() = default;
-  int during() mut { unsafe { boundary(); } return 0; }
+  int during() mut { boundary(); return 0; }
   void set(int value) mut { this.n = value; }
 };
 mut State state{};
 int activation() { return state.during(); }
-int dormant() { unsafe { state.set(tick()); } return state.n; }
+int dormant() { state.set(tick()); return state.n; }
 int reborrow() { mut int& outer = number; mut int& inner = outer;
-  unsafe { boundary(); } inner = 3; return inner; }
+  boundary(); inner = 3; return inner; }
 int branchLive(bool choose) { int& kept = number;
-  if (choose) { unsafe { boundary(); } return kept; } return 0; }
+  if (choose) { boundary(); return kept; } return 0; }
 int branchDead(bool choose) { int& kept = number;
-  if (choose) { return kept; } unsafe { boundary(); } return 0; }
+  if (choose) { return kept; } boundary(); return 0; }
 int main() { return 0; }
 )");
   return failures + (seen.size() != 9);
@@ -1174,9 +1174,9 @@ GTI_UNIT_TEST(region_global_callback_comparison) {
   (void)Frontend(options).analyze("callback-comparison.gti", R"(
 mut int number = 1;
 extern "C" { void boundary(); }
-int live() { int& kept = number; unsafe { boundary(); } return kept; }
-int same() { int& kept = number; unsafe { boundary(); } return kept; }
-int dead() { int& kept = number; int copy = kept; unsafe { boundary(); } return copy; }
+int live() { int& kept = number; boundary(); return kept; }
+int same() { int& kept = number; boundary(); return kept; }
+int dead() { int& kept = number; int copy = kept; boundary(); return copy; }
 int left(bool stop) { if (stop) { return live(); } return right(true); }
 int right(bool stop) { return left(stop); }
 int outer() { int& kept = number; int value = right(true); return kept + value; }

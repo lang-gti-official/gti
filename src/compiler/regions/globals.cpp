@@ -816,22 +816,22 @@ void mergeAccesses(RegionGlobalAccesses &into,
 
 // Read/write-all bounds what a call accesses, but does not say where a
 // borrowed result or a lifetime written through an input comes from.
-bool unknownGlobalAcquisition(const MirFunctionInstance *function,
+bool unknownGlobalAcquisition(const SemanticType &result,
+                              const std::vector<SemanticType> &parameters,
+                              const MirFunctionInstance *function,
                               const MirProgram &program, TypeTable &types) {
-  if (!function)
-    return true;
   bool incomplete = false;
   types.setReport([&](std::string) { incomplete = true; });
-  bool borrowed = types.slots(function->returnType) != 0;
+  bool borrowed = types.slots(result) != 0;
   const auto writable = [&](const SemanticType &type) {
     const auto &layout = types.layout(type);
     return std::ranges::any_of(layout.variance, [](RegionVariance variance) {
       return variance != RegionVariance::Covariant;
     });
   };
-  for (const auto &parameter : function->parameterTypes)
+  for (const auto &parameter : parameters)
     borrowed |= writable(parameter);
-  if (function->owner && !function->staticMember) {
+  if (function && function->owner && !function->staticMember) {
     if (const auto *owner = program.findClassInstance(*function->owner)) {
       // Read-only shells can still contain shared-writable storage. Preserve
       // its invariant/contravariant inner slots when composing the reference.
@@ -845,6 +845,13 @@ bool unknownGlobalAcquisition(const MirFunctionInstance *function,
   }
   types.setReport({});
   return borrowed || incomplete;
+}
+
+bool unknownGlobalAcquisition(const MirFunctionInstance *function,
+                              const MirProgram &program, TypeTable &types) {
+  return !function || unknownGlobalAcquisition(function->returnType,
+                                               function->parameterTypes,
+                                               function, program, types);
 }
 
 bool foreignDeclaration(const MirFunctionInstance &target,
@@ -1159,6 +1166,19 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
             instruction.functionTarget
                 ? program.findFunctionInstance(*instruction.functionTarget)
                 : nullptr;
+        const bool foreign =
+            instruction.nativeCalleeType || instruction.nativeCallbackAdapter ||
+            (callee && callee->linkage == LanguageLinkage::C &&
+             callee->definitionKind == MirDefinitionKind::Declaration);
+        // Only a complete program shows what such a call can run. That it runs
+        // nothing of the program is said by the function's own declaration.
+        const bool callback =
+            foreign && (!callee || instruction.nativeCallbackAdapter ||
+                        callsBack(*callee,
+                                  instruction.vouchedForeignCall ||
+                                      instruction.unsafeOperation !=
+                                          UnsafeOperationKind::None,
+                                  hir, program));
         if (closed && instruction.dispatch != CallDispatch::Static && callee) {
           // Exactly one method if the object is known.
           if (targets.boundary)
@@ -1172,22 +1192,12 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
                                         ? SemanticType{}
                                         : instruction.operands[0].type);
           boundary = false;
-        } else if (closed &&
-                   (instruction.nativeCalleeType ||
-                    instruction.nativeCallbackAdapter ||
-                    (callee && callee->linkage == LanguageLinkage::C &&
-                     callee->definitionKind ==
-                         MirDefinitionKind::Declaration))) {
+        } else if (foreign && (closed || !callback)) {
           // C code reaches its own storage and what it was given to call. The
           // declaration answers for what a result of it borrows.
           boundary = false;
           node.invokes.clear();
-          if (!callee || instruction.nativeCallbackAdapter ||
-              callsBack(*callee,
-                        instruction.vouchedForeignCall ||
-                            instruction.unsafeOperation !=
-                                UnsafeOperationKind::None,
-                        hir, program))
+          if (callback)
             node.invokes = calls->fromC();
           node.direct.accesses.readsForeign = true;
           node.direct.accesses.writesForeign = true;
@@ -1216,6 +1226,14 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           node.direct.accesses.readsForeign = true;
           node.direct.accesses.writesForeign = true;
           node.direct.invokesNativeCallbacks = true;
+        } else if (instruction.nativeCalleeType && types &&
+                   !unknownGlobalAcquisition(instruction.info.type,
+                                             instruction.parameterTypes,
+                                             nullptr, program, *types)) {
+          // Another compilation can choose any function for this pointer.
+          all();
+          boundary = false;
+          node.invokes.clear();
         } else if (instruction.nativeCalleeType ||
                    instruction.nativeCallbackAdapter ||
                    (callee && callee->linkage == LanguageLinkage::C) ||

@@ -167,6 +167,7 @@ int borrowed() {
   notify();
   return ref;
 }
+int vouched() { int& ref = changed; unsafe { notify(); } return ref; }
 int external() { return other_count(1); }
 int forwarding() { return external(); }
 )");
@@ -180,13 +181,21 @@ int forwarding() { return external(); }
     rows.emplace(body.name, body.row.globals);
   if (!missingRejected)
     return 5;
-  if (!rows.contains("pointerCall") || rows.at("pointerCall").known)
-    return 3;
+  // The block around the call answers for what C kept, here as in a program.
+  for (const char *name : {"pointerCall", "vouched"}) {
+    const auto &row = rows[name];
+    if (!row.known || row.invokesNativeCallbacks ||
+        !row.accesses.readsForeign || !row.accesses.writesForeign ||
+        row.accesses.writesAll)
+      return 3;
+  }
   bool guarded = false;
   for (const auto &body : report.bodies)
     if (body.name == "borrowed")
       guarded = body.verdict == RegionVerdict::Unsupported &&
                 body.unsupported.contains("a borrow of a mutable global");
+    else if (body.name == "vouched" && body.verdict != RegionVerdict::Accepted)
+      return 6;
   if (!guarded)
     return 4;
   for (const char *name : {"external", "forwarding"}) {
