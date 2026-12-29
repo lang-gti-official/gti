@@ -3091,8 +3091,19 @@ The first version supports plain GTI packages. `GTI-B2006` rejects a build
 dependency whose closure contains a build program, `[bindgen]` imports or
 package native code, since nothing builds those for the host, and
 `[build-dependencies]` on a package whose build script is a `command`.
-`gti publish` rejects `[build-dependencies]` (`GTI-B1710`) until registry
-metadata can record them, so for now they belong to consuming projects.
+Registry publication supports registry-only `[build-dependencies]`. Metadata
+keeps them in a separate table (Shelf JSON uses `buildDependencies`). Both
+tables contribute to the same resolution, cycle checks and locked dependency
+graph. The metadata checksum binds each edge's role. Archive verification
+compares both tables, including aliases and requirements. The combined limit
+is 256 entries. A transitive script approval also records the exact registry
+identities of the helper closure compiled into that script. A helper update
+requires fresh review. Publishing and fetching do not execute scripts.
+Existing direct `allow-build-scripts` entries remain explicit identity grants.
+
+Shelf publication validates the manifest name separately from the publisher
+slug. A missing description or license points to the package table. Invalid
+values point to their TOML fields.
 
 The output tree is managed below
 `build/gti/build-scripts/<package>/<version>/<target>/<profile>/<project-target>`.
