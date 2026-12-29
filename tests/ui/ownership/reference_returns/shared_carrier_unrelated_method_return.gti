@@ -9,6 +9,6 @@ public:
 class WrongFactory {
 public:
   WrongFactory() = default;
-  View make(int& source) { return View(source); } //~ ERROR GTI-S2085 exact external owner dependency
+  View make(int& source) { return View(source); } //~ ERROR GTI-S2127 The result can borrow from 'source', but the function's lifetimes do not say so.
 };
 int main() { WrongFactory factory{}; int source = 2; View view = factory.make(source); return view.get(); }

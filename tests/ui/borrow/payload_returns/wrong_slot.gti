@@ -10,7 +10,7 @@ enum class Choice<lifetime a, lifetime b> { left(Item<a,b> x), right(Item<a,b> x
 
 int&<a> stored<lifetime k, lifetime a, lifetime b>(Choice<a,b>&<k> value) {
   switch (value) {
-  case Choice::left(auto& item): { return item.borrowed; }  //~ ERROR GTI-S2085
+  case Choice::left(auto& item): { return item.borrowed; }  //~ ERROR GTI-S2127
   case Choice::right(auto& item): { return item.borrowed; }
   }
 }

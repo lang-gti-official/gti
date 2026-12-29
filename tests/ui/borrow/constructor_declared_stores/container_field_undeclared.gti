@@ -8,7 +8,7 @@ public:
 class Idx<lifetime a> {
 public:
   mut std::vector<View<a>> items;
-  Idx(int&<a> x, int& y) { this.items.push_back(View<a>(y)); }  //~ ERROR GTI-S2045
+  Idx(int&<a> x, int& y) { this.items.push_back(View<a>(y)); }  //~ ERROR GTI-S2127
   Idx(int&<a> x, bool local) {
     int temporary = 3;
     this.items.push_back(View<a>(temporary));  //~ ERROR GTI-S2045

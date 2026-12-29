@@ -23,18 +23,18 @@ public:
       : items(items), count(count) {}
   std::vector<IRef<a>> views() mut {
     mut std::vector<IRef<a>> v{};
-    v.push_back(IRef<a>(this.items[0u64]));
-    return v;  //~ ERROR GTI-S2017
+    v.push_back(IRef<a>(this.items[0u64]));  //~ ERROR GTI-S2127
+    return v;  //~ ERROR GTI-S2127
   }
   std::vector<IRef<a>> shared_views() {
     mut std::vector<IRef<a>> v{};
-    v.push_back(IRef<a>(this.items[0u64]));
-    return v;  //~ ERROR GTI-S2017
+    v.push_back(IRef<a>(this.items[0u64]));  //~ ERROR GTI-S2127
+    return v;  //~ ERROR GTI-S2127
   }
   std::vector<MutRef<a>> copies() mut {
     mut std::vector<MutRef<a>> v{};
-    v.push_back(MutRef<a>(this.count));
-    return v;  //~ ERROR GTI-S2017
+    v.push_back(MutRef<a>(this.count));  //~ ERROR GTI-S2127
+    return v;  //~ ERROR GTI-S2127
   }
 };
 

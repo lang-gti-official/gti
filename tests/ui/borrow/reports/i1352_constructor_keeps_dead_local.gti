@@ -6,7 +6,7 @@ struct View<lifetime a> {
 class Keeper<lifetime a> {
 public:
   mut View<a> item;
-  Keeper(int&<a> x, int& other) : item(View<a>(x)) { this.item = View<a>(other); }  //~ ERROR GTI-S2045
+  Keeper(int&<a> x, int& other) : item(View<a>(x)) { this.item = View<a>(other); }  //~ ERROR GTI-S2127
 };
 Keeper<a> make<lifetime a>(int&<a> x) {
   int local = 7;

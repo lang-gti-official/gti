@@ -8,7 +8,7 @@ struct View<lifetime a> {
 void keep<lifetime a, lifetime b>(mut std::vector<std::vector<View<a>>>& list, int&<b> x) {
   mut std::vector<View<_>> row{};
   row.push_back(View<_>(x));
-  list.push_back(std::move(row)); //~ ERROR GTI-S2045
+  list.push_back(std::move(row)); //~ ERROR GTI-S2127
 }
 int read(std::vector<View<_>>& row) { return row[0u64].value; }
 int main() {

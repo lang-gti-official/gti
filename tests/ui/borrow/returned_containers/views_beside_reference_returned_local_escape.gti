@@ -34,7 +34,7 @@ Mixed<a, a> heap_view<lifetime a>(int&<a> x) {
 Mixed<a, a> unnamed_view<lifetime a>(int&<a> x, int& y) {
   mut std::vector<Plain<_>> v{};
   v.push_back(Plain<_>(y));
-  return Mixed<a, a>(x, std::move(v)); //~ ERROR GTI-S2017
+  return Mixed<a, a>(x, std::move(v)); //~ ERROR GTI-S2127
 }
 
 int main() {
