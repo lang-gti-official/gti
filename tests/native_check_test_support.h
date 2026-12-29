@@ -156,12 +156,17 @@ verifyMirPersistentStorageEffects(const lang::MirProgram &program) {
              : lang::verifyMirPersistentStorageEffects(program);
 }
 
-// Lowers an analyzed program again, as its own analysis did.
+// Lowers an analyzed program again, as its own analysis did. The relations of
+// each body are the check's result, not the lowering's, so they are copied.
 [[nodiscard]] inline lang::MirLoweringResult
 lowerMir(const lang::FrontendResult &source) {
-  if (source.mir.requiresNativeBorrowProof())
-    return lang::MirNativeVerificationTestAccess::lower(source);
-  return lang::MirLowerer().lower(source.hir, source.failureMetadata);
+  if (!source.mir.requiresNativeBorrowProof())
+    return lang::MirLowerer().lower(source.hir, source.failureMetadata);
+  auto result = lang::MirNativeVerificationTestAccess::lower(source);
+  for (const auto address : lang::enumerateMirBodyAddresses(result.program))
+    if (const auto *row = source.mir.regionRelations(address))
+      result.program.recordRegionRelations(address, *row);
+  return result;
 }
 
 // The program that constant evaluation runs. The compiler lowers it apart from
