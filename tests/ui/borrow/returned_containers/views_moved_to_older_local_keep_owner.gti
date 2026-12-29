@@ -37,11 +37,11 @@ int written_after_block() {
   value = 3;  //~ ERROR GTI-S2017
   return int(items.size());
 }
-int outlived() {  //~ ERROR GTI-S2017
+int outlived() {
   mut std::vector<std::vector<Guard>> outer{};
   int value = 2;
   mut std::vector<Guard> inner{};
-  inner.push_back(Guard(value));
+  inner.push_back(Guard(value));  //~ ERROR GTI-S2017
   outer.push_back(std::move(inner));
   return int(outer.size());
 }
