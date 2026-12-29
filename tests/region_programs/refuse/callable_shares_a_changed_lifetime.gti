@@ -1,7 +1,6 @@
 // The function can store the second argument in the first one, so the two
 // lifetimes are not independent. What the second one names ends first.
-//! native
-//! GTI-S2145 
+//! main: a callable's signature that names a lifetime
 import std.functional;
 import std.string;
 class Kept<lifetime a> {

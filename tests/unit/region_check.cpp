@@ -8236,6 +8236,10 @@ using Alias<lifetime a> = std::function<void(V<a>)>;
 int alias<lifetime a>(Alias<a>& f) { return 1; }
 int always(std::function<void(V<static>)>& f) { return 1; }
 int related(std::function<for<lifetime a> void(V<a>, V<a>)>& f) { return 1; }
+int relatedStore(
+    std::function<for<lifetime a> void(mut std::vector<V<a>>&, V<a>)>& f) {
+  return 1;
+}
 int generic<T>(std::function<void(T)>& f, T x) { return 1; }
 int usesGeneric<lifetime a>(std::function<void(V<_>)>& f, V<a> x) {
   return generic(f, x);
@@ -8307,7 +8311,8 @@ int main() {
                 {"nested", accepted},
                 {"alias", accepted},
                 {"always", accepted},
-                {"related", unsupported, outside},
+                {"related", accepted},
+                {"relatedStore", unsupported, outside},
                 {"generic", accepted},
                 {"usesGeneric", accepted},
                 {"Box::constructor", accepted},
