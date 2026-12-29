@@ -205,7 +205,8 @@ struct SourceUnit {
   // directive grammar from neighbouring lexical tokens.
   std::vector<ConfigurationToken> configurationTokens;
   // Proven from the complete lexical stream before directive processing.
-  // Missing lexical evidence must keep the full caller in macro proofs.
+  // Missing lexical evidence keeps the entire unit in a producer proof.
+  // A #macro declaration is ordinary syntax, not a configuration directive.
   bool hashDirectiveFree = false;
   // Half-open byte ranges of prose, excluding all GTI interpolation groups.
   // Survives transfer of the unit tokens to the parser.
@@ -260,6 +261,10 @@ struct SourceUnit {
   // Strong identity of this unit's admitted syntax before its tokens are
   // consumed. Set only for a build that can restore staged macro programs.
   std::string stagedMacroSourceKey;
+  // Optional parser-owned fingerprints for disjoint procedural definitions.
+  // Always keep the whole source key above for all other consumers.
+  using MacroDefinitions = std::map<std::size_t, std::string>;
+  std::shared_ptr<const MacroDefinitions> stagedMacroDefinitions;
 };
 
 // Loading provenance, not a dependency or visibility edge. An interface may
@@ -297,6 +302,10 @@ public:
   [[nodiscard]] const std::vector<SourceImplementation> &
   moduleImplementations() const;
   [[nodiscard]] const std::vector<SourceUnitId> &preludeRoots() const;
+  // Complete definition-site domain, including private imports of helpers
+  // and implementation partners in either direction.
+  [[nodiscard]] std::unordered_set<SourceUnitId>
+  proceduralDependencies(SourceUnitId definition) const;
   [[nodiscard]] const SourceUnit *findUnit(SourceUnitId id) const;
   [[nodiscard]] SourceUnitId sourceUnitForPath(std::string_view path) const;
   [[nodiscard]] bool isCompilerTrusted(SourceUnitId id) const;

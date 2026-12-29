@@ -22,7 +22,7 @@ def replace(name, old, new):
     path.write_text(text.replace(old, new))
 
 
-def run(label, result, *expected, compare=False):
+def run(label, result, *expected, compare=False, sibling=False):
     options = {**env, "GTI_EDIT_COMPARE": "1"} if compare else env
     process = subprocess.run([sys.argv[1], "run", "app", "-v", "--offline",
                               "--color=never", "--progress=never"], env=options,
@@ -37,7 +37,8 @@ def run(label, result, *expected, compare=False):
     assert prepared == Counter(expected), (label, prepared, expected, log[-3000:])
     count = re.findall(r"^gti: work: macro .*?\bprepared=(\d+) ", log, re.M)
     assert count == [str(len(expected))], (label, count, expected)
-    assert {name for _, name in calls} == {"choose", "keep"} | set(expected), (label, calls)
+    active = {"choose", "keep"} | ({"twin", "offset"} if sibling else set())
+    assert {name for _, name in calls} == active | set(expected), (label, calls)
 
 
 def check_locations():
@@ -87,6 +88,15 @@ try:
     replace("main.gti", "int ordinary()", "constexpr int before() { return 1; }\nint ordinary()")
     replace("main.gti", "choose!({5}) + keep!({1})", "keep!({1}) + choose!({5})")
     run("other declarations finish first", 23)
+    # A new argument introduces an extra, initially missing input. Its
+    # appearance invalidates the newer project proof even though the
+    # original shared proof has never observed this path.
+    replace("main.gti", "keep!({2})", "keep!({9})")
+    run("additional read", 28)
+    Path("other.txt").write_text("5")
+    run("additional read changed", 24, "keep")
+    replace("main.gti", "keep!({9})", "keep!({2})")
+    run("same caller", 23)
     replace("helper.gti", "return 1;", "return 2;")
     run("selected helper", 29, "choose")
     replace("helper.gti", "increment = 1", "increment = 0")
@@ -115,6 +125,21 @@ try:
     run("prior declaration", 25, "offset", "choose")
     offset.write_text("1")
     run("prior expansion changes a constant", 31, "offset", "choose")
+    # Distinct procedural definitions can share a module. No invocation
+    # within that module can call its sibling's executable body.
+    with Path("selection.gti").open("a") as source:
+        source.write("""
+export #macro(proc) std::syntax::expr twin(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 1u64, 2u64);
+    return std::syntax::parse(std::syntax::literal("3", at));
+}
+""")
+    replace("main.gti", "return ordinary()", "return twin!({0}) + ordinary()")
+    run("sibling declaration", 34, "choose", "twin", sibling=True)
+    replace("selection.gti", 'literal("3"', 'literal("5"')
+    run("sibling body", 36, "twin", sibling=True)
+    replace("selection.gti", 'literal("7"', 'literal("6"')
+    run("first body", 33, "choose", sibling=True)
 finally:
     for kind in ("producers", "libraries", "expansions"):
         root = Path(pwd.getpwuid(os.geteuid()).pw_dir) / (".gti-macro-" + kind + "-v1")

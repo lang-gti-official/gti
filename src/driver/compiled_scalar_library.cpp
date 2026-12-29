@@ -1219,6 +1219,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.mir->restoreVerifiedFunctionSnapshot({});
     reuse.mir->setStagedMacroStore(programs);
+    if (profile == LibraryProfile::Project && !closure.digest.empty())
+      compiled_module::PackageStagedPrograms::bindProducers(*reuse.mir, true);
     std::shared_ptr<StagedDependencyCache> expansions;
     if (!analysed && profile == LibraryProfile::Project &&
         !closure.digest.empty()) {

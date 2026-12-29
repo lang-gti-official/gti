@@ -1052,6 +1052,69 @@ std::string stagedSourceKey(const SourceUnit &unit, std::string_view text) {
   return writer.finish('U');
 }
 
+// Keep every signature, delimiter, helper and parser input. Only the
+// interior of a different procedural body can be dropped. Requiring the
+// original offsets and token positions also keeps diagnostic spans exact.
+// Parse recovery, projected syntax and incomplete lexical evidence fall
+// back to the same whole-source digest used for ordinary imports.
+void stagedMacroDefinitions(SourceUnit &unit, std::string_view text,
+                            const std::vector<Token> &tokens,
+                            const StmtList &declarations) {
+  const auto path = unit.path.string();
+  BodyKeyWriter outline;
+  outline.fields(path);
+  auto bodies = std::make_shared<SourceUnit::MacroDefinitions>();
+  std::size_t cursor = 0, index = 0;
+  auto emit = [&](BodyKeyWriter &writer, std::size_t end) {
+    writer.fields(cursor, end, text.substr(cursor, end - cursor));
+    cursor = end;
+    while (index < tokens.size() && tokens[index].position < end)
+      writer.fields(true, tokens[index++]);
+    writer.fields(false);
+  };
+  for (const auto &token : tokens)
+    if (token.generated || token.expansion || token.completion ||
+        token.source != path || token.position > text.size())
+      return;
+  for (const auto &item : declarations) {
+    const auto *fn = stmtAs<FunctionDecl>(item.get());
+    if (!fn || !fn->isProceduralMacro() || !fn->body() || !fn->body()->extent())
+      continue;
+    const auto &span = *fn->body()->extent();
+    const auto at = fn->name().position;
+    if (span.source != path || fn->name().source != path || at < cursor ||
+        span.start <= at || span.end > text.size() ||
+        span.end <= span.start + 1 || text[span.start] != '{' ||
+        text[span.end - 1] != '}')
+      return;
+    emit(outline, span.start + 1);
+    if (!index || tokens[index - 1].kind != TokenKind::LEFT_BRACE ||
+        tokens[index - 1].position != span.start)
+      return;
+    BodyKeyWriter body;
+    emit(body, span.end - 1);
+    if (index == tokens.size() ||
+        tokens[index].kind != TokenKind::RIGHT_BRACE ||
+        tokens[index].position != span.end - 1)
+      return;
+    auto digest = body.finish('B');
+    if (digest.empty() || !bodies->emplace(at, std::move(digest)).second)
+      return;
+    outline.fields(at, span.start, span.end);
+  }
+  if (bodies->size() < 2)
+    return;
+  emit(outline, text.size());
+  while (index < tokens.size())
+    outline.fields(tokens[index++]);
+  const auto shared = outline.finish('D');
+  if (shared.empty())
+    return;
+  for (auto &[_, digest] : *bodies)
+    digest += shared;
+  unit.stagedMacroDefinitions = std::move(bodies);
+}
+
 std::string stagedInputKey(const HirProgram &hir,
                            const FailureMetadata &metadata,
                            const SourceGraph &graph, const SemanticModel &model,

@@ -1,6 +1,8 @@
 #include "mir_staged_program_codec.h"
 #include "gti/compiled_template_body.h"
+#include "gti/lowered_program.h"
 #include "gti/macro_inputs.h"
+#include "gti/mir_verifier.h"
 #include "gti/region_relations.h"
 #include "gti/source_graph.h"
 #include "gti/staged_dependency_cache.h"
@@ -506,7 +508,8 @@ public:
   MIR_RECEIPT_FIELDS(ProducerFunction, id, source, offset, name, required,
                      requiresCThreadRuntime, control)
   MIR_RECEIPT_FIELDS(ProducerConstructor, source, offset)
-  MIR_RECEIPT_FIELDS(ProducerValidation, functions, constructors, preparation, declarationsRead, declarations, depth)
+  MIR_RECEIPT_FIELDS(ProducerValidation, functions, constructors, preparation,
+                     declarationsRead, declarations, depth)
   MIR_RECEIPT_FIELDS(ProducerExecution, caller, observations)
   MIR_RECEIPT_FIELDS(ProducerRecord, dependencies, evidence, execution, program)
   MIR_RECEIPT_FIELDS(StagedExpansion, syntax, caller, definition, fresh,
@@ -707,43 +710,10 @@ void StagedProgramCodec::producer(Unit &unit, Proof &proof, A &a) {
   // The statements locate a stop at a block terminator. No program is known to
   // show their loss: they only add the location of empty jump blocks, and no
   // step budget tried stops there. procedural_proof checks the archive itself.
-  a.fields(statements, names, services, restrictions, identity, sources, planBinding, steps,
-           native, warnings, pendingCallees, consulted);
+  a.fields(statements, names, services, restrictions, identity, sources,
+           planBinding, steps, native, warnings, pendingCallees, consulted);
   publications(effects, a);
 }
-
-namespace {
-// Private imports also matter: a helper can see declarations the root
-// cannot. Keep module implementations and their interfaces together.
-std::unordered_set<SourceUnitId> producerClosure(const SourceGraph &graph,
-                                                 SourceUnitId definition) {
-  std::unordered_multimap<SourceUnitId, SourceUnitId> dependencies;
-  for (const auto &edge : graph.dependencyEdges())
-    dependencies.emplace(edge.source, edge.target);
-  for (const auto &pair : graph.moduleImplementations()) {
-    dependencies.emplace(pair.interfaceUnit, pair.implementationUnit);
-    dependencies.emplace(pair.implementationUnit, pair.interfaceUnit);
-  }
-  std::unordered_set<SourceUnitId> keep;
-  std::vector<SourceUnitId> pending{definition};
-  for (const auto &unit : graph.sourceUnits())
-    if (unit.prelude)
-      pending.push_back(unit.id);
-  for (auto id : graph.preludeRoots())
-    pending.push_back(id);
-  while (!pending.empty()) {
-    const auto id = pending.back();
-    pending.pop_back();
-    if (!keep.insert(id).second)
-      continue;
-    const auto [first, last] = dependencies.equal_range(id);
-    for (auto it = first; it != last; ++it)
-      pending.push_back(it->second);
-  }
-  return keep;
-}
-
-} // namespace
 
 // Digest a framed archive. No host ABI representation or unframed field
 // concatenation participates in a producer locator or its evidence.
@@ -761,6 +731,12 @@ void owner(Archive<false> &a, const SourceGraph &graph, SourceUnitId id) {
   a.fields(unit->path.generic_string(), unit->packageIdentity,
            unit->packageRelativePath, unit->role, unit->standardLibraryName,
            graph.isCompilerTrusted(id));
+  const auto *module = graph.findModule(unit->moduleId);
+  if (!module && unit->moduleId)
+    throw BadArchive{};
+  a.fields(bool(module));
+  if (module)
+    a.fields(module->ownerIdentity, module->name);
 }
 
 // Canonical nominal types refer to definitions. Never store a temporary
@@ -788,7 +764,8 @@ void producerType(Archive<false> &a, const SourceGraph &graph,
   if (t.classId || t.enumId || t.genericParameterId || t.lambdaId ||
       t.functionId || t.projectionConcept || t.arrayLengthParameterId ||
       t.kind == SemanticType::Lambda || t.kind == SemanticType::TypeParameter ||
-      t.kind == SemanticType::TypeName || t.lambdaContext != LambdaTypeContext{})
+      t.kind == SemanticType::TypeName ||
+      t.lambdaContext != LambdaTypeContext{})
     throw BadArchive{};
   for (const auto &v : t.valueArguments)
     if (v.kind != CompileTimeValue::UInt64 || v.expression)
@@ -810,7 +787,8 @@ std::string StagedProgramCodec::producerTarget(const TargetInfo &target) {
     for (size_t i = 0; i < targetScalarKindCount; ++i)
       a.fields(layout.scalarLayout(static_cast<TargetScalarKind>(i)));
     const char *validation = std::getenv("GTI_COMPILER_VALIDATION");
-    a.fields(bool(validation), std::string(validation ? validation : ""));
+    a.fields(loweredProgramSealValidation(), bool(validation),
+             std::string(validation ? validation : ""));
     return digestProducer(a.output);
   } catch (const BadArchive &) {
     return {};
@@ -821,7 +799,7 @@ std::string StagedProgramCodec::producerIdentity(
     const SourceGraph &graph, const SemanticModel &model,
     const FunctionInfo &entry, const GenericSubstitution &substitution,
     const VerifiedMacroUnit::SyntaxTypes &types, std::string_view limits,
-    bool rawAudit) {
+    RawPointerAuditMode rawAudit) {
   try {
     const auto target = producerTarget(model.analysisSeal().target);
     const auto *definition = entry.bodyDeclaration();
@@ -829,8 +807,9 @@ std::string StagedProgramCodec::producerIdentity(
         definition->name().generated || definition->name().expansion)
       return {};
     Archive<false> a;
-    a.fields(std::string("procedural-specialization-2"), target, rawAudit,
-             std::string(limits), std::string(proceduralEngine()));
+    a.fields(std::string("procedural-specialization-2"), target,
+             model.programKind(), rawAudit, std::string(limits),
+             std::string(proceduralEngine()));
     owner(a, graph, entry.sourceUnit);
     a.fields(entry.qualifiedName, definition->name().source,
              definition->name().position);
@@ -843,7 +822,8 @@ std::string StagedProgramCodec::producerIdentity(
       if (parameter.value) {
         auto it = substitution.values.find(parameter.id);
         if (it == substitution.values.end() ||
-            it->second.kind != CompileTimeValue::UInt64 || it->second.expression)
+            it->second.kind != CompileTimeValue::UInt64 ||
+            it->second.expression)
           return {};
         a.field(it->second.value);
       } else {
@@ -872,14 +852,22 @@ std::string StagedProgramCodec::producerIdentity(
 // candidate or a formerly failing lookup changes these bytes before load.
 std::string StagedProgramCodec::producerInputs(
     const SourceGraph &graph, const SourceManager &sources,
-    SourceUnitId definition, const Program *, std::string_view profile,
-    std::string_view packages, std::vector<MacroObservation> &prior) {
+    SourceUnitId definition, const FunctionDecl *macro,
+    std::string_view profile, std::string_view packages,
+    std::vector<MacroObservation> &prior, std::string *sourceEvidence,
+    std::string_view sourceProfile) {
   try {
     if (!definition || !graph.findUnit(definition))
       return {};
-    const auto keep = producerClosure(graph, definition);
+    const auto keep = graph.proceduralDependencies(definition);
     Archive<false> a;
-    Archive<false> supplied;
+    // The driver may have just compiled this package from source. Rebuild
+    // the exact evidence of that invocation as a *second* candidate. It
+    // could not have consumed checked rows or any package receipt. Only
+    // the private, live command store can answer this candidate.
+    Archive<false> supplied, fromSource;
+    if (sourceEvidence)
+      fromSource.fields(std::string(sourceProfile), std::string{});
     supplied.fields(std::string(profile), std::string(packages));
     a.fields(graph.preludeRoots().size());
     for (auto id : graph.preludeRoots())
@@ -923,6 +911,8 @@ std::string StagedProgramCodec::producerInputs(
       a.fields(u.prelude, u.compiledScalarInterface, u.declarationCount,
                u.exportedDeclarations, u.exportedNamespaces);
       supplied.fields(path, u.verifiedPackageBodies);
+      if (sourceEvidence)
+        fromSource.fields(path, false, false, false);
       const CompiledDeclarationFacts &facts = u.compiledDeclarations;
       a.fields(facts.noAmbientStorage, facts.relationPositions.size());
       for (const auto &[at, positions] : facts.relationPositions)
@@ -944,7 +934,7 @@ std::string StagedProgramCodec::producerInputs(
         supplied.fields(u.checkedFunctions->size());
         for (const auto &[at, fn] : *u.checkedFunctions)
           supplied.fields(at, fn.requiresCThreadRuntime, fn.borrowContract,
-                   fn.nativeEntry, fn.accessesStorage);
+                          fn.nativeEntry, fn.accessesStorage);
       }
       if (u.checkedTypes) {
         supplied.fields(u.checkedTypes->classes.size());
@@ -960,7 +950,21 @@ std::string StagedProgramCodec::producerInputs(
       } else {
         if (u.stagedMacroSourceKey.empty())
           return {};
-        a.fields(u.stagedMacroSourceKey);
+        const std::string *key = &u.stagedMacroSourceKey;
+        // An invocation in the defining unit is illegal. A helper that
+        // could see this module (including an implementation partner)
+        // might call a sibling, so in that case keep every body.
+        if (id == definition && macro && u.stagedMacroDefinitions &&
+            u.stagedMacroCallsKnownAbsent &&
+            macro->name().source == u.path.string() &&
+            std::ranges::none_of(keep, [&](auto other) {
+              return other != id && graph.isVisible(other, id);
+            })) {
+          const auto &rows = *u.stagedMacroDefinitions;
+          if (auto it = rows.find(macro->name().position); it != rows.end())
+            key = &it->second;
+        }
+        a.fields(*key);
       }
       for (const auto &edge : graph.dependencyEdges()) {
         if (edge.source != id)
@@ -1003,6 +1007,12 @@ std::string StagedProgramCodec::producerInputs(
                    std::hash<std::string>{}(supplied.output),
                    std::hash<std::string_view>{}(packages), int(profile.size()),
                    profile.data(), ordered.size());
+    if (sourceEvidence) {
+      const auto length = a.output.size();
+      a.fields(digestProducer(fromSource.output));
+      *sourceEvidence = digestProducer(a.output);
+      a.output.resize(length);
+    }
     a.fields(digestProducer(supplied.output));
     return digestProducer(a.output);
   } catch (const BadArchive &) {
@@ -1011,7 +1021,7 @@ std::string StagedProgramCodec::producerInputs(
 }
 
 std::string StagedProgramCodec::encodeRecord(const ProducerKey &key,
-                                              const ProducerRecord &record) {
+                                             const ProducerRecord &record) {
   if (!key || record.dependencies != key.dependencies || record.program.empty())
     return {};
   try {
@@ -1024,7 +1034,8 @@ std::string StagedProgramCodec::encodeRecord(const ProducerKey &key,
 }
 
 std::optional<ProducerRecord>
-StagedProgramCodec::decodeRecord(const ProducerKey &key, std::string_view bytes) {
+StagedProgramCodec::decodeRecord(const ProducerKey &key,
+                                 std::string_view bytes) {
   if (!key || bytes.empty() || bytes.size() > limit)
     return {};
   try {
@@ -1126,8 +1137,11 @@ StagedProgramCodec::open(std::string_view bytes, const SemanticModel &model,
         unit->names.size() != unit->mir.functionInstances().size() ||
         entry->declaration != root || unit->types != types ||
         unit->identity.size() != 64 || unit->planBinding.size() != 64 ||
-        unit->planBinding.find_first_not_of("0123456789abcdef") != std::string::npos ||
+        unit->planBinding.find_first_not_of("0123456789abcdef") !=
+            std::string::npos ||
         !verifyFailureMetadata(unit->mir.failureMetadata_).valid() ||
+        (loweredProgramSealValidation() &&
+         !verifyMirProgram(unit->mir).valid()) ||
         binding.empty() ||
         binding !=
             publicationBinding(unit->mir, proof.effects, proof.consulted))

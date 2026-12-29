@@ -228,7 +228,8 @@ GTI_UNIT_TEST(staged_macro_preparation_capture) {
     if (!snapshot.replay({absent, file}))
       return 1;
     snapshot.record({file, absent}, "constant.gti");
-    if (snapshot.declarationInputs("constant.gti") != Observations{file, absent})
+    if (snapshot.declarationInputs("constant.gti") !=
+        Observations{file, absent})
       return 1;
     if (inner.observations() != Observations{absent, file} ||
         outer.observations() != Observations{file, absent})

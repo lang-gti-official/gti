@@ -67,7 +67,7 @@ public:
   extract(const StagedMirInput &, HirFunctionInstanceId, const SyntaxTypes &,
           const QueryLayout &, std::string &programReference, bool &restored);
 
-  void trace() const;
+  void trace(bool fromProof = false) const;
   [[nodiscard]] const MirProgram &program() const { return mir; }
   [[nodiscard]] HirFunctionInstanceId entry() const { return root; }
   [[nodiscard]] SyntaxCategory grammar() const { return input; }

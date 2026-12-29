@@ -92,18 +92,22 @@ struct MacroInvocation {
 // contracts are reissued by the current semantic model.
 struct StagedProgramCodec {
   static std::string producerTarget(const TargetInfo &);
-  static std::string producerIdentity(
-      const SourceGraph &, const SemanticModel &, const FunctionInfo &,
-      const GenericSubstitution &, const VerifiedMacroUnit::SyntaxTypes &,
-      std::string_view limits, bool rawAudit);
+  static std::string
+  producerIdentity(const SourceGraph &, const SemanticModel &,
+                   const FunctionInfo &, const GenericSubstitution &,
+                   const VerifiedMacroUnit::SyntaxTypes &,
+                   std::string_view limits, RawPointerAuditMode rawAudit);
   static std::string producerInputs(const SourceGraph &, const SourceManager &,
-                                    SourceUnitId, const Program *,
+                                    SourceUnitId definition,
+                                    const FunctionDecl *macro,
                                     std::string_view profile,
                                     std::string_view packages,
-                                    std::vector<MacroObservation> &prior);
+                                    std::vector<MacroObservation> &prior,
+                                    std::string *sourceEvidence = nullptr,
+                                    std::string_view sourceProfile = {});
   static std::string encodeRecord(const ProducerKey &, const ProducerRecord &);
   static std::optional<ProducerRecord> decodeRecord(const ProducerKey &,
-                                                     std::string_view);
+                                                    std::string_view);
   static std::string seal(const MacroProof &);
   static std::optional<MacroProof> load(std::string_view key,
                                         std::string_view instance,
@@ -124,8 +128,8 @@ private:
   friend class lang::SemanticVisitor;
   // Only authenticated host records or the private editor table may enter.
   static std::optional<MacroProof> open(std::string_view bytes,
-                                          const SemanticModel &, FunctionId,
-                                          const VerifiedMacroUnit::SyntaxTypes &);
+                                        const SemanticModel &, FunctionId,
+                                        const VerifiedMacroUnit::SyntaxTypes &);
   // Decode must bind current failure metadata before this may escape.
   static std::optional<MirProgram>
   restore(std::string_view, const SemanticModel &, const StagedLocals &,

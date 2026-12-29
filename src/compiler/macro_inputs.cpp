@@ -431,7 +431,8 @@ MacroInputSnapshot::declarationInputs(std::string_view source) const {
 }
 
 void MacroInputSnapshot::record(
-    const std::vector<MacroObservation> &observations, std::string_view source) {
+    const std::vector<MacroObservation> &observations,
+    std::string_view source) {
   if (observations.empty())
     return;
   const std::lock_guard lock(mutex_);

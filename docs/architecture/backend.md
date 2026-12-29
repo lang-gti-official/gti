@@ -1635,8 +1635,9 @@ engine it only answers: the request gives back its worker, table entry and
 files, and then what the check threw goes on. A cancelled request kills the
 worker it was using, stops waiting for another request's worker or
 compilation, and saves neither a library nor an expansion. A producer
-proof is saved when staging ends, before the macro runs, so it can outlive a
-later cancellation: it is a verified fact about the source, not a result. A request waits for
+proof and its observed inputs are published together when the owning body
+attempt commits. Cancellation discards outstanding writes. Already committed
+proofs remain usable under the ordinary dependency checks. A request waits for
 another's compilation for as long as that one lives, whatever the clock says.
 However the compiling request ends, by a failure, an exception of any type or a
 crash the server recovers from, its waiters are released: they share its image
@@ -1659,12 +1660,16 @@ persistent store or compiles; concurrent requests for that key wait for it
 request it served completed and validated.
 
 Before that lookup a request needs its unit's plan and identities. They are
-made once for each `VerifiedMacroUnit` in a process (`PreparedMacro`), and each
-request uses its own copy of the plan. A refusal is kept and given again
-unchanged. Concurrent requests for a unit wait for the first. If that one ends
+shared by live units with an identical plan binding (`PreparedMacro`),
+including the private ordinals required by the plan. Each request attaches
+a pristine copy to its own verified unit. The detached plan holds no MIR.
+A refusal stays with the unit. Concurrent requests for a plan wait for the
+first. If that one ends
 without a result, also by a crash an editor recovers from, a waiter prepares
-the unit itself, and a cancelled waiter leaves (`Once`). Preparations of units
-that are gone are dropped once there are 64 or more.
+the unit itself, and a cancelled waiter leaves (`Once`). Unused plans are
+pruned by recency at 64 entries or 64 MiB. Live units and active preparations
+retain their own references. Reconstructing a plan in a new compiler process
+does not compile or link the image again when the image store hits.
 
 A worker serves one request at a time through three frames: load an image
 from a path, execute a request on a loaded image, and unload. The compiler

@@ -257,6 +257,36 @@ bool SourceGraph::isCompilerTrusted(SourceUnitId id) const {
   return unit != nullptr && unit->role != SourceUnitRole::Application;
 }
 
+std::unordered_set<SourceUnitId>
+SourceGraph::proceduralDependencies(SourceUnitId definition) const {
+  if (!findUnit(definition))
+    return {};
+  std::unordered_multimap<SourceUnitId, SourceUnitId> dependencies;
+  for (const auto &edge : dependencyEdges())
+    dependencies.emplace(edge.source, edge.target);
+  for (const auto &pair : moduleImplementations()) {
+    dependencies.emplace(pair.interfaceUnit, pair.implementationUnit);
+    dependencies.emplace(pair.implementationUnit, pair.interfaceUnit);
+  }
+  std::unordered_set<SourceUnitId> keep;
+  std::vector<SourceUnitId> pending{definition};
+  for (const auto &unit : sourceUnits())
+    if (unit.prelude)
+      pending.push_back(unit.id);
+  for (auto id : preludeRoots())
+    pending.push_back(id);
+  while (!pending.empty()) {
+    const auto id = pending.back();
+    pending.pop_back();
+    if (!keep.insert(id).second)
+      continue;
+    const auto [first, last] = dependencies.equal_range(id);
+    for (auto it = first; it != last; ++it)
+      pending.push_back(it->second);
+  }
+  return keep;
+}
+
 bool SourceGraph::isVisible(SourceUnitId requester,
                             SourceUnitId declaration) const {
   return isVisibleBefore(requester, declaration, std::string::npos);

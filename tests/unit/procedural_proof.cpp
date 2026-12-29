@@ -148,7 +148,8 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_proof_proves_again) {
       [](std::string_view key, std::string_view) {
         return offer && key == saved ? record : std::string{};
       },
-      [](std::string_view key, std::string_view, std::string_view bytes, Reach to) {
+      [](std::string_view key, std::string_view, std::string_view bytes,
+         Reach to) {
         ++proofs;
         record = bytes;
         saved = key;

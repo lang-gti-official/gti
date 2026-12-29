@@ -131,7 +131,7 @@ def files():
     return result
 
 
-def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv[1]):
+def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv[1], *, check_producers=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
     env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1",
                GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_MACRO_RESIDENT=RESIDENT,
@@ -146,6 +146,18 @@ def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv
                             cwd=work / "app", env=env, text=True, capture_output=True, timeout=60)
     LOST[:] = [("", *program) for program in stored(work / "app/build", held) + bare] if held else []
     log = result.stdout + result.stderr
+    if check_producers:
+        # One command, two frontend invocations. The package's 'same' also
+        # runs in the application, alongside the application's own 'local'.
+        # Join by request, since library residence and replay are independent.
+        requests = {request: (name, producer) for request, producer, name in re.findall(
+            r"^macro-request request=(\d+) producer=([a-f0-9]{64}) name=(\S+)", log, re.M)}
+        proofs = re.findall(r"^macro-proof request=(\d+) state=(\w+) staged=(\d)", log, re.M)
+        prepared = [requests[key] for key, _, staged in proofs if staged == "1"]
+        assert sorted(name for name, _ in prepared) == ["local", "same"], (prepared, proofs)
+        assert len(set(requests.values())) == 2 and len(requests) == len(proofs), (requests, proofs)
+        assert any(state == "memory" and requests[key][0] == "same"
+                   for key, state, _ in proofs), (requests, proofs)
     # Staging directories carry a process identity. The work counters count
     # what saving avoids.
     log = re.sub(r"(gti-stage-)[\d-]+", r"\1", log)
@@ -647,7 +659,10 @@ def run(case):
         for step in ("fresh", "edited")[:2 if case == "clean" else 1]:
             if step == "edited":
                 edit(*EDIT)
-            status, report, states = build(namespace, settings, case)
+            status, report, states = build(
+                namespace, settings, case,
+                check_producers=(case == "clean" and step == "fresh" and
+                                 mode in ("off", "cold", "executed-off", "executed-cold")))
             assert status == (65 if case == "rejected" else 0), "\n".join(report)
             # Only a build that starts without records saves proofs for
             # every build. A library is no proof: without one the macro is

@@ -216,11 +216,15 @@ std::size_t StagedEffects::retainedBytes() const {
   return bytes;
 }
 
-std::string MirVerificationCache::effectsProfile(std::string_view entry) const {
+std::string
+MirVerificationCache::effectsProfile(std::string_view entry,
+                                     bool sourcePackageProfile) const {
   const auto *store = storage->programs.get();
   return {'k', store ? '1' : '0', storage->collectFunctions ? '1' : '0',
           store && store->cachesPackageConstants() ? '1' : '0',
-          store && store->containsPackageSource(entry) ? '1' : '0'};
+          store && (sourcePackageProfile || store->containsPackageSource(entry))
+              ? '1'
+              : '0'};
 }
 // Repeat what StagedMirProgram::prepare does to this build's caches for each
 // program: restore and verify the stored one, or lower it and store it.

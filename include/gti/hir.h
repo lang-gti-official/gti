@@ -1527,7 +1527,8 @@ public:
       const GenericSubstitution &substitution = {},
       const std::vector<ConstructorId> &completedConstructors = {},
       const Expr *expressionRoot = nullptr,
-      std::span<const SymbolId> storageDependencies = {});
+      std::span<const SymbolId> storageDependencies = {},
+      const SourceGraph *producerGraph = nullptr);
 
   [[nodiscard]] HirLoweringResult lowerConstantConstructor(
       const SemanticModel &semantics,

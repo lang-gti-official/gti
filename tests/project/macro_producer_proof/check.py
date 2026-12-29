@@ -30,9 +30,18 @@ def check(state, image, expected, *args, **settings):
         assert result.returncode == 0, log
         assert subprocess.run([output], timeout=5).returncode == expected, log
     proofs = re.findall(r"^macro-proof request=(\d+) state=(\w+) staged=(\d) steps=(\d+)", log, re.M)
-    assert len(proofs) == 1 and proofs[0][1:3] == (state, str(int(state != "hit"))), log
+    wanted = [(state, str(int(state != "hit")))]
+    if any(arg.startswith("--raw-pointer-audit=") for arg in args):
+        # The diagnostic pass is followed by a separate artifact pass
+        # under 'off', whose original proof should still be usable.
+        wanted.append(("hit", "0"))
+    assert [row[1:3] for row in proofs] == wanted, (proofs, wanted, log)
+    origins = re.findall(r"^macro-unit .* origin=(\w+)$", log, re.M)
+    assert origins == ["prepared" if staged == "1" else "restored"
+                       for _, staged in wanted], (origins, wanted)
     request = proofs[0][0]
-    assert re.findall(r"^macro-native request=(\d+) calls=1 ", log, re.M) == [request], log
+    assert re.findall(r"^macro-native request=(\d+) calls=1 ", log, re.M) == [
+        row[0] for row in proofs], log
     assert re.search(rf"^macro-library request={request} key=\w+ state={image} ", log, re.M), log
     assert "macro-replay" not in log and "macro-run " not in log, log
     return [line for line in log.splitlines() if ": error[" in line or ": note:" in line]
@@ -57,6 +66,44 @@ try:
     check("hit", "hit", 123, "--constexpr-steps", "500000")
     check("miss", r"(?:hit|miss)", 123, "--execution-profile", "concurrent")
     check("hit", "hit", 123, "--execution-profile", "concurrent")
+
+    # Warn and strict both enable auditing but are different modes.
+    for mode in ("warn", "strict"):
+        flag = "--raw-pointer-audit=" + mode
+        check("miss", r"(?:hit|miss)", 123, flag)
+        check("hit", "hit", 123, flag)
+    opposite = "0" if os.environ.get("GTI_COMPILER_VALIDATION") == "1" else "1"
+    check("miss", r"(?:hit|miss)", 123, GTI_COMPILER_VALIDATION=opposite)
+    check("hit", "hit", 123, GTI_COMPILER_VALIDATION=opposite)
+
+    # A layout query in the caller must neither force a new program nor
+    # leak its native-layout requirement into a subsequent clean caller.
+    def layout(state, marked):
+        result = subprocess.run([sys.argv[1], "main.gti", "--emit-mir", "-o", "app.mir"],
+                                env=env, text=True, capture_output=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        assert re.findall(r"^macro-proof request=\d+ state=(\w+) ", result.stderr, re.M) == [state], result.stderr
+        assert ("native-object-layout" in Path("app.mir").read_text().splitlines()) == marked
+
+    plain = main.read_text()
+    before = "struct Box { int value; }; static_assert(sizeof(Box) > uint64_t(0));\n"
+    main.write_text(plain.replace("int main()", before + "int main()"))
+    layout("hit", True)
+    main.write_text(plain)
+    layout("hit", False)
+    # Conversely, an erased layout query in a concrete macro helper is
+    # part of its effect. Prepare under an already marked caller first.
+    library = Path("library.gti")
+    unmodified = library.read_text()
+    library.write_text(unmodified.replace("constexpr int selected",
+                                           "struct Pair<T> { T a; T b; };\nconstexpr int selected")
+                                .replace("return value(1);", "return int(sizeof(Pair<T>));"))
+    main.write_text(plain.replace("int main()", before + "int main()"))
+    layout("miss", True)
+    main.write_text(plain)
+    layout("hit", True)
+    library.write_text(unmodified)
+    layout("hit", False)
 
     helper = Path("helper.gti")
     original = helper.read_text()

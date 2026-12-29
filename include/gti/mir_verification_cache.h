@@ -8,6 +8,9 @@
 #include <string_view>
 
 namespace lang {
+namespace driver::compiled_module {
+class PackageStagedPrograms;
+}
 namespace lsp {
 class FrontendSnapshotState;
 }
@@ -27,6 +30,7 @@ public:
   virtual ~StagedMacroStore() = default;
   virtual bool cachesPackageConstants() const { return false; }
   virtual bool containsPackageSource(std::string_view) const { return false; }
+  virtual bool containsPackageProgram(std::string_view) const { return false; }
   virtual std::optional<std::string> read(std::string_view key) const = 0;
   virtual void write(std::string_view key, std::string_view program) const = 0;
   virtual void writeRetryHint(std::string_view key,
@@ -63,7 +67,9 @@ public:
   bool republish(const StagedEffects &effects);
   // The storage kept by this build that StagedEffects depends on. A proof
   // saved by a build that kept less cannot answer for one that keeps more.
-  [[nodiscard]] std::string effectsProfile(std::string_view entry) const;
+  [[nodiscard]] std::string
+  effectsProfile(std::string_view entry,
+                 bool sourcePackageProfile = false) const;
   void recordStagedMacroReplay();
   void recordStagedConstantReplay();
   std::size_t restoredStagedConstantPrograms() const;
@@ -96,6 +102,11 @@ private:
   friend class LoweringReuse;
   friend class lsp::FrontendSnapshotState;
   friend class SemanticVisitor;
+  friend class driver::compiled_module::PackageStagedPrograms;
+  // Command-local output of source compilation. Only the private driver
+  // can attach it. Never populated from a package or staged-MIR store.
+  std::shared_ptr<StagedMacroStore> commandProducers;
+  bool sourcePackage = false;
   // Process-private verified records only. This is never the public staged
   // MIR store, whose contents are inputs to verification, not its authority.
   std::shared_ptr<StagedMacroStore> editorProducers;

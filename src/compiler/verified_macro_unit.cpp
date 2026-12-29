@@ -267,7 +267,7 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
   return unit;
 }
 
-void VerifiedMacroUnit::trace() const {
+void VerifiedMacroUnit::trace(bool fromProof) const {
   if (std::getenv("GTI_TRACE_MACRO_INVENTORY")) {
     std::map<std::string_view, size_t> instructions, operations, intrinsics;
     for (auto address : enumerateMirBodyAddresses(mir)) {
@@ -294,11 +294,12 @@ void VerifiedMacroUnit::trace() const {
   if (std::getenv("GTI_TRACE_MACRO_UNITS")) {
     std::fprintf(stderr,
                  "macro-unit %s %s %s functions=%zu constructors=%zu "
-                 "destructors=%zu restrictions=%zu\n",
+                 "destructors=%zu restrictions=%zu origin=%s\n",
                  names[root - 1].c_str(), identity.c_str(),
                  input == SyntaxCategory::Source ? "source" : "tokens",
                  names.size(), mir.constructorInstances().size(),
-                 mir.destructorInstances().size(), restrictions.size());
+                 mir.destructorInstances().size(), restrictions.size(),
+                 fromProof ? "restored" : "prepared");
     for (auto reason : restrictions)
       std::fprintf(stderr, "macro-restriction %s\n", restrictionName(reason));
     for (const auto &name : names)

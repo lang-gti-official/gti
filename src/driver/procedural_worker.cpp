@@ -112,8 +112,9 @@ std::string readProof(std::string_view key, std::string_view instance,
     return {};
   }
   const bool shared = reach == Reach::Shared;
-  auto store = shared ? saved::Store(proofKey(key, instance), saved::Record::Producer)
-                      : projectProof(key, instance, false);
+  auto store =
+      shared ? saved::Store(proofKey(key, instance), saved::Record::Producer)
+             : projectProof(key, instance, false);
   std::string bytes;
   const bool hit = store.available() &&
                    store.read(64u << 20, bytes) == saved::Store::Lookup::Hit;
@@ -138,7 +139,8 @@ const MacroProofAccess proofAccess{
         traceProof("write", scope, "disabled", key, instance);
         return;
       }
-      auto store = shared ? saved::Store(proofKey(key, instance), saved::Record::Producer)
+      auto store = shared ? saved::Store(proofKey(key, instance),
+                                         saved::Record::Producer)
                           : projectProof(key, instance, true);
       const bool published = store.available() && store.publish(bytes, {});
       traceProof("write", scope, published ? "saved" : store.failureReason(),

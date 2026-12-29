@@ -542,10 +542,13 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
         : proceduralVerificationCache
             ? proceduralVerificationCache->stagedDependencies
             : nullptr;
-    const bool reusable = allowReplay && !proceduralWork->stagingDepth &&
-                          !definition.name().generated &&
-                          !definition.name().expansion &&
-                          (!effects || effects->invalidInstances.empty());
+    // Program ownership survives even when every invocation must run.
+    // It provides no syntax and cannot satisfy an expansion lookup.
+    const bool programEligible =
+        reuseConstantEvaluations && !proceduralWork->stagingDepth &&
+        !definition.name().generated && !definition.name().expansion &&
+        (!effects || effects->invalidInstances.empty());
+    const bool reusable = programEligible && allowReplay;
     // Only an outermost invocation (depth 1) with a budget of its own (no
     // stagingDepth) looks in a table of an earlier build or of a package, or
     // adds to one. An inner invocation shares its outer one's step budget; it
@@ -660,7 +663,8 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     std::optional<ProducedExpansion> produced;
     std::optional<SealedSyntaxExpression> sealed;
     std::string programKey;
-    if (independent && cache->fixedForProgram(function->sourceUnit) &&
+    if (programEligible && !packaged && cache &&
+        cache->fixedForProgram(function->sourceUnit) &&
         !requestSession.layoutAssertionWork && proceduralVerificationCache &&
         proceduralVerificationCache->stagedDependencies == cache) {
       programKey = StagedDependencyCache::programPrefix +
@@ -788,6 +792,16 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
       // Rebuild the root HIR and verify restored MIR before admitting a unit.
       const auto previous =
           programKey.empty() ? std::string_view{} : cache->find(programKey);
+      // The program reference may already name the package's own row.
+      // Preserve that storage decision on edit. It conveys no permission
+      // to execute the row: only a verified unit can serve the invocation.
+      if (!previous.empty() && proceduralVerificationCache) {
+        const auto *store = proceduralVerificationCache->stagedMacroStore();
+        auto ref = mir_detail::StagedProgramCodec::invocation(previous);
+        if (store && ref && ref->root == 1 &&
+            store->containsPackageProgram(ref->key))
+          request.programReference = previous;
+      }
       {
         if (deferred && !complete())
           return true;

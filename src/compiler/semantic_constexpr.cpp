@@ -936,8 +936,7 @@ std::optional<mir_detail::ProducerValidation> producerValidation(
     const SemanticModel &model, const HirProgram &hir, const MirProgram &mir,
     const std::vector<FunctionId> &consulted,
     const std::vector<FunctionId> &completed,
-    const std::vector<ConstructorId> &constructors,
-    std::size_t depth) {
+    const std::vector<ConstructorId> &constructors, std::size_t depth) {
   mir_detail::ProducerValidation result;
   result.depth = depth;
   std::set<FunctionId> used;
@@ -959,7 +958,8 @@ std::optional<mir_detail::ProducerValidation> producerValidation(
   std::set<FunctionId> all = used;
   all.insert(controls.begin(), controls.end());
   all.insert(consulted.begin(), consulted.end());
-  const std::unordered_set<FunctionId> ready(completed.begin(), completed.end());
+  const std::unordered_set<FunctionId> ready(completed.begin(),
+                                             completed.end());
   for (const auto id : all) {
     const auto *info = model.findFunction(id);
     if (!info || !info->declaration)
@@ -976,8 +976,10 @@ std::optional<mir_detail::ProducerValidation> producerValidation(
     if (instance.declaration && !instance.generatedDefault &&
         instance.constexprConstructor) {
       if (!instance.source || instance.source->name().source.text().empty() ||
-          instance.source->name().generated || instance.source->name().expansion ||
-          std::ranges::find(constructors, instance.declaration) == constructors.end())
+          instance.source->name().generated ||
+          instance.source->name().expansion ||
+          std::ranges::find(constructors, instance.declaration) ==
+              constructors.end())
         return {};
       const auto &name = instance.source->name();
       result.constructors.push_back({name.source.text(), name.position});
@@ -1092,6 +1094,8 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
     }
     bool published = false;
     bool editorOnly = false;
+    bool commandSource = false;
+    bool handedOff = false;
   };
   std::shared_ptr<Producer> producer;
   // What preparing it added to this build's caches; null unless macro proofs
@@ -1101,8 +1105,7 @@ struct SemanticVisitor::Impl::StagedConstantResults::Closure {
   void measureRetention(std::chrono::steady_clock::duration preparation) {
     const auto &mir = program();
     estimatedBytes =
-        sizeof(*this) +
-        (effects ? effects->retainedBytes() : 0) +
+        sizeof(*this) + (effects ? effects->retainedBytes() : 0) +
         (macro ? macro->retainedBytes() : sizeof(*staged)) + programBytes(mir) +
         tableBytes(
             sourceOwners, functions, constructors, destructors,
@@ -1287,12 +1290,14 @@ auto SemanticVisitor::Impl::stagedConstantKey(
 }
 
 void SemanticVisitor::Impl::configureEditedBodyProofs(Impl &worker) const {
-  if (proceduralVerificationCache && proceduralVerificationCache->editorProducers) {
+  if (proceduralVerificationCache &&
+      proceduralVerificationCache->editorProducers) {
     // The foreground body query runs concurrently with the full analysis.
     // Its speculative model may consume verified records, but cannot
     // publish into the snapshot or share mutable verification state.
     class ReadOnly final : public StagedMacroStore {
       std::shared_ptr<const StagedMacroStore> table;
+
     public:
       explicit ReadOnly(std::shared_ptr<const StagedMacroStore> table)
           : table(std::move(table)) {}
@@ -1781,15 +1786,19 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                               : nullptr;
   // While macro proofs are saved: the nested evaluations a producer leaves
   // resident are named, and those of a restored producer are recognized.
-  const bool savesProofs = reuseConstantEvaluations && macroProofAccess();
+  const auto command = verificationCache && reuseConstantEvaluations
+                           ? verificationCache->commandProducers
+                           : nullptr;
+  const bool savesProofs =
+      reuseConstantEvaluations && (macroProofAccess() || command);
   const auto &priorConstants = requestSession.stagedConstants;
   const bool namesResidents = savesProofs && priorConstants &&
                               priorConstants->enabled &&
                               (!priorConstants->preparing.empty() ||
                                !priorConstants->restored.residents.empty());
   const bool trackVisibility =
-      (cache && !context.procedural && !expressionRoot &&
-                    !enclosingDepth && !concreteReanalysis());
+      (cache && !context.procedural && !expressionRoot && !enclosingDepth &&
+       !concreteReanalysis());
   std::vector<FunctionId> visibleFunctions;
   std::vector<ConstructorId> visibleConstructors;
   std::vector<FunctionId> completed;
@@ -2069,8 +2078,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           requestSession.layoutAssertionWork->failure)) {
       const FunctionDemandScope pause(stagingModel, nullptr);
       producerKey.identity = Codec::producerIdentity(
-          *sourceGraph, stagingModel, *info, substitution, context.procedural->types,
-          compileLimitsIdentity(compileLimits), rawAuditEnabled());
+          *sourceGraph, stagingModel, *info, substitution,
+          context.procedural->types, compileLimitsIdentity(compileLimits),
+          rawPointerAudit);
     }
   }
   const auto &proofKey = producerKey.identity;
@@ -2078,13 +2088,16 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                           ? verificationCache->editorProducers
                           : nullptr;
   const bool speculative = verificationCache && verificationCache->speculative;
-  const bool traceProof = context.procedural && std::getenv("GTI_TRACE_MACRO_PROOFS");
+  const bool traceProof =
+      context.procedural && std::getenv("GTI_TRACE_MACRO_PROOFS");
   const auto refused = [&](const char *reason) {
     if (traceProof)
       std::fprintf(stderr, "macro-proof-validation name=%s result=%s\n",
                    info->qualifiedName.c_str(), reason);
     return false;
   };
+  const auto packageReference =
+      context.procedural ? context.procedural->programReference : std::string{};
   const bool hasBudget = context.work->steps <= compileLimits.constexprSteps;
   std::shared_ptr<const Closure> closure;
   bool reschedule = false;
@@ -2136,7 +2149,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     const auto &evidence = producer.record.evidence;
     if (evidence.depth < depth)
       return refused("depth");
-    const std::unordered_set<FunctionId> ready(completed.begin(), completed.end());
+    const std::unordered_set<FunctionId> ready(completed.begin(),
+                                               completed.end());
     for (auto id : pendingCallees)
       if (ready.contains(id))
         return refused("completed-placeholder");
@@ -2150,7 +2164,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         continue;
       const auto &bodies = requestSession.bodyContext;
       const auto found = pendingMacroDefinitions.find(id);
-      if (!bodies || !bodies->ownedBy(this) || !bodies->canRescheduleAttempt() ||
+      if (!bodies || !bodies->ownedBy(this) ||
+          !bodies->canRescheduleAttempt() ||
           found == pendingMacroDefinitions.end() ||
           bodies->state(found->second) != BodyState::Deferred ||
           !deferredBodyIndex.contains(found->second))
@@ -2161,7 +2176,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       const auto finished = [&](const ConstructorDecl *declaration) {
         const auto &name = declaration->name();
         return !name.generated && !name.expansion &&
-               name.position == fact.offset && name.source.text() == fact.source &&
+               name.position == fact.offset &&
+               name.source.text() == fact.source &&
                stagingModel.findConstructor(*declaration);
       };
       if (std::ranges::count_if(constexprConstructorsAnalyzed, finished) != 1)
@@ -2191,7 +2207,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       if (!candidate)
         candidate = it->second.published;
       if (candidate && candidate->producer &&
-          candidate->steps <= compileLimits.constexprSteps - context.work->steps &&
+          candidate->steps <=
+              compileLimits.constexprSteps - context.work->steps &&
           available(*candidate->producer, candidate->pendingCallees))
         closure = std::move(candidate);
     }
@@ -2208,37 +2225,63 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       closure ? nullptr : restoredResident(closureIdentity);
   const bool closureResident = resultResident || restoredClosure;
   std::vector<MacroObservation> declarationInputs;
-  if (!closure && !proofKey.empty() && proofHost) {
-    std::string profile;
+  // A caller may have evaluated an unrelated sizeof before this request.
+  // Carry its requirement into the consuming analysis on both paths, never
+  // into another caller's producer, invocation or expansion.
+  const bool inheritedLayout =
+      context.procedural && stagingModel.requiresNativeObjectLayout();
+  std::string sourceEvidence;
+  if (!closure && !proofKey.empty() && (proofHost || command)) {
+    std::string profile, sourceProfile;
     if (verificationCache)
-      if (const auto *entry = sourceGraph->findUnit(sourceGraph->entryUnit()))
+      if (const auto *entry = sourceGraph->findUnit(sourceGraph->entryUnit())) {
         profile = verificationCache->effectsProfile(entry->path.string());
+        if (command)
+          sourceProfile =
+              verificationCache->effectsProfile(entry->path.string(), true);
+      }
     producerKey.dependencies = Codec::producerInputs(
-        *sourceGraph, *sources, info->sourceUnit, analyzedProgram, profile,
+        *sourceGraph, *sources, info->sourceUnit, info->bodyDeclaration(),
+        profile,
         verificationCache ? std::string_view(verificationCache->packageRecords)
-                          : std::string_view{}, declarationInputs);
-    if (producerKey && stagingModel.requiresNativeObjectLayout())
-      producerKey.dependencies += 'N';
+                          : std::string_view{},
+        declarationInputs, command ? &sourceEvidence : nullptr, sourceProfile);
   }
   if (traceProof && !closure)
-    std::fprintf(stderr,
-                 "macro-proof-lookup name=%s locator=%zx inputs=%zx "
-                 "editor=%u inspection=%u host=%u cache=%u budget=%u depth=%zu\n",
-                 info->qualifiedName.c_str(), std::hash<std::string>{}(proofKey),
-                 std::hash<std::string>{}(producerKey.dependencies),
-                 unsigned(bool(editor)), unsigned(bool(stagedConstants->instances)),
-                 unsigned(bool(proofHost)), unsigned(bool(verificationCache)),
-                 unsigned(hasBudget), depth);
-  const char *proofState = closure ? "memory" : producerKey ? "miss" : "bypass";
-  if (!closure && producerKey && proofHost && !stagedConstants->instances &&
-      hasBudget) {
+    std::fprintf(
+        stderr,
+        "macro-proof-lookup name=%s locator=%zx inputs=%zx "
+        "editor=%u inspection=%u host=%u cache=%u budget=%u depth=%zu\n",
+        info->qualifiedName.c_str(), std::hash<std::string>{}(proofKey),
+        std::hash<std::string>{}(producerKey.dependencies),
+        unsigned(bool(editor)), unsigned(bool(stagedConstants->instances)),
+        unsigned(bool(proofHost)), unsigned(bool(verificationCache)),
+        unsigned(hasBudget), depth);
+  bool restoredProducer = false;
+  const char *proofState = closure                    ? "memory"
+                           : producerKey && proofHost ? "miss"
+                                                      : "bypass";
+  if (!closure && producerKey && (proofHost || command) &&
+      !stagedConstants->instances && hasBudget) {
     std::optional<mir_detail::MacroProof> saved;
     std::shared_ptr<Closure::Producer> source;
     auto *snapshot = sourceGraph->macroInputs();
-    auto load = [&](std::string bytes) {
+    bool fromCommand = false;
+    bool inputsChanged = false;
+    const auto stale = [&](const char *reason) {
+      inputsChanged = true;
+      return refused(reason);
+    };
+    const auto probeNext = [&] {
+      return !saved && !reschedule && !inputsChanged;
+    };
+    auto load = [&](std::string bytes, bool live = false) {
       if (bytes.empty())
         return false;
-      auto record = Codec::decodeRecord(producerKey, bytes);
+      auto record = Codec::decodeRecord(
+          live ? mir_detail::ProducerKey{proofKey, sourceEvidence}
+               : producerKey,
+          bytes);
       if (!record)
         return refused("dependencies");
       // Earlier expansions consumed by declarations are producer inputs,
@@ -2251,14 +2294,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           std::ranges::any_of(declarationInputs, [&](const auto &now) {
             return std::ranges::find(before, now) == before.end();
           }))
-        return refused("declaration-inputs");
+        return stale("declaration-inputs");
       const auto *access = context.procedural->inputs;
-      if (!record->execution.empty() && (!snapshot || !access || !access->caller))
-        return refused("caller");
+      if (!record->execution.empty() &&
+          (!snapshot || !access || !access->caller))
+        return stale("caller");
       for (const auto &scope : record->execution)
         if (scope.caller == access->caller->identity &&
             !snapshot->matches(scope.observations))
-          return refused("observations");
+          return stale("observations");
       auto candidate = std::make_shared<Closure::Producer>();
       candidate->record = std::move(*record);
       auto root = rebind(*candidate);
@@ -2289,10 +2333,14 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       throwIfCancelled();
       const auto &reads = candidate->record.evidence.preparation;
       if (!reads.empty() && (!snapshot || !snapshot->replay(reads)))
-        return refused("preparation-inputs");
+        return stale("preparation-inputs");
       source = std::move(candidate);
       source->key = producerKey;
-      source->published = true;
+      source->published = !live;
+      fromCommand = live;
+      source->record.dependencies = producerKey.dependencies;
+      source->commandSource = command && verificationCache->sourcePackage &&
+                              sourceEvidence == producerKey.dependencies;
       saved = std::move(proof);
       return true;
     };
@@ -2301,14 +2349,23 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     if (editor)
       if (auto bytes = editor->read(proofKey); bytes && load(std::move(*bytes)))
         source->editorOnly = true;
-    if (!saved && !reschedule && proofHost->readFrom) {
-      // A validly authenticated record can describe an older dependency
-      // closure. An independently authenticated project candidate may match.
-      if (!load(proofHost->readFrom(proofKey, producerKey.dependencies, Reach::Shared)) &&
-          !reschedule)
-        load(proofHost->readFrom(proofKey, proofKey, Reach::Project));
-    } else if (!saved && !reschedule) {
+    if (probeNext() && proofHost && proofHost->readFrom) {
+      // An edit may have introduced a read that was absent on the clean
+      // build. Prefer the project's observations when available. An older
+      // proof with fewer reads must never mask a known changed input.
+      // A different static closure still permits an independent lookup.
+      load(proofHost->readFrom(proofKey, proofKey, Reach::Project));
+      if (probeNext())
+        load(proofHost->readFrom(proofKey, producerKey.dependencies,
+                                 Reach::Shared));
+    } else if (probeNext() && proofHost) {
       load(proofHost->read(proofKey, proofKey));
+    }
+    if (probeNext() && command && !sourceEvidence.empty() &&
+        (!verificationCache->sourcePackage ||
+         sourceEvidence == producerKey.dependencies)) {
+      if (auto bytes = command->read(proofKey + sourceEvidence))
+        load(std::move(*bytes), true);
     }
     if (reschedule)
       return std::nullopt;
@@ -2323,7 +2380,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       restored->warnings = std::move(saved->warnings);
       restored->pendingCallees = std::move(saved->pendingCallees);
       restored->depth = depth;
-      restored->macro->trace();
+      restored->macro->trace(/*fromProof=*/true);
       if (onMacroUnit)
         onMacroUnit(restored->macro);
       // Leave behind what staging this producer would have: its program and
@@ -2340,6 +2397,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         if (row.prepared == 0 && !row.macro && !row.key.empty() &&
             !stagedConstants->introduced(row))
           row.prepared = 1;
+      if (!packageReference.empty()) {
+        std::erase_if(saved->effects.programs,
+                      [](const auto &row) { return row.macro; });
+        saved->effects.program.clear();
+      }
       context.restoredProceduralProgram =
           verificationCache && !closureResident &&
           verificationCache->republish(saved->effects);
@@ -2362,8 +2424,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       restored->producer = std::move(source);
       retain(restored);
       closure = std::move(restored);
-      proofState = "hit";
-      countWork(WorkKind::ProofHits);
+      restoredProducer = true;
+      proofState = fromCommand ? "memory" : "hit";
+      countWork(fromCommand ? WorkKind::MemoryHits : WorkKind::ProofHits);
     }
   }
   proofWork.reset();
@@ -2379,12 +2442,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   if (closure != nullptr) {
     context.work->steps += closure->steps;
     appendStagedWarnings(closure->warnings);
-    stagedConstants->noteEffects(closure->effects,
-                                 std::string_view(proofState) != "hit");
+    stagedConstants->noteEffects(closure->effects, !restoredProducer);
     stagedConstants->noteResident(closureIdentity, closure->depth,
                                   closure->pendingCallees,
                                   closure->nativeObjectLayout);
-    if (closure->nativeObjectLayout)
+    if (inheritedLayout || closure->nativeObjectLayout)
       semanticModel.requireNativeObjectLayout();
     if (workMetrics != nullptr) {
       ++workMetrics->constexprClosureReuses;
@@ -2399,7 +2461,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       captureInputs.emplace(*sourceGraph->macroInputs());
     // A proof may never discharge an unfulfilled need of this attempt.
     const auto needs = bodyNeedSerial();
-    const auto effects = macroProofAccess() && stagedConstants->enabled
+    const auto effects = savesProofs && stagedConstants->enabled
                              ? std::make_shared<StagedEffects>()
                              : nullptr;
     const bool provesAgain =
@@ -2585,7 +2647,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                     constructors, storageDependencies)
               : lowerer.lowerConstantFunction(
                     stagingModel, provider, info->id, completed, substitution,
-                    constructors, expressionRoot, storageDependencies);
+                    constructors, expressionRoot, storageDependencies,
+                    context.procedural ? sourceGraph : nullptr);
       provider.reading = nullptr;
       return lowered;
     }();
@@ -2648,7 +2711,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         return std::nullopt;
     }
     appendStagedWarnings(hir.diagnostics);
-    if (hir.program.requiresNativeObjectLayout())
+    if (inheritedLayout || hir.program.requiresNativeObjectLayout())
       semanticModel.requireNativeObjectLayout();
     const auto *entry = sourceGraph->findUnit(sourceGraph->entryUnit());
     if (entry == nullptr) {
@@ -2760,7 +2823,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           (store->containsPackageSource(callSite.source.text()) ||
            (definition &&
             store->containsPackageSource(definition->source.text())));
-      const bool stored = (projectMacro || packageConstant) && !closureResident;
+      // A package reference owns its program. Rechecking in the absence
+      // of a producer proof still runs the full verifier, privately, so
+      // this analysis cannot publish a second, caller-numbered program.
+      const bool stored = (projectMacro || packageConstant) &&
+                          !closureResident && packageReference.empty();
       mir_detail::VerificationSession reuse(
           stored ? stagedConstants->proceduralVerificationCache.get() : &facts,
           measured ? &*measured : nullptr, projectMacro);
@@ -2846,10 +2913,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // work is not a completed lowering.
     if (closureKey && (!requestSession.layoutAssertionWork ||
                        !requestSession.layoutAssertionWork->failure)) {
-      if (!proofKey.empty() && lowered->macro &&
-          bodyNeedSerial() == needs && hir.program.packageEntries().empty() &&
+      if (!proofKey.empty() && lowered->macro && bodyNeedSerial() == needs &&
+          hir.program.packageEntries().empty() &&
           (!effects || effects->complete)) {
-        const auto consulted = demands ? demands->consulted() : std::vector<FunctionId>{};
+        const auto consulted =
+            demands ? demands->consulted() : std::vector<FunctionId>{};
         const FunctionDemandScope pause(stagingModel, nullptr);
         auto facts = producerValidation(stagingModel, hir.program,
                                         lowered->macro->program(), consulted,
@@ -2864,12 +2932,17 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           auto producer = std::make_shared<Closure::Producer>();
           producer->key = producerKey;
           producer->record.dependencies = producerKey.dependencies;
-          facts->declarations = producerDeclarations(semanticModel, *lowered->macro);
+          facts->declarations =
+              producerDeclarations(semanticModel, *lowered->macro);
           facts->declarationsRead = std::move(declarationInputs);
           producer->record.evidence = std::move(*facts);
-          producer->editorOnly = !proofHost || proofHost->saves() == Reach::None;
+          producer->editorOnly =
+              !proofHost || proofHost->saves() == Reach::None;
+          producer->commandSource = command &&
+                                    verificationCache->sourcePackage &&
+                                    sourceEvidence == producerKey.dependencies;
           if (producerKey && effects && !speculative &&
-              (editor || !producer->editorOnly))
+              (editor || producer->commandSource || !producer->editorOnly))
             producer->record.program =
                 Codec::seal({lowered->macro, lowered->steps,
                              lowered->nativeObjectLayout, lowered->warnings,
@@ -2910,6 +2983,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // Layout queries and raw-region typing use the frontend's checked target
   // layout, the same facts a sizeof/alignof query observes.
   bool nativeObjectLayout = closure->nativeObjectLayout;
+  if (!packageReference.empty())
+    context.procedural->programReference = packageReference;
   auto invocation =
       context.procedural && !context.procedural->programReference.empty()
           ? mir_detail::StagedProgramCodec::invocation(
@@ -2961,26 +3036,32 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                                          limits.callDepth, nativeObjectLayout);
       const auto executeEnd = std::chrono::steady_clock::now();
       if (const auto &producer = closure->producer;
-          producer && proofHost && !speculative && !producer->record.program.empty()) {
+          producer && (proofHost || command) && !speculative &&
+          !producer->record.program.empty()) {
         // New execution inputs extend the evidence, not the verified code.
         // The body transaction owns both the observation and the write.
         auto reads = request.inputs ? request.inputs->observations
-                                   : std::vector<MacroObservation>{};
-        const auto reach = producer->editorOnly ? Reach::None : proofHost->saves();
-        if ((reach != Reach::None || editor) &&
-            (!producer->published || !reads.empty())) {
+                                    : std::vector<MacroObservation>{};
+        const auto reach = producer->editorOnly || !proofHost
+                               ? Reach::None
+                               : proofHost->saves();
+        const bool transfer =
+            command && producer->commandSource && !producer->handedOff;
+        if (transfer || ((reach != Reach::None || editor) &&
+                         (!producer->published || !reads.empty()))) {
           const auto caller = request.inputs && request.inputs->caller
                                   ? request.inputs->caller->identity
                                   : std::string{};
-          writeBodyDependentCache([producer, proofHost, editor, reach, caller,
-                                   reads = std::move(reads)] {
+          writeBodyDependentCache([producer, proofHost, editor, command, reach,
+                                   caller, reads = std::move(reads)] {
             auto &record = producer->record;
             bool changed = false;
             if (!reads.empty()) {
               if (caller.empty())
                 return;
-              auto scope = std::ranges::find(
-                  record.execution, caller, &mir_detail::ProducerExecution::caller);
+              auto scope =
+                  std::ranges::find(record.execution, caller,
+                                    &mir_detail::ProducerExecution::caller);
               if (scope == record.execution.end()) {
                 record.execution.push_back({caller, {}});
                 scope = std::prev(record.execution.end());
@@ -2995,9 +3076,20 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                 changed = true;
               }
             }
-            if (producer->published && !changed)
+            const bool share =
+                command && producer->commandSource && !producer->handedOff;
+            const bool persist = (!producer->published || changed) &&
+                                 (editor || reach != Reach::None);
+            if (!share && !persist)
               return;
             const auto bytes = Codec::encodeRecord(producer->key, record);
+            if (share && !bytes.empty()) {
+              command->write(producer->key.identity + record.dependencies,
+                             bytes);
+              producer->handedOff = true;
+            }
+            if (!persist)
+              return;
             if (std::getenv("GTI_TRACE_MACRO_PROOFS"))
               std::fprintf(stderr,
                            "macro-proof-seal locator=%zx inputs=%zx reads=%zu "
@@ -3011,8 +3103,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               if (editor)
                 editor->write(id, bytes);
               if (reach != Reach::None)
-                proofHost->write(id, reach == Reach::Shared ? record.dependencies : id,
-                                 bytes, reach);
+                proofHost->write(
+                    id, reach == Reach::Shared ? record.dependencies : id,
+                    bytes, reach);
               producer->published = true;
             }
           });
@@ -3038,12 +3131,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                               : hostUnavailable || execution.hostFailed
                                   ? NativeMacroFailure::Unavailable
                                   : NativeMacroFailure::None;
-      context.refusalExplained = execution.unsupportedProgram &&
+      context.refusalExplained =
+          execution.unsupportedProgram &&
           (closure->producer
-               ? errorReportedIn(closure->producer->record.evidence.declarations,
-                                 diagnostics)
-               : errorReportedIn(producerDeclarations(semanticModel, *closure->macro),
-                                 diagnostics));
+               ? errorReportedIn(
+                     closure->producer->record.evidence.declarations,
+                     diagnostics)
+               : errorReportedIn(
+                     producerDeclarations(semanticModel, *closure->macro),
+                     diagnostics));
       if (hostUnavailable && std::getenv("GTI_TRACE_MACRO_UNITS"))
         std::fprintf(stderr, "macro-host-unavailable engine=aot reason=%s\n",
                      execution.hostUnavailable.c_str());
@@ -3269,8 +3365,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       const StagedModelReading reading(lendingModel, lentEntry);
       if (!callee)
         return nullptr;
-      const auto id = closure->producer ? closure->producer->live(callee->declaration)
-                                        : callee->declaration;
+      const auto id = closure->producer
+                          ? closure->producer->live(callee->declaration)
+                          : callee->declaration;
       return stagingModel.findFunction(id);
     }();
     // A constexpr callee whose body is still pending is a need, not a
