@@ -62,6 +62,14 @@
 
 namespace lang {
 namespace {
+// Whether a function may be declared and called without a definition, as in the
+// request of an editor. Every build reports it instead.
+bool mayLackDefinitions(const FrontendOptions &options) {
+  return !options.retainApplicationBodies &&
+         !options.requireFunctionDefinitions && !options.requireEntryPoint &&
+         options.program.kind != ProgramKind::Library;
+}
+
 // What an analysis found, from its `first` diagnostic on.
 std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
                                       std::size_t first,
@@ -4301,7 +4309,7 @@ void Frontend::verifyLowering(
       const char *proof = std::getenv("GTI_REGION_PROOF");
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
-          proof && std::string_view(proof) == "1");
+          proof && std::string_view(proof) == "1", mayLackDefinitions(options));
       if (regionErrors->empty() && options.retainNativeProof &&
           !options.inspectMir && !options.inspectSemantics) {
         // This widest graph was structurally checked by the same lowerer and
@@ -4668,6 +4676,13 @@ void Frontend::retainNativeRegionProof(
   settleRegionBodies(result.hir, result.mir, semantic, report);
   auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
                                        result.sources, entryPath.string());
+  // Without a definition there is nothing to build, so there is no proof. The
+  // editor shows such a program as valid.
+  if (!errors.empty() && mayLackDefinitions(options) &&
+      regionCheckDiagnostics(report, result.hir, result.mir, result.sources,
+                             entryPath.string(), false, true)
+          .empty())
+    return;
   if (!errors.empty()) {
     append(result.diagnostics, errors);
     result.semanticValid = false;

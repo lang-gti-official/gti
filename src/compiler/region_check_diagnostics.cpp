@@ -398,12 +398,47 @@ bool complete(const RegionCheckReport &report, const HirProgram &hir,
   }
   return !empty && !startup;
 }
+
+// Whether calls of functions that are declared and not defined are all that
+// keeps `body` from being judged.
+bool lacksOnlyDefinitions(const RegionBodyReport &body, const HirProgram &hir,
+                          const MirProgram &mir) {
+  if (body.verdict != RegionVerdict::Unsupported || !body.errors.empty() ||
+      body.unsupported.size() != 1 ||
+      !body.unsupported.contains(std::string(regions::missingCalleeBody)))
+    return false;
+  const MirBody *const code = findMirBody(mir, body.address);
+  if (!code)
+    return false;
+  bool found = false;
+  for (const MirBlock &block : code->blocks)
+    for (const MirInstruction &call : block.instructions) {
+      if (call.tombstone)
+        continue;
+      if (call.constructorTarget) {
+        const auto *const made =
+            hir.findConstructorInstance(*call.constructorTarget);
+        if (!made || made->bodyOmitted)
+          return false;
+      }
+      if (call.functionTarget) {
+        const auto *const called =
+            hir.findFunctionInstance(*call.functionTarget);
+        if (!called || called->bodyOmitted)
+          return false;
+        found |= called->source && !called->source->body();
+      }
+    }
+  return found;
+}
 } // namespace
 
-std::vector<Diagnostic>
-regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
-                       const MirProgram &mir, const SourceManager &sources,
-                       std::string_view compilation, bool proofHints) {
+std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
+                                               const HirProgram &hir,
+                                               const MirProgram &mir,
+                                               const SourceManager &sources,
+                                               std::string_view compilation,
+                                               bool proofHints, bool fragment) {
   const SourceSpan entry{std::string(compilation), 0, 0, 1};
   if (const auto internal = regionInternalErrors(report); !internal.empty())
     return {makeDiagnostic("GTI-B0001", DiagnosticPhase::Backend, entry,
@@ -420,6 +455,8 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
   for (const auto &body : report.bodies) {
     if (body.verdict == RegionVerdict::Accepted && body.row.determined &&
         body.errors.empty() && body.unsupported.empty())
+      continue;
+    if (fragment && lacksOnlyDefinitions(body, hir, mir))
       continue;
     const auto site = body.missingConstant.value_or(
         regionDeclaration(hir, body.address).value_or(entry));

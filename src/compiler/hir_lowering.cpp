@@ -314,8 +314,12 @@ private:
     maximumDiscoveredInstances = discoveredGenericInstances + 4 * limit;
     inspectsEveryBody = true;
     const StmtList &declarations = source.declarations();
-    if (completeDeclarations)
-      for (const auto &[first, count] : *completeDeclarations)
+    // An editor judges the other files where they are open themselves.
+    const auto scope = entryDeclarations
+                           ? std::optional(std::vector{*entryDeclarations})
+                           : completeDeclarations;
+    if (scope)
+      for (const auto &[first, count] : *scope)
         for (std::size_t index = first;
              index < std::min(declarations.size(), first + count); ++index)
           seedDeclaration(declarations[index], std::nullopt);
@@ -344,6 +348,11 @@ private:
     lifecycleValid = true;
     if (before == after && complete)
       return;
+    // The frontend analyzes these library bodies and lowers again.
+    for (const FunctionDecl *body : made.requiredSemanticBodies)
+      if (std::ranges::find(output.requiredSemanticBodies, body) ==
+          output.requiredSemanticBodies.end())
+        output.requiredSemanticBodies.push_back(body);
     if (complete)
       output.inspected = std::move(made.program);
     else

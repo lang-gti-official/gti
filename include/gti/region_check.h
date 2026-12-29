@@ -278,10 +278,15 @@ regionDeclaration(const HirProgram &hir, MirBodyAddress address);
 // Converts a judgment of this exact HIR/MIR snapshot to structured compiler
 // diagnostics. Missing or ambiguous coverage cannot count as success. Proof
 // annotations are for the side-by-side test harness only.
+//
+// A request that may lack definitions, as an editor's, passes `fragment`. A
+// body that is unproven only because it calls a function that is declared and
+// not defined then gives no error; a build reports the missing definition.
 [[nodiscard]] std::vector<Diagnostic>
 regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
                        const MirProgram &mir, const SourceManager &sources,
-                       std::string_view compilation, bool proofHints = false);
+                       std::string_view compilation, bool proofHints = false,
+                       bool fragment = false);
 
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends
