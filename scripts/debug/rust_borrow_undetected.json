@@ -290,5 +290,15 @@
       "write_after_use"
     ],
     "reason": "Not detectable at run time: only the signature says that the result borrows the receiver, or is unrelated to the argument. What the result refers to is still alive."
+  },
+  {
+    "routes": [
+      "own_storage_unwritten.*text_beside_number_moved_wrong"
+    ],
+    "events": [
+      "none",
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: after the text is gone, only its length is read, and the view holds that itself."
   }
 ]

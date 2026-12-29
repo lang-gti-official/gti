@@ -1918,6 +1918,7 @@ paths = [
   "scripts/debug/place_shape_matrix.py",
   "scripts/debug/memory_check.py",
   "scripts/debug/rust_borrow_comparison.py",
+  "scripts/debug/rust_borrow_exits.json",
   "scripts/debug/rust_borrow_model.py",
   "scripts/debug/rust_borrow_one_sided.json",
   "scripts/debug/rust_borrow_reviewed.json",

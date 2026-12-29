@@ -698,6 +698,88 @@ class MemoryCheckTest(unittest.TestCase):
         self.assertNotIn("scope_1.end();", text)
         self.assertNotIn("WatchedScope", self.watch("  int other = 1;"))
 
+    def test_a_field_is_no_variable(self) -> None:
+        for kind in ("class In", "struct In<lifetime a>", "export class In : public Base<void(int)>"):
+            text = memory_check.watch(f"import std.vector;\n{kind} {{\n  mut int o = 1;\n"
+                                      "  void set() mut {{ mut int o = 2; }}\n};\n", ["o"])
+            self.assertIn("{\n  mut int o = 1;\n", text)
+            self.assertIn("scope_1{1}; mut int o = 2; scope_1.at = &o;", text)
+
+    def test_a_parameter_ends_when_its_function_returns(self) -> None:
+        text = memory_check.watch("import std.vector;\nconst Box* keep(Box o) { return &o; }\n", ["o"])
+        self.assertIn("(Box o) { mut WatchedArgument<Box> scope_1{}; scope_1.at = &o; return &o; }", text)
+        ir = ("define void @made() {\nentry:\n  call void @gti_argument_begin()\n  ret void\n}\n"
+              "define i1 @keep(ptr %0) {\nentry:\n  call void @made()\n  br i1 %1, label %a, label %b\n\n"
+              "a:\n  ret i1 true\n\nb:\n  ret i1 false\n}\n"
+              "define i1 @main() {\nentry:\n  %1 = alloca i32, align 4\n  %11 = alloca i32, align 4\n"
+              "  store i32 1, ptr %1, align 4\n  store i32 1, ptr %11, align 4\n"
+              "  %2 = call i1 @keep(ptr %1)\n  ret i1 %2\n}\n")
+        marked = memory_check.mark_calls(ir)
+        made, keep, main = re.findall(r"^define .*?^}$", marked, re.M | re.S)
+        self.assertNotIn("gti_call", made)
+        self.assertIn("entry:\n  call void @gti_call_begin()\n", keep)
+        self.assertEqual(keep.count("  call void @gti_call_end()\n  ret i1 "), 2)
+        # The caller makes the argument by the name of its storage. No other storage is one.
+        self.assertIn("call void @gti_argument_made(ptr %1)\n  store i32 1, ptr %1,", main)
+        self.assertNotIn("made(ptr %11)", main)
+        self.assertNotIn("gti_call", main)
+        plain = ir.replace("gti_argument_begin", "other")
+        self.assertEqual(memory_check.mark_calls(plain), plain)
+
+    def finding(self, status: int, right: int | None) -> memory_check.Finding:
+        def invoke(command: list[str], work: Path) -> tuple[int, str]:
+            if "--emit-llvm" in command:
+                (work / "x.ll").write_text("", encoding="utf-8")
+            return (status, "") if command[0] == "/usr/bin/env" else (0, "")
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "libgti_runtime.a").touch()
+            check = memory_check.MemoryCheck(str(Path(folder, "gti")), "clang", Path(folder), invoke)
+            return check.run("x", "int main() { return 0; }\n", ["o"], right)
+
+    def test_the_right_status_need_not_be_zero(self) -> None:
+        for status, right, kind in ((0, 0, memory_check.CLEAN), (3, 3, memory_check.CLEAN),
+                                    (3, 0, memory_check.WRONG_VALUE), (0, 3, memory_check.WRONG_VALUE),
+                                    (-11, 3, memory_check.WRONG_VALUE), (3, None, memory_check.WRONG_VALUE)):
+            self.assertEqual(self.finding(status, right).kind, kind, (status, right))
+
+    def test_the_right_status_is_that_of_the_rust_program(self) -> None:
+        case = model.parse_key("string/class/push/once/none/value")
+        wrong = replace(case, event="write")
+        digest = lambda one: comparison.digest(model.render(one).rust)
+        def right(one, verdicts: dict) -> int | None:
+            return comparison.right_status(one, comparison.Tools("", "recorded", Path(), recorded=verdicts))
+        accepted = comparison.Verdict(comparison.ACCEPT, status=3)
+        self.assertEqual(right(case, {digest(case): accepted}), 3)
+        # An old record says nothing of it, and that is not 0.
+        self.assertIsNone(right(case, {digest(case): comparison.Verdict(comparison.ACCEPT)}))
+        rejected = comparison.Verdict(REJECT)
+        self.assertEqual(right(wrong, {digest(wrong): rejected, digest(case): accepted}), 3)
+        self.assertEqual(right(wrong, {digest(wrong): rejected}), 0)
+
+    def test_every_rust_program_is_built_in_its_own_directory(self) -> None:
+        # rustc writes its object files under the name of the crate, which all of them share.
+        built, ran = [], []
+        def invoke(command: list[str], work: Path, seconds: int = 0) -> tuple[int, str]:
+            if command[0] != "rustc":
+                ran.append(command[0])
+                return 3, ""
+            if "-o" in command:
+                built.append(work)
+            return 0, ""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(comparison, "invoke", invoke):
+            tools = comparison.Tools("", "rustc", Path(folder))
+            for name in ("one", "two"):
+                self.assertEqual(comparison.rust_status(name, f"fn main() {{}} // {name}", tools), 3)
+        self.assertEqual(len(set(built)), 2)
+        self.assertEqual([Path(one).parent for one in ran], built)
+
+    def test_a_listed_exit_names_a_pair_that_the_model_makes(self) -> None:
+        keys = [case.key for case in model.cases()]
+        for one in comparison.listed_exits():
+            matching = [key for key in keys if comparison.fnmatchcase(key, one["match"])]
+            self.assertTrue(matching, one["match"])
+            self.assertEqual(comparison.right_status(model.parse_key(matching[0]), None), one["status"])
+
     def test_a_reported_access_and_a_wrong_result_are_faults(self) -> None:
         for kind in (memory_check.BAD_ACCESS, memory_check.WRONG_VALUE):
             self.assertTrue(comparison.wrong(memory_check.Finding(kind)))

@@ -439,7 +439,11 @@ corpus and in no shape, and the MIR names that occur nowhere.
 A sample of the accepted programs, which includes every new shape, also runs under
 AddressSanitizer (`memory_check.py`). Any finding is an unsound program, whatever Rust
 says. The end of a block and a move do not show in the IR, so the check writes them into
-its copy of the program. To measure what it can see, it also runs a twin of each rejected
+its copy of the program. A parameter that is passed by value ends when its function
+returns. A program has to exit as its Rust program does. `rust_borrow_exits.json` gives the
+status of those that compute something else than their Rust program, with the reason. Run
+`memory_check.py --compiler GTI --clang CLANG` after a change of the check: it has a program
+with a known fault for each kind that the check finds, and right programs close to them. To measure what it can see, it also runs a twin of each rejected
 program with raw pointers in place of the borrows. The table gives the detection rate for
 each shape. `rust_borrow_undetected.json` says why each missed kind cannot be seen at run
 time, for example a read beside a live `mut` borrow of an owner that is still alive. Each

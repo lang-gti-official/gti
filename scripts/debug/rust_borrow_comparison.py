@@ -52,7 +52,9 @@ numbers, and fails once GTI takes a form that it refused.
 A program GTI accepts and Rust rejects is also run at -O0 and -O3. A result other
 than 0 proves the problem; 0 proves nothing. A sample of the accepted programs, which
 includes every shape, also runs under `memory_check.py`; whatever that finds is an
-unsound program, even when rustc accepts its twin. To know what the check can see at all,
+unsound program, even when rustc accepts its twin. A program ends with the status of its
+Rust program, or with the one that `rust_borrow_exits.json` gives with a reason, where the
+two do not compute the same. Any other status is a wrong value. To know what the check can see at all,
 each rejected program of a shape is built again with raw pointers, which no checker
 judges. The table says for every shape how many of those it caught.
 
@@ -116,6 +118,7 @@ NOT_GENERATED = Path(__file__).resolve().parent / "rust_borrow_not_generated.jso
 REVIEWED = Path(__file__).resolve().parent / "rust_borrow_reviewed.json"
 ONE_SIDED = Path(__file__).resolve().parent / "rust_borrow_one_sided.json"
 UNDETECTED = Path(__file__).resolve().parent / "rust_borrow_undetected.json"
+EXITS = Path(__file__).resolve().parent / "rust_borrow_exits.json"
 WITHOUT_PROOF = Path(__file__).resolve().parent / "rust_borrow_without_proof.json"
 
 # Codes GTI uses for a borrow that is unsound or that it cannot prove.
@@ -235,6 +238,8 @@ class Verdict:
 
     primary_codes: list[str] | None = None
     rejection_sites: list[dict] | None = None
+    # How a program that rustc accepts exits, if it was run.
+    status: int | None = None
 
 
 @dataclass
@@ -768,6 +773,46 @@ def judge_rust(name: str, source: str, tools: Tools) -> Verdict:
     return verdict
 
 
+def rust_status(name: str, source: str, tools: Tools) -> int | None:
+    """How the program exits, if rustc accepts it. None if it does not or nobody ran it."""
+    verdict = judge_rust(name, source, tools)
+    if verdict.kind == ACCEPT and verdict.status is None and tools.recorded is None:
+        # rustc names its object files after the crate, so two programs need two directories.
+        with tempfile.TemporaryDirectory(dir=tools.work) as folder:
+            Path(folder, "pair.rs").write_text(source, encoding="utf-8")
+            status, _ = invoke([tools.rustc, "--edition", "2021", "--crate-name", "pair", "-o",
+                                "pair", "pair.rs"], Path(folder))
+            if status == 0:
+                ended, _ = invoke([str(Path(folder, "pair"))], tools.work)
+                verdict.status = ended if ended >= 0 else None
+    return verdict.status
+
+
+@functools.cache
+def listed_exits() -> list[dict]:
+    listed = json.loads(EXITS.read_text(encoding="utf-8"))
+    if any(set(one) != {"match", "status", "reason"} or type(one["status"]) is not int
+           or not one["reason"].strip() for one in listed):
+        raise ValueError("a listed exit needs a match, a status and a reason")
+    return listed
+
+
+def right_status(case: Case, tools: Tools) -> int | None:
+    """How the GTI program exits if nothing is wrong, or None if nobody knows.
+
+    A program that rustc rejects should give what it gives without its event.
+    """
+    if listed := next((one for one in listed_exits() if fnmatchcase(case.key, one["match"])), None):
+        return listed["status"]
+    name, source = borrow_replay.program_name(case.key), render(case).rust
+    if judge_rust(name, source, tools).kind == ACCEPT:
+        return rust_status(name, source, tools)  # None too if functions have no body here
+    source = render(replace(case, event="none")).rust
+    if tools.recorded is not None and digest(source) not in tools.recorded:
+        return 0
+    return rust_status(f"{name}-quiet", source, tools) or 0
+
+
 def second_fault(case: Case, rust: Verdict, tools: Tools) -> str:
     """Why the program seems to have more than one fault, or "".
 
@@ -854,6 +899,9 @@ def judge_rust_side(case: Case, tools: Tools) -> tuple[Verdict, str, Verdict | N
     """All that rustc says for `case`: of the program, of a second fault, of the same words."""
     name = borrow_replay.program_name(case.key)
     rust = judge_rust(name, render(case).rust, tools)
+    if tools.asked is not None:
+        rust_status(name, render(case).rust, tools)
+        right_status(case, tools)
     direct = find_route(case.route).direct
     return rust, second_fault(case, rust, tools), direct and judge_rust(
         f"{name}-direct", render(case, route=direct).rust, tools)
@@ -923,7 +971,8 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
     if tools.memory and run_memory:
         enforced = tools.enforce and result.new and result.new.kind == ACCEPT
         if enforced or result.gti.kind == ACCEPT:
-            result.memory = (tools.memory_enforced if enforced else tools.memory).run(name, whole, WATCHED)
+            result.memory = (tools.memory_enforced if enforced else tools.memory).run(
+                name, whole, WATCHED, right_status(case, tools))
             if wrong(result.memory):
                 if result.gti.kind == ACCEPT:
                     result.outcome = UNSOUND
@@ -933,7 +982,7 @@ def compare(case: Case, tools: Tools, run_memory: bool = False) -> Result:
         # A missing relation makes a function wrong for another caller, not this program.
         unsafe = rust.kind == REJECT and not rust.relation
         if unsafe and case.use == "value" and (raw := render_raw(case)):
-            result.twin = tools.memory.run(f"{name}-raw", raw, WATCHED)
+            result.twin = tools.memory.run(f"{name}-raw", raw, WATCHED, right_status(case, tools))
     return result
 
 
@@ -1387,6 +1436,13 @@ def check_undetected(results: list[Result], complete: bool, all_ran: bool = Fals
     return failures
 
 
+def check_exits(results: list[Result], complete: bool) -> list[str]:
+    """Failures of the rule that a listed exit is needed, and that rustc's program gives another."""
+    return [f"stale listed exit: {one['match']}" for one in listed_exits()
+            if complete and not any(fnmatchcase(r.key, one["match"]) and r.memory and r.memory.kind != NOT_RUN
+                                    and r.rust.status != one["status"] for r in results)]
+
+
 def acceptances(results: list[Result], checker: str) -> str:
     """How many programs that rustc rejects a checker accepts, and of how many it judged."""
     verdicts = [r.judged(checker)[0].kind for r in results if r.rust.kind == REJECT]
@@ -1803,6 +1859,7 @@ def run(args: argparse.Namespace) -> int:
     kinds = check_kinds(whole, checkers, complete) if complete or args.kinds else []
     if clang:
         kinds += check_undetected(results, complete, args.memory == "all" and not args.sample)
+        kinds += check_exits(results, complete and not args.sample)
     kinds += [f"the repair is in the compiler, so remove the reviewed entry {entry.match} (#{entry.issue}): "
               "what it excused must be rejected now" for entry in over]
     # The reviewed list is about today's checker. The new one may accept none of these, but

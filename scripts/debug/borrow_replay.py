@@ -160,7 +160,7 @@ def assess(record: dict, context: dict, tags: list[str], review: dict | None) ->
     pending = (set(tags) - {"completed_exact_comparison"}) | set(rejection_problems(record))
     runs = {side: {level: (run.get("build_status"), run.get("run_status"))
                    for level, run in levels.items()} for side, levels in record.get("execution", {}).items()}
-    judgments = {side: {k: v for k, v in (record.get(side) or {}).items() if k != "message"}
+    judgments = {side: {k: v for k, v in (record.get(side) or {}).items() if k not in ("message", "status")}
                  for side in ("gti", "new", "rust")}
     payload = {k: record.get(k) for k in ("key", "gti_sha256", "rust_sha256", "executed_sha256",
                                          "approximate", "elsewhere", "agreed_place", "not_compared",

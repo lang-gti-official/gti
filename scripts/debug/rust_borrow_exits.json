@@ -1,0 +1,62 @@
+[
+  {
+    "match": "int/class/global_writer.truth_right/*",
+    "status": 1,
+    "reason": "The Rust program has no conversion to bool. The GTI program adds 1 to the state's 1 because the condition is true, and subtracts 1."
+  },
+  {
+    "match": "int/class/global_writer.subscript_right/*",
+    "status": 1,
+    "reason": "The Rust program has no subscript. The GTI program adds the 1 that it gives to the state's 1, and subtracts 1."
+  },
+  {
+    "match": "int/class/global_writer.library_compares_right/*",
+    "status": 1,
+    "reason": "The Rust program compares nothing. The GTI program adds 1 to the state's 1 because every comparison is true, and subtracts 1."
+  },
+  {
+    "match": "int/class/global_writer.loop_cursor_right/*",
+    "status": 1,
+    "reason": "The Rust program has no loop. The GTI program adds the 0 and 1 of its two rounds to the state's 1, and subtracts 1."
+  },
+  {
+    "match": "int/class/global_writer.default_argument_right/*",
+    "status": 2,
+    "reason": "The Rust program has no default argument. The GTI program adds 1 and the default 1 to the state's 1, and subtracts 1."
+  },
+  {
+    "match": "int/class/global_writer.reallocation_right/*",
+    "status": 5,
+    "reason": "The Rust program allocates nothing. In the GTI program the first element allocates and sets the state to 6 before it is read, and 1 is subtracted."
+  },
+  {
+    "match": "int/class/library_calls_closure.transform_captured/*",
+    "status": 70,
+    "reason": "GTI's std::transform writes into a range that exists. The one here is empty, so the bounds check stops the program at the call, and nothing after the call runs. Rust's function appends."
+  },
+  {
+    "match": "int/class/library_calls_closure.transform_keeps_copy/*",
+    "status": 70,
+    "reason": "GTI's std::transform writes into a range that exists. The one here is empty, so the bounds check stops the program at the call, and nothing after the call runs. Rust's function appends."
+  },
+  {
+    "match": "int/class/library_calls_closure.transform_keeps_element/*",
+    "status": 70,
+    "reason": "GTI's std::transform writes into a range that exists. The one here is empty, so the bounds check stops the program at the call, and nothing after the call runs. Rust's function appends."
+  },
+  {
+    "match": "int/class/library_calls_closure.transform_changes_other_list/*",
+    "status": 70,
+    "reason": "GTI's std::transform writes into a range that exists. The one here is empty, so the bounds check stops the program at the call, and nothing after the call runs. Rust's function appends."
+  },
+  {
+    "match": "int/class/library_view.set_mut_iterator/*",
+    "status": 0,
+    "reason": "The Rust program takes the length 1 of its list. The GTI program reads the inserted 2, and subtracts 1 twice."
+  },
+  {
+    "match": "int/class/library_view.unordered_set_mut_iterator/*",
+    "status": 0,
+    "reason": "The Rust program takes the length 1 of its list. The GTI program reads the inserted 2, and subtracts 1 twice."
+  }
+]
