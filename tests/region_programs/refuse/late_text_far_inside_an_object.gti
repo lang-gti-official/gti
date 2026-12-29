@@ -1,0 +1,53 @@
+// RFC 0021 LC-8: a destructor 32 classes deep gives text that ends to a callable that keeps it.
+//! main: a destructor
+import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+void fine(std::string_view text) { }
+struct C<F, lifetime v> { mut F f; mut std::string_view<v> v; C(F f, std::string_view<v> v) : f(f), v(v) {} ~C() { this.f(this.v); } };
+struct L0<F, lifetime v> { mut C<F, v> item; L0(F f, std::string_view<v> v) : item(C<F, _>(f, v)) {} };
+struct L1<F, lifetime v> { mut L0<F, v> item; L1(F f, std::string_view<v> v) : item(L0<F, _>(f, v)) {} };
+struct L2<F, lifetime v> { mut L1<F, v> item; L2(F f, std::string_view<v> v) : item(L1<F, _>(f, v)) {} };
+struct L3<F, lifetime v> { mut L2<F, v> item; L3(F f, std::string_view<v> v) : item(L2<F, _>(f, v)) {} };
+struct L4<F, lifetime v> { mut L3<F, v> item; L4(F f, std::string_view<v> v) : item(L3<F, _>(f, v)) {} };
+struct L5<F, lifetime v> { mut L4<F, v> item; L5(F f, std::string_view<v> v) : item(L4<F, _>(f, v)) {} };
+struct L6<F, lifetime v> { mut L5<F, v> item; L6(F f, std::string_view<v> v) : item(L5<F, _>(f, v)) {} };
+struct L7<F, lifetime v> { mut L6<F, v> item; L7(F f, std::string_view<v> v) : item(L6<F, _>(f, v)) {} };
+struct L8<F, lifetime v> { mut L7<F, v> item; L8(F f, std::string_view<v> v) : item(L7<F, _>(f, v)) {} };
+struct L9<F, lifetime v> { mut L8<F, v> item; L9(F f, std::string_view<v> v) : item(L8<F, _>(f, v)) {} };
+struct L10<F, lifetime v> { mut L9<F, v> item; L10(F f, std::string_view<v> v) : item(L9<F, _>(f, v)) {} };
+struct L11<F, lifetime v> { mut L10<F, v> item; L11(F f, std::string_view<v> v) : item(L10<F, _>(f, v)) {} };
+struct L12<F, lifetime v> { mut L11<F, v> item; L12(F f, std::string_view<v> v) : item(L11<F, _>(f, v)) {} };
+struct L13<F, lifetime v> { mut L12<F, v> item; L13(F f, std::string_view<v> v) : item(L12<F, _>(f, v)) {} };
+struct L14<F, lifetime v> { mut L13<F, v> item; L14(F f, std::string_view<v> v) : item(L13<F, _>(f, v)) {} };
+struct L15<F, lifetime v> { mut L14<F, v> item; L15(F f, std::string_view<v> v) : item(L14<F, _>(f, v)) {} };
+struct L16<F, lifetime v> { mut L15<F, v> item; L16(F f, std::string_view<v> v) : item(L15<F, _>(f, v)) {} };
+struct L17<F, lifetime v> { mut L16<F, v> item; L17(F f, std::string_view<v> v) : item(L16<F, _>(f, v)) {} };
+struct L18<F, lifetime v> { mut L17<F, v> item; L18(F f, std::string_view<v> v) : item(L17<F, _>(f, v)) {} };
+struct L19<F, lifetime v> { mut L18<F, v> item; L19(F f, std::string_view<v> v) : item(L18<F, _>(f, v)) {} };
+struct L20<F, lifetime v> { mut L19<F, v> item; L20(F f, std::string_view<v> v) : item(L19<F, _>(f, v)) {} };
+struct L21<F, lifetime v> { mut L20<F, v> item; L21(F f, std::string_view<v> v) : item(L20<F, _>(f, v)) {} };
+struct L22<F, lifetime v> { mut L21<F, v> item; L22(F f, std::string_view<v> v) : item(L21<F, _>(f, v)) {} };
+struct L23<F, lifetime v> { mut L22<F, v> item; L23(F f, std::string_view<v> v) : item(L22<F, _>(f, v)) {} };
+struct L24<F, lifetime v> { mut L23<F, v> item; L24(F f, std::string_view<v> v) : item(L23<F, _>(f, v)) {} };
+struct L25<F, lifetime v> { mut L24<F, v> item; L25(F f, std::string_view<v> v) : item(L24<F, _>(f, v)) {} };
+struct L26<F, lifetime v> { mut L25<F, v> item; L26(F f, std::string_view<v> v) : item(L25<F, _>(f, v)) {} };
+struct L27<F, lifetime v> { mut L26<F, v> item; L27(F f, std::string_view<v> v) : item(L26<F, _>(f, v)) {} };
+struct L28<F, lifetime v> { mut L27<F, v> item; L28(F f, std::string_view<v> v) : item(L27<F, _>(f, v)) {} };
+struct L29<F, lifetime v> { mut L28<F, v> item; L29(F f, std::string_view<v> v) : item(L28<F, _>(f, v)) {} };
+struct L30<F, lifetime v> { mut L29<F, v> item; L30(F f, std::string_view<v> v) : item(L29<F, _>(f, v)) {} };
+using P = std::function_ptr<void(std::string_view<static>)>;
+int main() {
+  {
+    P p{keep};
+    std::string t{"a text that is long enough to live on the heap"};
+    mut L30<P, _> d{p, "lit"};
+    
+    d.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.v = t.view();
+  }
+  std::string other_text{"another text that is long enough to live there"};
+  return kept.size() > 0u64 && kept[0u64] != "lit" ? 1 : 0;
+}

@@ -52,10 +52,12 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
     bool judged = false;
     const bool native = source.contains("\n//! native\n");
     options.nativeBorrowCheck = native;
+    // Judge every body once more at the end, as in the other call.
+    options.regionObservation = {native, false, native};
     if (!native)
       options.inspectMir = [&](RegionSchemeProvider &schemes,
                                const HirProgram &hir, const MirProgram &mir) {
-        const RegionCheckReport report = checkRegions(hir, mir, schemes);
+        const RegionCheckReport report = checkRegions(hir, mir, schemes, true);
         judged = !report.bodies.empty();
         for (const auto &body : report.bodies) {
           if (body.missingConstant)

@@ -848,7 +848,7 @@ private:
         if (decided(one.to) != boundRegion)
           flow(one.at, one.from, one.to, one.what);
         else if (!one.need)
-          unsupported("a callable for one lifetime where each call chooses");
+          unsupported(std::string(callableForOneLifetime));
         continue;
       }
       if (!TypeTable::joinCallables(
@@ -862,7 +862,7 @@ private:
                 output.problem.flows.push_back({one.at, longer, shorter});
                 output.flows.push_back({current, one.what});
               }))
-        unsupported("a callable for one lifetime where each call chooses");
+        unsupported(std::string(callableForOneLifetime));
     }
     current = last;
   }

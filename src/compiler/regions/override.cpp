@@ -420,7 +420,7 @@ OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
     if (longer == shorter || longer == staticRegion || longer == boundRegion)
       return;
     if (shorter == boundRegion)
-      return fail("a callable for one lifetime where each call chooses");
+      return fail(std::string(callableForOneLifetime));
     problem.flows.push_back({0, longer, shorter});
   };
   const auto relate = [&](const Typed &from, const Typed &to) {

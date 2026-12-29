@@ -6,7 +6,10 @@
 // source and destination, stated by one exhaustive switch over instruction
 // kinds. Conclusions of the older borrow analysis that MIR also carries (loan
 // dependencies, return borrow origins, declared stores, EndBorrow) are not
-// read. Anything the switch cannot state is reported as unsupported.
+// read. Of a loan, only what the lowering did is: the field that a constructor
+// fills with it (`storedField`; a field that nothing fills is an error), that a
+// parameter brought it (`entry`), and that it waits for its write (`twoPhase`).
+// Anything the switch cannot state is reported as unsupported.
 
 #include "types.h"
 #include "written.h"

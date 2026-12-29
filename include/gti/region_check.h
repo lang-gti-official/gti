@@ -164,6 +164,10 @@ struct WrittenSuggestion {
 writeSuggestion(const LifetimeSuggestion &suggestion,
                 const SourceManager &sources);
 
+// The one reason in `RegionBodyReport::unsupported` with a hint of its own.
+inline constexpr std::string_view callableForOneLifetime =
+    "a callable for one lifetime where each call chooses";
+
 struct RegionBodyReport {
   MirBodyAddress address;
   std::string name;

@@ -62,6 +62,13 @@ brk('signature: a class member binds nothing', TYPES,
 brk('signature: a parameter binds nothing', TYPES,
     '      substitution.regions[region] = fresh();', '      substitution.regions[region] = BROKEN ? staticRegion : fresh();')
 
+# --- the program-wide fixed point: who is judged again
+brk('only the first body hears that a type nests too deeply', TYPES,
+    '  return remember(named, namedFailures, type, [&] {\n', '  if (BROKEN && named.contains(type)) return named.at(type);\n  return remember(named, namedFailures, type, [&] {\n')
+brk('who has an object is not judged again when its class needs more', CHECK,
+    '        for (const Key &maker : updateCreation(key))\n          if (queued.insert(maker).second)',
+    '        for (const Key &maker : updateCreation(key))\n          if (!BROKEN && queued.insert(maker).second)')
+
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
     'if (variance != RegionVariance::Contravariant)', 'if (variance == RegionVariance::Covariant || (!BROKEN && variance != RegionVariance::Contravariant))')
@@ -934,7 +941,7 @@ brk('a body does not count on the lifetimes that its types need', BODY,
     '      if (!any.contains(longer) && !any.contains(shorter))\n', '      if (!BROKEN && !any.contains(longer) && !any.contains(shorter))\n')
 brk('a need of an object fixes its callables', BODY, '        else if (!one.need)\n', '        else if (!one.need || BROKEN)\n')
 brk('the members of an object are no objects', TYPES,
-    '    findNamed(child, met, into);\n', '    if (!BROKEN) findNamed(child, met, into);\n')
+    '    findNamed(child, search);\n', '    if (!BROKEN) findNamed(child, search);\n')
 brk('a reference leads to no object', TYPES,
     '  // A type without lifetimes can have a member with one, such as `static`.\n', '  if (BROKEN && value.type.kind == Kind::Reference)\n    return;\n')
 brk('an object whose type names no lifetime needs nothing', BODY,

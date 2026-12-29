@@ -6357,6 +6357,12 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
     nested += "class " + name + "<lifetime a> { public: " + inner + " item; " +
               name + "(" + inner + " item) : item(item) {} };\n";
   }
+  // One class in itself, as in a type that keeps growing.
+  nested += "class Nest<T> { public: T item; Nest(T item) : item(item) {} };\n";
+  nested += "using Nest0 = Nest<View<_>>;\n";
+  for (int i = 1; i < 26; ++i)
+    nested += "using Nest" + std::to_string(i) + " = Nest<Nest" +
+              std::to_string(i - 1) + ">;\n";
   return askTypes(
       recursive + "interface Look<lifetime a> { int look(int&<a> at); };\n" +
           nested +
@@ -6365,6 +6371,7 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
           "int other(LoudEven<View<_>>& x) { return 0; }\n"
           "int seen(Look<_>& x) { return 0; }\n"
           "int nested(Deep25<_>& x) { return 0; }\n"
+          "int boxed(Nest25& x) { return 0; }\n"
           "int main() { return 0; }\n",
       [](regions::TypeTable &types, const Named &named) {
         int failures = 0;
@@ -6404,7 +6411,9 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
         }
         // Any class may stand behind the interface.
         expect("seen", true, {true}, true);
-        expect("nested", false, {true}, false, "nest too deeply");
+        // However many classes there are, each one can be looked at.
+        expect("nested", false, {false});
+        expect("boxed", true, {true}, false, "nest too deeply");
         return failures;
       });
 }

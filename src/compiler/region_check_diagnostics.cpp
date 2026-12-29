@@ -432,16 +432,15 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
           makeDiagnostic(DiagnosticId::RegionProofIncomplete, site,
                          {body.name.empty() ? "this body" : body.name});
       if (!body.unsupported.empty()) {
-        const std::string &reason = body.unsupported.begin()->first;
-        if (reason == "a callable for one lifetime where each call chooses") {
+        if (body.unsupported.contains(std::string(callableForOneLifetime))) {
           diagnostic.hints.push_back(
               "A callable here takes borrows of one lifetime only, such as "
               "'static', but it can be called with shorter ones.");
           diagnostic.hints.push_back(
               "Use a function whose parameters name no lifetime.");
         } else {
-          diagnostic.hints.push_back("The checker could not resolve " + reason +
-                                     ".");
+          diagnostic.hints.push_back("The checker could not resolve " +
+                                     body.unsupported.begin()->first + ".");
         }
       }
       if (proofHints && body.verdict == RegionVerdict::Unsupported)

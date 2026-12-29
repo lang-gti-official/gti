@@ -131,6 +131,11 @@ std::size_t firstCapture(const SemanticType &closure) {
 // a chain may be one class longer than one without.
 constexpr std::size_t depthLimit = 24;
 
+// One number for each declaration of a class or an enum.
+std::size_t declarationOf(const SemanticType &type) {
+  return type.kind == Kind::Class ? type.classId * 2 : type.enumId * 2 + 1;
+}
+
 } // namespace
 
 std::size_t TypeTable::TypeHash::operator()(const SemanticType &type) const {
@@ -1132,8 +1137,6 @@ void TypeTable::eachCreationNeeds(
 }
 const std::vector<TypeTable::NamedObject> &
 TypeTable::namedObjects(const SemanticType &type) {
-  if (const auto known = named.find(type); known != named.end())
-    return known->second;
   if (!demanding) {
     demanding.emplace();
     for (const MirDestructorInstance &destructor :
@@ -1143,17 +1146,17 @@ TypeTable::namedObjects(const SemanticType &type) {
       if (method.owner && dispatches(MirBodyKind::Function, method.id))
         demanding->insert(*method.owner);
   }
-  std::vector<NamedObject> result;
-  std::vector<Typed> met;
-  Typed value{.type = type};
-  for (std::size_t i = slots(type); i > 0; --i)
-    value.regions.push_back(static_cast<Region>(value.regions.size() + 1));
-  findNamed(value, met, result);
-  return named.emplace(type, std::move(result)).first->second;
+  return remember(named, namedFailures, type, [&] {
+    Typed value{.type = type};
+    for (std::size_t i = slots(type); i > 0; --i)
+      value.regions.push_back(static_cast<Region>(value.regions.size() + 1));
+    NamedSearch search;
+    findNamed(value, search);
+    return std::move(search.found);
+  });
 }
 
-void TypeTable::findNamed(const Typed &value, std::vector<Typed> &met,
-                          std::vector<NamedObject> &into) {
+void TypeTable::findNamed(const Typed &value, NamedSearch &search) {
   // A type without lifetimes can have a member with one, such as `static`.
   switch (value.type.kind) {
   case Kind::Array:
@@ -1163,11 +1166,11 @@ void TypeTable::findNamed(const Typed &value, std::vector<Typed> &met,
   case Kind::UniqueOwner:
   case Kind::SharedPointer:
     for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-      findNamed(argument(value, i), met, into);
+      findNamed(argument(value, i), search);
     return;
   case Kind::Lambda:
     for (std::size_t i = 0; i < captures(value.type); ++i)
-      findNamed(capture(value, i), met, into);
+      findNamed(capture(value, i), search);
     return;
   case Kind::Class:
   case Kind::Enum:
@@ -1175,30 +1178,29 @@ void TypeTable::findNamed(const Typed &value, std::vector<Typed> &met,
   default:
     return;
   }
-  if (std::ranges::any_of(met, [&](const Typed &outer) {
-        return outer.type == value.type && outer.regions == value.regions;
-      }))
+  if (!search.seen[value.type].insert(value.regions).second)
     return;
-  if (met.size() >= depthLimit)
-    return fail("a type whose parts nest too deeply to find its objects");
-  met.push_back(value);
   if (value.type.kind == Kind::Class) {
     const auto found = program.findClassByType(value.type);
     if (found != program.classInstances().end()) {
       if (found->compilerCapability ==
-          CompilerCapabilityTypeKind::FunctionPointer) {
-        met.pop_back();
+          CompilerCapabilityTypeKind::FunctionPointer)
         return;
-      }
       if (demanding->contains(found->id))
-        if (NamedObject object{found->id, value.regions};
-            std::ranges::find(into, object) == into.end())
-          into.push_back(std::move(object));
+        search.found.push_back({found->id, value.regions});
     }
   }
+  // A type that keeps growing comes back to the same declaration. A chain of
+  // different ones has an end, however long it is.
+  const std::size_t id = declarationOf(value.type);
+  std::size_t &around = search.around[id];
+  constexpr std::size_t mostObjects = 1 << 16;
+  if (around >= depthLimit || ++search.objects > mostObjects)
+    return fail("a type whose parts nest too deeply to find its objects");
+  ++around;
   for (const auto &[member, child] : members(value))
-    findNamed(child, met, into);
-  met.pop_back();
+    findNamed(child, search);
+  --search.around[id];
 }
 
 std::optional<HirClassInstanceId>
@@ -2721,7 +2723,8 @@ void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
       everything();
       return;
     }
-    if (into.tooDeep || into.depth >= depthLimit) {
+    const std::size_t id = declarationOf(value.type);
+    if (into.tooDeep || into.around[id] >= depthLimit) {
       into.tooDeep = true;
       everything();
       fail("a type whose parts nest too deeply to judge its destruction");
@@ -2731,7 +2734,7 @@ void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
     if (std::find(into.met.begin(), into.met.end(), state) != into.met.end())
       return;
     into.met.push_back(std::move(state));
-    ++into.depth;
+    ++into.around[id];
     for (const auto &[member, inner] : members(value))
       observe(inner, true, into);
     // A destructor that promises not to look at the elements still destroys
@@ -2739,7 +2742,7 @@ void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
     if (scheme->destructor.written)
       for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
         observe(argument(value, i), false, into);
-    --into.depth;
+    --into.around[id];
     return;
   }
   default:
@@ -2843,9 +2846,7 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
     const RegionScheme *scheme = declaration(value.type);
     if (!scheme)
       return;
-    const std::size_t id = value.type.kind == Kind::Class
-                               ? value.type.classId * 2
-                               : value.type.enumId * 2 + 1;
+    const std::size_t id = declarationOf(value.type);
     if (scheme->destructor.written && !scheme->destructor.unobserved) {
       found.push_back(path);
       return;

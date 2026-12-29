@@ -226,6 +226,9 @@ private:
       if (pending.empty())
         break;
     }
+    if (digests)
+      confirmSettled();
+    confirmCreationNeeds();
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
@@ -374,6 +377,83 @@ private:
     }
   }
 
+  // A body with the callables in its object as they were made, and the slot of
+  // the object behind each position of the signature.
+  std::pair<GeneratedBody, std::map<std::size_t, std::size_t>>
+  generateAsCreated(const Key &key) {
+    types.setAsCreated(key);
+    GeneratedBody generated = generateBody(
+        hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
+        lending, sourceBody(key), writesOf(key));
+    std::map<std::size_t, std::size_t> slots;
+    if (generated.signature && generated.signature->receiver) {
+      const Typed object = objectOf(*generated.signature);
+      for (std::size_t i = 0; i < object.regions.size(); ++i)
+        if (object.regions[i] != staticRegion &&
+            object.regions[i] != boundRegion)
+          slots.emplace(object.regions[i] - 1, i);
+    }
+    types.setAsCreated(std::nullopt);
+    return {std::move(generated), std::move(slots)};
+  }
+
+  void failed(const Key &key, const char *what) {
+    RegionBodyReport &report = reports.at(key);
+    ++report.unsupported[what];
+    report.verdict = RegionVerdict::Unsupported;
+  }
+
+  // What was derived for the objects of a class is enough for this body: with
+  // it, and with nothing else about the object, the body has no error. A body
+  // that needs any lifetime was judged with that already.
+  void confirmCreationNeeds() {
+    for (const auto &[key, needs] : creationNeeds) {
+      if (!needs.any.empty())
+        continue;
+      auto [generated, slots] = generateAsCreated(key);
+      std::map<std::size_t, Region> regionAt;
+      for (const auto &[region, position] : generated.positionOf)
+        if (const auto slot = slots.find(position); slot != slots.end())
+          regionAt.emplace(slot->second, region);
+      regionAt.emplace(staticSlotPosition, staticRegion);
+      for (const auto &[longer, shorter] : needs.outlives)
+        if (regionAt.contains(longer) && regionAt.contains(shorter))
+          generated.problem.known.emplace_back(regionAt.at(longer),
+                                               regionAt.at(shorter));
+      const Solution solution = solve(generated.problem);
+      if (!generated.unsupported.empty() || !solution.conflicts.empty() ||
+          !solution.missing.empty() ||
+          verifySolution(generated.problem, solution))
+        failed(key, "needs of an object that are not enough for it");
+    }
+  }
+
+  // The fixed point is one: judging any body again changes nothing that
+  // another body reads. The lists of who has to be judged again are not used,
+  // so this finds what they forget. Only for tests and comparisons.
+  void confirmSettled() {
+    for (const Key &key : order) {
+      RegionBodyReport again = reports.at(key);
+      const bool lent = lending.contains(key);
+      const std::set<Key> kept = keeping;
+      const auto effects = localGlobals[key];
+      check(key, again);
+      const auto known = inferred.find(key);
+      const bool published =
+          std::ranges::all_of(again.inferred, [&](const auto &need) {
+            return known != inferred.end() &&
+                   std::ranges::find(known->second, need) !=
+                       known->second.end();
+          });
+      const auto needs = creationNeeds;
+      updateCreation(key);
+      if (again.verdict != reports.at(key).verdict || !published ||
+          lent != lending.contains(key) || kept != keeping ||
+          effects != localGlobals[key] || needs != creationNeeds)
+        failed(key, "a judgment that had not settled");
+    }
+  }
+
   // Judges a virtual method once more, without taking the callables in its
   // object for any lifetime. What is missing then is what the object needs.
   // Returns the bodies that must be judged again.
@@ -385,21 +465,9 @@ private:
       return {};
     TypeTable::CreationNeeds &known = creationNeeds[key];
     TypeTable::CreationNeeds needs = known;
-    types.setAsCreated(key);
     types.observeClasses(key);
-    const GeneratedBody generated = generateBody(
-        hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
-        lending, sourceBody(key), writesOf(key));
+    const auto [generated, slots] = generateAsCreated(key);
     const Solution solution = solve(generated.problem);
-    std::map<std::size_t, std::size_t> slots;
-    if (generated.signature && generated.signature->receiver) {
-      const Typed object = objectOf(*generated.signature);
-      for (std::size_t i = 0; i < object.regions.size(); ++i)
-        if (object.regions[i] != staticRegion &&
-            object.regions[i] != boundRegion)
-          slots.emplace(object.regions[i] - 1, i);
-    }
-    types.setAsCreated(std::nullopt);
     const auto slotOf = [&](Region region) -> std::optional<std::size_t> {
       if (region == staticRegion)
         return staticSlotPosition;

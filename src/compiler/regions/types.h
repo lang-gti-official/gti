@@ -483,9 +483,16 @@ private:
   void findFixedBelow(const Typed &value, std::vector<Typed> &met,
                       Lookup &result, const std::function<void(Region)> &mark);
   ByType<std::vector<NamedObject>> named;
+  ByType<std::set<std::string>> namedFailures;
   std::optional<std::set<HirClassInstanceId>> demanding;
-  void findNamed(const Typed &value, std::vector<Typed> &met,
-                 std::vector<NamedObject> &into);
+  struct NamedSearch {
+    std::vector<NamedObject> found;
+    ByType<std::set<std::vector<Region>>> seen;
+    std::size_t objects = 0;
+    // The declarations of the classes around the part that is looked at.
+    std::map<std::size_t, std::size_t> around;
+  };
+  void findNamed(const Typed &value, NamedSearch &search);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
@@ -567,7 +574,8 @@ private:
   struct Observation {
     std::function<void(Region)> mark;
     std::vector<std::tuple<SemanticType, std::vector<Region>, bool>> met;
-    std::size_t depth = 0;
+    // How often each declaration is around the part that is looked at.
+    std::map<std::size_t, std::size_t> around;
     bool tooDeep = false;
   };
   [[nodiscard]] bool open(const SemanticType &type) const;
