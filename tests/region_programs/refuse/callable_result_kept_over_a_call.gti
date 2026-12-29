@@ -1,0 +1,18 @@
+// The result of the first call still refers to the page that the second changes.
+//! A mutable call cannot use storage while a reference borrowed from it
+//! native
+import std.functional;
+
+struct Page {
+  mut int n = 0;
+  Page() = default;
+};
+
+int run(mut std::function_ref<mut int&(mut Page&) mut> pick, mut Page& page) {
+  mut int& first = pick(page);
+  pick(page) = 3;
+  first = 2;
+  return first;
+}
+
+int main() { return 0; }

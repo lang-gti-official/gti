@@ -672,6 +672,9 @@ private:
     MirInstructionId instruction = 0;
     std::string_view what;
     std::optional<CalleeKey> invocation;
+    // A call chose `to` for a callable's slot `from`. One that is for any
+    // lifetime is for this one too, and stays for any.
+    bool chosen = false;
   };
   std::vector<CallableFlow> callableFlows;
 
@@ -810,7 +813,7 @@ private:
       };
       for (const CallableFlow &flow : callableFlows) {
         // Only says which one is longer.
-        if (flow.kind == SlotKind::Value)
+        if (flow.kind == SlotKind::Value || flow.chosen)
           continue;
         spread(flow.from, flow.to);
         if (flow.kind == SlotKind::FixedCallable)
@@ -833,6 +836,8 @@ private:
     const MirInstructionId last = current;
     for (const CallableFlow &one : callableFlows) {
       current = one.instruction;
+      if (one.chosen && decided(one.from) == boundRegion)
+        continue;
       if (one.kind == SlotKind::Value) {
         // What a signature binds, the callable outlives.
         if (decided(one.from) == boundRegion)
@@ -4111,6 +4116,27 @@ private:
     return destroyedStorages->contains(storage);
   }
 
+  // A call through a callable chooses the lifetimes that the signature leaves
+  // open, so the callable itself does not get what this call is given. It does
+  // where its signature names a lifetime from outside.
+  void chooseSlots(const SignatureShape &signature, Typed &receiver, Point at) {
+    std::unordered_map<Region, Region> open;
+    for (const std::size_t slot : signature.chosenSlots) {
+      Region &region = receiver.regions[slot];
+      if (isCallable(region))
+        continue;
+      const auto [known, added] = open.try_emplace(region, staticRegion);
+      if (added) {
+        known->second = temporaryRegion();
+        leaveUndecided(known->second);
+        joinCallables(at, known->second, region, SlotKind::FixedCallable,
+                      "a call through a callable");
+        callableFlows.back().chosen = true;
+      }
+      region = known->second;
+    }
+  }
+
   // Passes the values and takes the result. False if there is none.
   bool applyCall(const MirInstruction &instruction,
                  const std::vector<Typed> &values,
@@ -4125,7 +4151,8 @@ private:
     if (instruction.receiver) {
       if (signature.receiver) {
         const auto before = callableFlows.size();
-        const Typed receiver = renamed(*signature.receiver, positions);
+        Typed receiver = renamed(*signature.receiver, positions);
+        chooseSlots(signature, receiver, at);
         pass(at, receiver, values[0], *instruction.receiver);
         // Only the receiver pass, never the argument, return, or storage
         // edges of this same instruction. Each formal has fresh positions.

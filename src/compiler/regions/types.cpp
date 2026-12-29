@@ -1480,6 +1480,22 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     }
   }
 
+  if (shape.receiver) {
+    const std::vector<SlotKind> &kinds = layout(shape.receiver->type).kinds;
+    for (const Region region : perCallable) {
+      std::vector<std::size_t> places;
+      bool value = false;
+      for (std::size_t i = 0; i < kinds.size(); ++i)
+        if (shape.receiver->regions[i] == region) {
+          places.push_back(i);
+          value |= kinds[i] == SlotKind::Value;
+        }
+      if (!value)
+        shape.chosenSlots.insert(shape.chosenSlots.end(), places.begin(),
+                                 places.end());
+    }
+  }
+
   // LC-6: a task that a callable or an interface's type argument returns is
   // new at each call. It holds what the call is given, the receiver included.
   if (shape.receiver && shape.result && !closure &&

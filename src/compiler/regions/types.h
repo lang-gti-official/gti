@@ -126,6 +126,9 @@ struct SignatureShape {
   // Receiver occurrences bound inside its callable type that also reach
   // material formal arguments. Diagnostic provenance only, before numbering.
   std::vector<std::size_t> invocationSlots;
+  // Receiver slots that only the signature of a callable names, where a
+  // parameter has the lifetime that a call chooses for it.
+  std::vector<std::size_t> chosenSlots;
 
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;

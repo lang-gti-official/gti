@@ -193,7 +193,7 @@ brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '  
 brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
 brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))',
     'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
-brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) &&\n            !values',
+brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values',
     'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
 brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())',
     'names that share a spelling count as the worst of them')
@@ -872,6 +872,13 @@ brk('safe code answers for the callbacks that C kept', GLOBALS,
     '  if (unsafe)\n    return false;', '  if (unsafe || BROKEN)\n    return false;')
 brk('an `unsafe` block says nothing about a C call without pointers', GLOBALS,
     'instruction.vouchedForeignCall ||', '(!BROKEN && instruction.vouchedForeignCall) ||')
+
+brk('every type of a local is the type of a number', WRITTEN,
+    '        if (isPassiveScalarValueType(binding.info.type))', '        if (BROKEN || isPassiveScalarValueType(binding.info.type))')
+brk('a call through a callable never ties it to what the call is given', BODY,
+    '      if (one.chosen && decided(one.from) == boundRegion)\n', '      if (one.chosen && (BROKEN || decided(one.from) == boundRegion))\n')
+brk('a call through a callable gives it what the call is given', BODY,
+    '    for (const std::size_t slot : signature.chosenSlots) {\n', '    for (const std::size_t slot : signature.chosenSlots) {\n      if (BROKEN)\n        break;\n')
 
 order = []
 

@@ -1,0 +1,21 @@
+// The signature names a lifetime of the caller. The callable may keep what it is
+// given for so long, and a local does not live that long.
+//! This stores a borrow in something that outlives this function
+//! native
+import std.functional;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+};
+
+void run<lifetime a>(mut std::function_ref<void(View<a>) mut> keep, int&<a> longer) {
+  {
+    int inner = 2;
+    keep(View<_>(inner));
+  }
+  keep(View<_>(longer));
+}
+
+int main() { return 0; }

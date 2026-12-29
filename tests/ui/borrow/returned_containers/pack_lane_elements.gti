@@ -2,21 +2,21 @@
 //@ run-pass
 import std.vector;
 
-class Plain {
-  int& value;
+class Plain<lifetime a> {
+  int&<a> value;
 public:
-  Plain(int& value) : value(value) {}
+  Plain(int&<a> value) : value(value) {}
   int get() { return this.value; }
 };
 
-std::vector<Plain> from_lanes<Args...>(int& x, Args... args) {
-  mut std::vector<Plain> items{};
+std::vector<Plain<a>> from_lanes<lifetime a, Args...>(int& x, Args<a>... args) {
+  mut std::vector<Plain<a>> items{};
   items.emplace_back(args...);
   return items;
 }
 
-std::vector<Plain> with_first<Args...>(int& x, Args... args) {
-  mut std::vector<Plain> items{};
+std::vector<Plain<a>> with_first<lifetime a, Args...>(int&<a> x, Args<a>... args) {
+  mut std::vector<Plain<a>> items{};
   items.push_back(Plain(x));
   items.emplace_back(args...);
   return items;
