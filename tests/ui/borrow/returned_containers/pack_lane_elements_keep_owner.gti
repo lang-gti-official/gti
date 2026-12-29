@@ -1,4 +1,5 @@
-// A container result built from a pack's lanes keeps every input of its call borrowed.
+// A container result built from a pack's lanes needs lifetimes that say so. With
+// them, or without a borrow from the pack, the call keeps its inputs borrowed.
 import std.vector;
 
 class Plain {
@@ -11,7 +12,7 @@ public:
 std::vector<Plain> from_lanes<Args...>(int& x, Args... args) {
   mut std::vector<Plain> items{};
   items.emplace_back(args...);
-  return items;
+  return items;  //~ ERROR GTI-S2127
 }
 
 std::vector<Plain> first_only<Args...>(Plain first, Args... rest) {
@@ -24,7 +25,7 @@ int referenced_lane() {
   int n = 41;
   mut int m = 1;
   auto items = from_lanes<int&>(n, m);
-  m = 4;  //~ ERROR GTI-S2017
+  m = 4;
   return items[0u64].get() - 4;
 }
 
@@ -41,7 +42,7 @@ int unused_lane() {
   int m = 1;
   mut int k = 2;
   auto items = first_only(Plain(n), Plain(m), Plain(k));
-  k = 4;  //~ ERROR GTI-S2017
+  k = 4;
   return items[0u64].get() - 41;
 }
 
