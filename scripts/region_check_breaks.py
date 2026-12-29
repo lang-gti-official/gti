@@ -857,6 +857,9 @@ brk('a pointer type that nobody made calls nothing', GLOBALS,
     '  if (result.empty())\n    for (const auto &[type, callee] : addressed)',
     '  if (result.empty() && !BROKEN)\n    for (const auto &[type, callee] : addressed)',
     'every pointer that can be called was made from a function with its type')
+brk('a function pointer can come from nowhere', GLOBALS,
+    '          if (pointerFromNowhere(one, program)) {', '          if (!BROKEN && pointerFromNowhere(one, program)) {',
+    'no call can give one: C cannot have the type in a signature (GTI-S2054), and only the conversion makes it')
 brk('a pointer that destroys an object runs nothing', GLOBALS,
     '      if (auto run = destructors(*recipe))\n        return *run;',
     '      if (auto run = destructors(*recipe))\n        return BROKEN ? std::vector<CalleeKey>{} : *run;')

@@ -7332,6 +7332,62 @@ void testPayloadSummaryForgeries() {
 } // namespace
 } // namespace complete_borrow
 
+// A borrow through a raw address lives as long as its witness. The new checker
+// relates the two by itself; without it, only this check of the MIR does.
+GTI_UNIT_TEST(ownership_raw_borrow_keeps_its_witness) {
+  failures = 0;
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  lang::FrontendResult frontend = lang::Frontend().analyze(
+      root / "raw_borrow_witness.gti", std::string(R"(
+import std.vector;
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(1);
+  mut int& first = values[0u64];
+  first = 0;
+  return first;
+}
+)"),
+      {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
+  std::size_t forged = 0;
+  for (const auto address : lang::enumerateMirBodyAddresses(frontend.mir)) {
+    lang::MirBody *body = lang::findMirBody(frontend.mir, address);
+    if (!body)
+      continue;
+    for (const lang::MirBlock &block : body->blocks)
+      for (const lang::MirInstruction &one : block.instructions) {
+        const bool raw =
+            one.intrinsic == lang::IntrinsicKind::RawBorrow ||
+            one.intrinsic == lang::IntrinsicKind::RawBorrowMut ||
+            one.intrinsic == lang::IntrinsicKind::ObjectBorrowOwned ||
+            one.intrinsic == lang::IntrinsicKind::ObjectBorrowOwnedMut;
+        const lang::MirLoan *result =
+            raw && one.operands[1].kind == lang::MirOperandKind::Loan
+                ? lang::mir_detail::rawBorrowResultLoan(*body, one)
+                : nullptr;
+        if (!result)
+          continue;
+        const auto loan =
+            std::ranges::find(body->loans, result->id, &lang::MirLoan::id);
+        const auto parent = std::exchange(loan->parent, 0);
+        ++forged;
+        const auto verified = lang::verifyMirProgram(frontend.mir);
+        expect(std::ranges::any_of(verified.errors,
+                                   [](const auto &error) {
+                                     return error.message.contains(
+                                         "raw borrow loses its typed address");
+                                   }),
+               "a raw borrow without its witness's loan should be refused");
+        loan->parent = parent;
+      }
+  }
+  expect(forged != 0, "the fixture should borrow through a raw address");
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
+         "the restored program should be valid");
+  return failures;
+}
+
 GTI_UNIT_TEST(ownership_capture_initializers) {
   ownership::testCaptureInitializers();
   return ::failures == 0 ? 0 : 1;

@@ -5,6 +5,7 @@
 #include "gti/hir.h"
 
 #include <algorithm>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -877,6 +878,37 @@ bool holdsNativeFunction(const SemanticType &type, const MirProgram &program,
   });
 }
 
+// Whether a call gives back a function pointer that it was not given. Only the
+// conversion of a function or a closure may, because it names what it points
+// to.
+bool pointerFromNowhere(const MirInstruction &call, const MirProgram &program) {
+  const auto pointer = [&](const SemanticType &type) {
+    const auto found = program.findClassByType(type);
+    return found != program.classInstances().end() &&
+           found->compilerCapability ==
+               CompilerCapabilityTypeKind::FunctionPointer;
+  };
+  const std::function<bool(const SemanticType &)> holds =
+      [&](const SemanticType &type) {
+        return pointer(type) || std::ranges::any_of(type.arguments, holds);
+      };
+  if (call.kind != MirInstructionKind::Call || !pointer(call.info.type) ||
+      call.intrinsic == IntrinsicKind::FunctionPointerFromItem)
+    return false;
+  const auto *callee = call.functionTarget
+                           ? program.findFunctionInstance(*call.functionTarget)
+                           : nullptr;
+  // The body of a function in the program is searched by itself.
+  if (callee && callee->definitionKind == MirDefinitionKind::Source)
+    return false;
+  if (call.lambdaTarget)
+    return false;
+  return !(call.receiver && holds(call.receiver->type)) &&
+         std::ranges::none_of(call.operands, [&](const auto &operand) {
+           return holds(operand.type);
+         });
+}
+
 // Whether a call of a C function can call back into the program. Every C
 // function runs what this call gives it. One of the program's own can also run
 // what an earlier call gave. The `unsafe` around a call answers for that, as it
@@ -972,6 +1004,10 @@ ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program)
         for (const MirInstruction &one : block.instructions) {
           if (one.tombstone)
             continue;
+          if (pointerFromNowhere(one, program)) {
+            complete = false;
+            return;
+          }
           std::optional<CalleeKey> callee;
           if (one.functionPointerFunctionTarget)
             callee.emplace(MirBodyKind::Function,
