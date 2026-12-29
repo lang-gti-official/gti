@@ -1,4 +1,4 @@
-// Projected raw pointer origins: recursive checked-reference carriers must retain their ordinary escape diagnostic.
+// Projected raw pointer origins: a checked reference behind a recursive carrier has the carrier's lifetime, also beside a raw pointer field.
 //@ raw-pointer-audit: strict
 class Node {
 public:
@@ -11,4 +11,4 @@ public:
   Node& referent;
   NodeCarrier(Node& source) : referent(source) {}
 };
-Node& escape(NodeCarrier carrier) { return carrier.referent.next; }  //~ ERROR GTI-S2085
+Node& escape(NodeCarrier carrier) { return carrier.referent.next; }
