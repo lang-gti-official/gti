@@ -3999,8 +3999,9 @@ void SemanticModel::finalizeCallableForwardings() {
   return result;
 }
 
-[[nodiscard]] PlaceRelationResult placeRelation(const PlaceKey &left,
-                                                const PlaceKey &right) {
+[[nodiscard]] PlaceRelationResult
+placeRelation(const PlaceKey &left, const PlaceKey &right,
+              const UnionMemberQuery &unionMember) {
   if (left.domain != right.domain) {
     return {.compatibleDomain = false};
   }
@@ -4023,7 +4024,9 @@ void SemanticModel::finalizeCallableForwardings() {
     if (lhs.kind == PlaceProjectionKind::Field &&
         rhs.kind == PlaceProjectionKind::Field && lhs.field != 0 &&
         rhs.field != 0 && lhs.field != rhs.field) {
-      return {.relation = PlaceRelation::Disjoint};
+      return {.relation = unionMember && unionMember(lhs.field)
+                              ? PlaceRelation::MayAlias
+                              : PlaceRelation::Disjoint};
     }
     if (lhs.kind == PlaceProjectionKind::ConstantIndex &&
         rhs.kind == PlaceProjectionKind::ConstantIndex &&
@@ -4045,9 +4048,9 @@ void SemanticModel::finalizeCallableForwardings() {
                           : PlaceRelation::RightStrictPrefix};
 }
 
-[[nodiscard]] bool placesMayOverlap(const PlaceKey &left,
-                                    const PlaceKey &right) {
-  const PlaceRelationResult relation = placeRelation(left, right);
+[[nodiscard]] bool placesMayOverlap(const PlaceKey &left, const PlaceKey &right,
+                                    const UnionMemberQuery &unionMember) {
+  const PlaceRelationResult relation = placeRelation(left, right, unionMember);
   return !relation.compatibleDomain ||
          relation.relation != PlaceRelation::Disjoint;
 }

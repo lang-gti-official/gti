@@ -4077,8 +4077,8 @@ private:
   [[nodiscard]] std::vector<SemanticLoanPlace>
   loanPlaces(const ExprPtr &expression, bool transient = false);
 
-  [[nodiscard]] static bool loanPlacesOverlap(const SemanticLoanPlace &left,
-                                              const SemanticLoanPlace &right);
+  [[nodiscard]] bool loanPlacesOverlap(const SemanticLoanPlace &left,
+                                       const SemanticLoanPlace &right) const;
 
   [[nodiscard]] BindingDependencyRef
   accessDependency(const SemanticPlace &place) const;

@@ -1,0 +1,40 @@
+// An access through a raw pointer to one union member reaches a borrow of another.
+//@ raw-pointer-audit: strict
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+struct Two {
+  mut int whole = 0;
+  mut uint32_t bits = 0u32;
+  Two() = default;
+};
+void put(uint32_t* target) { unsafe { *target = 7u32; } }
+int written() {
+  mut Number number{};
+  unsafe {
+    uint32_t* bits = &number.bits;
+    int& whole = number.whole;
+    *bits = 2u32; //~ ERROR GTI-S2102
+    return whole;
+  }
+}
+int passed() {
+  mut Number number{};
+  unsafe {
+    uint32_t* bits = &number.bits;
+    int& whole = number.whole;
+    put(bits); //~ ERROR GTI-S2102
+    return whole;
+  }
+}
+int separate_fields() {
+  mut Two two{};
+  unsafe {
+    uint32_t* bits = &two.bits;
+    int& whole = two.whole;
+    *bits = 2u32;
+    return whole;
+  }
+}

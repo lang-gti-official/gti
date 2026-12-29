@@ -251,7 +251,10 @@ MirAliasRelation mirPlaceRelation(const MirProgram &program,
     return projectionRelation(program, left, right);
   }
   if (left.key && right.key) {
-    const PlaceRelationResult relation = placeRelation(*left.key, *right.key);
+    const PlaceRelationResult relation =
+        placeRelation(*left.key, *right.key, [&](SymbolId field) {
+          return mirUnionMembers(program).contains(field);
+        });
     if (!relation.compatibleDomain) {
       return MirAliasRelation::MayAlias;
     }

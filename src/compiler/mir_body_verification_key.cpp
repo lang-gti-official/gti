@@ -1149,7 +1149,7 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
                             const FunctionReceiptIdentities *identities) {
   BodyKeyWriter writer;
   writer.identities = identities;
-  writer.fields(std::string_view("mir-loan-query-inputs-v1"), structuralKey,
+  writer.fields(std::string_view("mir-loan-query-inputs-v2"), structuralKey,
                 carried);
   if (!writer.complete)
     return {};
@@ -1167,6 +1167,13 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
     for (const auto &[target, held] : stores)
       if (target.kind == MirPlaceRootKind::Symbol && held && !held->empty())
         writer.write(isStaticTextSymbol(program, target.identity));
+  // The members of a union are one storage: paths that part there overlap.
+  const auto unionMembers =
+      program ? mirUnionMembers(*program) : std::unordered_set<SymbolId>{};
+  for (const auto &place : body.places)
+    for (const auto &part : place.projections)
+      if (part.kind == MirProjectionKind::Field)
+        writer.write(unionMembers.contains(part.field));
   // Whether a returned value may carry borrows its type does not name.
   writer.write(program && opaqueBorrowResult(*program, body.returnType));
   return writer.finish(loanReceiptTag);

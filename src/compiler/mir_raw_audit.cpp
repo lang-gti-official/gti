@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 namespace lang {
@@ -94,14 +95,18 @@ bool exact(const Path &path) {
   return std::none_of(path.steps.begin(), path.steps.end(), wildcard);
 }
 
-// Whether two storage paths can designate overlapping storage.
-bool overlaps(const Path &left, const Path &right) {
+// Whether two storage paths can designate overlapping storage. The members of
+// a union are the same memory.
+bool overlaps(const Path &left, const Path &right,
+              const std::unordered_set<SymbolId> &unionMembers) {
   if (left.root != right.root || left.id != right.id)
     return false;
   const auto common = std::min(left.steps.size(), right.steps.size());
   for (std::size_t index = 0; index < common; ++index)
     if (!stepsCompatible(left.steps[index], right.steps[index]))
-      return false;
+      return left.steps[index].kind == StepKind::Field &&
+             right.steps[index].kind == StepKind::Field &&
+             unionMembers.contains(left.steps[index].id);
   return true;
 }
 
@@ -114,7 +119,8 @@ class BodyAudit {
 public:
   BodyAudit(const MirProgram &program, const MirBody &body,
             MirBodyAddress address, const RawSummaries &summaries)
-      : program(program), body(body), address(address), summaries(summaries) {
+      : program(program), body(body), address(address), summaries(summaries),
+        unionMembers(mirUnionMembers(program)) {
     for (const auto &loan : body.loans)
       for (const auto carrier : loan.carriers)
         if (!loan.entry && loan.kind != MirLoanKind::Stored &&
@@ -209,6 +215,7 @@ private:
   const MirBody &body;
   MirBodyAddress address;
   const RawSummaries &summaries;
+  std::unordered_set<SymbolId> unionMembers;
   std::map<HirBindingId, MirLoanId> carriedLoan;
   std::vector<StorageState> entryStates;
   std::vector<std::vector<char>> entryLoans;
@@ -492,7 +499,8 @@ private:
           return !protectedPlace.raw &&
                  std::any_of(protectedPlace.paths.begin(),
                              protectedPlace.paths.end(), [&](const auto &p) {
-                               return overlaps(p.target, origin.target);
+                               return overlaps(p.target, origin.target,
+                                               unionMembers);
                              });
         };
         bool conflict = conflictsWith(loan.source, loan.access);

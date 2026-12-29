@@ -1,0 +1,34 @@
+// One call cannot borrow two members of a union when one borrow is mutable.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+void both(mut int& whole, mut uint32_t& bits) {
+  whole = 1;
+  bits = 2u32;
+}
+int look(int& whole, mut uint32_t& bits) {
+  bits = 9u32;
+  return whole;
+}
+int sum(int& whole, int other) { return whole + other; }
+void two_mutable() {
+  mut Number number{};
+  unsafe {
+    both(number.whole, number.bits); //~ ERROR GTI-S2017
+  }
+}
+int shared_and_mutable() {
+  mut Number number{};
+  unsafe {
+    return look(number.whole, number.bits); //~ ERROR GTI-S2017
+  }
+}
+int later_argument_writes() {
+  mut Number number{};
+  Number other{};
+  unsafe {
+    return sum(number.whole, look(other.whole, number.bits)); //~ ERROR GTI-S2017
+  }
+}

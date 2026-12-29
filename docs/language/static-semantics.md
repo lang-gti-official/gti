@@ -1844,6 +1844,11 @@ see [native C interoperation](native-c-interop.md#passive-native-records).
 `GTI-S2066` owns ordinary union declaration-shape failures, while
 the ordinary unsafe diagnostic owns safe member access.
 
+All members of one union are the same memory for borrow checking, also inside
+`unsafe`. While a borrow of one member is live, writing or mutably borrowing
+another member, or a part of one, is `GTI-S2017`. Fields inside the same member
+remain disjoint, as do members of two different unions.
+
 The declaration spellings `enum Name` and `enum class Name` have identical
 meaning. Both declare scoped nominal enums; neither injects enumerators into
 the enclosing namespace or permits implicit conversion to integers.

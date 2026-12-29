@@ -1,0 +1,81 @@
+// A finished borrow, another union and parts of one member do not conflict.
+//@ run-pass
+import std.utility;
+[[c_abi]] struct Pair {
+  mut int first;
+  mut int second;
+};
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+union Pairs {
+  mut Pair one;
+  mut Pair other;
+};
+struct Holder {
+  mut Number first{};
+  mut Number second{};
+  mut int tag = 0;
+  Holder() = default;
+};
+void set(mut uint32_t& bits) { bits = 7u32; }
+int look(int& whole, mut uint32_t& bits) {
+  bits = 9u32;
+  return whole;
+}
+void grow(mut int& first, mut int& second) {
+  first = first + 1;
+  second = second + 1;
+}
+int main() {
+  mut Number number{};
+  mut Number other{};
+  mut Pairs pairs{};
+  mut Holder holder{};
+  unsafe {
+    // The last use of the borrow comes before the write.
+    number.whole = 1;
+    int& whole = number.whole;
+    int copy = whole;
+    number.bits = 5u32;
+    set(number.bits);
+    if (copy != 1 || number.bits != 7u32)
+      return 1;
+
+    // Two unions.
+    int& kept = number.whole;
+    other.bits = 2u32;
+    if (look(kept, other.bits) != 7 || other.bits != 9u32)
+      return 2;
+
+    // Two fields inside the same member.
+    mut int& first = pairs.one.first;
+    mut int& second = pairs.one.second;
+    first = 3;
+    second = 4;
+    grow(pairs.one.first, pairs.one.second);
+    if (pairs.one.first != 4 || pairs.one.second != 5)
+      return 3;
+
+    // Shared borrows of two members.
+    int& left = pairs.one.first;
+    int& right = pairs.other.first;
+    if (left != right)
+      return 4;
+
+    // Fields of an ordinary struct.
+    int& held = holder.first.whole;
+    holder.second.bits = 2u32;
+    holder.tag = 3;
+    if (held != 0 || holder.second.bits != 2u32)
+      return 5;
+
+    // A copied or moved member is a value of its own.
+    Pair taken = std::move(pairs.one);
+    pairs.other.first = 9;
+    if (taken.first != 4)
+      return 6;
+  }
+  return 0;
+}
