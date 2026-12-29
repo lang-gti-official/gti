@@ -1,0 +1,7 @@
+// An alias names a lifetime of its class, which a static field's initializer does not have.
+//! module: a name in the body that can bring a lifetime: Own
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} int read() { return this.n; } };
+mut int count = 1;
+class Holder<lifetime a> { public: using Own = V<a>; int&<a> k; Holder(int&<a> k) : k(k) {} static int first = Own(Num(5).ref()).read(); };
+int main() { return Holder::first - 5; }
