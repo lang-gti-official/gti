@@ -909,13 +909,17 @@ def render(case: Case, owner: Owner | None = None, route: Route | None = None) -
     main = Pair("int main()", "fn main()")
     if route.awaits:  # nothing runs the Rust program, which is only checked
         main = Pair("async int main()", "async fn main_task()")
+    # The owners hold 1. A last borrow of `p` after the write to `p` has to show the write.
+    status = Pair("seen - 1", "seen - 1")
+    if case.event == "write_second" and case.use != "whole" and re.search(r"\bp\b", finish.gti):
+        status = Pair("(seen == 1 ? 1 : 0)", "(seen == 1) as i32")
     gti = (CONCURRENT * route.concurrent + "import std.string;\nimport std.string_view;\nimport std.utility;\n"
            "import std.vector;\n" + "".join(f"import {name};\n" for name in route.imports)
            + "\nbool yes() { return true; }\n"
-           f"{decls.gti}\n\n{main.gti} {{\n{body.gti}\n  return seen - 1;\n}}\n")
+           f"{decls.gti}\n\n{main.gti} {{\n{body.gti}\n  return {status.gti};\n}}\n")
     rust = ("#![allow(warnings)]\nfn yes() -> bool { true }\n"
             f"{decls.rust}\n\n{main.rust} {{\n{body.rust}\n"
-            "  std::process::exit(seen - 1);\n}\n" + ("fn main() {}\n" if route.awaits else ""))
+            f"  std::process::exit({status.rust});\n}}\n" + ("fn main() {}\n" if route.awaits else ""))
     return Pair(gti, rust)
 
 
