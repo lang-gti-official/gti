@@ -78,6 +78,10 @@ struct RegionCheckError {
   bool overriding = false;
   // Where the body puts the borrow in something that outlives it.
   std::optional<SourceSpan> store;
+  // What asks for the longer life there: the place that keeps the borrow, a
+  // lifetime that the source names, or a call that keeps it for good.
+  enum class Demand : std::uint8_t { Kept, Written, StaticCall };
+  Demand demand = Demand::Kept;
   // The body hands the borrow to its caller with `return`.
   bool returned = false;
   // The body keeps the borrow past what a mutable global or a `thread_local`

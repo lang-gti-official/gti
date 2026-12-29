@@ -20,7 +20,9 @@ const std::filesystem::path tests =
 // Judges the whole programs in tests/region_programs. Each one in `accept` has
 // to be proven. Each one in `refuse` names a part of the reason in its second
 // line: only a reason of this checker counts, so that no test passes because
-// of a mistake in it. `part` of `parts` limits how many one case takes.
+// of a mistake in it. A program that the compiler refuses to lower without this
+// checker says `//! native`, and is judged as the whole compiler judges it with
+// the checker in force. `part` of `parts` limits how many one case takes.
 int judge(const std::string &kind, std::size_t part, std::size_t parts) {
   std::vector<std::filesystem::path> files;
   for (const auto &entry :
@@ -48,23 +50,32 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
     };
     std::vector<std::string> reasons;
     bool judged = false;
-    options.inspectMir = [&](RegionSchemeProvider &schemes,
-                             const HirProgram &hir, const MirProgram &mir) {
-      const RegionCheckReport report = checkRegions(hir, mir, schemes);
-      judged = !report.bodies.empty();
-      for (const auto &body : report.bodies) {
-        if (body.missingConstant)
-          reasons.push_back(body.name + ": a constant without a proof");
-        for (const auto &error : body.errors)
-          reasons.push_back(body.name + ": " + error.message);
-        for (const auto &[reason, count] : body.unsupported)
-          reasons.push_back(body.name + ": " + reason);
-        if (body.verification)
-          reasons.push_back(body.name + ": " + *body.verification);
-      }
-    };
+    const bool native = kind == "accept" && source.contains("\n//! native\n");
+    options.nativeBorrowCheck = native;
+    if (!native)
+      options.inspectMir = [&](RegionSchemeProvider &schemes,
+                               const HirProgram &hir, const MirProgram &mir) {
+        const RegionCheckReport report = checkRegions(hir, mir, schemes);
+        judged = !report.bodies.empty();
+        for (const auto &body : report.bodies) {
+          if (body.missingConstant)
+            reasons.push_back(body.name + ": a constant without a proof");
+          for (const auto &error : body.errors)
+            reasons.push_back(body.name + ": " + error.message);
+          for (const auto &[reason, count] : body.unsupported)
+            reasons.push_back(body.name + ": " + reason);
+          if (body.verification)
+            reasons.push_back(body.name + ": " + *body.verification);
+        }
+      };
     const auto result = Frontend(options).analyze(
         files[i], source, {library / "prelude.gti"}, {}, {library});
+    if (native) {
+      judged = result.mirValid;
+      for (const Diagnostic &error : result.diagnostics)
+        if (error.severity == DiagnosticSeverity::Error)
+          reasons.push_back(error.code + " " + error.message);
+    }
     const bool ok =
         judged &&
         (kind == "accept"

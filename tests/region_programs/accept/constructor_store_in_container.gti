@@ -1,0 +1,42 @@
+// A constructor's stores are part of the object's type, so the object can go into
+// a container, be swapped with an element, and be read through one.
+//! native
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int&<a> ref() { return this.value; }
+};
+
+class List<lifetime a> {
+public:
+  mut std::vector<View<a>> items{};
+  List() = default;
+  List(int&<a> x) { this.items.push_back(View<a>(x)); }
+  int first() { return this.items[0].ref(); }
+};
+
+int&<a> through_an_element<lifetime a>(int&<a> x) {
+  List<a> list{x};
+  View<a> view = list.items[0];
+  return view.ref();
+}
+
+int swapped(int& x) {
+  mut std::vector<List<_>> lists{};
+  lists.push_back(List<_>());
+  mut List<_> other{x};
+  std::swap(other, lists[0]);
+  lists.push_back(List<_>(x));
+  lists[0] = List<_>(x);
+  return lists[0].first();
+}
+
+int main() {
+  int x = 1;
+  return through_an_element(x) + swapped(x) - 2;
+}

@@ -2123,9 +2123,26 @@ private:
     if (!problem.regions[conflict.holder].universal)
       return;
     // The step that lets the borrow out of the body.
-    if (!conflict.path.empty())
-      error.store =
-          sourceOf(key, generated.flows[conflict.path.back()].instruction);
+    if (!conflict.path.empty()) {
+      const FlowOrigin &last = generated.flows[conflict.path.back()];
+      error.store = sourceOf(key, last.instruction);
+      const MirInstruction *by = nullptr;
+      for (const MirBlock &block : body.blocks)
+        for (const MirInstruction &one : block.instructions)
+          if (last.instruction && one.id == last.instruction)
+            by = &one;
+      // A new variable outlives nothing by itself, only by its written type.
+      const HirStatement *const declares =
+          by && source ? source->findStatement(by->hirStatement) : nullptr;
+      if (last.what == "a written lifetime" ||
+          (declares && declares->source &&
+           declares->source->stmtKind() == StmtKind::VariableDecl))
+        error.demand = RegionCheckError::Demand::Written;
+      else if (by && conflict.holder == staticRegion &&
+               (by->kind == MirInstructionKind::Call ||
+                by->kind == MirInstructionKind::Construct))
+        error.demand = RegionCheckError::Demand::StaticCall;
+    }
     for (const FlowIndex flow : conflict.path)
       if (generated.flows[flow].what == "a return") {
         error.returned = true;

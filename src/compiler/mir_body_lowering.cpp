@@ -1257,6 +1257,12 @@ private:
     if (!firstUserRejection)
       firstUserRejection = std::pair{value, kind};
   }
+  // The same for a borrow that loans cannot follow. The region check reads it
+  // from types, so it judges such a program itself.
+  void rejectBorrow(HirValueId value, MirBorrowRejectionKind kind) {
+    if (!nativeVerification)
+      rejectSource(value, kind);
+  }
   std::optional<std::pair<HirValueId, MirBorrowRejectionKind>>
       firstUserRejection;
   // The producer of the first cleanup-bound group moved to a local of an
@@ -5995,7 +6001,7 @@ private:
         continue;
       if (loansForValue(id).groups.size() != 1 &&
           !knownDependencyFreeAlternative(id) && !completeSet(id)) {
-        rejectSource(id, MirBorrowRejectionKind::PayloadUnresolvedBorrows);
+        rejectBorrow(id, MirBorrowRejectionKind::PayloadUnresolvedBorrows);
         return;
       }
     }
@@ -12660,7 +12666,7 @@ private:
                                                    store.destination == 0 &&
                                                    store.source != 0;
                                           }))
-        rejectSource(value.id,
+        rejectBorrow(value.id,
                      MirBorrowRejectionKind::ContainedConstructorStore);
     if ((value.intrinsic == IntrinsicKind::ObjectConstruct ||
          value.intrinsic == IntrinsicKind::ObjectConstructOwned) &&
@@ -13485,7 +13491,7 @@ private:
                         place->binding) != carried.carriers.end())
             groups.push_back(carried.id);
       if (constructorStoreGroup(std::move(groups))) {
-        rejectSource(value.id,
+        rejectBorrow(value.id,
                      MirBorrowRejectionKind::ConstructorStoreElementBorrow);
         break;
       }
@@ -13628,7 +13634,7 @@ private:
                          return loan != nullptr && !loan->entry;
                        });
               }))
-        rejectSource(value.id, MirBorrowRejectionKind::UnrepresentedRetention);
+        rejectBorrow(value.id, MirBorrowRejectionKind::UnrepresentedRetention);
     }
     if (origin != 0 && opaqueBorrowResult(value) && !firstBorrowingResult)
       firstBorrowingResult = value.id;
@@ -14294,7 +14300,7 @@ private:
         unrepresentedReferent |= !keptAsReference;
       }
       if (unrepresentedReferent && value.borrowOrigin != BorrowOriginKind::None)
-        rejectSource(value.id, MirBorrowRejectionKind::UnrepresentedRetention);
+        rejectBorrow(value.id, MirBorrowRejectionKind::UnrepresentedRetention);
       else if (!contents.groups.empty() &&
                std::all_of(contents.groups.begin(), contents.groups.end(),
                            [&](auto id) {
@@ -19794,7 +19800,7 @@ private:
         if ((argument.kind == HirCallInputKind::MutableBorrow ||
              argument.kind == HirCallInputKind::MutableTemporaryBorrow) &&
             constructorStoreValue(argument.value)) {
-          rejectSource(argument.value,
+          rejectBorrow(argument.value,
                        MirBorrowRejectionKind::ContainedConstructorStore);
           return;
         }
@@ -19847,7 +19853,7 @@ private:
       for (const auto argument : arguments)
         if (constructorStoreValue(argument) &&
             !retainingAnalysis->functionTargets(target->id)) {
-          rejectSource(argument,
+          rejectBorrow(argument,
                        MirBorrowRejectionKind::ContainedConstructorStore);
           return;
         }
@@ -20188,7 +20194,7 @@ private:
                          [](const auto &step) {
                            return step.kind != MirProjectionKind::Field;
                          })))
-          rejectSource(value->operands.back(),
+          rejectBorrow(value->operands.back(),
                        MirBorrowRejectionKind::ContainedConstructorStore);
       const MirOperation pointerCompoundOperation =
           assignOperation == MirOperation::AddAssign
@@ -25078,7 +25084,7 @@ private:
             inScope(carrier))
           if (const auto held = bindingLoans.find(carrier);
               held != bindingLoans.end() && held->second.contains(retained)) {
-            rejectSource(*statement.value,
+            rejectBorrow(*statement.value,
                          MirBorrowRejectionKind::SharedConsumedGroup);
             break;
           }

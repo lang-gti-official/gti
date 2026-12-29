@@ -103,6 +103,14 @@ std::string conflictMessage(const RegionCheckError &error) {
   if (error.returned)
     return "A returned borrow does not outlive the function: it depends on "
            "storage the function owns.";
+  if (error.kind == "lifetime-too-short" &&
+      error.demand == RegionCheckError::Demand::Written)
+    return "The lifetime named here outlives this function, but the borrowed "
+           "value does not live that long.";
+  if (error.kind == "lifetime-too-short" &&
+      error.demand == RegionCheckError::Demand::StaticCall)
+    return "This call can keep the borrow for the whole program, but the "
+           "borrowed value does not live that long.";
   if (error.kind == "lifetime-too-short")
     return "This stores a borrow in something that outlives this function, "
            "but the borrowed value does not live that long.";
@@ -396,6 +404,7 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
     // Relations stay apart: each needs its own change to the signature.
     std::map<std::tuple<std::string, std::size_t, std::size_t>, std::size_t>
         operations;
+    std::set<std::pair<std::string, std::size_t>> kept;
     for (const RegionCheckError &error : body.errors) {
       const auto primary = conflictPlace(error, site);
       const auto borrowLine = error.borrow ? error.borrow->line : 0;
@@ -412,6 +421,12 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
           std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
             return !ends(other) && other.borrow == error.borrow;
           }))
+        continue;
+      // A borrow that is kept too long is one mistake, however many paths lead
+      // to where it is kept.
+      if (!proofHints && error.kind == "lifetime-too-short" &&
+          !error.returned && error.borrow &&
+          !kept.emplace(error.borrow->source, error.borrow->start).second)
         continue;
       // An operation that changes or returns what it first reads is told once.
       const auto reads = [](const RegionCheckError &one) {

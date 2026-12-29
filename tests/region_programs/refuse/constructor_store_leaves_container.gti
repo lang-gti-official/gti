@@ -1,0 +1,31 @@
+// The object leaves the container with the borrow that its constructor stored.
+//! exchanged: an assignment
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class List<lifetime a> {
+public:
+  mut std::vector<View<a>> items{};
+  List() = default;
+  List(int&<a> x) { this.items.push_back(View<a>(x)); }
+};
+
+int exchanged() {
+  mut int x = 1;
+  mut std::vector<List<_>> lists{};
+  lists.push_back(List<_>());
+  lists[0] = List<_>(x);
+  List<_> other = std::exchange(lists[0], List<_>());
+  x = 2;
+  return other.items[0].get();
+}
+
+int main() { return exchanged(); }

@@ -1288,6 +1288,22 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
       }
     body.errors[0].returned = false;
     body.errors[0].persistent = RegionCheckError::Persistent::No;
+    // The place shown is not always a store.
+    for (const auto &[demand, words] :
+         {std::pair{RegionCheckError::Demand::Written, "lifetime named here"},
+          std::pair{RegionCheckError::Demand::StaticCall, "This call"}}) {
+      body.errors[0].demand = demand;
+      const auto kept = diagnostics(report);
+      expect(kept.size() == 1 && kept.front().code == "GTI-S2045" &&
+                 contains(kept.front().message, words),
+             "what asks for the longer life is named");
+    }
+    body.errors[0].demand = RegionCheckError::Demand::Kept;
+    // One borrow that is kept in two places is one mistake.
+    body.errors.push_back(body.errors[0]);
+    body.errors[1].store = body.errors[1].borrow;
+    expect(diagnostics(report).size() == 1, "one borrow kept twice");
+    body.errors.pop_back();
     // The help must not speak of a result, because nothing is returned.
     body.errors[0].kind = "not-static";
     body.errors[0].lender = "input";
