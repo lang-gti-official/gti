@@ -1,4 +1,4 @@
-// A lambda states no suppliers for a returned container, so its views may not leave it.
+// A container that a lambda returns keeps the lambda's argument borrowed.
 import std.vector;
 
 mut int observed = 0;
@@ -21,14 +21,14 @@ std::vector<Guard> guards(int& value) {
 int main() {
   mut int value = 1;
   auto shared = [](int& number) {
-    return guards(number);  //~ ERROR GTI-S2017
+    return guards(number);
   };
   auto exclusive = [](mut int& number) {
-    return guards(number);  //~ ERROR GTI-S2017
+    return guards(number);
   };
   std::vector<Guard> first = shared(value);
   int seen = int(first.size());
-  std::vector<Guard> second = exclusive(value);
-  value = 2;
+  std::vector<Guard> second = exclusive(value);  //~ ERROR GTI-S2017
+  value = 2;  //~ ERROR GTI-S2017
   return seen + int(second.size());
 }
