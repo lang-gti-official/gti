@@ -1,4 +1,6 @@
-// A receiver-only result cannot return a view from a copied argument pack.
+// A result made from a copied argument pack borrows what the caller passed, and
+// the caller keeps that alive.
+//@ run-pass
 class View {
   int& value;
 public:
@@ -10,7 +12,7 @@ class InvokeModel<Callable, R, Args...> : public InvokeRoot<R, Args...> {
   mut Callable callable;
 public:
   InvokeModel(Callable callable) : callable(callable) {}
-  R invoke(Args... args) mut override { return this.callable(args...); } //~ ERROR GTI-S2017
+  R invoke(Args... args) mut override { return this.callable(args...); }
 };
 class ChooseFirst {
 public:

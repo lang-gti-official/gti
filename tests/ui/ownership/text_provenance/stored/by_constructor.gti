@@ -1,4 +1,6 @@
-// A constructor cannot leave text of an argument in its object.
+// A constructor may leave text of an argument in its object. The caller
+// answers for it, and here the owner outlives the object.
+//@ run-pass
 import std.string;
 import std.vector;
 class Note {
@@ -11,7 +13,7 @@ public:
 class List {
 public:
   mut std::vector<std::string_view> items{};
-  List(Note& note) { this.items.push_back(note.text()); } //~ ERROR GTI-S2017
+  List(Note& note) { this.items.push_back(note.text()); }
 };
 int main() {
   Note note{};

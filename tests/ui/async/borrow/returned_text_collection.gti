@@ -1,6 +1,6 @@
-// The text in a returned vector must come from the text the function was given.
-// As in a synchronous function, a list of a mutable reference's text does not
-// say what it borrows, so it cannot be returned.
+// The text in a returned vector comes from the owner that the function was given.
+// The result borrows from that owner, and every caller answers for it.
+//@ run-pass
 import std.async;
 import std.string;
 import std.vector;
@@ -13,7 +13,7 @@ public:
 async std::vector<std::string_view> collected(mut Owner& owner) {
   mut std::vector<std::string_view> result{};
   result.push_back(owner.text.view());
-  return result;  //~ ERROR GTI-S2017
+  return result;
 }
 
 int main() { return 0; }

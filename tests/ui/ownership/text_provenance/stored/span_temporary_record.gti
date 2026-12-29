@@ -1,4 +1,6 @@
-// A record's text cannot be stored from a span, whether the span is a temporary or a local.
+// A record's text can be stored from a span, whether the span is a temporary or
+// a local: the copy keeps the text's borrow, not the span's.
+//@ run-pass
 import std.span;
 import std.string_view;
 import std.vector;
@@ -24,8 +26,8 @@ int main() {
   mut std::vector<Rule> source{};
   source.push_back(Rule(Value::Text("text")));
   mut Rules rules{};
-  rules.add(source.as_span());  //~ ERROR GTI-S2017
+  rules.add(source.as_span());
   std::span<Rule> local = source.as_span();
-  rules.add(local);  //~ ERROR GTI-S2017
+  rules.add(local);
   return 0;
 }

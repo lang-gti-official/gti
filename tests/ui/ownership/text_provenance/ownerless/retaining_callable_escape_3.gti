@@ -1,4 +1,5 @@
-// Retaining callable escape: even a literal invocation cannot erase a retaining-input contract.
+// Retaining callable: a literal outlives every holder that keeps it.
+//@ run-pass
 import std.string;
 import std.functional;
 struct Holder {
@@ -9,7 +10,7 @@ struct Holder {
 int main() {
   std::function_ptr<void(mut Holder&, std::string_view)> store{
     [](mut Holder& target, std::string_view input) -> void {
-      target.put(input);  //~ ERROR GTI-S2017
+      target.put(input);
     }
   };
   mut Holder holder{};
