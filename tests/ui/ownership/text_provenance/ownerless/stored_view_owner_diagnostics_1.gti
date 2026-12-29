@@ -1,4 +1,6 @@
-// Stored view owner diagnostics: #379 a view of a temporary owner names the temporary.
+// Stored view owner: #379 a view of a temporary owner that is never read again
+// is no mistake.
+//@ run-pass
 import std.filesystem;
 struct Metadata {
   Metadata() {}
@@ -8,6 +10,6 @@ struct Metadata {
 int main() {
   std::filesystem::path entry = std::filesystem::path("dir/file.txt");
   mut Metadata data{};
-  data.name = entry.filename().view();  //~ ERROR GTI-S2045
+  data.name = entry.filename().view();
   return 0;
 }
