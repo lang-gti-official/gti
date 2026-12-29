@@ -44,6 +44,9 @@ struct Projection {
   enum class Kind : std::uint8_t {
     // Field, base or payload element `id`; two different ids are disjoint.
     Part,
+    // Member `id` of a union. Two members are the same memory, whatever is
+    // named inside them.
+    UnionMember,
     // An element at constant index `id`.
     ConstantElement,
     // An element at a run-time index. Two uses of one nonzero `id` name the

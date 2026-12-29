@@ -524,6 +524,7 @@ GTI_UNIT_TEST(region_place_conflicts) {
         {.place = place(std::move(accessed)), .kind = kind});
   };
   const Projection a{Kind::Part, 1}, b{Kind::Part, 2};
+  const Projection one{Kind::UnionMember, 1}, two{Kind::UnionMember, 2};
   const Projection first{Kind::ConstantElement, 0};
   const Projection second{Kind::ConstantElement, 1};
   const Projection any{Kind::Element, 0};
@@ -538,6 +539,18 @@ GTI_UNIT_TEST(region_place_conflicts) {
   expect("the whole", hit(false, {a, b}, Write, {}), true);
   expect("another element", hit(true, {first}, Write, {second}), false);
   expect("an unknown element", hit(false, {first}, Write, {any}), true);
+  expect("an element of unknown index twice", hit(true, {any}, Write, {any}),
+         true);
+  expect("another part of an unknown element",
+         hit(true, {any, a}, Write, {any, b}), false);
+  expect("another union member", hit(false, {one}, Write, {two}), true);
+  expect("a part of another union member",
+         hit(false, {one, a}, Write, {two, b}), true);
+  expect("another part of one union member",
+         hit(false, {one, a}, Write, {one, b}), false);
+  expect("a union beside it", hit(false, {a, one}, Write, {b, two}), false);
+  expect("behind a pointer in a union", hit(false, {one, shared}, Write, {two}),
+         false);
   expect("a replaced reference", hit(true, {unique}, Write, {}), false);
   expect("a moved mut reference", hit(true, {unique}, Exclusive, {}), true);
   expect("a read mut reference", hit(true, {unique}, Read, {}), true);

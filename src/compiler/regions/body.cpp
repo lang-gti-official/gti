@@ -1882,9 +1882,10 @@ private:
         const auto payload = at.typed.type.kind == Kind::Enum
                                  ? types.payloadOf(step.field)
                                  : std::nullopt;
-        if (const auto owner = program.findClassByType(at.typed.type);
-            payload || (owner != program.classInstances().end() &&
-                        owner->unionLayout.has_value())) {
+        const auto owner = program.findClassByType(at.typed.type);
+        const bool member = owner != program.classInstances().end() &&
+                            owner->unionLayout.has_value();
+        if (payload || member) {
           at.alternative = true;
           if (!at.widenAt)
             at.widenAt = at.place.projections.size();
@@ -1902,6 +1903,8 @@ private:
         at.place.projections.push_back(
             payload ? payloadPart(payload->first, payload->second)
                     : fieldPart(step.field));
+        if (member)
+          at.place.projections.back().kind = Projection::Kind::UnionMember;
         break;
       }
       case MirProjectionKind::Base: {

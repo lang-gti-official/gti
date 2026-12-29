@@ -183,6 +183,15 @@ brk('solver: a value is lost where paths meet', SOLVER, '        result.dropped[
 brk('solver: a move does not end a destructor', SOLVER, 'common(result.dropped[v], result.present[v]);',
     '(BROKEN ? result.dropped[v] : common(result.dropped[v], result.present[v]));')
 
+# --- which two places overlap: one rule for the solver and the verifier
+brk('two parts of one object overlap', SOLVER, '        (a.kind == Kind::Part || a.kind == Kind::ConstantElement))\n      return false;',
+    '        ((a.kind == Kind::Part && !BROKEN) || a.kind == Kind::ConstantElement))\n      return false;')
+brk('a run-time index is another element', SOLVER, '    if (a.kind == b.kind && a.id != b.id &&\n',
+    '    if (BROKEN && a.kind != b.kind)\n      return false;\n    if (a.kind == b.kind && a.id != b.id &&\n')
+brk('two members of a union are disjoint', SOLVER, '      common = i;\n      break;', '      if (BROKEN)\n        return false;\n      common = i;\n      break;')
+brk('a union member is an ordinary field', BODY, '        if (member)\n          at.place.projections.back()',
+    '        if (member && !BROKEN)\n          at.place.projections.back()')
+
 # --- the verifier
 brk('verifier: flows', VERIFIER, 'return fail("a flow is not accounted for");', 'if (!BROKEN) return fail("a flow is not accounted for");')
 brk('verifier: borrows', VERIFIER, 'return fail("a borrow is not accounted for");', 'if (!BROKEN) return fail("a borrow is not accounted for");')

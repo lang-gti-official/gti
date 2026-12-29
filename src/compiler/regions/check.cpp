@@ -73,6 +73,7 @@ std::string digest(const Problem &problem) {
     for (const Projection &step : one.projections) {
       const bool numbered =
           step.id != 0 && (step.kind == Projection::Kind::Part ||
+                           step.kind == Projection::Kind::UnionMember ||
                            step.kind == Projection::Kind::Element);
       add(step.kind,
           numbered ? seen.try_emplace({step.kind, step.id}, seen.size() + 1)
