@@ -164,16 +164,16 @@ brk("method: receiver's lifetimes fresh",'receiver.arguments.push_back(self);\n'
 brk('consuming method: receiver fresh','      scheme.receiver = self;\n','      scheme.receiver = self;\n      if (BROKEN) '+FRESH % 'scheme.receiver->regions'+'\n')
 brk('elided result: fresh','''    if (supplied)
       return *supplied;
-    if (receiverRegion)''','''    if (BROKEN) return unwritten();
+''','''    if (BROKEN) return unwritten();
     if (supplied)
       return *supplied;
-    if (receiverRegion)''')
+''')
 brk('elided result: static','''    if (supplied)
       return *supplied;
-    if (receiverRegion)''','''    if (BROKEN) return staticSchemeRegion;
+''','''    if (BROKEN) return staticSchemeRegion;
     if (supplied)
       return *supplied;
-    if (receiverRegion)''')
+''')
 brk('elided result: lifetimes behind raw pointers ignored','    freeTerms(*input, all, true);','    freeTerms(*input, all, !BROKEN);')
 brk('elided result: a raw pointer counts beside other inputs','    if (!terms.regions.empty()) {\n      merge(strong, terms, input->packExpansion);\n      continue;','    if (BROKEN) freeTerms(*input, terms, true);\n    if (!terms.regions.empty()) {\n      merge(strong, terms, input->packExpansion);\n      continue;')
 brk('elided result: a raw pointer is ignored where a type parameter could supply','  if (weak.regions.empty() && generic.parameters.empty())\n    return pointed;','  if (weak.regions.empty() && (BROKEN || generic.parameters.empty()))\n    return pointed;')
@@ -186,12 +186,12 @@ brk('elided result: type parameter bound missing','''    for (const GenericParam
       addBound(scheme.declared, longer, region);''','''    if (!BROKEN) for (const GenericParameterId longer : suppliers.parameters)
       addBound(scheme.declared, longer, region);''')
 brk('computed result: only the call\'s borrow','      freeTerms(source, suppliers);\n    const SchemeRegion other','      if (!BROKEN) freeTerms(source, suppliers);\n    const SchemeRegion other')
-brk('task: receiver missing','''    if (scheme.receiver)
-      add(*scheme.receiver);''','''    if (scheme.receiver && !BROKEN)
+brk('task: receiver missing','''    if (scheme.receiver && (tied == nullptr || tied->receiver))
+      add(*scheme.receiver);''','''    if (scheme.receiver && (tied == nullptr || tied->receiver) && !BROKEN)
       add(*scheme.receiver);''')
-brk('task: parameters missing','''    for (const RegionType &parameter : scheme.parameters)
-      add(parameter);''','''    if (!BROKEN) for (const RegionType &parameter : scheme.parameters)
-      add(parameter);''')
+brk('task: parameters missing','''        add(scheme.parameters[index]);
+    return inputs;''','''        if (!BROKEN) add(scheme.parameters[index]);
+    return inputs;''')
 brk("written bound: direction swapped",'addBound(bounds, *start, *end);','if (BROKEN) addBound(bounds, *end, *start); else addBound(bounds, *start, *end);')
 brk('implied bound: content behind a reference missing','''    for (const SchemeRegion region : behind.regions)
       addBound(bounds, region, type.regions.front());''','''    if (!BROKEN) for (const SchemeRegion region : behind.regions)

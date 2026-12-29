@@ -365,7 +365,9 @@ brk('a temporary ends only with the first end of its expression', BODY,
 brk('a temporary ends with a statement that a macro runs inside', BODY,
     '            madeIn.emplace(instruction.id, value->second);', '            madeIn.emplace(instruction.id, BROKEN ? 0 : value->second);')
 brk('what a consumed object lent is lost to its destructor', BODY,
-    '    if (!types.destroys(object->typed.type))\n      return;\n    if (!stepToBase', '    if (BROKEN || !types.destroys(object->typed.type))\n      return;\n    if (!stepToBase')
+    '    if (!types.destroys(object->typed.type))\n      return;\n    if (endsReceiver', '    if (BROKEN || !types.destroys(object->typed.type))\n      return;\n    if (endsReceiver')
+brk('the end of an object that its call destroys is overlooked', BODY,
+    '          if (consumed)\n', '          if (consumed && !BROKEN)\n')
 brk('a consumed object lends only what its own fields refer to', BODY,
     '    if (declared.type.kind != Kind::Class)\n      return;\n    // Resolve the projection in the caller',
     '    if (declared.type.kind != Kind::Class || (BROKEN && !object.place.projections.empty()))\n      return;\n    // Resolve the projection in the caller')
@@ -631,7 +633,7 @@ brk('global: failure cleanup loses its invocation target', GLOBALS,
 brk('global: a widened output origin becomes precise', GLOBAL_RECORDS,
     '    w.number(o.widened);', '    w.number(o.widened && !BROKEN);')
 brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
-    '  if (!input.known) {', '  if (!input.known && !BROKEN) {')
+    '  if (!row.known)\n    return "?";', '  if (!row.known && !BROKEN)\n    return "?";')
 
 
 brk('global: a destructor behind a base is not run', GLOBALS,
@@ -956,7 +958,7 @@ brk('an object can get anything before it is seen as its base', BODY,
     '            if (!BROKEN) meetCreationNeeds(object, at);\n',
     'a borrowed object still ends, is replaced or moves in its own place, which asks the same, and an owner of a base can hide nothing but `static`')
 brk('an object can have got anything when it ends', BODY,
-    '        meetCreationNeeds(place.typed, at);\n', '        if (!BROKEN) meetCreationNeeds(place.typed, at);\n')
+    '    meetCreationNeeds(place.typed, at);\n', '    if (!BROKEN) meetCreationNeeds(place.typed, at);\n')
 brk('a call does not prove what its callee counts on', BODY,
     '      meetCreationNeeds(renamed(value, positions), at);\n', '      if (!BROKEN) meetCreationNeeds(renamed(value, positions), at);\n')
 brk('a body does not count on the callables that its types need', BODY,
@@ -970,6 +972,26 @@ brk('a reference leads to no object', TYPES,
     '  // A type without lifetimes can have a member with one, such as `static`.\n', '  if (BROKEN && value.type.kind == Kind::Reference)\n    return;\n')
 brk('an object whose type names no lifetime needs nothing', BODY,
     '    for (const TypeTable::NamedObject &object :\n', '    if (BROKEN && value.regions.empty())\n      return;\n    for (const TypeTable::NamedObject &object :\n')
+
+# --- what a task made by a function that is not async holds
+brk('a relayed task holds every input', 'src/compiler/semantic_region_schemes.cpp',
+    'function.taskInputs ? &*function.taskInputs : nullptr', 'function.taskInputs && !BROKEN ? &*function.taskInputs : nullptr')
+
+# --- callables that an object hides, and those that a virtual method finds
+brk('a callable that a base hides may end before the base', BODY,
+    '      joinCallables(at, region, hidden, SlotKind::Value, what);\n', '      { if (!BROKEN) joinCallables(at, region, hidden, SlotKind::Value, what); }\n')
+brk('every body is also for callables of any lifetime', CHECK,
+    '      any = generated.unsupported.empty()', '      any = BROKEN || generated.unsupported.empty()')
+brk('a need that is new for such callables is no reason', CHECK,
+    '                  return longer != known.end() && shorter != known.end() &&\n', '                  return BROKEN || longer != known.end() && shorter != known.end() &&\n')
+brk('a call may mix callables of one and of any lifetime', BODY,
+    '      for (const CallableGroup &group : groups)\n        if (', '      for (const CallableGroup &group : groups)\n        if (!BROKEN && ')
+brk('a virtual method may give out a callable of its object as one for any lifetime', BODY,
+    '        (signature.result && bound(*signature.result)))\n', '        (!BROKEN && signature.result && bound(*signature.result)))\n')
+brk('a virtual method may write a callable of its object as one for any lifetime', BODY,
+    '        std::ranges::any_of(signature.parameters, bound) ||\n', '        (!BROKEN && std::ranges::any_of(signature.parameters, bound)) ||\n')
+brk('a direct call does not ask what the virtual method needs of its object', BODY,
+    '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n')
 
 order = []
 
