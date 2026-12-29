@@ -1,4 +1,4 @@
-// A container holding borrowed text cannot move into an owning pointer.
+// A container holding borrowed text keeps the text's owner borrowed when it moves into an owning pointer.
 import std.memory;
 import std.string;
 import std.string_view;
@@ -12,8 +12,8 @@ uint64_t unique() {
   mut Names names{};
   names.push_back(owner.view());
   auto moved = std::make_unique<Names>(std::move(names));
-  owner.clear();
-  return moved->size();  //~ ERROR GTI-S2017
+  owner.clear();  //~ ERROR GTI-S2017
+  return moved->size();
 }
 
 uint64_t shared() {
@@ -21,8 +21,8 @@ uint64_t shared() {
   mut Names names{};
   names.push_back(owner.view());
   auto moved = std::make_shared<Names>(std::move(names));
-  owner.clear();
-  return moved->size();  //~ ERROR GTI-S2017
+  owner.clear();  //~ ERROR GTI-S2017
+  return moved->size();
 }
 
 int main() { return int(unique() + shared()); }

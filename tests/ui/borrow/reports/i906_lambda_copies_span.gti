@@ -11,7 +11,7 @@ int main() {
   mut std::vector<std::string_view> source{};
   mut std::string owner{"text"};
   source.push_back(owner.view());
-  mut auto store = [mut &list, &source]() -> void { add(list, source.as_span()); };  //~ ERROR GTI-S2045
+  mut auto store = [mut &list, &source]() -> void { add(list, source.as_span()); };
   store();
   owner.clear();  //~ ERROR GTI-S2017
   return list[0u64].size() == 4u64 ? 0 : 1;

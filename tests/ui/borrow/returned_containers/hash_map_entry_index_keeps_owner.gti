@@ -16,9 +16,9 @@ int looked_up() {
   mut std::vector<View> inner{};
   inner.push_back(View(owner[0]));
   mut std::unordered_map<int, std::vector<View>> entries{};
-  entries.insert(1, std::move(inner));  //~ ERROR GTI-S2017
-  owner.clear();
-  owner.shrink_to_fit();
+  entries.insert(1, std::move(inner));
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return entries.at(1)[0u64].get() - 41;
 }
 
@@ -28,9 +28,9 @@ int inserted() {
   mut std::vector<View> inner{};
   inner.push_back(View(owner[0]));
   mut std::unordered_map<int, std::vector<View>> entries{};
-  entries.insert(1, std::move(inner));  //~ ERROR GTI-S2017
-  owner.clear();
-  owner.shrink_to_fit();
+  entries.insert(1, std::move(inner));
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return entries.get_or_insert(1)[0u64].get() - 41;
 }
 

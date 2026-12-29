@@ -1,10 +1,7 @@
 // A reference reached through a read-only outermost carrier whose stored
 // reference names a further `mut` carrier keeps the owner borrowed. Writing or
 // growing the owner directly, through the inner carrier or through the view
-// could invalidate it, so each program is rejected. A field reference is
-// rejected at the write. An element read through the read-only carrier is
-// still rejected where it is read: which carriers' references support it is
-// not recorded in MIR, so it is checked as before.
+// could invalidate it, so each program is rejected at the write.
 import std.utility;
 import std.vector;
 
@@ -49,8 +46,8 @@ int32_t element_then_holder_push() {
   mut View view{holder};
   mut Outer o{view};
   Outer2 w{o};
-  auto& e = w.o.v.peek().items[0];  //~ ERROR GTI-S2017
-  holder.items.push_back(2);
+  auto& e = w.o.v.peek().items[0];
+  holder.items.push_back(2);  //~ ERROR GTI-S2017
   return e;
 }
 
@@ -60,8 +57,8 @@ int32_t element_then_inner_carrier_push() {
   mut View view{holder};
   mut Outer o{view};
   Outer2 w{o};
-  auto& e = w.o.v.peek().items[0];  //~ ERROR GTI-S2017
-  o.v.get().items.push_back(2);
+  auto& e = w.o.v.peek().items[0];
+  o.v.get().items.push_back(2);  //~ ERROR GTI-S2017
   return e;
 }
 
@@ -71,8 +68,8 @@ int32_t element_then_view_push() {
   mut View view{holder};
   mut Outer o{view};
   Outer2 w{o};
-  auto& e = w.o.v.peek().items[0];  //~ ERROR GTI-S2017
-  view.get().items.push_back(2);
+  auto& e = w.o.v.peek().items[0];
+  view.get().items.push_back(2);  //~ ERROR GTI-S2017
   return e;
 }
 
@@ -83,8 +80,8 @@ int32_t three_levels_then_holder_write() {
   mut Outer o{view};
   mut Outer2 w{o};
   Outer3 z{w};
-  auto& e = z.w.o.v.peek().items[0];  //~ ERROR GTI-S2017
-  holder.n = 4;
+  auto& e = z.w.o.v.peek().items[0];
+  holder.n = 4;  //~ ERROR GTI-S2017
   return e;
 }
 

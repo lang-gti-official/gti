@@ -1,4 +1,4 @@
-// An erased callable whose target swaps borrowing containers between its reference lanes is rejected.
+// An erased callable whose target swaps borrowing containers between its reference lanes keeps their owner borrowed.
 import std.functional;
 import std.utility;
 import std.vector;
@@ -17,9 +17,9 @@ int main() {
   inner.push_back(Plain(owner[0]));
   mut std::vector<Plain> kept{};
   auto exchange = [](mut std::vector<Plain>& a, mut std::vector<Plain>& b) -> void { std::swap(a, b); };
-  std::function_ref<void(mut std::vector<Plain>&, mut std::vector<Plain>&)> call{exchange};  //~ ERROR GTI-S2017
+  std::function_ref<void(mut std::vector<Plain>&, mut std::vector<Plain>&)> call{exchange};
   call(kept, inner);
-  owner.clear();
-  owner.shrink_to_fit();
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return kept[0u64].get() - 41;
 }
