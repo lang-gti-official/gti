@@ -382,6 +382,10 @@ public:
   // if nothing were written in it. Each lifetime has a number of its own, and
   // `declared` is what the signature says about them.
   [[nodiscard]] const SignatureShape *callable(const SemanticType &signature);
+  // The same where nothing but the written signature says what is called, as
+  // for a C function: an unwritten result then depends on the arguments.
+  [[nodiscard]] const SignatureShape *
+  writtenCallable(const SemanticType &signature);
 
   // LC-3: a type written in a body with this signature, for its instance. Its
   // own lifetimes have numbers beyond the signature's.
@@ -474,10 +478,12 @@ private:
   std::optional<BodyKey> asCreated;
   ByType<std::optional<SignatureShape>> callables;
   ByType<std::set<std::string>> callableFailures;
+  ByType<std::optional<SignatureShape>> writtenCallables;
+  ByType<std::set<std::string>> writtenCallableFailures;
   // Why a cached signature or member list is not supported.
   std::map<std::pair<BodyKey, bool>, std::set<std::string>> signatureFailures;
   [[nodiscard]] std::optional<SignatureShape>
-  makeCallable(const SemanticType &signature);
+  makeCallable(const SemanticType &signature, bool written);
   // By the parameters' types, then the result's, as one pack.
   std::map<IntrinsicKind, ByType<IntrinsicShape>> intrinsics;
   ByType<std::set<std::string>> typeFailures;

@@ -29,8 +29,8 @@ BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN, SUGGESTION = (
 breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
 COVERAGE = {'an alias in an `#if` is overlooked',
-            'a class that calls through a pointer says less than the pointer',
-            'the type of an object ties a result to the arguments'}
+            'the type of an object ties a result to the arguments',
+            'a C callback has to serve a result that borrows from nothing'}
 known = {}  # name -> why no test can catch it yet
 
 
@@ -902,10 +902,17 @@ brk('nobody asks what a destructor needs of its object', CHECK,
 brk('the callables of a restored object take one lifetime', BODY,
     '        joinCallables(at, boundRegion, result.regions[outer + i],\n', '        joinCallables(at, BROKEN ? temporaryRegion() : boundRegion, result.regions[outer + i],\n')
 # --- the results of callables
-brk('a class that calls through a pointer says less than the pointer', SCHEMES,
-    '? !isCalledAs(type.classId)', '? (BROKEN || !isCalledAs(type.classId))')
 brk('the type of an object ties a result to the arguments', SCHEMES,
-    '    const bool open = frame.untiedResults &&', '    const bool open = !BROKEN && frame.untiedResults &&')
+    '    const bool open = frame.openResults &&', '    const bool open = !BROKEN && frame.openResults &&')
+brk('a reference that a callable returns borrows from nothing', SCHEMES,
+    '                      type.arguments.front().kind != SemanticType::Reference;',
+    '                      (BROKEN || type.arguments.front().kind != SemanticType::Reference);')
+brk('a C function gets a result that borrows from nothing', BODY,
+    '        types.writtenCallable(nativeSignature(*instruction.nativeCalleeType));',
+    '        BROKEN ? types.callable(nativeSignature(*instruction.nativeCalleeType)) : types.writtenCallable(nativeSignature(*instruction.nativeCalleeType));')
+brk('a C callback has to serve a result that borrows from nothing', BODY,
+    '            nativeSignature(instruction.info.type), at, true);',
+    '            nativeSignature(instruction.info.type), at, !BROKEN);')
 
 order = []
 

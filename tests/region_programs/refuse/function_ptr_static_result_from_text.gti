@@ -1,0 +1,11 @@
+// The closure returns its argument, which the pointer calls `static`.
+//! main: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+std::string_view same(std::string_view x) { return x; }
+int main() {
+  std::function_ptr<std::string_view<static>(std::string_view)> f{[](std::string_view x) -> std::string_view { return x; }};
+  mut std::string_view<_> k = "a";
+  { std::string t{"abcdefghijklmnopqrstuvwxyz0123456789"}; k = f(t.view()); }
+  return k[0u64] == 'a' ? 0 : 1;
+}

@@ -3847,18 +3847,19 @@ private:
   // the target needs beyond the types would be lost. This has to be decided
   // where the callable is made: no borrow passes there, and its calls can be
   // out of sight.
-  // `callable` is the signature it gets.
+  // `callable` is the signature it gets. C calls with what is `written` there.
   // The slots of the signature that the callable gets, unless it could not be
   // made.
   std::optional<std::vector<Region>>
   convert(const SignatureShape *signature,
           std::pair<MirBodyKind, std::size_t> key, const SemanticType &callable,
-          Point at) {
+          Point at, bool written = false) {
     if (!signature)
       return std::nullopt;
     const InferredRelations *const needs = needsOf(key);
     showNeeds(*signature, {});
-    const SignatureShape *const promised = types.callable(callable);
+    const SignatureShape *const promised =
+        written ? types.writtenCallable(callable) : types.callable(callable);
     if (!promised) {
       unsupported("a conversion to a callable without its signature");
       return std::nullopt;
@@ -3900,7 +3901,8 @@ private:
 
   std::optional<std::vector<Region>>
   convertFunction(const MirFunctionInstance *target,
-                  const SemanticType &callable, Point at) {
+                  const SemanticType &callable, Point at,
+                  bool written = false) {
     if (!target) {
       unsupported("a conversion without its function");
       return std::nullopt;
@@ -3921,8 +3923,8 @@ private:
     if (signature && target->linkage == LanguageLinkage::Gti)
       needBody(target->definitionKind == MirDefinitionKind::Source,
                target->body, *signature, {MirBodyKind::Function, target->id});
-    return convert(signature, {MirBodyKind::Function, target->id}, callable,
-                   at);
+    return convert(signature, {MirBodyKind::Function, target->id}, callable, at,
+                   written);
   }
 
   std::optional<std::vector<Region>>
@@ -4021,7 +4023,7 @@ private:
   void callNative(const MirInstruction &instruction,
                   const std::vector<Typed> &values, Point at) {
     const SignatureShape *const shape =
-        types.callable(nativeSignature(*instruction.nativeCalleeType));
+        types.writtenCallable(nativeSignature(*instruction.nativeCalleeType));
     if (!shape)
       return unsupported("a call through a callable without its signature");
     const std::size_t first = instruction.receiver ? 1 : 0;
@@ -5075,7 +5077,7 @@ private:
         // C gives and gets what the signature says, like any other caller.
         const auto slots = convertFunction(
             adapter ? program.findFunctionInstance(adapter->target) : nullptr,
-            nativeSignature(instruction.info.type), at);
+            nativeSignature(instruction.info.type), at, true);
         // C keeps nothing about the lifetimes that a callback names.
         if (slots && std::ranges::any_of(*slots, [](Region region) {
               return region != boundRegion && region != staticRegion;

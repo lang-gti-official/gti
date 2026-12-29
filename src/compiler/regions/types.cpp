@@ -754,71 +754,81 @@ void TypeTable::checkSignatures(const RegionType &type,
   }
   // The same type with nothing written. Its signatures bind every lifetime
   // that they name, except those that are `static` there as well.
-  Region next = 0;
-  const RegionTypes plain =
-      schemes.freshRegionType(type.erased, [&] { return ++next; });
-  if (plain.incomplete || plain.types.size() != 1) {
-    fail("a signature without lifetimes" +
-         (plain.incomplete ? ": " + *plain.incomplete : std::string()));
-    return;
-  }
-  bool same = true;
-  // What the unwritten signature has where this one names a lifetime.
-  std::unordered_map<Region, std::unordered_set<Region>> named;
-  const std::function<void(const RegionType &, const RegionType &,
-                           std::unordered_set<Region>)>
-      visit = [&](const RegionType &own, const RegionType &other,
-                  std::unordered_set<Region> bound) {
-        if (own.regions.size() != other.regions.size() ||
-            own.arguments.size() != other.arguments.size()) {
-          same = false;
-          return;
-        }
-        if (isSignature(own.erased.kind)) {
-          const auto &regions = own.binder.printable().regions;
-          bound.insert(regions.begin(), regions.end());
-        }
-        for (std::size_t i = 0; i < own.regions.size(); ++i)
-          if (own.regions[i] != boundRegion &&
-              (own.regions[i] == staticRegion
-                   ? other.regions[i] != staticRegion
-                   : !bound.contains(own.regions[i]))) {
-            same &= outside;
-            named[other.regions[i]].insert(own.regions[i]);
+  const auto matches = [&](const RegionTypes &plain) {
+    bool same = true;
+    // What the unwritten signature has where this one names a lifetime.
+    std::unordered_map<Region, std::unordered_set<Region>> named;
+    const std::function<void(const RegionType &, const RegionType &,
+                             std::unordered_set<Region>)>
+        visit = [&](const RegionType &own, const RegionType &other,
+                    std::unordered_set<Region> bound) {
+          if (own.regions.size() != other.regions.size() ||
+              own.arguments.size() != other.arguments.size()) {
+            same = false;
+            return;
           }
-        for (std::size_t i = 0; i < own.arguments.size(); ++i)
-          visit(own.arguments[i], other.arguments[i], bound);
-      };
-  visit(type, plain.types.front(), fresh);
-  // What a signature says about the lifetimes that it binds itself.
-  if (named.empty()) {
-    const auto shortens = [&](const SemanticType &one) {
-      const TypeLayout &known = layout(one);
-      return known.count == 1 && known.kinds.front() == SlotKind::Value &&
-             known.variance.front() == RegionVariance::Covariant;
-    };
-    if (!type.binder.empty() &&
-        spelled(type, shortens) != spelled(plain.types.front(), shortens))
-      same = false;
-  } else {
-    // Calls through the callable provide what the unwritten signature says. A
-    // result that names a lifetime can do with less.
-    std::unordered_set<Region> once;
-    const std::function<void(const RegionType &)> repeats =
-        [&](const RegionType &part) {
-          const auto &own = type.binder.printable().regions;
-          for (const Region region : part.regions)
-            if (std::ranges::find(own, region) != own.end() &&
-                !once.insert(region).second)
-              same = false;
-          for (const RegionType &argument : part.arguments)
-            repeats(argument);
+          if (isSignature(own.erased.kind)) {
+            const auto &regions = own.binder.printable().regions;
+            bound.insert(regions.begin(), regions.end());
+          }
+          for (std::size_t i = 0; i < own.regions.size(); ++i)
+            if (own.regions[i] != boundRegion &&
+                (own.regions[i] == staticRegion
+                     ? other.regions[i] != staticRegion
+                     : !bound.contains(own.regions[i]))) {
+              same &= outside;
+              named[other.regions[i]].insert(own.regions[i]);
+            }
+          for (std::size_t i = 0; i < own.arguments.size(); ++i)
+            visit(own.arguments[i], other.arguments[i], bound);
         };
-    repeats(type);
-    for (const SchemeOutlives &bound :
-         plain.types.front().binder.printable().bounds)
-      if (named.contains(bound.shorter))
+    visit(type, plain.types.front(), fresh);
+    // What a signature says about the lifetimes that it binds itself.
+    if (named.empty()) {
+      const auto shortens = [&](const SemanticType &one) {
+        const TypeLayout &known = layout(one);
+        return known.count == 1 && known.kinds.front() == SlotKind::Value &&
+               known.variance.front() == RegionVariance::Covariant;
+      };
+      if (!type.binder.empty() &&
+          spelled(type, shortens) != spelled(plain.types.front(), shortens))
         same = false;
+    } else {
+      // Calls through the callable provide what the unwritten signature says. A
+      // result that names a lifetime can do with less.
+      std::unordered_set<Region> once;
+      const std::function<void(const RegionType &)> repeats =
+          [&](const RegionType &part) {
+            const auto &own = type.binder.printable().regions;
+            for (const Region region : part.regions)
+              if (std::ranges::find(own, region) != own.end() &&
+                  !once.insert(region).second)
+                same = false;
+            for (const RegionType &argument : part.arguments)
+              repeats(argument);
+          };
+      repeats(type);
+      for (const SchemeOutlives &bound :
+           plain.types.front().binder.printable().bounds)
+        if (named.contains(bound.shorter))
+          same = false;
+    }
+    return same;
+  };
+  // A result that the signature leaves unwritten borrows from the arguments;
+  // the type of an instance does not say so. Calls treat both alike.
+  Region next = 0;
+  const RegionSource number = [&] { return ++next; };
+  bool same = false;
+  for (const RegionTypes &plain :
+       {schemes.freshRegionType(type.erased, number),
+        schemes.instanceRegionType(type.erased, number)}) {
+    if (plain.incomplete || plain.types.size() != 1) {
+      fail("a signature without lifetimes" +
+           (plain.incomplete ? ": " + *plain.incomplete : std::string()));
+      return;
+    }
+    same = same || matches(plain);
   }
   if (!same)
     fail("a callable's signature that names a lifetime from outside or relates "
@@ -2003,20 +2013,32 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
 const SignatureShape *TypeTable::callable(const SemanticType &signature) {
   const std::optional<SignatureShape> &known =
       remember(callables, callableFailures, signature,
-               [&] { return makeCallable(signature); });
+               [&] { return makeCallable(signature, false); });
+  return known ? &*known : nullptr;
+}
+
+const SignatureShape *
+TypeTable::writtenCallable(const SemanticType &signature) {
+  const std::optional<SignatureShape> &known =
+      remember(writtenCallables, writtenCallableFailures, signature,
+               [&] { return makeCallable(signature, true); });
   return known ? &*known : nullptr;
 }
 
 std::optional<SignatureShape>
-TypeTable::makeCallable(const SemanticType &signature) {
+TypeTable::makeCallable(const SemanticType &signature, bool written) {
   if (signature.kind != Kind::FunctionSignature ||
       signature.arguments.empty()) {
     fail("a callable without its signature");
     return std::nullopt;
   }
   Region next = 0;
-  const RegionTypes made =
-      schemes.freshRegionType(signature, [&] { return ++next; });
+  // Whoever makes a pointer or calls it relates its result to the arguments
+  // where that is needed, so the type of one does not.
+  const RegionSource fresh = [&] { return ++next; };
+  const RegionTypes made = written
+                               ? schemes.freshRegionType(signature, fresh)
+                               : schemes.instanceRegionType(signature, fresh);
   if (made.incomplete || made.types.size() != 1) {
     fail("a signature without lifetimes" +
          (made.incomplete ? ": " + *made.incomplete : std::string()));

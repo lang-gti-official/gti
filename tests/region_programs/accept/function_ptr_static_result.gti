@@ -1,0 +1,11 @@
+// Whoever calls the pointer can end the text at once.
+//! native
+import std.functional;
+import std.string;
+std::string_view<static> name(std::string_view x) { return "none"; }
+int main() {
+  std::function_ptr<std::string_view<static>(std::string_view)> call{name};
+  mut std::string_view<static> kept = "a";
+  { std::string text{"abc"}; kept = call(text.view()); }
+  return kept.size() == 4u64 ? 0 : 1;
+}
