@@ -33,15 +33,15 @@ public:
   }
 };
 
-class Open<lifetime a> {
+class Open<lifetime a, lifetime o> {
 public:
-  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>>&<o> out;
   mut std::vector<View<a>> held;
-  Open(mut std::vector<View<a>>&<a> out, std::vector<View<a>> held)
+  Open(mut std::vector<View<a>>&<o> out, std::vector<View<a>> held)
       : out(out), held(std::move(held)) {}
 };
 
-int push<lifetime a>(mut Open<a>& o) {
+int push<lifetime a>(mut Open<a, _>& o) {
   o.out.push_back(o.held[0u64]);
   return 0;
 }
@@ -51,7 +51,7 @@ int readHeld() {
   int x = 41;
   mut std::vector<View<_>> held{};
   held.push_back(View<_>(x));
-  Open<_> o{out, std::move(held)};
+  Open<_, _> o{out, std::move(held)};
   return o.held[0u64].get() - 41;
 }
 
@@ -68,7 +68,7 @@ int pushThroughReference() {
   {
     mut std::vector<View<_>> held{};
     held.push_back(View<_>(x));
-    mut Open<_> o{out, std::move(held)};
+    mut Open<_, _> o{out, std::move(held)};
     int d = push(o);
   }
   return out[0u64].get() - 41;

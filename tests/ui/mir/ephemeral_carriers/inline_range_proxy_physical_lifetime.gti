@@ -19,20 +19,20 @@ public:
   void operator++() mut { this.position++; }
   bool operator!=(End end) { return this.position < 2; }
 };
-class MutableProjection {
-  mut Buffer& source;
+class MutableProjection<lifetime a> {
+  mut Buffer&<a> source;
 public:
-  MutableProjection(mut Buffer& source) : source(source) {}
+  MutableProjection(mut Buffer&<a> source) : source(source) {}
   int& read() { return this.source.read(); }
   mut int& write() mut { return this.source.write(); }
 };
-class MutableCursor {
-  mut MutableProjection projection;
+class MutableCursor<lifetime a> {
+  mut MutableProjection<a> projection;
   mut int position = 0;
 public:
-  MutableCursor(mut Buffer& source) : projection(MutableProjection(source)) {}
+  MutableCursor(mut Buffer&<a> source) : projection(MutableProjection<a>(source)) {}
   MutableProjection& operator*() { return this.projection; }
-  mut MutableProjection& operator*() mut { return this.projection; }
+  mut MutableProjection<a>&<this> operator*() mut { return this.projection; }
   void operator++() mut { this.position++; }
   bool operator!=(End end) { return this.position < 2; }
 };

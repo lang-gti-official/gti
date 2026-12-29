@@ -5,10 +5,10 @@ public:
   mut int32_t n;
   Box(int32_t n) : n(n) {}
 };
-class X {
+class X<lifetime a> {
 public:
-  Box& b;
-  X(Box& b) : b(b) {}
+  Box&<a> b;
+  X(Box&<a> b) : b(b) {}
   int32_t get() { return this.b.n; }
   void bump() mut {}
 };
@@ -27,10 +27,10 @@ public:
   Y inner;
   Z(Y inner) : inner(inner) {}
 };
-class M {
+class M<lifetime a, lifetime x> {
 public:
-  mut X& x;
-  M(mut X& x) : x(x) {}
+  mut X<a>&<x> x;
+  M(mut X<a>&<x> x) : x(x) {}
 };
 
 X& direct(Y& y) { return y.x; }
@@ -67,9 +67,9 @@ public:
   YL(XL<a>&<c> x) : x(x) {}
 };
 XL<a>&<c> named<lifetime a, lifetime c>(YL<a, c>& y) { return y.x; }
-mut X& exclusive(mut M& m) { return m.x; }
-mut X& exclusive_alias(mut M& m) {
-  mut X& r = m.x;
+mut X<a>& exclusive<lifetime a>(mut M<a, _>& m) { return m.x; }
+mut X<a>& exclusive_alias<lifetime a>(mut M<a, _>& m) {
+  mut X<a>& r = m.x;
   return r;
 }
 // A call result through the same formal relays the same group.

@@ -7,12 +7,12 @@ import std.string_view;
 
 int size(std::string_view& text) { return int(text.size()); }
 
-class Keep {
+class Keep<lifetime a> {
 public:
-  mut std::string_view text;
-  Keep(std::string_view text) : text(text) {}
-  std::string_view get() { return this.text; }
-  void set(std::string_view text) mut { this.text = text; }
+  mut std::string_view<a> text;
+  Keep(std::string_view<a> text) : text(text) {}
+  std::string_view<a> get() { return this.text; }
+  void set(std::string_view<a> text) mut { this.text = text; }
   int bound_here() {
     auto text = this.get();
     return size(text);

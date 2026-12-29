@@ -17,7 +17,7 @@ class Cursor<lifetime o> {
 public:
   int count = 2;
   Cursor(mut std::vector<int>&<o> v) : v(v) {}
-  int&<o> first() { return this.v[0u64]; }
+  int&<this> first() { return this.v[0u64]; }
   int tally() { return this.count; }
 };
 int shared_relay(mut std::vector<int>& v) {
@@ -26,7 +26,8 @@ int shared_relay(mut std::vector<int>& v) {
   return r + k;
 }
 int mut_relay_last_use_first(mut std::vector<int>& v) {
-  int& r = Cursor(v).first();
+  Cursor c{v};
+  int& r = c.first();
   int seen = r;
   v.push_back(seen);
   return int(v.size());

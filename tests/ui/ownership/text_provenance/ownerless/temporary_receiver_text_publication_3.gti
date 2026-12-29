@@ -2,11 +2,11 @@
 //@ check-pass
 import std.string;
 import std.vector;
-class Result {
-  std::string_view subject;
+class Result<lifetime s> {
+  std::string_view<s> subject;
   std::vector<std::size_t> spans;
 public:
-  Result(std::string_view subject, std::vector<std::size_t> spans)
+  Result(std::string_view<s> subject, std::vector<std::size_t> spans)
       : subject(subject), spans(std::move(spans)) {}
   std::size_t length() { return this.spans.size(); }
   std::size_t operator[](std::size_t n) { return this.spans[n]; }
@@ -16,10 +16,10 @@ class Finder {
   std::vector<int> program;
 public:
   Finder(int seed) : program(std::vector<int>()) {}
-  Result find(std::string_view subject) {
+  Result<s> find<lifetime s>(std::string_view<s> subject) {
     mut std::vector<std::size_t> spans{};
     spans.push_back(1);
-    return Result(subject, std::move(spans));
+    return Result<s>(subject, std::move(spans));
   }
 };
 int main() {

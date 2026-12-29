@@ -10,17 +10,17 @@ struct Holder {
   Holder() = default;
 };
 
-class Context {
-  mut Holder& holder;
-  mut std::string_view own = "";
-  mut std::string_view slots[2] = {"", ""};
+class Context<lifetime a, lifetime h> {
+  mut Holder&<h> holder;
+  mut std::string_view<a> own = "";
+  mut std::string_view<a> slots[2] = {"", ""};
 
 public:
-  Context(mut Holder& holder) : holder(holder) {}
-  void keep(std::string_view text) mut { this.own = text; }
-  void slot(std::string_view text) mut { this.slots[1] = text; }
-  std::string_view kept() { return this.own; }
-  std::string_view slotted() { return this.slots[1]; }
+  Context(mut Holder&<h> holder) : holder(holder) {}
+  void keep(std::string_view<a> text) mut { this.own = text; }
+  void slot(std::string_view<a> text) mut { this.slots[1] = text; }
+  std::string_view<a> kept() { return this.own; }
+  std::string_view<a> slotted() { return this.slots[1]; }
 };
 
 mut std::string_view saved = "";

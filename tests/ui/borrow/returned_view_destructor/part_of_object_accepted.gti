@@ -35,45 +35,45 @@ public:
   Box(mut std::vector<int> &<a> value) : holder(Holder<a>(value)) {}
 };
 
-int &<a> first<lifetime a, lifetime b>(Plain<a> &<b> from) {
+int &<b> first<lifetime a, lifetime b>(Plain<a> &<b> from) {
   return from.owner[0u64];
 }
 
 int &<a> whole<lifetime a>(mut std::vector<int> &<a> source) {
   Plain<a> local = Plain<a>(source);
-  return first(local);
+  return local.owner[0u64];
 }
 
 int &<a> member<lifetime a>(mut std::vector<int> &<a> source) {
   Holder<a> local = Holder<a>(source);
-  return first(local.part);
+  return local.part.owner[0u64];
 }
 
 int &<a> two_levels<lifetime a>(mut std::vector<int> &<a> source) {
   Box<a> local = Box<a>(source);
-  return first(local.holder.part);
+  return local.holder.part.owner[0u64];
 }
 
 int &<a> through_local<lifetime a>(mut std::vector<int> &<a> source) {
   Holder<a> local = Holder<a>(source);
-  int &result = first(local.part);
+  int &result = local.part.owner[0u64];
   return result;
 }
 
-int &<a> parameter<lifetime a, lifetime b>(Late<a> &<b> from) {
-  return first(from.part);
+int &<b> parameter<lifetime a, lifetime b>(Late<a> &<b> from) {
+  return from.part.owner[0u64];
 }
 
-int &<a> parameter_two_levels<lifetime a, lifetime b>(Outer<a> &<b> from) {
-  return first(from.late.part);
+int &<b> parameter_two_levels<lifetime a, lifetime b>(Outer<a> &<b> from) {
+  return from.late.part.owner[0u64];
 }
 
-int &<a> reference_to_object<lifetime a, lifetime b>(Late<a> &<b> from) {
+int &<b> reference_to_object<lifetime a, lifetime b>(Late<a> &<b> from) {
   Late<a> &object = from;
-  return first(object.part);
+  return object.part.owner[0u64];
 }
 
-int &<a> reference_to_part<lifetime a, lifetime b>(Late<a> &<b> from) {
+int &<b> reference_to_part<lifetime a, lifetime b>(Late<a> &<b> from) {
   Plain<a> &part = from.part;
   return first(part);
 }

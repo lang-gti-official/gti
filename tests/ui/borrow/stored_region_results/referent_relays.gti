@@ -47,7 +47,7 @@ public:
   int&<owner> assumed() {
     unsafe { return std::assume_ref(&this.current->value, this.node); }
   }
-  mut int&<owner> mutable_slot() mut { return pass_mut(this.slot); }
+  mut int&<this> mutable_slot() mut { return pass_mut(this.slot); }
   // The result outlives a consumed receiver.
   int&<owner> consumed() && { return pass(this.node); }
 };

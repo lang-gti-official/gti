@@ -4,21 +4,21 @@
 //@ stdout: [written] 7
 //@ stdout: written
 import std.format;
-struct Box { mut std::string_view text = ""; public: Box() = default; };
-class View<lifetime o> {
-  Box&<o> box;
+struct Box<lifetime t> { mut std::string_view<t> text = ""; public: Box() = default; };
+class View<lifetime t, lifetime o> {
+  Box<t>&<o> box;
   std::string_view name = "abc";
 public:
-  View(Box&<o> b) : box(b) {}
+  View(Box<t>&<o> b) : box(b) {}
   std::string_view&<o> get() { return this.box.text; }
   std::string_view& own() { return this.name; }
 };
-class Cursor<lifetime o> {
-  mut Box&<o> box;
+class Cursor<lifetime t, lifetime o> {
+  mut Box<t>&<o> box;
 public:
-  Cursor(mut Box&<o> b) : box(b) {}
-  std::string_view&<o> get() { return this.box.text; }
-  mut std::string_view&<o> slot() mut { return this.box.text; }
+  Cursor(mut Box<t>&<o> b) : box(b) {}
+  std::string_view<t>&<this> get() { return this.box.text; }
+  mut std::string_view<t>&<this> slot() mut { return this.box.text; }
 };
 int main() {
   mut Box b{};

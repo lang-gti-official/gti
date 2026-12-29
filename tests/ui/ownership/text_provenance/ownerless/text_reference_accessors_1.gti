@@ -2,15 +2,15 @@
 //@ check-pass
 import std.string;
 mut std::string_view kept = "";
-class Token {
+class Token<lifetime a> {
 public:
-  std::string_view text;
+  std::string_view<a> text;
   int kind;
-  Token(std::string_view text, int kind) : text(text), kind(kind) {}
-  std::string_view& ref() { return this.text; }
+  Token(std::string_view<a> text, int kind) : text(text), kind(kind) {}
+  std::string_view<a>&<this> ref() { return this.text; }
   int& kindRef() { return this.kind; }
   int& kindOf() { return this.kindRef(); }
-  std::string_view& alias() { return this.ref(); }
+  std::string_view<a>&<this> alias() { return this.ref(); }
 };
 class Box<T> {
 public:
@@ -18,7 +18,7 @@ public:
   Box(T value) : value(value) {}
   T& get() { return this.value; }
 };
-void keep(Token& token) { kept = token.ref(); }
+void keep(Token<static>& token) { kept = token.ref(); }
 uint64_t width(Token& token) { return token.ref().size(); }
 
 int main() {

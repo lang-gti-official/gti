@@ -17,7 +17,7 @@ c_string viaLocal(c_string* items, int32_t index) {
   }
 }
 c_string first(Slots slots) { unsafe { return slots.items[0]; } }
-c_string viaReference(c_string*& items) { unsafe { return items[1]; } }
+c_string<a> viaReference<lifetime a>(c_string<a>*& items) { unsafe { return items[1]; } }
 int main() {
   mut c_string slots[3] = {nullptr, nullptr, nullptr};
   if (second(&slots[0]) != nullptr) { return 1; }

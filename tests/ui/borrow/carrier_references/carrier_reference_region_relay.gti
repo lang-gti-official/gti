@@ -15,11 +15,11 @@ class Cursor<lifetime o> {
   mut Box&<o> box;
 public:
   Cursor(mut Box&<o> b) : box(b) {}
-  mut int&<o> slot() mut { return this.box.value; }
+  mut int&<this> slot() mut { return this.box.value; }
 };
 int&<o> pick<lifetime o>(View<o>& view) { return view.get(); }
 std::string_view&<o> label<lifetime o>(View<o>& view) { return view.text(); }
-mut int&<o> place<lifetime o>(mut Cursor<o>& cursor) { return cursor.slot(); }
+mut int&<r> place<lifetime o, lifetime r>(mut Cursor<o>&<r> cursor) { return cursor.slot(); }
 int main() {
   mut Box b{};
   b.value = 4;

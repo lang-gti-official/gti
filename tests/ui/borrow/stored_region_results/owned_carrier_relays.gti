@@ -14,8 +14,8 @@ class Cursor<lifetime o> {
   mut Box&<o> box;
 public:
   Cursor(mut Box&<o> box) : box(box) {}
-  int&<o> get() { return this.box.value; }
-  mut int&<o> get_mut() mut { return this.box.value; }
+  int&<this> get() { return this.box.value; }
+  mut int&<this> get_mut() mut { return this.box.value; }
 };
 class Reader<lifetime o> {
   Box&<o> box;
@@ -39,8 +39,8 @@ public:
       : cursor(Cursor<owner>(mine)), reader(Reader<owner>(shared)),
         view(View<owner>(shared)),
         second(View<other>(elsewhere)) {}
-  int&<owner> owned_cursor() { return this.cursor.get(); }
-  mut int&<owner> owned_cursor_mut() mut { return this.cursor.get_mut(); }
+  int&<this> owned_cursor() { return this.cursor.get(); }
+  mut int&<this> owned_cursor_mut() mut { return this.cursor.get_mut(); }
   int&<owner> carrier_arg() { return through(this.view).value; }
   int&<other> other_carrier() { return through(this.second).value; }
 };

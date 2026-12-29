@@ -14,18 +14,18 @@ public:
   int64_t read() { return this.value; }
 };
 
-class Grip {
+class Grip<lifetime a> {
 public:
-  mut Box& box;
-  Grip(mut Box& box) : box(box) {}
+  mut Box&<a> box;
+  Grip(mut Box&<a> box) : box(box) {}
   mut int64_t& value() mut { return this.box.value; }
 };
 
-class Outer {
+class Outer<lifetime a> {
 public:
-  mut Grip grip;
-  Outer(mut Box& box) : grip(Grip(box)) {}
-  mut Grip& operator->() mut { return this.grip; }
+  mut Grip<a> grip;
+  Outer(mut Box&<a> box) : grip(Grip<a>(box)) {}
+  mut Grip<a>&<this> operator->() mut { return this.grip; }
 };
 
 int64_t peek(Box& box) { return box.read(); }

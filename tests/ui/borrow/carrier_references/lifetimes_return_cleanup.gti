@@ -27,18 +27,18 @@ struct Counter {
   mut int value;
   Counter(int initial) : value(initial) {}
 };
-class View {
-  mut Counter& counter;
+class View<lifetime a> {
+  mut Counter&<a> counter;
 public:
-  View(mut Counter& source) : counter(source) {}
+  View(mut Counter&<a> source) : counter(source) {}
   void advance() mut { this.counter.value += 1; } // checked addition
   int read() { return this.counter.value; }
 };
-class Holder {
-  mut View stored;
+class Holder<lifetime a> {
+  mut View<a> stored;
 public:
-  Holder(View value) : stored(std::move(value)) {}
-  mut View& get(int divisor) mut {
+  Holder(View<a> value) : stored(std::move(value)) {}
+  mut View<a>&<this> get(int divisor) mut {
     Cleanup cleanup{divisor};
     return this.stored;
   }

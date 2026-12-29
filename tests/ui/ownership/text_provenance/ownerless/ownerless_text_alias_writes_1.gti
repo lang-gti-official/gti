@@ -1,11 +1,11 @@
 // Ownerless text alias writes: a local owner's text may enter a local value's field through a mutable alias while the owner outlives every use (L-OWN-02 phase 4).
 import std.string;
 import std.utility;
-struct Label {
-  mut std::string_view text;
+struct Label<lifetime a> {
+  mut std::string_view<a> text;
   Label() : text("literal") {}
-  mut std::string_view& slot() mut { return this.text; }
-  std::string_view take() && { return this.text; }
+  mut std::string_view<a>&<this> slot() mut { return this.text; }
+  std::string_view<a> take() && { return this.text; }
 };
 void write(mut std::string_view& output, std::string_view input) { output = input; }
 int main() { mut Label label{}; std::string owner{"dynamic"}; label.slot() = owner.view(); return 0; }

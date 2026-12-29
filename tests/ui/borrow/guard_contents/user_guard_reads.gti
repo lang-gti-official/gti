@@ -3,27 +3,27 @@
 import std.string_view;
 import std.vector;
 
-class Cell {
+class Cell<lifetime a> {
 public:
-  mut std::vector<std::string_view> items{};
+  mut std::vector<std::string_view<a>> items{};
   mut int borrows = 0;
   Cell() = default;
 };
 
-class Guard {
-  mut Cell& owner;
-  mut std::vector<std::string_view>* items = nullptr;
+class Guard<lifetime a, lifetime s> {
+  mut Cell<a>&<s> owner;
+  mut std::vector<std::string_view<a>>* items = nullptr;
 public:
-  Guard(mut Cell& owner) : owner(owner) {
+  Guard(mut Cell<a>&<s> owner) : owner(owner) {
     this.items = &this.owner.items;
     this.owner.borrows = this.owner.borrows + 1;
   }
-  mut std::vector<std::string_view>&<this> get() mut { unsafe { return *this.items; } }
-  mut std::vector<std::string_view>&<this> operator->() mut { unsafe { return *this.items; } }
+  mut std::vector<std::string_view<a>>&<this> get() mut { unsafe { return *this.items; } }
+  mut std::vector<std::string_view<a>>&<this> operator->() mut { unsafe { return *this.items; } }
   ~Guard() { owner.borrows = owner.borrows - 1; }
 };
 
-Guard open(mut Cell& cell) { return Guard(cell); }
+Guard<a, s> open<lifetime a, lifetime s>(mut Cell<a>&<s> cell) { return Guard(cell); }
 
 class Holder {
   int& value;

@@ -4,7 +4,7 @@
 //@ stdout: word
 import std.string;
 
-enum Word { text(std::string_view value), none };
+enum Word<lifetime a> { text(std::string_view<a> value), none };
 
 struct Pair {
   std::string_view first;
@@ -13,12 +13,12 @@ struct Pair {
       : first(first), second(second) {}
 };
 
-class Line {
+class Line<lifetime a> {
 public:
-  Word word;
-  Line(std::string_view value) : word(Word::text(value)) {}
-  Word& pick() { return this.word; }
-  std::string_view first() {
+  Word<a> word;
+  Line(std::string_view<a> value) : word(Word<a>::text(value)) {}
+  Word<a>&<this> pick() { return this.word; }
+  std::string_view<a> first() {
     switch (this.pick()) {
     case Word::text(v): return v;
     case Word::none: return "";

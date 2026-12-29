@@ -76,7 +76,7 @@ public:
     Nodes& local = this.nodes;
     return local.at(uint64_t(1)).value;
   }
-  mut int&<owner> stored_mutable() mut {
+  mut int&<this> stored_mutable() mut {
     mut Box& local = this.slot;
     return pass_mut(local);
   }

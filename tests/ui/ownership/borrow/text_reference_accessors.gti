@@ -6,13 +6,13 @@ import std.string;
 
 mut std::string_view kept = "";
 
-class Token {
+class Token<lifetime a> {
 public:
-  std::string_view text;
+  std::string_view<a> text;
   int kind;
-  Token(std::string_view text, int kind) : text(text), kind(kind) {}
-  std::string_view& ref() { return this.text; }
-  std::string_view& alias() { return this.ref(); }
+  Token(std::string_view<a> text, int kind) : text(text), kind(kind) {}
+  std::string_view<a>&<this> ref() { return this.text; }
+  std::string_view<a>&<this> alias() { return this.ref(); }
 };
 
 class Box<T> {
@@ -24,7 +24,7 @@ public:
 
 // Storing the text that a formal's accessor returns requires that formal's
 // text to be ownerless, as storing the field itself would.
-void keep(Token& token) { kept = token.ref(); }
+void keep(Token<static>& token) { kept = token.ref(); }
 uint64_t width(Token& token) { return token.ref().size(); }
 
 int main() {

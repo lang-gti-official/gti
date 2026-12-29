@@ -6,18 +6,18 @@ import std.string_view;
 import std.utility;
 import std.vector;
 
-using Names = std::vector<std::string_view>;
+using Names<lifetime a> = std::vector<std::string_view<a>>;
 
-class Box {
-  mut Names names{};
+class Box<lifetime a> {
+  mut Names<a> names{};
 
 public:
   Box() = default;
-  mut Names& get() mut { return this.names; }
+  mut Names<a>&<this> get() mut { return this.names; }
 };
 
 uint64_t pointer(std::string& first, std::string& second) {
-  mut auto names = std::make_unique<Names>();
+  mut auto names = std::make_unique<Names<_>>();
   names->push_back(first.view());
   names->push_back("literal");
   for (mut int i = 0; i < 2; i++) names->push_back(second.view());

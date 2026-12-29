@@ -10,10 +10,10 @@ public:
   int read() { return this.counter.value + this.offset; }
   void advance() mut { this.offset += 1; }
 };
-class Exclusive {
-  mut Counter& counter;
+class Exclusive<lifetime a> {
+  mut Counter&<a> counter;
 public:
-  Exclusive(mut Counter& source) : counter(source) {}
+  Exclusive(mut Counter&<a> source) : counter(source) {}
   int read() { return this.counter.value; }
   void advance() mut { this.counter.value += 1; }
 };
@@ -24,13 +24,13 @@ public:
   SharedPair(Counter& left, Counter& right) : first(left), second(right) {}
   int read() { return this.first.value + this.second.value; }
 };
-struct Holder {
-  mut Exclusive stored;
-  Holder(Exclusive value) : stored(std::move(value)) {}
-  mut Exclusive& get() mut { return this.stored; }
+struct Holder<lifetime a> {
+  mut Exclusive<a> stored;
+  Holder(Exclusive<a> value) : stored(std::move(value)) {}
+  mut Exclusive<a>&<this> get() mut { return this.stored; }
   Exclusive& inspect() { return this.stored; }
 };
-mut Exclusive& relay(mut Exclusive& value) { return value; }
+mut Exclusive<a>&<r> relay<lifetime a, lifetime r>(mut Exclusive<a>&<r> value) { return value; }
 Exclusive& observe(Exclusive& value) { return value; }
 Shared copied(Shared& source) { Shared local = source; return local; }
 int main() { Counter owner{}; mut Shared view{owner}; return copied(view).read() - 6; }  //~ WARN GTI-S2096
