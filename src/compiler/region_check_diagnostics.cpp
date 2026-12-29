@@ -561,6 +561,47 @@ void explainCallee(const RegionCheckError &error, const HirProgram &hir,
                             notes.end());
 }
 
+using Reports = std::map<Key, const RegionBodyReport *>;
+
+constexpr std::string_view callsUncovered =
+    "a call of a body that is not covered";
+
+// The functions that a body calls and that have no proof, which leaves this
+// body without one. One that lacks it for the same reason stands for those
+// that it calls.
+std::vector<const RegionBodyReport *> unprovenCallees(const MirBody &body,
+                                                      const MirProgram &mir,
+                                                      const Reports &reports) {
+  mir_detail::MirInvocationQueries queries(mir);
+  std::vector<const MirBody *> work{&body};
+  std::set<Key> met;
+  std::vector<const RegionBodyReport *> found;
+  for (std::size_t next = 0; next < work.size(); ++next)
+    for (const MirBlock &block : work[next]->blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.tombstone)
+          continue;
+        for (const MirBodyAddress &address :
+             queries.targets(*work[next], one).addresses) {
+          const Key key{address.kind, address.owner};
+          const auto report = reports.find(key);
+          if (report == reports.end() ||
+              report->second->verdict == RegionVerdict::Accepted ||
+              !met.insert(key).second)
+            continue;
+          const auto &reasons = report->second->unsupported;
+          const MirBody *const code = findMirBody(mir, address);
+          if (report->second->verdict == RegionVerdict::Unsupported && code &&
+              reasons.size() == 1 &&
+              reasons.contains(std::string(callsUncovered)))
+            work.push_back(code);
+          else
+            found.push_back(report->second);
+        }
+      }
+  return found;
+}
+
 // A missing body is never an empty function. Inspect the actual program as
 // well as the totals, so another body's duplicate verdict cannot fill a gap.
 bool complete(const RegionCheckReport &report, const HirProgram &hir,
@@ -710,6 +751,9 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
     return span && sources.find(span->source) ? sources.locate(*span).column
                                               : 0;
   };
+  Reports reports;
+  for (const auto &body : report.bodies)
+    reports.emplace(Key{body.address.kind, body.address.owner}, &body);
   for (const auto &body : report.bodies) {
     if (body.verdict == RegionVerdict::Accepted && body.row.determined &&
         body.errors.empty() && body.unsupported.empty())
@@ -734,8 +778,28 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
           diagnostic.hints.push_back(
               "Use a function whose parameters name no lifetime.");
         } else {
-          diagnostic.hints.push_back("The checker could not resolve " +
-                                     body.unsupported.begin()->first + ".");
+          const std::string &reason = body.unsupported.begin()->first;
+          const MirBody *const code = !proofHints && reason == callsUncovered
+                                          ? findMirBody(mir, body.address)
+                                          : nullptr;
+          std::string callee;
+          if (code)
+            for (const auto *one : unprovenCallees(*code, mir, reports))
+              if (const auto place = regionDeclaration(hir, one->address);
+                  place && diagnostic.related.size() < 3) {
+                if (callee.empty())
+                  callee = one->name;
+                diagnostic.related.push_back(
+                    {*place, "'" + one->name +
+                                 "' has no proof of its own, so no call of it "
+                                 "can be proven."});
+              }
+          diagnostic.hints.push_back(
+              callee.empty() ? "The checker could not resolve " + reason + "."
+                             : "Repair '" + callee + "' first. " +
+                                   (body.name.empty() ? "This body"
+                                                      : "'" + body.name + "'") +
+                                   " may need no change.");
         }
       }
       if (proofHints && body.verdict == RegionVerdict::Unsupported)

@@ -153,3 +153,45 @@ int main() {
              ? 0
              : 1;
 }
+
+// A body that is not proven because of a call names the function to repair.
+GTI_UNIT_TEST(region_check_names_the_unproven_function) {
+  return shows(R"(import std.memory;
+import std.string_view;
+class Writer<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Writer(std::string_view<a> text) : text(text) {}
+  void put(std::string_view<a> next) mut { this.text = next; }
+};
+unsafe mut Writer<a>&<e> restore<lifetime e, lifetime a>(
+    mut std::erased_object&<e> object) {
+  unsafe { return std::restore_mut<Writer<a>>(object); }
+}
+void middle(mut Writer& writer, std::string_view text) {
+  mut std::erased_object& object = std::erase_mut(writer);
+  unsafe { restore(object).put(text); }
+}
+int main() {
+  mut Writer<_> writer{"one"};
+  middle(writer, "two");
+  return 0;
+}
+)",
+               "9 'restore': GTI-S2145 Cannot prove the lifetime requirements "
+               "of restore.\n"
+               "  The checker could not resolve a lifetime written where no "
+               "operation shows it.\n"
+               "13 'middle': GTI-S2145 Cannot prove the lifetime requirements "
+               "of middle.\n"
+               "  9 'restore': 'restore' has no proof of its own, so no call "
+               "of it can be proven.\n"
+               "  Repair 'restore' first. 'middle' may need no change.\n"
+               "17 'main': GTI-S2145 Cannot prove the lifetime requirements of "
+               "main.\n"
+               "  9 'restore': 'restore' has no proof of its own, so no call "
+               "of it can be proven.\n"
+               "  Repair 'restore' first. 'main' may need no change.\n")
+             ? 0
+             : 1;
+}
