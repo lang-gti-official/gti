@@ -2216,9 +2216,27 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                              std::move(hir.constantRejection->reason));
       return std::nullopt;
     }
-    if (stagedConstants->instances)
+    if (stagedConstants->instances) {
+      // Whether the constant is in a body whose own parameters are still open.
+      const auto open = [&](const auto &named) {
+        return hasUnresolvedImmediateInput(
+            substituteType(named.second, instanceTypeSubstitution));
+      };
+      const auto openValue = [&](const auto &named) {
+        return named.second.kind == CompileTimeValue::Parameter &&
+               !instanceValueSubstitution.contains(named.second.parameterId);
+      };
+      const bool generic =
+          std::ranges::any_of(typeParameterScopes,
+                              [&](const auto &scope) {
+                                return std::ranges::any_of(scope, open);
+                              }) ||
+          std::ranges::any_of(valueParameterScopes, [&](const auto &scope) {
+            return std::ranges::any_of(scope, openValue);
+          });
       stagedConstants->instances->note(
-          hir.program, expressionEntry ? &*expressionEntry : nullptr);
+          hir.program, expressionEntry ? &*expressionEntry : nullptr, generic);
+    }
     // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
     // lowering an incomplete program. The owning attempt restores its charges

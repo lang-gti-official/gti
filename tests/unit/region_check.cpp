@@ -10706,27 +10706,23 @@ int main() {
                                                 return self(self, child);
                                               });
                  };
-                 std::size_t comparisons = 0, callers = 0;
+                 // `forward` also asks for its own `T`, which has no code.
+                 std::size_t made = 0;
                  for (const auto &fn : hir.functionInstances()) {
                    if (!fn.source)
                      continue;
                    const auto *instance = mir.findFunctionInstance(fn.id);
                    if (!instance)
                      throw std::runtime_error("missing identity MIR instance");
-                   if (!std::ranges::any_of(instance->typeArguments,
-                                            [&](const SemanticType &type) {
-                                              return symbolic(symbolic, type);
-                                            }))
-                     continue;
-                   if (fn.source->name().lexeme == "is_same")
-                     ++comparisons;
-                   if (fn.source->name().lexeme == "identities")
-                     ++callers;
+                   made += fn.source->name().lexeme == "identities";
+                   if (std::ranges::any_of(instance->typeArguments,
+                                           [&](const SemanticType &type) {
+                                             return symbolic(symbolic, type);
+                                           }))
+                     throw std::runtime_error("an open parameter has code");
                  }
-                 if (comparisons != 3 || callers != 1)
-                   throw std::runtime_error(
-                       "requires_8 lost its three symbolic "
-                       "comparisons or symbolic caller");
+                 if (made != 1)
+                   throw std::runtime_error("identities was not judged");
                });
 }
 
