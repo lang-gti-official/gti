@@ -7586,6 +7586,60 @@ def ended_objects() -> tuple[Route, ...]:
     return tuple(routes)
 
 
+# What a container or owner of the library lends: its start, the borrow, a change, and the use of `r`.
+NUMBERS = "m = m + r;", "m += *r;"
+LENT_BY = {
+    "deque": (("mut std::deque<int> c{}; c.push_back(1);", "let mut c = VecDeque::new(); c.push_back(1);"), {
+        "index": (("int& r = c[0u64];", "let r = &c[0];"), ("c.push_back(2);", "c.push_back(2);"), NUMBERS),
+        "front": (("int& r = c.front();", "let r = c.front().unwrap();"), ("c.push_front(2);", "c.push_front(2);"), NUMBERS),
+        "exclusive": (("mut int& r = c.front();", "let r = c.front_mut().unwrap();"), ("c.clear();", "c.clear();"), ("r = 1; m = m + 1;", "*r = 1; m += 1;")),
+        "iterator": (("auto r = c.begin();", "let mut r = c.iter();"), ("c.clear();", "c.clear();"), ("m = m + *r;", "m += r.next().unwrap();"))}),
+    "list": (("mut std::list<int> c{}; c.push_back(1);", "let mut c = LinkedList::new(); c.push_back(1);"), {
+        "front": (("int& r = c.front();", "let r = c.front().unwrap();"), ("c.clear();", "c.clear();"), NUMBERS),
+        "iterator": (("auto r = c.begin();", "let mut r = c.iter();"), ("c.pop_front();", "c.pop_front();"), ("m = m + *r;", "m += r.next().unwrap();"))}),
+    "map": (("mut std::map<int, int> c{}; c.insert_or_assign(1, 1);", "let mut c = BTreeMap::new(); c.insert(1, 1);"), {
+        "at": (("int& r = c.at(1);", "let r = &c[&1];"), ("c.clear();", "c.clear();"), NUMBERS),
+        "find": (("auto r = c.find(1);", "let r = c.get(&1);"), ("c.insert_or_assign(2, 2);", "c.insert(2, 2);"), ("m = m + (*r).second;", "m += r.unwrap();")),
+        "iterator": (("auto r = c.begin();", "let mut r = c.iter();"), ("c.clear();", "c.clear();"), ("m = m + (*r).second;", "m += r.next().unwrap().1;"))}),
+    "hash_map": (("mut std::unordered_map<int, int> c{}; c.insert_or_assign(1, 1);", "let mut c = HashMap::new(); c.insert(1, 1);"), {
+        "find": (("auto r = c.find(1);", "let r = c.get(&1);"), ("c.insert_or_assign(2, 2);", "c.insert(2, 2);"), ("m = m + (*r).second;", "m += r.unwrap();"))}),
+    "set": (("mut std::set<int> c{}; c.insert(1);", "let mut c = BTreeSet::new(); c.insert(1);"), {
+        "iterator": (("auto r = c.begin();", "let mut r = c.iter();"), ("c.clear();", "c.clear();"), ("m = m + *r;", "m += r.next().unwrap();"))}),
+    "hash_set": (("mut std::unordered_set<int> c{}; c.insert(1);", "let mut c = HashSet::new(); c.insert(1);"), {
+        "iterator": (("auto r = c.begin();", "let mut r = c.iter();"), ("c.clear();", "c.clear();"), ("m = m + *r;", "m += r.next().unwrap();"))}),
+    "queue": (("mut std::queue<int> c{}; c.push(1);", "let mut c = VecDeque::new(); c.push_back(1);"), {
+        "front": (("int& r = c.front();", "let r = c.front().unwrap();"), ("c.pop();", "c.pop_front();"), NUMBERS)}),
+    "vector": (("mut std::vector<int> c{}; c.push_back(1); mut std::vector<int> d{};", "let mut c = Vec::new(); c.push(1); let mut d: Vec<i32> = Vec::new();"), {
+        "back": (("mut int& r = c.back();", "let r = c.last_mut().unwrap();"), ("c.pop_back();", "c.pop();"), ("r = 1; m = m + 1;", "*r = 1; m += 1;")),
+        "swapped": (("int& r = c[0u64];", "let r = &c[0];"), ("std::swap(c, d);", "std::mem::swap(&mut c, &mut d);"), NUMBERS),
+        "found": (("auto r = std::find(c.begin(), c.end(), 1);", "let r = c.iter().find(|n| **n == 1);"), ("c.clear();", "c.clear();"), ("m = m + *r;", "m += r.unwrap();"))}),
+    "shared": (("mut std::shared_ptr<int> c = std::make_shared<int>(1);", "let mut c = Rc::new(1);"), {
+        "replaced": (("int& r = *c;", "let r = &*c;"), ("c = std::make_shared<int>(2);", "c = Rc::new(2);"), NUMBERS),
+        "moved": (("int& r = *c;", "let r = &*c;"), ("auto d = std::move(c);", "let d = c;"), NUMBERS)}),
+    "cell": (("std::ref_cell<int> c = std::ref_cell<int>(1); auto g = c.borrow();", "let c = RefCell::new(1); let g = c.borrow();"), {
+        "guard_moved": (("int& r = *g;", "let r = &*g;"), ("auto d = std::move(g);", "let d = g;"), NUMBERS)}),
+    "text": (('mut std::string c = std::string("a");', 'let mut c = String::from("a");'), {
+        "part": (("std::string_view r = c.view().substr(0u64, 1u64);", "let r = &c.as_str()[0..1];"), ('c.append("bc");', 'c.push_str("bc");'),
+                 ("m = m + int(r.size());", "m += r.len() as i32;"))})}
+# `for` over the container, which its body changes.
+LOOPED = {"vector": "c.push_back(2);", "deque": "c.push_back(2);", "list": "c.clear();", "set": "c.clear();", "hash_set": "c.clear();"}
+LENDS = ("".join(f"import std.{name};\n" for name in ("deque", "list", "map", "set", "queue", "unordered_map", "unordered_set", "memory", "ref_cell", "algorithm")),
+         "use std::{cell::RefCell, collections::{BTreeMap, BTreeSet, HashMap, HashSet, LinkedList, VecDeque}, rc::Rc};\n")
+
+
+def library_elements() -> tuple[Route, ...]:
+    routes, both = [], tuple(a + b for a, b in zip(LENDS, FORM_NUM))
+    for owner, (made, lent) in LENT_BY.items():
+        for name, (borrow, change, use) in lent.items():
+            routes += ordered("library_element", f"{owner}_{name}", both, tuple(" ".join(parts) for parts in zip(made, borrow)), change, use, ())
+        if change := LOOPED.get(owner):
+            rust_change = change.replace("push_back", "push") if owner == "vector" else change
+            loops = tuple((f"{made[0]} for (int& r : c) {{ m = m + r;{inside[0]} }}{after[0]}", f"{made[1]} for r in &c {{ m += *r;{inside[1]} }}{after[1]}")
+                          for inside, after in ((("", ""), (f" {change}", f" {rust_change}")), ((f" {change}", f" {rust_change}"), ("", ""))))
+            routes += form("library_element", f"{owner}_changed_in_loop", both, *loops, ())
+    return tuple(routes)
+
+
 ADDED = Group(
     "Forms that no pair contained. `std::formatter` and `std::formatting` are `Display`, `std::hash` and `std::hashing` are `Hash`. An initializer that runs code "
     "is a `LazyLock`, and a `thread_local` one a `thread_local!`. C's text argument is `&str` in a `for<'x> fn`. An async function that awaits itself is boxed. "
@@ -7594,7 +7648,7 @@ ADDED = Group(
      Shape("native_argument", native_arguments()),
      Shape("async_condition", async_conditions()), Shape("async_static_generic", static_and_generic_tasks()),
      Shape("async_recursive", recursive_tasks()), Shape("workers", workers()),
-     Shape("ended_object", ended_objects())))
+     Shape("ended_object", ended_objects()), Shape("library_element", library_elements())))
 
 
 GROUPS: dict[str, Group] = {

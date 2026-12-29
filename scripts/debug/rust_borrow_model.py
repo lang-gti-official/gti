@@ -774,7 +774,7 @@ def with_calls(chosen: Iterable[Case]) -> Iterator[Case]:
 
 # Each of these programs has its own function, and what follows its call in `main` changes nothing.
 ADDED_FORMS = ("formatted.", "hashed.", "initializer_calls.", "native_argument.", "async_condition.", "async_static_generic.", "async_recursive.", "workers.",
-               "ended_object.")
+               "ended_object.", "library_element.")
 
 
 def admissible(case: Case) -> bool:
