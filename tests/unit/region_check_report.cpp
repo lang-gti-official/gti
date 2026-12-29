@@ -1206,18 +1206,21 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
     body.errors.back().borrow = second;
     const auto plain = diagnostics(report);
     const auto marked = diagnostics(report, true);
-    expect(plain.size() == 2 && marked.size() == 2,
-           "one diagnostic per origin");
-    if (plain.size() == 2 && marked.size() == 2) {
+    expect(plain.size() == 1 && plain.front().related.size() == 2 &&
+               plain.front().related[0].span == first &&
+               plain.front().related[1].span == second,
+           "one diagnostic for an operation, with both origins");
+    expect(marked.size() == 2, "one proof diagnostic per origin");
+    if (plain.size() == 1 && marked.size() == 2) {
       for (unsigned i = 0; i < 2; ++i) {
-        const auto &d = plain[i];
+        const auto &d = marked[i];
         expect(d.primary == use && d.code == "GTI-S2017" &&
                    !contains(d.message, "debug") && d.related.size() == 1 &&
                    d.related.front().span == (i ? second : first),
                "primary and originating spans");
-        expect(d.hints.empty() && d.primary == marked[i].primary &&
-                   d.message == marked[i].message &&
-                   d.related == marked[i].related &&
+        expect(plain.front().hints.empty() &&
+                   d.primary == plain.front().primary &&
+                   d.message == plain.front().message &&
                    marked[i].hints.size() == 1 &&
                    marked[i].hints.front() ==
                        "region-proof " +

@@ -76,6 +76,8 @@ struct RegionCheckError {
   std::string lender;
   std::string keeper;
   bool overriding = false;
+  // Where the body puts the borrow in something that outlives it.
+  std::optional<SourceSpan> store;
   // The body hands the borrow to its caller with `return`.
   bool returned = false;
 };

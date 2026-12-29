@@ -2117,6 +2117,10 @@ private:
                  error);
     if (!problem.regions[conflict.holder].universal)
       return;
+    // The step that lets the borrow out of the body.
+    if (!conflict.path.empty())
+      error.store =
+          sourceOf(key, generated.flows[conflict.path.back()].instruction);
     for (const FlowIndex flow : conflict.path)
       if (generated.flows[flow].what == "a return") {
         error.returned = true;

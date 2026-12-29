@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <tuple>
 
@@ -145,7 +146,20 @@ std::string conflictMessage(const RegionCheckError &error) {
 SourceSpan conflictPlace(const RegionCheckError &error, SourceSpan site) {
   if (error.laterUse && (error.returned || (ends(error) && !error.temporary)))
     return *error.laterUse;
+  if (error.kind == "lifetime-too-short" && error.store)
+    return *error.store;
   return error.source.value_or(std::move(site));
+}
+
+// Where the borrow was made, and of what.
+std::optional<RelatedDiagnostic> originNote(const RegionCheckError &error,
+                                            const SourceSpan &primary) {
+  if (!error.borrow || (*error.borrow == primary && error.borrowed.empty()))
+    return std::nullopt;
+  std::string message = "Retained borrow originates here.";
+  if (!error.borrowed.empty())
+    message += " This borrows '" + error.borrowed + "'.";
+  return RelatedDiagnostic{*error.borrow, std::move(message)};
 }
 
 void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
@@ -172,16 +186,16 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
           "value.");
     return;
   }
-  if (error.borrow &&
-      (*error.borrow != diagnostic.primary || !error.borrowed.empty()))
-    diagnostic.related.push_back(
-        {*error.borrow, "Retained borrow originates here." +
-                            (error.borrowed.empty()
-                                 ? std::string{}
-                                 : " This borrows '" + error.borrowed + "'.")});
+  if (auto origin = originNote(error, diagnostic.primary))
+    diagnostic.related.push_back(std::move(*origin));
   if (error.returned) {
     diagnostic.hints.push_back("Return an owned value, or return a borrow of "
                                "storage the caller provides.");
+    return;
+  }
+  if (error.kind == "lifetime-too-short") {
+    diagnostic.hints.push_back("Store an owned value, or let the caller own "
+                               "what is borrowed and pass it in.");
     return;
   }
   if (error.laterUse && *error.laterUse != diagnostic.primary)
@@ -361,6 +375,10 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
     using Site = std::tuple<std::string, std::string, int, std::size_t,
                             std::string, int, std::size_t>;
     std::set<Site> seen;
+    // One operation is one mistake, however many borrows it conflicts with.
+    // Relations stay apart: each needs its own change to the signature.
+    std::map<std::tuple<std::string, std::size_t, std::size_t>, std::size_t>
+        operations;
     for (const RegionCheckError &error : body.errors) {
       const auto primary = conflictPlace(error, site);
       const auto borrowLine = error.borrow ? error.borrow->line : 0;
@@ -371,14 +389,26 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
                         borrowColumn)
                .second)
         continue;
-      // What a returned borrow or a longer lifetime needs says more than the
-      // end of a local on the way there.
+      // The end of an owner is not another mistake when its borrow is already
+      // reported: the owner was moved or changed, or the borrow gets out.
       if (ends(error) &&
           std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
-            return other.kind == "lifetime-too-short" &&
-                   other.borrow == error.borrow;
+            return !ends(other) && other.borrow == error.borrow;
           }))
         continue;
+      if (!proofHints && error.kind != "relation-missing") {
+        const auto [first, added] = operations.try_emplace(
+            {primary.source, primary.start, primary.end}, result.size());
+        if (!added) {
+          Diagnostic &reported = result[first->second];
+          if (reported.message == message)
+            if (auto origin = originNote(error, primary);
+                origin && std::ranges::find(reported.related, *origin) ==
+                              reported.related.end())
+              reported.related.push_back(std::move(*origin));
+          continue;
+        }
+      }
       const DiagnosticId id =
           error.kind == "relation-missing" && !error.overriding
               ? DiagnosticId::LifetimeRelationship
