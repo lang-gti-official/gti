@@ -17,14 +17,14 @@ class Cursor<lifetime o> {
   mut std::vector<int>&<o> v;
 public:
   Cursor(mut std::vector<int>&<o> v) : v(v) {}
-  int&<o> first() { return this.v[0u64]; }
+  int&<o> first() { return this.v[0u64]; }  //~ ERROR GTI-S2127
 };
 class StoreCursor<lifetime o> {
   mut Store&<o> s;
 public:
   StoreCursor(mut Store&<o> s) : s(s) {}
-  Store&<o> get() { return this.s; }
-  int&<o> n() { return this.s.n; }
+  Store&<o> get() { return this.s; }  //~ ERROR GTI-S2127
+  int&<o> n() { return this.s.n; }  //~ ERROR GTI-S2127
 };
 int element(mut std::vector<int>& v) {
   int& r = Cursor(v).first();

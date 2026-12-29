@@ -3,8 +3,8 @@ import std.string;
 class Same {
 public:
   Same() {}
-  std::string_view operator()(std::string_view s) { return s; }
-  std::string_view operator[](std::string_view s) { return s; }
+  std::string_view operator()(std::string_view s) { return s; }  //~ ERROR GTI-S2127
+  std::string_view operator[](std::string_view s) { return s; }  //~ ERROR GTI-S2127
 };
 class Plain {
   mut std::string s;
