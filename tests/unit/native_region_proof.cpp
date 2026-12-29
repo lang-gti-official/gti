@@ -21,6 +21,16 @@ static_assert(
         lang::NativeRegionProof, lang::MirSource,
         std::vector<std::pair<lang::MirBodyAddress, lang::RegionRelations>>>);
 
+namespace {
+// A change of the optimizer's own output is an error of the compiler. It is
+// looked for where the compiler checks itself, with either borrow checker.
+struct Validated {
+  bool previous = lang::loweredProgramSealValidation();
+  Validated() { lang::setLoweredProgramSealValidation(true); }
+  ~Validated() { lang::setLoweredProgramSealValidation(previous); }
+};
+} // namespace
+
 GTI_UNIT_TEST(native_region_proof) {
   using namespace lang;
   int failures = 0;
@@ -112,6 +122,7 @@ GTI_UNIT_TEST(native_region_proof) {
             "valid native lowered contents failed validation");
     auto &mir = const_cast<MirProgram &>(lowered.program->mir());
     findMirBody(mir, address)->blocks.clear();
+    const Validated validated;
     const auto errors = verifyLoweredProgram(*lowered.program);
     require(std::ranges::any_of(errors,
                                 [](const auto &e) {
@@ -158,6 +169,7 @@ GTI_UNIT_TEST(native_region_proof) {
     changedRow.recordRegionRelations(body, row);
     require(verifyMirProgram(changedRow).valid(),
             "row mutation did not remain structurally valid");
+    const Validated validated;
     auto changed = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir,
         optimized.sourceMir(), changedRow, optimized.report.transformations,
@@ -180,11 +192,15 @@ GTI_UNIT_TEST(native_region_proof) {
           "valid native output did not receive immutable admission");
   auto forgedRecords = optimized.report.transformations;
   forgedRecords.push_back({});
-  auto forged = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
-      optimized.mir, forgedRecords, TargetInfo::host(), claimedChecks, proof);
-  require(!forged.valid(),
-          "caller flags admitted forged native rewrite records");
+  {
+    const Validated validated;
+    auto forged = LoweredProgramBuilder().build(
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), optimized.mir, forgedRecords, TargetInfo::host(),
+        claimedChecks, proof);
+    require(!forged.valid(),
+            "caller flags admitted forged native rewrite records");
+  }
   if (hadValidation)
     setenv("GTI_COMPILER_VALIDATION", savedValidation.c_str(), 1);
   else

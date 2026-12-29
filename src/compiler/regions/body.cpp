@@ -3906,9 +3906,13 @@ private:
       for (const auto &[longer, shorter] : *needs) {
         const Region other =
             shorter == staticSlotPosition ? staticRegion : positions[shorter];
+        // One of a group. Where all of it is for any lifetime, the callee was
+        // judged without this need.
         if (isCallable(positions[longer]) || isCallable(other)) {
           joinCallables(at, positions[longer], other, SlotKind::Value,
                         "a store in the callee");
+          if (positions[longer] != other)
+            callableFlows.back().need = true;
           continue;
         }
         need(positions[longer], other);
