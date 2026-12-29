@@ -150,14 +150,38 @@ auto SemanticVisitor::Impl::collectRequirementTypeArguments(
 }
 
 SemanticVisitor::Impl::UnevaluatedWorker::~UnevaluatedWorker() {
-  // Body analysis never edits a sealed catalog, so the copy a finished query
-  // leaves behind equals a fresh copy of its creator's catalog. Keep a few
-  // for the creator's next queries.
-  if (impl && idleCatalogs != nullptr && impl->catalog.sealed &&
-      idleCatalogs->size() < 4) {
-    impl->catalog.assertUnchangedSinceSeal();
-    idleCatalogs->push_back(std::move(impl->catalog));
+  if (!impl || !idleCatalogs)
+    return;
+  // Only the sealed declaration tables survive. In particular a new
+  // predicate still constructs its own worker, visibility sets and delta.
+  const auto recycle = [&](SemanticCatalog &source) {
+    if (source.sealed && idleCatalogs->size() < 4) {
+      source.assertUnchangedSinceSeal();
+      idleCatalogs->push_back(std::move(source));
+    }
+  };
+  recycle(impl->catalog);
+  if (impl->stagedWorker.impl)
+    recycle(impl->stagedWorker.impl->catalog);
+  for (auto &spare : impl->idleQueryCatalogs)
+    recycle(spare);
+}
+
+auto SemanticVisitor::Impl::takeIdleQueryCatalog() const
+    -> std::optional<SemanticCatalog> {
+  if (!catalog.sealed)
+    return std::nullopt;
+  while (!idleQueryCatalogs.empty()) {
+    auto &candidate = idleQueryCatalogs.back();
+    if (&candidate.callables() == &catalog.callables() &&
+        candidate.sealedShape == catalog.sealedShape) {
+      auto result = std::move(candidate);
+      idleQueryCatalogs.pop_back();
+      return result;
+    }
+    idleQueryCatalogs.pop_back();
   }
+  return std::nullopt;
 }
 
 auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
@@ -171,12 +195,7 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
   // worker takes an idle copy of it instead of copying it with the session.
   std::optional<SemanticCatalog> workerCatalog;
   if (catalog.sealed) {
-    while (!idleQueryCatalogs.empty() && !workerCatalog) {
-      if (&idleQueryCatalogs.back().callables() == &catalog.callables() &&
-          idleQueryCatalogs.back().sealedShape == catalog.sealedShape)
-        workerCatalog.emplace(std::move(idleQueryCatalogs.back()));
-      idleQueryCatalogs.pop_back();
-    }
+    workerCatalog = takeIdleQueryCatalog();
     if (workerCatalog) {
       if (workMetrics != nullptr)
         ++workMetrics->semanticQueryCatalogReuses;
@@ -274,22 +293,8 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
     worker->requestSession.programConcreteEffects =
         std::make_shared<ProgramConcreteEffectState>(
             *requestSession.programConcreteEffects);
-  if (const auto &queries = requestSession.completeReturnQueries) {
-    auto copy = std::make_shared<CompleteReturnQueryState>();
-    copy->depth = queries->depth;
-    copy->discovered = queries->discovered;
-    copy->completed = queries->completed;
-    std::unordered_map<const CompleteReturnQuery *,
-                       std::shared_ptr<CompleteReturnQuery>>
-        entries;
-    for (const auto &[key, entry] : queries->entries) {
-      auto [found, inserted] = entries.try_emplace(entry.get());
-      if (inserted)
-        found->second = std::make_shared<CompleteReturnQuery>(*entry);
-      copy->entries.emplace(key, found->second);
-    }
-    worker->requestSession.completeReturnQueries = std::move(copy);
-  }
+  if (const auto &queries = requestSession.completeReturnQueries)
+    worker->requestSession.completeReturnQueries = queries->fork();
   if (const auto &queries = requestSession.rawResultQueries) {
     auto copy = std::make_shared<RawResultQueryState>();
     copy->depth = queries->depth;
@@ -356,6 +361,11 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
   worker->requestSession.trackAssertionDiagnostics = false;
   worker->requestSession.trackedAssertionFailed = false;
   worker->requestSession.assertionDiagnostics.clear();
+  // This query runs synchronously. Lend the remaining copies to any
+  // nested queries until the caller resumes. Published editor probes
+  // returned above and keep their own pool.
+  if (workerCatalog)
+    worker->idleQueryCatalogs.swap(idleQueryCatalogs);
   return {std::move(worker), &idleQueryCatalogs};
 }
 
