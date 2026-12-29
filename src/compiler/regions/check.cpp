@@ -334,7 +334,9 @@ private:
   }
   std::set<std::size_t> anySlots(const Key &key) {
     std::set<std::size_t> any;
-    const SignatureShape *const shape = methodShape(key);
+    const SignatureShape *const shape =
+        key.first == MirBodyKind::Destructor ? destructorShape(key)
+                                             : methodShape(key);
     if (!shape || !shape->receiver)
       return any;
     const Typed object = objectOf(*shape);
@@ -344,8 +346,20 @@ private:
     return any;
   }
 
-  // Nothing is known of a virtual method without its body here.
+  // Nothing is known of a virtual method or a destructor without its body here.
   void assumeCreationNeeds() {
+    for (const MirDestructorInstance &destructor :
+         program.destructorInstances()) {
+      const Key key{MirBodyKind::Destructor, destructor.id};
+      const HirDestructorInstance *const source =
+          hir.findDestructorInstance(destructor.id);
+      if (callees.contains(key) ||
+          (source && !source->bodyOmitted &&
+           destructor.definitionKind == MirDefinitionKind::Source))
+        continue;
+      if (auto any = anySlots(key); !any.empty())
+        types.setCreationNeeds(key, {.any = std::move(any)});
+    }
     for (const MirFunctionInstance &method : program.functionInstances()) {
       const Key key{MirBodyKind::Function, method.id};
       if (!dispatched(key) || method.pureVirtual || callees.contains(key))
@@ -356,7 +370,7 @@ private:
           method.definitionKind == MirDefinitionKind::Source)
         continue;
       if (auto any = anySlots(key); !any.empty())
-        types.setCreationNeeds(method.id, {.any = std::move(any)});
+        types.setCreationNeeds(key, {.any = std::move(any)});
     }
   }
 
@@ -364,14 +378,14 @@ private:
   // object for any lifetime. What is missing then is what the object needs.
   // Returns the bodies that must be judged again.
   std::set<Key> updateCreation(const Key &key) {
-    if (!dispatched(key))
+    if (!dispatched(key) && key.first != MirBodyKind::Destructor)
       return {};
     const std::set<std::size_t> any = anySlots(key);
     if (any.empty())
       return {};
-    TypeTable::CreationNeeds &known = creationNeeds[key.second];
+    TypeTable::CreationNeeds &known = creationNeeds[key];
     TypeTable::CreationNeeds needs = known;
-    types.setAsCreated(key.second);
+    types.setAsCreated(key);
     types.observeClasses(key);
     const GeneratedBody generated = generateBody(
         hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
@@ -411,11 +425,11 @@ private:
     if (needs == known)
       return {};
     known = needs;
-    types.setCreationNeeds(key.second, std::move(needs));
-    const auto owner = program.findFunctionInstance(key.second)->owner;
+    types.setCreationNeeds(key, std::move(needs));
+    const auto owner = types.ownerOf(key);
     return owner ? creators[*owner] : std::set<Key>{};
   }
-  std::map<std::size_t, TypeTable::CreationNeeds> creationNeeds;
+  std::map<Key, TypeTable::CreationNeeds> creationNeeds;
 
   // For each error of a body, the missing relation it is about, if any.
   using Relation = std::pair<Region, Region>;
@@ -571,6 +585,16 @@ private:
                            MirBodyKind::Function, method.id,
                            owner ? &owner->type : nullptr, method.typeArguments,
                            method.parameterTypes, &method.returnType);
+  }
+
+  const SignatureShape *destructorShape(const Key &key) {
+    const MirClassInstance *const owner = program.findClassInstance(
+        program.findDestructorInstance(key.second)->owner);
+    return owner ? types.signature(
+                       {SchemeOwner::Kind::Destructor, owner->declaration},
+                       MirBodyKind::Destructor, key.second, &owner->type, {},
+                       {}, nullptr)
+                 : nullptr;
   }
 
   void keepCertainErrors(const Key &key, const InferredTable &needs,

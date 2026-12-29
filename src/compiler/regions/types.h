@@ -338,9 +338,10 @@ public:
   void bindCallables(MirBodyKind kind, std::size_t instance);
   [[nodiscard]] bool bindsCallables(MirBodyKind kind,
                                     std::size_t instance) const;
-  // What a virtual method asks of the callables inside its object. Its own
-  // signature takes them for any lifetime, and a call through a base cannot
-  // check that. So whoever makes the object does. The slots are the object's.
+  // What a virtual method or a destructor asks of the callables inside its
+  // object. Its own signature takes them for any lifetime, and neither a call
+  // through a base nor the end of an object can check that. So whoever makes
+  // the object does. The slots are the object's.
   struct CreationNeeds {
     // Must be for any lifetime.
     std::set<std::size_t> any;
@@ -350,18 +351,22 @@ public:
     friend bool operator==(const CreationNeeds &,
                            const CreationNeeds &) = default;
   };
-  void setCreationNeeds(std::size_t instance, CreationNeeds needs) {
-    creationNeeds.insert_or_assign(instance, std::move(needs));
+  void setCreationNeeds(const BodyKey &body, CreationNeeds needs) {
+    creationNeeds.insert_or_assign(body, std::move(needs));
   }
-  // The needs of the virtual methods that this class itself has.
+  // The needs of the virtual methods and the destructor that this class itself
+  // has.
   void
   eachCreationNeeds(HirClassInstanceId object,
                     const std::function<void(const CreationNeeds &)> &visit);
-  // Judge this virtual method, or no one, as if its object had the lifetimes
+  // Judge this one of them, or no one, as if its object had the lifetimes
   // that it was made with.
-  void setAsCreated(std::optional<std::size_t> instance) {
-    asCreated = instance;
+  void setAsCreated(std::optional<BodyKey> body) {
+    asCreated = std::move(body);
   }
+  // The class of a method or of a destructor.
+  [[nodiscard]] std::optional<HirClassInstanceId>
+  ownerOf(const BodyKey &method) const;
   // Whether a call through a base can run this body.
   [[nodiscard]] bool dispatches(MirBodyKind kind, std::size_t instance) const;
 
@@ -465,8 +470,8 @@ private:
   std::set<BodyKey> binding;
   // Also by whether the body is in `binding`.
   std::map<std::pair<BodyKey, bool>, std::optional<SignatureShape>> signatures;
-  std::map<std::size_t, CreationNeeds> creationNeeds;
-  std::optional<std::size_t> asCreated;
+  std::map<BodyKey, CreationNeeds> creationNeeds;
+  std::optional<BodyKey> asCreated;
   ByType<std::optional<SignatureShape>> callables;
   ByType<std::set<std::string>> callableFailures;
   // Why a cached signature or member list is not supported.

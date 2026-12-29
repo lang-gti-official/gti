@@ -4523,14 +4523,15 @@ private:
   }
 
   // A call through a base cannot check what the method that runs asks of the
-  // callables in its object. What made the object answers for that.
+  // callables in its object, and the end of the object cannot for its
+  // destructor. What made the object answers for that.
   Typed created(Typed object, Point at) {
     const auto known = program.findClassByType(object.type);
     if (known == program.classInstances().end())
       return object;
     output.created.insert(known->id);
     constexpr std::string_view what =
-        "what a virtual method asks of its object";
+        "what a virtual method or destructor asks of its object";
     types.eachCreationNeeds(
         known->id, [&](const TypeTable::CreationNeeds &needs) {
           for (const std::size_t slot : needs.any)
@@ -4779,19 +4780,37 @@ private:
       if (const auto *self = program.findFunctionInstance(address.owner);
           self && wrappedRestoration(*self))
         return;
-    if (repeats(current) ||
-        std::ranges::any_of(inside.kinds, [](SlotKind kind) {
-          return kind != SlotKind::Value;
-        })) {
+    const std::size_t outer = result.regions.size() - inside.count;
+    // The callables of an erased object take any lifetime (`eraseCallables`).
+    for (std::size_t i = 0; i < inside.count; ++i)
+      if (inside.kinds[i] != SlotKind::Value)
+        joinCallables(at, boundRegion, result.regions[outer + i],
+                      SlotKind::FixedCallable, "an operation");
+    if (std::ranges::find(inside.kinds, SlotKind::Value) == inside.kinds.end())
+      return;
+    if (repeats(current)) {
       unsupported(std::string(replacedInside));
       return;
     }
-    const std::size_t outer = result.regions.size() - inside.count;
     for (std::size_t i = outer; i < result.regions.size(); ++i) {
+      if (inside.kinds[i - outer] != SlotKind::Value)
+        continue;
       const Region known = temporaryRegion();
       flow(at, reference, known, "an operation");
       flow(at, known, result.regions[i], "an operation");
       restored.push_back({result.regions[i], known, current});
+    }
+  }
+
+  // What restores an object knows only its type. So its callables must be for
+  // any lifetime where it is erased.
+  void eraseCallables(const std::vector<Typed> &values, Point at) {
+    for (const Typed &value : values) {
+      const TypeLayout &layout = types.layout(value.type);
+      for (std::size_t i = 0; i < layout.count; ++i)
+        if (layout.kinds[i] != SlotKind::Value)
+          joinCallables(at, value.regions[i], boundRegion, SlotKind::Callable,
+                        "what is made of an erased object");
     }
   }
 
@@ -4970,6 +4989,9 @@ private:
       for (const SlotKind kind : kinds)
         result.regions.push_back(slotRegion(kind));
     }
+    if (kind == IntrinsicKind::EraseReference ||
+        kind == IntrinsicKind::EraseReferenceMut)
+      eraseCallables(values, at);
     if (replaceable(kind, result.type)) {
       if (values.size() != 1 || values[0].regions.size() != 1)
         unsupported(std::string(replacedInside));

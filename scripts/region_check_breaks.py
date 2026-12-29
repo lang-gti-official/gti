@@ -73,7 +73,7 @@ brk('variance: the outer type does not count', TYPES,
     '  return outer == inner ? Covariant : Contravariant;', '  if (BROKEN) return inner;\n  return outer == inner ? Covariant : Contravariant;')
 
 # --- what a restored object may hold
-brk('a type with a borrow can be restored', BODY, '    if (repeats(current) ||\n', '    if (BROKEN) return;\n    if (repeats(current) ||\n')
+brk('a type with a borrow can be restored', BODY, '    if (repeats(current)) {\n', '    if (BROKEN) return;\n    if (repeats(current)) {\n')
 brk('restoring overlooks shared places that allow changes', BODY,
     '              : std::ranges::any_of(variances, [](RegionVariance variance) {',
     '              : !BROKEN && std::ranges::any_of(variances, [](RegionVariance variance) {')
@@ -783,7 +783,7 @@ brk('an end marker with a base stores nothing', BODY, ' && found->bases.empty();
 
 # --- restored objects
 brk('restored: a wrapped operation is not found', BODY, '        if (restores(instruction.intrinsic)) {', '        if (!BROKEN && restores(instruction.intrinsic)) {')
-brk('restored: one that a loop repeats is one object', BODY, '    if (repeats(current) ||', '    if ((!BROKEN && repeats(current)) ||')
+brk('restored: one that a loop repeats is one object', BODY, '    if (repeats(current)) {', '    if (!BROKEN && repeats(current)) {')
 brk('restored: any lifetime can be stored', BODY, '    checkRestored();\n', '    if (!BROKEN) checkRestored();\n')
 brk('restored: a read-only object cannot be replaced', BODY, '                   return variance != RegionVariance::Covariant;\n                 });\n  }\n\n  // The operation', '                   return !BROKEN && variance != RegionVariance::Covariant;\n                 });\n  }\n\n  // The operation')
 
@@ -889,6 +889,12 @@ brk('a virtual method that asks something of its object says nothing', CHECK,
     '      else\n        complete = false;\n    }\n    if (!complete)\n', '      else\n        complete = BROKEN;\n    }\n    if (!complete)\n')
 brk('what a virtual method relates in its object is asked of nobody', CHECK,
     '        needs.outlives.emplace(*longer, *shorter);\n', '        BROKEN ? (void)0 : (void)needs.outlives.emplace(*longer, *shorter);\n')
+brk('an erased object can have a callable that cannot take any lifetime', BODY,
+    '      eraseCallables(values, at);\n', '      BROKEN ? (void)0 : eraseCallables(values, at);\n')
+brk('nobody asks what a destructor needs of its object', CHECK,
+    '    if (!dispatched(key) && key.first != MirBodyKind::Destructor)\n', '    if (!dispatched(key) && (BROKEN || key.first != MirBodyKind::Destructor))\n')
+brk('the callables of a restored object take one lifetime', BODY,
+    '        joinCallables(at, boundRegion, result.regions[outer + i],\n', '        joinCallables(at, BROKEN ? temporaryRegion() : boundRegion, result.regions[outer + i],\n')
 
 order = []
 

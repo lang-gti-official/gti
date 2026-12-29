@@ -1,0 +1,23 @@
+// The destructor calls it with text of its own, which a callable for any text
+// can take.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+int size(std::string_view text) { return int(text.size()); }
+class Last<std::copy_constructible F> {
+  F f;
+
+public:
+  Last(F f) : f(f) {}
+  ~Last() {
+    std::string text{"text that needs memory of its own"};
+    int n = this.f(text.view());
+  }
+};
+
+int main() {
+  std::function_ptr<int(std::string_view)> pointer{size};
+  Last<std::function_ptr<int(std::string_view)>> last{pointer};
+  return 0;
+}

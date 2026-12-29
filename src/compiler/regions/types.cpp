@@ -1094,18 +1094,28 @@ void TypeTable::bindCallables(MirBodyKind kind, std::size_t instance) {
 bool TypeTable::bindsCallables(MirBodyKind kind, std::size_t instance) const {
   if (binding.contains({kind, instance}))
     return true;
-  // Whoever calls a virtual method doesn't know which body runs.
-  return dispatches(kind, instance) &&
-         !(kind == MirBodyKind::Function && asCreated == instance);
+  // Whoever calls a virtual method doesn't know which body runs, and nobody
+  // calls a destructor.
+  return (kind == MirBodyKind::Destructor || dispatches(kind, instance)) &&
+         asCreated != BodyKey{kind, instance};
 }
 void TypeTable::eachCreationNeeds(
     HirClassInstanceId object,
     const std::function<void(const CreationNeeds &)> &visit) {
-  for (const auto &[instance, needs] : creationNeeds)
-    if (const MirFunctionInstance *method =
-            program.findFunctionInstance(instance);
-        method && method->owner == object)
+  for (const auto &[body, needs] : creationNeeds)
+    if (ownerOf(body) == object)
       visit(needs);
+}
+std::optional<HirClassInstanceId>
+TypeTable::ownerOf(const BodyKey &method) const {
+  if (method.first == MirBodyKind::Destructor) {
+    const auto *destructor = program.findDestructorInstance(method.second);
+    return destructor ? std::optional(destructor->owner) : std::nullopt;
+  }
+  const auto *function = method.first == MirBodyKind::Function
+                             ? program.findFunctionInstance(method.second)
+                             : nullptr;
+  return function ? function->owner : std::nullopt;
 }
 bool TypeTable::dispatches(MirBodyKind kind, std::size_t instance) const {
   if (kind != MirBodyKind::Function)
