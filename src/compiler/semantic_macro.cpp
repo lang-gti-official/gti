@@ -1449,15 +1449,8 @@ auto SemanticVisitor::Impl::makeMacroProbe(const Call &call)
     probe.requestSession.programConcreteEffects =
         std::make_shared<ProgramConcreteEffectState>(
             *requestSession.programConcreteEffects);
-  if (const auto &queries = requestSession.completeReturnQueries) {
-    auto fork = std::make_shared<CompleteReturnQueryState>();
-    fork->depth = queries->depth;
-    fork->discovered = queries->discovered;
-    fork->completed = queries->completed;
-    for (const auto &[key, entry] : queries->entries)
-      fork->entries.emplace(key, std::make_shared<CompleteReturnQuery>(*entry));
-    probe.requestSession.completeReturnQueries = std::move(fork);
-  }
+  if (const auto &queries = requestSession.completeReturnQueries)
+    probe.requestSession.completeReturnQueries = queries->fork();
   if (const auto &queries = requestSession.rawResultQueries) {
     auto fork = std::make_shared<RawResultQueryState>();
     fork->depth = queries->depth;

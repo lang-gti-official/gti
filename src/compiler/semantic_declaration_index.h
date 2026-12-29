@@ -39,11 +39,11 @@ struct OwnedDeclarationName {
 //
 // Copies are deep. shareFrom() instead makes this index read the source's
 // storage until its first non-const access, which takes a private copy. That
-// is only sound while the source is not accessed at all (a nested analysis
-// worker whose demanding analyzer is suspended): the source's storage, and
-// every pointer into it, is then never written through this index, and the
-// source becomes its storage's only holder again once this index is
-// released, cleared or reassigned. Every non-const member detaches first,
+// requires suspending the original owner until every borrower releases,
+// clears or reassigns its index. Borrowers can forward a still-shared loan
+// to a nested worker within that lifetime: neither borrower can have taken
+// a writable pointer without first detaching from the original owner.
+// Every non-const member detaches first,
 // including begin(), end() and find(), because their results can be written
 // through.
 template <class Value> class DeclarationIndex {
@@ -140,8 +140,8 @@ public:
   }
   // Whether this index still reads storage another index holds.
   bool sharesStorage() const { return data && data.use_count() > 1; }
-  // While storage is shared nothing writes it: every holder but the
-  // innermost is suspended, and the innermost copies before writing. Facts
+  // While storage is shared nothing writes it: the original owner is
+  // suspended and each borrower copies before writing. Facts
   // derived from the stored values hold for as long as this version is
   // reported; versions are never reused. Unshared storage has no version.
   std::optional<std::uint64_t> sharedVersion() const {

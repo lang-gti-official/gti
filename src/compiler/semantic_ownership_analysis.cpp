@@ -5685,6 +5685,16 @@ auto SemanticVisitor::Impl::completeConstructorBorrow(
       construction.declaration->name(), site, construction.declaration);
 }
 
+auto SemanticVisitor::Impl::CompleteReturnQueryState::fork() const
+    -> std::shared_ptr<CompleteReturnQueryState> {
+  auto copy = std::make_shared<CompleteReturnQueryState>();
+  copy->depth = depth;
+  copy->discovered = discovered;
+  copy->completed = completed;
+  copy->entries = entries;
+  return copy;
+}
+
 auto SemanticVisitor::Impl::completeBorrowQuery(
     const InstanceAnalysisKey &key, const SemanticType &result,
     std::span<const SemanticType> parameters, const Token &name,
@@ -5698,7 +5708,7 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
   const auto state = requestSession.completeReturnQueries;
   if (const auto found = state->entries.find(key);
       found != state->entries.end())
-    return found->second->complete ? found->second->result : std::nullopt;
+    return found->second ? found->second->result : std::nullopt;
   const bool discovered = state->discovered.contains(key);
   const bool depthLimit =
       state->depth >= GenericInstantiationLimits::maximumDepth;
@@ -5725,8 +5735,7 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
     return std::nullopt;
   }
   auto entry = std::make_shared<CompleteReturnQuery>();
-  entry->key = key;
-  state->entries.emplace(key, entry);
+  state->entries.emplace(key, nullptr);
   state->discovered.insert(key);
   ++state->depth;
   auto worker = std::make_unique<Impl>(
@@ -5806,7 +5815,6 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
         diagnostics.push_back(diagnostic);
   }
   state->idleCatalogs.push_back(std::move(worker->catalog));
-  entry->complete = true;
   --state->depth;
   // A summary computed while a needed body was unavailable answers this
   // query only; it is not kept for later ones.
@@ -5815,11 +5823,12 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
     state->entries.erase(key);
     return result;
   }
+  state->entries.at(key) = entry;
   state->completed.push_back(key);
   while (state->completed.size() >
          CompleteReturnQueryState::maximumRetainedResults) {
     state->entries.erase(state->completed.front());
-    state->completed.erase(state->completed.begin());
+    state->completed.pop_front();
   }
   return entry->result;
 }

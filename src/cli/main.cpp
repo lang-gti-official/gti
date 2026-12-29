@@ -356,7 +356,8 @@ struct FetchOptions {
 
 struct RegistryOptions {
   std::string publisher, alias;
-  bool explicitRegistry = false, publicVisibility = false, yes = false;
+  bool explicitRegistry = false, yes = false;
+  std::optional<bool> publicVisibility;
   std::vector<std::string> tags;
   std::string package;
   std::string requirement;
@@ -457,7 +458,8 @@ void printUsage(std::ostream &stream) {
          "       gti add <[publisher/]package[@requirement]> [--as <alias>] "
          "[--registry <name>]\n"
          "       gti fetch [dependency] [--offline] [--locked]\n"
-         "       gti publish --publisher <organization> [--public] [--yes] "
+         "       gti publish --publisher <organization> [--public|--private] "
+         "[--yes] "
          "[--dry-run]\n"
          "       gti publish [--registry <name>] [--name <name>] [--tag "
          "<tag>]... [--dry-run]\n"
@@ -1952,8 +1954,13 @@ ArgumentResult parseRegistryArguments(int argc, char *argv[],
       printUsage(std::cout);
       return ArgumentResult::ExitSuccess;
     }
-    if (publish && argument == "--public") {
-      options.publicVisibility = true;
+    if (publish && (argument == "--public" || argument == "--private")) {
+      const bool visible = argument == "--public";
+      if (options.publicVisibility && *options.publicVisibility != visible) {
+        std::cerr << "gti: --public and --private cannot be combined.\n";
+        return ArgumentResult::ExitFailure;
+      }
+      options.publicVisibility = visible;
       continue;
     }
     if (publish && argument == "--yes") {
@@ -5839,7 +5846,8 @@ int main(int argc, char *argv[]) {
                   options.alias)
             : lang::driver::publishRegistryPackage(
                   *directory, options.registry, options.package, options.dryRun,
-                  options.tags, options.publisher, options.publicVisibility,
+                  options.tags, options.publisher,
+                  options.publicVisibility.value_or(true),
                   [&](std::string_view preview) {
                     std::cerr << preview;
                     if (options.yes)

@@ -2556,6 +2556,21 @@ the visitor facade. The provider adapts the existing request-local
 delta/rebase bracket and reads the sealed catalog while producing an instance
 model and diagnostics.
 
+A staged constexpr worker can reuse a clean concrete instance across
+different constant closures. Its bounded table lives with the worker and
+expires when the declaration order, visible definitions, body revision or
+reanalysis context changes. The key includes the declaration and exact
+owner and function type and value arguments. Reuse checks the recorded
+base reads and symbol range before rebasing a private copy for HIR. A
+diagnostic, a missing body, nested evaluation or a changed work budget
+prevents publication. Each closure still verifies and executes with its
+own arguments. Disabling constant reuse forces fresh analysis.
+
+The complete-return query journal retains up to 512 completed borrow
+summaries in completion order. Eviction only drops the answer. The set of
+distinct instances charged to the compilation and active recursive
+queries are independent of retention.
+
 Default expressions do not supply missing generic inference evidence. Once
 written arguments select a concrete instance, instance analysis rechecks the
 selected declaration's defaults under that exact substitution. HIR keeps the
@@ -3629,8 +3644,10 @@ requirements even when every nested query has a distinct type.
 Forking a query worker copies the request session, whose bulk is the sealed
 declaration catalog. Body analysis never edits a sealed catalog, so a worker's
 copy is still identical to its creator's when the query ends: it returns to a
-small idle pool on the creating analyzer, and the next query's worker takes it
-instead of copying the catalog again. Sealed worker copies share the callable
+small idle pool on the creating analyzer. A synchronous query lends spare
+copies to nested queries and staged constraint predicates. It returns
+these copies when it finishes. Each predicate still owns its own flow
+state, body visibility and semantic model. Sealed worker copies share the callable
 records, their syntax index and frozen overload lists. The pool checks the
 registry identity and catalog shape before reuse. A preamble resumed for
 further registration gets independent records and rebinds its overloads to them.
@@ -3638,7 +3655,10 @@ While a nested unevaluated query suspends its caller, a worker with the
 same sealed namespace view reads the caller's namespace indexes in place.
 Each index takes a private copy on first mutable access. Local scopes, loop
 evidence and static field state stay private. The worker releases the indexes
-before the caller resumes. Registration and editor queries over published
+before the caller resumes. A staged worker that persists between evaluations
+can join an existing loan only within that suspended owner's lifetime.
+It copies private indexes because the caller may already hold writable
+pointers into them. Registration and editor queries over published
 snapshots keep independent copies.
 The creator's catalog is only moved
 aside, never copied, while the rest of the session is copied. The trusted facts
