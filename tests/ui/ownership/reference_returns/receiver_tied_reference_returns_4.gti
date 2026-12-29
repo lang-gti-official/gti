@@ -29,6 +29,6 @@ int main() {
   mut Buffer<int> buffer = Buffer<int>(uint64_t(1));
   int& value = buffer.at(uint64_t(0));
   buffer.clear(uint64_t(0));  //~ ERROR GTI-S2017
-  Buffer<int> moved = std::move(buffer);
+  Buffer<int> moved = std::move(buffer);  //~ ERROR GTI-S2017
   return value;
 }
