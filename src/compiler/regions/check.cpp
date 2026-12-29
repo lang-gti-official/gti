@@ -2272,8 +2272,16 @@ private:
     if (loan.place.root < generated.storages.size()) {
       const auto &storage = generated.storages[loan.place.root];
       error.temporary = storage.temporary;
-      if (loan.place.projections.empty())
+      // What a reference refers to goes by its name too.
+      const auto &steps = loan.place.projections;
+      if (steps.empty() ||
+          (steps.size() == 1 &&
+           (steps.front().kind == Projection::Kind::SharedReference ||
+            steps.front().kind == Projection::Kind::MutableReference)))
         error.borrowed = named(storage.binding);
+      // The compiler's own variable for a loop's range says nothing.
+      if (error.borrowed.starts_with("__gti"))
+        error.borrowed.clear();
     }
 
     // The first use of a mutable borrow is described by what made the borrow.
