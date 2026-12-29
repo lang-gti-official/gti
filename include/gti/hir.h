@@ -799,6 +799,10 @@ struct HirFunctionInstance {
   std::vector<DeclaredStore> declaredStores;
   // FunctionInfo::storedOnlyResultParameters.
   std::vector<std::size_t> storedOnlyResultParameters;
+  // Positive declaration proof for a reference result. Empty sourceFields
+  // means the referent itself. Stored paths include their exact alternatives.
+  // Independent of the caller's conservative dependency inventory.
+  std::vector<BorrowedFieldOrigin> referenceResultSuppliers;
   // FunctionInfo::dependentTextReturn.
   bool dependentTextReturn = false;
   std::optional<SemanticOwnerlessTextContractProof> ownerlessTextContractProof;

@@ -819,6 +819,9 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     concreteFunction.returnBorrowAccess = AccessMode::ReadOnly;
     concreteFunction.returnBorrowPlace.reset();
   }
+  if (concreteFunction.declaration)
+    concreteFunction.referenceResultSuppliers = referenceResultSuppliers(
+        *concreteFunction.declaration, concreteFunction);
   if (const FunctionDecl *syntax = concreteFunction.bodyDeclaration())
     if (auto complete = signatureCompleteReturnBorrow(
             concreteFunction, syntax->receiverMutability(), concreteOwner)) {
@@ -5323,6 +5326,14 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
       .rawProgramStorage = saveRawProgramStorage(),
       .measureTopLevelStatements = measureTopLevelStatements,
       .onDemandBodyAnalysis = onDemandBodyAnalysis,
+      .macroExpansionDepth = macroExpansionDepth,
+      .macroExpandedBodies = macroExpandedBodies,
+      .macroOutermostInvocation = macroOutermostInvocation,
+      .macroLimitReported = macroLimitReported,
+      .macroActiveBodies = std::move(macroActiveBodies),
+      .proceduralActive = std::move(proceduralActive),
+      .proceduralWork = std::move(proceduralWork),
+      .proceduralSyntaxBudget = std::move(proceduralSyntaxBudget),
       .constexprForFrames = std::move(constexprForFrames),
       .constexprForExpandedBodies = constexprForExpandedBodies};
   // The clean state a declaration-level body starts from; keep in step with
@@ -5377,6 +5388,14 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
   currentProgramEffectOwner = {};
   valueFlow.rawPointerLoops = {};
   measureTopLevelStatements = false;
+  macroExpansionDepth = 0;
+  macroExpandedBodies = 0;
+  macroOutermostInvocation.reset();
+  macroLimitReported = false;
+  macroActiveBodies.clear();
+  proceduralActive.clear();
+  proceduralWork.reset();
+  proceduralSyntaxBudget.reset();
   constexprForFrames.clear();
   constexprForExpandedBodies = 0;
   return state;
@@ -5436,6 +5455,14 @@ auto SemanticVisitor::Impl::restoreBodyLocalState(BodyLocalState state)
   restoreRawProgramStorage(std::move(state.rawProgramStorage));
   measureTopLevelStatements = state.measureTopLevelStatements;
   onDemandBodyAnalysis = state.onDemandBodyAnalysis;
+  macroExpansionDepth = state.macroExpansionDepth;
+  macroExpandedBodies = state.macroExpandedBodies;
+  macroOutermostInvocation = std::move(state.macroOutermostInvocation);
+  macroLimitReported = state.macroLimitReported;
+  macroActiveBodies = std::move(state.macroActiveBodies);
+  proceduralActive = std::move(state.proceduralActive);
+  proceduralWork = std::move(state.proceduralWork);
+  proceduralSyntaxBudget = std::move(state.proceduralSyntaxBudget);
   constexprForFrames = std::move(state.constexprForFrames);
   constexprForExpandedBodies = state.constexprForExpandedBodies;
 }

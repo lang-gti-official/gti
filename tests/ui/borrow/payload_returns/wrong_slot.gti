@@ -1,0 +1,18 @@
+// Equal erased field types do not make distinct lifetime slots interchangeable.
+class Item<lifetime a, lifetime b> {
+public:
+  int owned = 4;
+  int&<a> first;
+  int&<b> borrowed;
+  Item(int&<a> m, int&<b> n) : first(m), borrowed(n) {}
+};
+enum class Choice<lifetime a, lifetime b> { left(Item<a,b> x), right(Item<a,b> x) };
+
+int&<a> stored<lifetime k, lifetime a, lifetime b>(Choice<a,b>&<k> value) {
+  switch (value) {
+  case Choice::left(auto& item): { return item.borrowed; }  //~ ERROR GTI-S2085
+  case Choice::right(auto& item): { return item.borrowed; }
+  }
+}
+
+int main() { return 0; }

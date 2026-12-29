@@ -853,8 +853,7 @@ detail::compileEdited(const CompilationRequest &request,
     frontend = analyzeForArtifact(request, inputs, progress, application);
     if (!frontend.canGenerateCode() ||
         !ApplicationRecords::recordable(frontend.diagnostics))
-      return records.miss("an edited function has errors or other warnings"),
-             std::nullopt;
+      return records.missForDiagnostics(frontend), std::nullopt;
     const PhaseTimeScope timeScope("gti-match-records");
     replacement = records.replacement(frontend, round + 1 == preciseRounds);
     if (!replacement && !records.widened())

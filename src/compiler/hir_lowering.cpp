@@ -1192,6 +1192,7 @@ private:
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
          .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
+         .referenceResultSuppliers = declaration.referenceResultSuppliers,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,
@@ -1654,6 +1655,104 @@ private:
              !token.source.text().empty();
     };
     const auto &program = output.program;
+    // A macro can create a lambda whose bracket has no written location.
+    // Its body still has an exact owner when this HIR contains one formation
+    // in a fully lowered creator, with that creator itself rooted in a
+    // written declaration. Demand edges alone are insufficient: a signature
+    // can name a lambda type without forming its body.
+    struct LambdaCreator {
+      std::optional<DemandNode> parent;
+      bool ambiguous = false;
+      bool demand = false;
+    };
+    const auto generatedLambda = [](const HirLambda &lambda) {
+      return lambda.source && (lambda.source->bracket().generated ||
+                               lambda.source->bracket().expansion != 0);
+    };
+    std::vector<LambdaCreator> lambdaCreators;
+    if (std::ranges::any_of(program.lambdas, generatedLambda)) {
+      lambdaCreators.resize(program.lambdas.size() + 1);
+      const auto formations = [&](const HirBody &body, DemandNode parent) {
+        for (const HirValue &value : body.values) {
+          if (value.kind != HirValueKind::Lambda || !value.lambdaTarget)
+            continue;
+          const auto id = *value.lambdaTarget;
+          if (id == 0 || id > program.lambdas.size())
+            continue;
+          auto &creator = lambdaCreators[id];
+          if (value.source != program.lambdas[id - 1].source ||
+              (creator.parent && *creator.parent != parent)) {
+            creator.ambiguous = true;
+          } else {
+            creator.parent = parent;
+          }
+        }
+      };
+      for (const auto &row : program.functions)
+        if (!row.bodyOmitted)
+          formations(row.body, {DemandKind::Function, row.id});
+      for (const auto &row : program.constructors)
+        if (!row.bodyOmitted)
+          formations(row.body, {DemandKind::Constructor, row.id});
+      for (const auto &row : program.destructors)
+        if (!row.bodyOmitted)
+          formations(row.body, {DemandKind::Destructor, row.id});
+      for (const auto &row : program.lambdas)
+        formations(row.body, {DemandKind::Lambda, row.id});
+      for (const auto &edge : trace.edges)
+        if (edge.to.kind == DemandKind::Lambda && edge.to.id > 0 &&
+            edge.to.id < lambdaCreators.size()) {
+          auto &creator = lambdaCreators[edge.to.id];
+          creator.demand |= creator.parent == edge.from;
+        }
+    }
+    enum class OwnerState { Unseen, Checking, Rooted, Unknown };
+    std::vector<OwnerState> lambdaOwnerState(lambdaCreators.size());
+    const auto rootedLambda = [&](auto &self, std::size_t id) -> bool {
+      if (id == 0 || id >= lambdaCreators.size())
+        return false;
+      auto &state = lambdaOwnerState[id];
+      if (state != OwnerState::Unseen)
+        return state == OwnerState::Rooted;
+      state = OwnerState::Checking; // A cycle has no written root.
+      const auto &creator = lambdaCreators[id];
+      if (creator.ambiguous || !creator.demand || !creator.parent ||
+          !program.lambdas[id - 1].source)
+        return false;
+      const auto parent = *creator.parent;
+      bool rooted = false;
+      switch (parent.kind) {
+      case DemandKind::Function:
+        if (parent.id > 0 && parent.id <= program.functions.size()) {
+          const auto &row = program.functions[parent.id - 1];
+          rooted = !row.bodyOmitted && row.source && row.source->body() &&
+                   written(row.source->name());
+        }
+        break;
+      case DemandKind::Constructor:
+        if (parent.id > 0 && parent.id <= program.constructors.size()) {
+          const auto &row = program.constructors[parent.id - 1];
+          rooted = !row.bodyOmitted &&
+                   (sourceOwnedGeneratedConstructor(program, row) ||
+                    (row.source && written(row.source->name())));
+        }
+        break;
+      case DemandKind::Destructor:
+        if (parent.id > 0 && parent.id <= program.destructors.size()) {
+          const auto &row = program.destructors[parent.id - 1];
+          rooted =
+              !row.bodyOmitted && row.source && written(row.source->name());
+        }
+        break;
+      case DemandKind::Lambda:
+        rooted = self(self, parent.id);
+        break;
+      default:
+        break;
+      }
+      state = rooted ? OwnerState::Rooted : OwnerState::Unknown;
+      return rooted;
+    };
     const auto recordUnresolved = [&](DemandKind kind, const auto &rows,
                                       const auto &hasOwner) {
       for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -1690,7 +1789,10 @@ private:
                           }) ||
         !recordUnresolved(DemandKind::Lambda, program.lambdas,
                           [&](const auto &row) {
-                            return row.source && written(row.source->bracket());
+                            return row.source &&
+                                   (written(row.source->bracket()) ||
+                                    (generatedLambda(row) &&
+                                     rootedLambda(rootedLambda, row.id)));
                           }) ||
         !recordUnresolved(DemandKind::Enum, program.enums,
                           [&](const auto &row) {

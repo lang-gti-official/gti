@@ -1,0 +1,23 @@
+// An unrelated nested region cannot supply a named receiver result.
+
+struct Cell { int value; Cell(int v) : value(v) {} };
+struct Pair<lifetime a, lifetime b> {
+  Cell&<a> first;
+  Cell&<b> second;
+  Pair(Cell&<a> x, Cell&<b> y) : first(x), second(y) {}
+};
+class Carrier<lifetime a, lifetime b> {
+  Pair<a,b> pair;
+  Pair<b,a> swapped;
+public:
+  Carrier(Cell&<a> x, Cell&<b> y)
+      : pair(Pair<a,b>(x,y)), swapped(Pair<b,a>(y,x)) {}
+  int&<a> get() && {
+    auto& unused = this.pair.second.value;
+    return this.pair.second.value;  //~ ERROR GTI-S2127
+  }
+};
+int&<a> relay<lifetime a, lifetime b>(Cell&<a> x, Cell&<b> y) {
+  return Carrier(x,y).get();
+}
+int main() { Cell x{1}; Cell y{2}; return relay(x,y); }

@@ -4304,7 +4304,10 @@ void Frontend::verifyLowering(
         if (options.recordWrittenUses || result.reusedDiagnosticInventory) {
           const auto ids = persistentInstanceIdentities(model, checked);
           result.diagnosticInventory = applicationInventory(
-              model, result.sourceGraph, checked, complete.program, ids);
+              model, result.sourceGraph, checked, complete.program, ids,
+              result.reusedDiagnosticInventory
+                  ? InventoryProof::MatchedDemandClosure
+                  : InventoryProof::Unverified);
         }
         if (capturePointers) {
           diagnosticPointers = pointers(complete.program);
@@ -4475,7 +4478,8 @@ void Frontend::verifyLowering(
     // the executable record must assume only executable implementations.
     result.diagnosticInventory =
         applicationInventory(model, result.sourceGraph, result.hir, result.mir,
-                             persistentInstanceIdentities(model, result.hir));
+                             persistentInstanceIdentities(model, result.hir),
+                             InventoryProof::MatchedDemandClosure);
     result.mir.setHiddenImplementations(*executableHidden);
     result.hir.setHiddenImplementations(*std::move(executableHidden));
   }

@@ -1,0 +1,21 @@
+// The lifetime of a stored reference cannot cover a different field owned by the enum.
+class Item<lifetime a> {
+public:
+  int&<a> borrowed;
+  int owned = 4;
+  Item(int&<a> n) : borrowed(n) {}
+};
+enum class Choice<lifetime a> { left(Item<a> x), right(Item<a> x) };
+
+int&<a> field<lifetime k, lifetime a>(Choice<a>&<k> value) {
+  switch (value) {
+  case Choice::left(auto& item): { return item.owned; }  //~ ERROR GTI-S2085
+  case Choice::right(auto& item): { return item.owned; }
+  }
+}
+
+int main() {
+  int n = 1;
+  Choice<_> choice = Choice<_>::left(Item<_>(n));
+  return field(choice) - 4;
+}

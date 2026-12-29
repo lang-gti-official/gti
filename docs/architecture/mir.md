@@ -741,6 +741,21 @@ uses the guarded field path to select the external owner. The call still
 produces the runtime address. Copying an owned record of inline scalar data
 out of a fallible borrow carries its value independently of the access loan.
 
+When a function returns a reference through an enum pattern, a field
+owned by the enum can only lend the lifetime of the enum borrow. A stored
+reference can instead lend its own lifetime. Semantics resolves the lifetime
+arguments for each variant and records which parameter, payload lane and
+field path can supply the result under all declared bounds. HIR and MIR
+carry these rows with the function contract. The staged MIR format is 9.
+Older programs must be rebuilt because they lack these rows.
+
+For a projected stored reference, the return loan retains the owner while
+the operand names the selected field's address. Body verification checks
+the binding's unique dominating initialization and the projected access.
+Program verification matches the extraction and field path to a supplier
+for the active variant. Another field of the same type cannot substitute
+for one whose lifetime satisfies the contract.
+
 When a borrowing object moves into an enum payload, its stored loan
 passes to the enum. For a guard, the transfer must match the staged
 argument and cleanup handoff. The enum keeps the owner borrowed through
@@ -1115,8 +1130,10 @@ inspection and replay; the retired private construction-preflight identity is
 not serialized.
 A class's stored-reference inventory includes each non-interface base's paths,
 named by the declaring base's field symbols: an inherited field is a `Field`
-projection of the derived place, so no separate base path kind exists. A base
-initializer whose selected constructor stores reference arguments stages like
+projection of the derived place, so no separate base path kind exists. When
+lowering a reborrow, resolve each field symbol through the concrete bases.
+Only a unique path can select a stored referent independently of its siblings.
+A base initializer whose selected constructor stores reference arguments stages like
 any other base and publishes each stored argument as an escaping `Stored` loan
 with no storage field; the constructor summary and field-origin replay follow
 the base constructor's own origins for the same flattened paths. A reference
@@ -1399,6 +1416,78 @@ dependency, which is none for ownerless text. A temporary accessor result's
 carrier is rooted at the returned referent, and a binding that retains the
 accessor's loan does not move the carrier's source back to the owner. The program verifier admits ownerless text at that exact referent only
 under its result loan.
+
+For an indexed inline array receiver, verification follows the typed field and
+index projections from the binding. A shared field returned through another
+accessor stays relative to that accessor's referent. The verifier checks the
+unique producing call and the child's exact path and parent. For a temporary
+carrier constructed from a shared reference field of a parameter, lowering
+retains both the parameter loan and its stored dependency. Verification
+reconstructs the field path from the formal type and the staged argument.
+Replacing the owner while the child is live still conflicts with the borrow.
+
+The entry inventory includes every unconditional stored reference, with each
+field's own permission. Reading a mutable stored reference through a shared
+parameter yields read-only access and retains its lender. Return-flow
+reconstruction consumes the exact staged field address, independently of the
+parameter loan's whole retained group.
+
+For a result field written in a named region, a reference parameter's physical
+storage supplies it only when the written outer region supplies that region.
+The stored fields are checked separately against their own regions. Elided
+result regions and unresolved parameter syntax retain conservative suppliers.
+A whole-input mapping through a local reference alias uses its verified
+physical address; the alias's external stored dependencies remain separate.
+
+Scalar reference arguments retain their executed referent loans when getters
+supply aggregate fields. The physical-shell mapping for a reference to a
+borrow-carrying object does not replace that scalar referent with its staged
+reference place. Nearby owner-expiry checks still reject the returned borrow.
+
+Copying an exact, independently rooted shared field does not acquire a mutable
+sibling's parent authority. Conditional mappings, aggregate ancestry and a
+selected dependency with its own parent retain the existing conservative chain;
+this rule cannot erase an exclusive ancestor.
+
+A result naming a receiver lifetime maps every nested stored-reference path
+through the declaring classes and their lifetime substitutions. An unknown
+path retains its conservative supplier. A receiver contract that excludes
+other stored paths requires independently reconstructed return flow, even
+when its class-bound lifetime is not an explicit argument contract. Missing
+flow cannot authorize the narrower summary, including when every receiver
+supplier is omitted from a receiver/argument union.
+
+Precise return reconstruction materializes the full typed external-reference
+inventory of receivers and by-value formals, including single-reference
+carriers. A staged entry loan's executed address selects from the carrier's
+current complete contents; an entry description never restores facts after a
+write or an unknown mutable call. Equivalent place IDs must retain the same
+typed formal path, permission, storage identity and availability.
+
+Return-loan observations are recorded when their borrow executes, before
+cleanup can discard the carrier read at that point. Control-flow joins retain
+all observed owners and become unknown if any incoming proof is unknown.
+A retained carrier may protect several observed owners, but coverage comes
+from its current independently reconstructed contents. Owned class-field
+projections of a call result retain its complete observed owners; a new
+reference crossing, unknown result, missing owner or permission upgrade does
+not receive this proof.
+
+When an owner-aware accessor lends a carrier, a subsequent getter may
+return that carrier's external referent rather than storage inside the
+container element. The compact stored-reference path requires the first
+invocation's independently reconstructed, known singleton live contents,
+its exact retained group, and a complete typed singleton reference inventory.
+Direct chains and named reference aliases then use the same source and lender
+checks. Unknown contents or an unrelated retained group cannot select this
+path; ordinary physical projection checks remain in force.
+
+A view of a materialized owning temporary borrows the temporary's allocation.
+For example, a span of a temporary vector of string views expires when the
+vector is destroyed, even if the strings remain live. Lowering preserves the
+receiver's exact materialization as the source so the lifetime check can
+distinguish immediate use from retaining the span.
+
 Conversely, a completed call with no reference or borrowed-state result can
 retire an unretained transient accessor loan even when its receiver is an
 owning member projected from that accessor. Lowering uses the already
@@ -2189,7 +2278,10 @@ marker role used by `?` propagation, which through `std::tryable` branches on
 its `has_value` call and returns the residual's construction or registered conversion. Each propagation
 failure edge retains a path-exclusive boundary alongside the one ordinary
 continuation boundary, so verification can prove exact temporary and lexical
-cleanup without reopening HIR. Program v48 and body v44 serialize the exact
+cleanup without reopening HIR. If propagation leaves nested result regions,
+the residual path unwinds each region from the inside out. Each region's locals
+end before the enclosing expression's loans and temporaries. The success path
+keeps its original scope and temporary state. Program v48 and body v44 serialize the exact
 designated stored-reference field on a by-value carrier's `Stored` entry loan.
 Verification binds that field to the unprojected formal-parameter source and
 uses it to prove the exact runtime referent or returned carrier transfer without
@@ -4150,6 +4242,15 @@ body, so a returned call that relays a local reference alias of one
 (`int& local = fallback; return pick(local);`) walks through the alias's
 `Local` loan, as it does through an alias of receiver storage.
 
+A complete enum-result contract orders retained owners by result field, which
+may differ from the legacy scalar supplier order. For a guarded read-only row
+sourced directly from a staged reference argument, the call verifier derives the
+primary address from that exact row of the independently verified callee summary.
+The stage must match the call, formal index, type and read-borrow operation.
+The full conditional dependency-group proof still checks every result field,
+variant condition and retained owner. Attached result metadata alone cannot
+authorize a different source.
+
 A consumed temporary receiver whose stored group is exclusive may hand its
 read-only class-region result to the group's suspended parent authority only
 when that group is not lifecycle-bound and retires within the full
@@ -4952,6 +5053,16 @@ and annotate payload constructions, call results and local reads and moves.
 The program verifier checks each annotation against its own reconstruction. A local's set after an `if` joins both branches' owners and
 alternatives; a loop forgets every local set, a `switch` keeps only sets no arm
 changed, and lending a local mutably forgets its set.
+
+When several whole-value stores attach different loan groups to the same
+binding, a read-only call borrowing that binding must use the group reaching
+the call. The verifier follows the exact typed producer and checks its group
+against executable store effects. Every incoming path must agree. A write,
+an expired loan or an unknown effect invalidates the proof. The full list of
+owners, permissions and guards must agree with the reconstructed value. A
+compact constructor loan can omit its sole field path only when the typed
+constructor proof recovers that path. A constructor retaining the call result
+must observe the same live group and preserve all its owners.
 
 A loan's carriers are MIR's own: a loan starts with the binding or formal
 that holds it, and lowering each later transfer records its recipient.

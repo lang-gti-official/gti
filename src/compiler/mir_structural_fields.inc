@@ -384,7 +384,7 @@ MIR_LABELED_RECORD(MirFieldDrop, MIR_FIELD_DROP_MEMBERS)
 #define MIR_FUNCTION_CONTRACT_MEMBERS(idOf) \
   id, idOf(HostFunction, declaration), typeArguments, valueArguments, \
       owner, returnType, parameterTypes, publishedTextFields, \
-      declaredStores, storedOnlyResultParameters, dependentTextReturn, \
+      declaredStores, storedOnlyResultParameters, referenceResultSuppliers, dependentTextReturn, \
       parameterBindings, entryKind, \
       entryArgumentAppendTarget, staticMember, receiverMutability, \
       overloadedOperator, constexprFunction, proceduralFunction, \

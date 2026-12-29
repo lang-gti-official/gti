@@ -26,6 +26,9 @@ struct RegistryDependency {
   std::string alias;
   RegistryPackageKey key;
   std::string requirement;
+  // Both roles participate in resolution. Only ordinary edges grant imports
+  // to the program. Build edges grant imports to the host build script.
+  bool build = false;
   bool operator==(const RegistryDependency &) const = default;
 };
 
