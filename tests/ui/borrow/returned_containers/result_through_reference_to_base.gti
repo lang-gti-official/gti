@@ -1,7 +1,6 @@
-// Valid, and still rejected: an override called through an interface reference
-// may store any borrow it reaches, so the later read has no owner that is known
-// to be alive.
-//@ check-fail
+// The elements that a call through a base or interface reference returns borrow
+// what their lifetime names and not the object, which may change or end.
+//@ run-pass
 import std.vector;
 
 class Plain<lifetime a> {
@@ -40,7 +39,7 @@ int throughClass(int& n) {
   Source<_>& s = i;
   std::vector<Plain<_>> v = s.all();
   i.items.clear();
-  return v[0u64].get();  //~ ERROR GTI-S2017
+  return v[0u64].get();
 }
 
 int throughInterface(int& n) {
@@ -51,7 +50,7 @@ int throughInterface(int& n) {
     Supply<_>& s = i;
     v = s.all();
   }
-  return v[0u64].get();  //~ ERROR GTI-S2017
+  return v[0u64].get();
 }
 
 int main() {
