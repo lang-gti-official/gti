@@ -1,0 +1,26 @@
+// A shared owner is moved out of the block in which the text ends.
+//@ check-fail
+//@ slow
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+int main() {
+  mut std::shared_ptr<Note> owner = std::shared_ptr<Note>();
+  {
+    std::string text{"a text that is long enough for the heap"};
+    std::shared_ptr<Note> inner = std::make_shared<Note>(Note(text.view()));  //~ ERROR GTI-S2017
+    owner = std::move(inner);
+  }
+  return 0;
+}

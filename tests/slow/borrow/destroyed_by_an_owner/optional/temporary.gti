@@ -1,0 +1,29 @@
+// An optional is a temporary argument, and the next argument changes the text.
+//@ check-fail
+//@ slow
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+void take(std::optional<Note> owner, int32_t number) {}
+
+int32_t change(mut std::string& text) {
+  text = std::string("another text that is long enough for the heap");
+  return 0;
+}
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  take(std::optional<Note>(Note(text.view())), change(text));  //~ ERROR GTI-S2017
+  return 0;
+}

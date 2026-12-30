@@ -1,0 +1,25 @@
+// A shared mutex destroys an object that reads a text. The text changes before the owner ends.
+//@ check-fail
+//@ slow
+//@ execution-profile: concurrent
+import std.memory;
+import std.mutex;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  std::shared_ptr<std::mutex<Note>> owner = std::make_shared<std::mutex<Note>>(Note(text.view()));
+  text = std::string("another text that is long enough for the heap");  //~ ERROR GTI-S2017
+  return 0;
+}

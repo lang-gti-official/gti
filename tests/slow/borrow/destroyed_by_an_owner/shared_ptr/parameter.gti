@@ -1,0 +1,26 @@
+// A shared owner is a parameter, which ends after the locals of the function.
+//@ check-fail
+//@ slow
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+void change(mut std::shared_ptr<Note> owner) {
+  std::string text{"a text that is long enough for the heap"};
+  owner = std::make_shared<Note>(Note(text.view()));  //~ ERROR GTI-S2017
+}
+
+int main() {
+  change(std::shared_ptr<Note>());
+  return 0;
+}

@@ -1,0 +1,27 @@
+// A mutex is returned with a text of the function.
+//@ check-fail
+//@ slow
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+std::mutex<Note> make() {
+  std::string text{"a text that is long enough for the heap"};
+  return std::mutex<Note>(Note(text.view()));  //~ ERROR GTI-S2017
+}
+
+int main() {
+  std::mutex<Note> owner = make();
+  return 0;
+}

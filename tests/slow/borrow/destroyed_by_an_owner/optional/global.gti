@@ -1,0 +1,24 @@
+// An optional is a global, and keeps a text of a function.
+//@ check-fail
+//@ slow
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+mut std::optional<Note> owner = std::optional<Note>();  //~ WARN GTI-S2143
+
+int main() {
+  std::string text{"a text that is long enough for the heap"};
+  owner = std::optional<Note>(Note(text.view()));  //~ ERROR GTI-S2045
+  return 0;
+}

@@ -1,0 +1,29 @@
+// An optional is assigned in a constructor, with a text that ends there.
+//@ check-fail
+//@ slow
+import std.optional;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+struct Holder {
+  mut std::optional<Note> owner;
+  Holder() : owner(std::optional<Note>()) {
+    std::string text{"a text that is long enough for the heap"};
+    this.owner = std::optional<Note>(Note(text.view()));  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  Holder holder{};
+  return 0;
+}

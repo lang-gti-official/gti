@@ -1,0 +1,28 @@
+// A hash map destroys an object that reads a text. The text changes before the owner ends.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.unordered_map;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+std::unordered_map<int32_t, Note> filled(Note note) {
+  mut std::unordered_map<int32_t, Note> values{};
+  values.insert(1, std::move(note));
+  return std::move(values);
+}
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  std::unordered_map<int32_t, Note> owner = filled(Note(text.view()));
+  text = std::string("another text that is long enough for the heap");  //~ ERROR GTI-S2017
+  return 0;
+}

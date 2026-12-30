@@ -1,0 +1,24 @@
+// A pair destroys an object that reads a text. It ends before the text changes.
+//@ run-pass
+//@ stdout: a text that is long enough for the heap
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  {
+    std::pair<Note, int32_t> owner = std::pair<Note, int32_t>(Note(text.view()), 1);
+  }
+  text = std::string("another text that is long enough for the heap");
+  return 0;
+}

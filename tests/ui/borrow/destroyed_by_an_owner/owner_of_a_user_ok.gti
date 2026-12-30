@@ -1,0 +1,53 @@
+// An owner that a user wrote destroys an object that reads a text. It ends before the text
+// changes.
+//@ run-pass
+//@ stdout: a text that is long enough for the heap
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text that it keeps.
+class Note {
+  std::string_view text;
+public:
+  Note(std::string_view text) : text(text) {}
+  Note(Note&& other) = default;
+  ~Note() { std::println(this.text); }
+};
+
+extern "C" {
+  void* malloc(uint64_t size);
+  void free(void* address);
+}
+
+class Owned<std::storage_element T> {
+  mut T* address = nullptr;
+public:
+  Owned() = default;
+  Owned(T value) {
+    unsafe {
+      this.address = std::typed_address<T>(malloc(std::layout_of<T>().bytes));
+      std::construct_at(this.address, std::move(value));
+    }
+  }
+  Owned(Owned<T>& other) = delete;
+  Owned(Owned<T>&& other) = default;
+  ~Owned() {
+    if (this.address != nullptr) {
+      unsafe {
+        std::destroy_at(this.address);
+        free(std::erase_address(this.address));
+      }
+    }
+  }
+};
+
+int main() {
+  mut std::string text{"a text that is long enough for the heap"};
+  {
+    Owned<Note> owner = Owned<Note>(Note(text.view()));
+  }
+  text = std::string("another text that is long enough for the heap");
+  return 0;
+}
