@@ -664,12 +664,14 @@ def consumed(method: str, destructor: str, stored: str, receiver: str) -> Route:
         holders=ONE, twin=f"consumed.{method}_none_{stored}_{receiver}" if wrong else "")
 
 
-def initialized_base(name: str, functions: tuple[str, str], good: tuple[str, str], wrong: tuple[str, str]) -> tuple[Route, Route]:
-    """An object whose constructor hands something to its base, used right and wrong. `n` is the result."""
+def initialized_base(name: str, functions: tuple[str, str], good: tuple[str, str], wrong: tuple[str, str],
+                     shape: str = "base_initializer") -> tuple[Route, Route]:
+    """An object whose constructor hands something to its base, or another whole program, used right and wrong.
+    `n` is the result."""
     def route(ending: str, steps: tuple[str, str], never: bool) -> Route:
         return variant(name + ending, T(*functions), NONE, T(*steps), Pair("n", "n"), None, repeatable=False, inner=True,
                        never=never, owners=("int",), holders=ONE, imports=("std.utility", "std.vector"),
-                       twin=f"base_initializer.{name}" if never else "")
+                       twin=f"{shape}.{name}" if never else "")
     return route("", good, False), route("_wrong", wrong, True)
 
 
@@ -700,6 +702,37 @@ def on_list(gti: str, rust: str) -> tuple[str, str]:
 
 SEEN = ("struct Seen<lifetime a> {\n  int&<a> to;\n  Seen(int&<a> to) : to(to) {}\n};\n", "struct Seen<'a> { to: &'a i32 }\n")
 
+OPEN_SHELF = (SEEN[0] + "class Shelf<T> {\npublic:\n  mut T kept;\n  Shelf(T kept) : kept(kept) {}\n"
+         "  T& last() { return this.kept; }\n  mut T& edit() mut { return this.kept; }\n};\n",
+         SEEN[1] + "struct Shelf<T> { kept: T }\nimpl<T> Shelf<T> {\n  fn new(kept: T) -> Self { Shelf { kept } }\n"
+         "  fn last(&self) -> &T { &self.kept }\n  fn edit(&mut self) -> &mut T { &mut self.kept }\n}\n")
+
+
+def selected(result: str) -> tuple[str, str]:
+    return (OPEN_SHELF[0] + f"int&<{result}> number<lifetime a, lifetime b>(Shelf<Seen<a>>&<b> shelf) {{ return shelf.last().to; }}",
+            OPEN_SHELF[1] + f"fn number<'a, 'b>(shelf: &'b Shelf<Seen<'a>>) -> &'{result} i32 {{ shelf.last().to }}")
+
+
+# The reference that a selected object holds, not a borrow of that object.
+SELECTED_REFERENCES = tuple(route for pair in (
+    initialized_base("returned", selected("a"),
+                     ("int x = 1;\n  int y = 2;\n  mut Shelf<Seen<_>> shelf{Seen(x)};\n  int& r = number(shelf);\n"
+                      "  shelf.edit() = Seen(y);\n  int n = r;",
+                      "let x = 1;\n  let y = 2;\n  let mut shelf = Shelf::new(Seen { to: &x });\n  let r = number(&shelf);\n"
+                      "  *shelf.edit() = Seen { to: &y };\n  let n = *r;"),
+                     ("mut int x = 1;\n  mut Shelf<Seen<_>> shelf{Seen(x)};\n  int& r = number(shelf);\n  x = 2;\n  int n = r;",
+                      "let mut x = 1;\n  let mut shelf = Shelf::new(Seen { to: &x });\n  let r = number(&shelf);\n  x = 2;\n"
+                      "  let n = *r;"), "selected_reference"),
+    initialized_base("for_the_shelf", selected("b"),
+                     ("int x = 1;\n  int y = 2;\n  mut Shelf<Seen<_>> shelf{Seen(x)};\n  int n = number(shelf);\n"
+                      "  shelf.edit() = Seen(y);",
+                      "let x = 1;\n  let y = 2;\n  let mut shelf = Shelf::new(Seen { to: &x });\n  let n = *number(&shelf);\n"
+                      "  *shelf.edit() = Seen { to: &y };"),
+                     ("int x = 1;\n  int y = 2;\n  mut Shelf<Seen<_>> shelf{Seen(x)};\n  int& r = number(shelf);\n"
+                      "  shelf.edit() = Seen(y);\n  int n = r;",
+                      "let x = 1;\n  let y = 2;\n  let mut shelf = Shelf::new(Seen { to: &x });\n  let r = number(&shelf);\n"
+                      "  *shelf.edit() = Seen { to: &y };\n  let n = *r;"), "selected_reference"),
+) for route in pair)
 BASE_INITIALIZERS = tuple(route for pair in (
     initialized_base("list", base_of(LIST_KIND),
                 on_list("{ mut Derived<_> d{list}; d.kept.push_back(2); }\n  int n = list[1u64];",
@@ -821,6 +854,7 @@ INHERITANCE = Group(
         Shape("override_returns", (
             picks_through("receiver", "this.own", "self.own"),
             picks_through("parameter", "hint", "hint", never=True, unrelated=True))),
+        Shape("selected_reference", SELECTED_REFERENCES),
         Shape("base_initializer", BASE_INITIALIZERS, approximate="a base class is a field in Rust"),
         PROMISES,
     ))

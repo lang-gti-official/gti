@@ -1026,6 +1026,9 @@ brk('every conflict of a library is left to the program', CHECK,
 brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
     '  into.chosenElsewhere = !certain(into) && !certain(from) &&\n', '  into.chosenElsewhere = (BROKEN || (!certain(into) && !certain(from))) &&\n')
 
+brk('a stored reference of a selected object is the object', LOWERING,
+    '                    !nativeVerification || producer == *statement.value\n', '                    BROKEN || !nativeVerification || producer == *statement.value\n')
+
 
 order = []
 

@@ -1,0 +1,20 @@
+// A `mut` reference read through a borrow of its holder lives only as long as that
+// borrow. Otherwise a second call would give the same number to two writers.
+//! GTI-S2127
+//! native
+import std.utility;
+struct Slot<lifetime a> { mut int&<a> number; Slot(mut int&<a> number) : number(number) {} };
+struct Shelf<T> {
+  mut T kept;
+  Shelf(T kept) : kept(std::move(kept)) {}
+  mut T& edit() mut { return this.kept; }
+};
+mut int&<a> number<lifetime a, lifetime b>(mut Shelf<Slot<a>>&<b> shelf) { return shelf.edit().number; }
+int main() {
+  mut int four = 4;
+  mut Shelf<Slot<_>> shelf{Slot(four)};
+  mut int& one = number(shelf);
+  mut int& other = number(shelf);
+  one = 5;
+  return other - 5;
+}
