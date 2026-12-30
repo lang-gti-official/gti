@@ -111,6 +111,8 @@ constexpr const char *kStructureNestingDetail =
 
 class Evaluation {
 public:
+  bool outsideStorage = false;
+
   Evaluation(const MirProgram &program, MirConstantLimits limits)
       : program(program), limits(limits) {}
 
@@ -1187,8 +1189,10 @@ private:
         owner = &program.module();
       // Storage without an initializer body in this program stays outside
       // the profile, as before, rather than becoming an authoritative error.
-      if (!owner)
+      if (!owner) {
+        outsideStorage = true;
         return {.failure = ConstantEvaluationFailure::UnsupportedExpression};
+      }
       if (std::find(initializedStorageBodies.begin(),
                     initializedStorageBodies.end(),
                     owner) != initializedStorageBodies.end())
@@ -5066,7 +5070,10 @@ MirConstantEvaluation StagedMirProgram::evaluate(
     MirBodyAddress root, std::span<const ConstantValue> arguments,
     MirConstantLimits limits, const std::optional<ConstantValue> &receiver,
     std::size_t *headroom) const {
-  return Evaluation(*this, limits, headroom).run(root, arguments, receiver);
+  Evaluation evaluation(*this, limits, headroom);
+  auto result = evaluation.run(root, arguments, receiver);
+  result.outsideStorage = evaluation.outsideStorage;
+  return result;
 }
 
 MirConstantEvaluation

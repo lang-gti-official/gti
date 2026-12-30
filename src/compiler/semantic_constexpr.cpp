@@ -3526,6 +3526,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       expressionRoot || context.requireMir || closure->requiresMir;
   // The old checker refused such a result before anything ran.
   if (nativeConstants() && expressionRoot && result.detail.empty() &&
+      result.failure == ConstantEvaluationFailure::UnsupportedExpression &&
+      result.outsideStorage && containsBorrowedState(info->returnType))
+    result.failure = ConstantEvaluationFailure::NonConstantReference;
+  if (nativeConstants() && expressionRoot && result.detail.empty() &&
       result.failure == ConstantEvaluationFailure::NonConstantReference &&
       containsBorrowedState(info->returnType))
     result.detail = "A published constexpr borrow must refer to immutable "
