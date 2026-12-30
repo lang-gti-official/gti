@@ -991,6 +991,14 @@ bool ClosedCalls::stopsAt(const MirFunctionInstance &callee) const {
   return row && row->determined;
 }
 
+bool ClosedCalls::stopsAt(const MirConstructorInstance &callee) const {
+  if (!staged || callee.definitionKind == MirDefinitionKind::Source)
+    return false;
+  const RegionRelations *const row =
+      program.regionRelations({MirBodyKind::Constructor, callee.id});
+  return row && row->determined;
+}
+
 ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program,
                          bool staged)
     : program(program), staged(staged) {
@@ -1384,6 +1392,15 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
       case MirInstructionKind::EnsureThreadLocal:
       case MirInstructionKind::BeginThreadLocals:
         break;
+      }
+      const auto *const made =
+          calls && instruction.constructorTarget
+              ? program.findConstructorInstance(*instruction.constructorTarget)
+              : nullptr;
+      if (made && calls->stopsAt(*made)) {
+        // Nothing of the program runs after this either.
+        boundary = false;
+        std::erase(node.invokes, CalleeKey{MirBodyKind::Constructor, made->id});
       }
       if (boundary)
         node.direct.known = false;

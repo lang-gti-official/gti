@@ -2855,7 +2855,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     provider.needPrimaryBody = [this](const FunctionDecl &body) {
       noteBodyNeed(&body);
     };
-    HirLowerer lowerer(target);
+    HirLowerer lowerer(
+        target, HirLoweringScope{.constantConstructorSignatures =
+                                     nativeConstants() && !context.procedural});
     auto hir = [&] {
       const PhaseTimeScope lowerScope("constexpr-staged-hir");
       const StagedModelReading reading(lendingModel, lentEntry);
@@ -2904,6 +2906,15 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             constexprFailure(hir.constantRejection->location,
                              ConstantEvaluationFailure::UnsupportedExpression,
                              std::move(hir.constantRejection->reason));
+      // The source interpreter reached this limit. No source runs before the
+      // lifetime check has accepted it, so its message is given here.
+      if (nativeConstants() && hir.endlessDefault) {
+        recordLimitExhaustion(context, &CompileLimits::constexprDepth);
+        context.stagingRejection = constexprFailure(
+            *hir.endlessDefault, ConstantEvaluationFailure::ResourceLimit,
+            "The constexpr call depth exceeded the compiler limit of " +
+                std::to_string(compileLimits.constexprDepth) + ".");
+      }
       return std::nullopt;
     }
     if (stagedConstants->instances) {
@@ -3640,9 +3651,20 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               return statementLocated(next->terminator.hirStatement);
           return std::nullopt;
         }
+        std::optional<Token> before;
         for (const auto &instruction : block->instructions) {
+          auto token = located(instruction.hirValue);
+          // A call that the source doesn't write, such as the question that
+          // `?` asks, is where the operand before it is. The source
+          // interpreter names that place as well.
           if (instruction.id == instructionId)
-            return located(instruction.hirValue);
+            return token || !nativeConstants() ||
+                           result.failure !=
+                               ConstantEvaluationFailure::RuntimeOnlyCall
+                       ? token
+                       : before;
+          if (token)
+            before = std::move(token);
         }
       }
     }
@@ -3694,13 +3716,25 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // runtime-only call.
     if (target != nullptr && target->constexprFunction)
       noteBodyNeed(target->bodyDeclaration());
+    std::string called = target != nullptr ? target->qualifiedName : "";
+    // A conformance has no name in the source, so only the member's is shown.
+    if (const auto scope = called.find("__gti_conformance_");
+        nativeConstants() && scope != std::string::npos)
+      if (const auto member = called.find("::", scope);
+          member != std::string::npos)
+        called.erase(scope, member + 2 - scope);
     const std::string name =
-        target != nullptr ? "'" + target->qualifiedName + "'" : "The callee";
+        target != nullptr ? "'" + called + "'" : "The callee";
     result.detail =
         target != nullptr && target->constexprFunction
             ? "The constexpr definition of " + name +
                   " must be available before this constant-evaluated call."
             : name + " is not constexpr.";
+    if (const auto *made =
+            mirProgram.findConstructorInstance(result.runtimeConstructor))
+      if (const auto *owner = mirProgram.findClassInstance(made->owner))
+        result.detail = "The selected constructor of '" +
+                        typeSpelling(owner->type) + "' is not constexpr.";
   }
   // Library internals are not the user's to fix: a failure executed inside a
   // compiler-trusted unit is reported at the evaluation site that required

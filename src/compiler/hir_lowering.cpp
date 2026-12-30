@@ -46,6 +46,7 @@ public:
         expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
+        constantConstructorSignatures(scope.constantConstructorSignatures),
         inspectsApart(scope.inspectsApart),
         beforeInspected(std::move(scope.beforeInspected)),
         overlook(std::move(scope.overlook)),
@@ -729,6 +730,7 @@ private:
     constantFunctions.clear();
     constantConstructors.clear();
     constantUnavailableFunctions.clear();
+    constantUnavailableConstructors.clear();
     instanceIndex = HirInstanceIndex();
     nextValueId = 1;
     nextBindingId = 1;
@@ -758,6 +760,7 @@ private:
     constructorAnalyses.clear();
     retainedSourceStatements.clear();
     activeDefaultArguments.clear();
+    conditionalOperands = 0;
     activeDefaultSourceLocation.reset();
     currentSourceFunctionName.clear();
     collectionResults.clear();
@@ -1384,7 +1387,14 @@ private:
     // Designated construction selects a generated constructor that only stores
     // its inputs. No source body has to complete before it can run.
     const bool designated = !construction.designatedArguments.empty();
-    if (constantClosure && !implicitTransfer &&
+    // As for a function: the evaluator stops where such a constructor is
+    // reached, and its body is never lowered.
+    const bool signatureOnly =
+        constantClosure && constantConstructorSignatures && !constant &&
+        !defaulted && !designated && !construction.generatedDefault &&
+        construction.kind == ConstructorKind::Ordinary &&
+        construction.declaration != nullptr && construction.constructor != 0;
+    if (constantClosure && !signatureOnly && !implicitTransfer &&
         !construction.generatedDefault &&
         (!constant ||
          (!defaulted && !designated &&
@@ -1461,7 +1471,8 @@ private:
          .id = id,
          .sourceUnit = output.program.classes[*owner - 1].sourceUnit,
          .declaration = identity,
-         .source = generatedBody ? nullptr : construction.declaration,
+         .source = generatedBody || signatureOnly ? nullptr
+                                                  : construction.declaration,
          .generatedDefault = generatedBody,
          .constexprConstructor = constant,
          .requiresUnsafe =
@@ -1480,6 +1491,8 @@ private:
                                ? declaration->declaredStores
                                : std::vector<DeclaredStore>{},
          .instantiationSite = std::move(site)});
+    if (signatureOnly)
+      constantUnavailableConstructors.emplace(id, construction.declaration);
     instanceIndex.recordConstructor(identity, *owner,
                                     construction.typeArguments,
                                     construction.valueArguments, id);
@@ -3984,6 +3997,13 @@ private:
   void processConstructor(std::size_t index) {
     const DemandScope demandScope(*this, DemandKind::Constructor, index + 1);
     (void)demand(DemandKind::Class, output.program.constructors[index].owner);
+    if (const auto unavailable =
+            constantUnavailableConstructors.find(index + 1);
+        unavailable != constantUnavailableConstructors.end()) {
+      lowerSignatureOnly(output.program.constructors[index],
+                         unavailable->second->parameters());
+      return;
+    }
     if (bindPackageConstructor(index))
       return;
     const HirConstructorInstance snapshot = output.program.constructors[index];
@@ -6592,7 +6612,8 @@ private:
     if (expression == nullptr) {
       return std::nullopt;
     }
-    if (!activeDefaultArguments.insert(expression).second) {
+    if (!activeDefaultArguments.emplace(expression, conditionalOperands)
+             .second) {
       lifecycleValid = false;
       return std::nullopt;
     }
@@ -8154,8 +8175,10 @@ private:
     } else if (const auto *conditional = exprAs<ConditionalExpr>(raw)) {
       kind = HirValueKind::Conditional;
       lowerOperand(conditional->condition());
+      ++conditionalOperands;
       lowerOperand(conditional->thenExpression());
       lowerOperand(conditional->elseExpression());
+      --conditionalOperands;
     } else if (const auto *conversion = exprAs<Conversion>(raw)) {
       kind = HirValueKind::Conversion;
       lowerOperand(conversion->value());
@@ -8185,6 +8208,11 @@ private:
                                       tokenSpan(initializer->brace()),
                                       discoveryOrigin);
           }
+          if (const auto active = activeDefaultArguments.find(argument);
+              constantClosure && !output.endlessDefault &&
+              active != activeDefaultArguments.end() &&
+              active->second == conditionalOperands)
+            output.endlessDefault = initializer->brace();
           if (auto lowered = lowerDefaultArgument(
                   argument,
                   declarationDefault && defaults ? defaults->model : model,
@@ -8365,7 +8393,9 @@ private:
       kind = HirValueKind::Logical;
       operation = logical->oper().kind;
       lowerOperand(logical->left());
+      ++conditionalOperands;
       lowerOperand(logical->right());
+      --conditionalOperands;
     } else if (const auto *fold = exprAs<PackFold>(raw)) {
       kind = HirValueKind::PackFold;
       if (const auto *pattern = exprAs<Call>(fold->pattern().get())) {
@@ -9798,6 +9828,7 @@ private:
   const SourceGraph *packageGraph;
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
+  bool constantConstructorSignatures = false;
   // While `inspected` is made.
   bool inspectsEveryBody = false;
   bool inspectsApart = false;
@@ -9856,6 +9887,8 @@ private:
   // Signature-only instances of callees outside the completed constant
   // closure; see enqueueFunction.
   std::vector<HirFunctionInstanceId> constantUnavailableFunctions;
+  std::unordered_map<HirConstructorInstanceId, const ConstructorDecl *>
+      constantUnavailableConstructors;
   std::size_t processedClasses = 0;
   HirInstanceIndex instanceIndex;
   std::size_t processedFunctions = 0;
@@ -9883,7 +9916,9 @@ private:
                      std::unique_ptr<SemanticInstanceAnalysis>>
       constructorAnalyses;
   std::unordered_set<const Stmt *> retainedSourceStatements;
-  std::unordered_set<const Expr *> activeDefaultArguments;
+  // Each with the number of conditions around it.
+  std::unordered_map<const Expr *, std::size_t> activeDefaultArguments;
+  std::size_t conditionalOperands = 0;
   std::optional<SourceLocationLiteral> activeDefaultSourceLocation;
   // The initializer whose own value is being lowered beneath its contextual
   // construction.

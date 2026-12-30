@@ -446,8 +446,14 @@ brk('a constant that holds an open type is accepted', BODY,
     '    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes', '    if (BROKEN)\n      return false;\n    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes',
     unnoticed='no evaluation starts with a value of an open type')
 brk('a constant may not reach a runtime call', STAGED,
-    '    if (signature)\n', '    if (signature && !BROKEN)\n')
+    '    // Without a signature the check refuses the call itself.\n    if (signature)\n',
+    '    // Without a signature the check refuses the call itself.\n    if (signature && !BROKEN)\n')
+brk('a constant may not reach a runtime constructor', STAGED,
+    '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature)\n',
+    '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature && !BROKEN)\n')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
+    '  return row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(', '  return !BROKEN && row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(')
+brk('a runtime constructor in a constant can change any global', 'src/compiler/regions/globals.cpp',
     '  return row && row->determined;\n}\n\nClosedCalls::ClosedCalls', '  return !BROKEN && row && row->determined;\n}\n\nClosedCalls::ClosedCalls')
 brk('a constant does not know the lifetimes of the function around it', SCHEMES,
     '    if (impl.currentFunctionDeclaration)\n      name(', '    if (impl.currentFunctionDeclaration && !BROKEN)\n      name(')

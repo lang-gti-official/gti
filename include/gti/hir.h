@@ -1417,6 +1417,9 @@ struct HirLoweringResult {
     std::string reason;
   };
   std::optional<ConstantRejection> constantRejection;
+  // Constant lowering only: a construction that takes a field's default while
+  // that same default is lowered, on no condition. Running it never ends.
+  std::optional<Token> endlessDefault;
 
   [[nodiscard]] bool valid() const {
     return requiredSemanticBodies.empty() &&
@@ -1474,6 +1477,10 @@ struct HirLoweringScope {
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
+  // Constant lowering only: keep the signature of a constructor that is not
+  // constexpr, as of such a function, instead of refusing all code that names
+  // it. Only for a caller whose evaluator stops where one is reached.
+  bool constantConstructorSignatures = false;
   // Lower for inspection what only the compiler runs or nothing calls: each
   // constructor of a non-generic class, including those a package cannot
   // export, consteval functions, macros and what they call, and what the

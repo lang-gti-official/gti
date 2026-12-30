@@ -1,0 +1,21 @@
+// A constructor that evaluation cannot enter excuses nothing around it, neither
+// on the path that is taken nor on the other one.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+struct Big {
+  int n;
+  Big(int n) : n(n) {}
+};
+constexpr int go(bool now) {
+  mut int q = 1;
+  int& r = q;
+  if (now) {
+    q = 2;
+    return r;
+  }
+  Big big = Big(4);
+  return big.n;
+}
+static_assert(go(true) == 2);
+
+int main() { return 0; }

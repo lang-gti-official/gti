@@ -85,6 +85,9 @@ macro call is judged by itself, and then it runs:
   `storedMacroProofs`, and `cache` in `semantic_macro.cpp`). Only the compiled
   image of a macro that was judged in this run, and the results of that image,
   are kept: their key has the identity of that program, which names the check.
+  So each run of the compiler that enforces lowers, judges and expands every
+  macro it needs again, because no store could prove who judged its content.
+  Such builds are slower, which is accepted until the stores say it.
 - The schemes come from the running analysis. They are made anew for each
   check, because later declarations can still change them.
 - The expression of a constant has no caller. Its value has to be `static`, and
@@ -92,9 +95,12 @@ macro call is judged by itself, and then it runs:
 - In a generic body a constant can be needed before `T` is known, as in
   `is_class<Cell<T>>()`. A body that only names such a type is judged without
   it. One that has a place or a value of it is not accepted.
-- A runtime function that a constant does not reach is lowered as a signature.
-  There is no such form for a constructor without `constexpr`, so a body that
-  names one, even on a path that is not taken, is refused.
+- A runtime function or constructor that a constant does not reach is lowered
+  as a signature, and evaluation stops where one is reached. The check relies on
+  that (`recordStops`): nothing after such a call runs, so the callee needs
+  nothing of the constant. Rust refuses the call in a `const fn` also where it
+  is not reached. There is no such form for a lambda or for an object of a class
+  with a base, so a body that names one is refused.
 - The evaluator can also interpret a body from its source, for constructs that
   staging does not lower. It does so only for a body that was judged. Otherwise
   the constant is refused.

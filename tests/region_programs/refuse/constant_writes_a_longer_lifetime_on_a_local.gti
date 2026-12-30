@@ -1,0 +1,20 @@
+// The lifetime that the body of a constant writes on a local counts. `b` need
+// not live as long as `a`.
+//! GTI-S2127
+//! native
+struct View<lifetime a> {
+  int&<a> number;
+  constexpr View(int&<a> number) : number(number) {}
+};
+constexpr int read<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  View<a> view = View<b>(y);
+  return view.number + x;
+}
+constexpr int go() {
+  int x = 1;
+  int y = 2;
+  return read(x, y);
+}
+static_assert(go() == 3);
+
+int main() { return 0; }
