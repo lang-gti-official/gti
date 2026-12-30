@@ -922,6 +922,21 @@ bool constructsPlainBase(const MirInstruction &instruction,
          !base->generatedDefaultRequiresSchedule;
 }
 
+// A copy or move that the compiler generates runs no code: neither constructor
+// can have a body.
+bool copiesWithoutCode(const MirInstruction &instruction,
+                       const MirProgram &program) {
+  if (instruction.kind != MirInstructionKind::Construct ||
+      instruction.constructorTarget || instruction.operands.size() != 1 ||
+      instruction.constructorKind == ConstructorKind::Ordinary)
+    return false;
+  const auto type = program.findClassByType(instruction.info.type);
+  return type != program.classInstances().end() &&
+         (instruction.constructorKind == ConstructorKind::Copy
+              ? type->copyConstructor
+              : type->moveConstructor) == SpecialMemberStatus::Generated;
+}
+
 void mergeInvokedEffects(RegionGlobalEffects &into,
                          const RegionGlobalEffects &from) {
   if (!into.known || !from.known || !from.outputs.empty()) {
@@ -1289,6 +1304,10 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
         if (constructsPlainBase(instruction, program))
           boundary = false;
         break;
+      case MirInstructionKind::Construct:
+        if (copiesWithoutCode(instruction, program))
+          boundary = false;
+        break;
       // Only takes storage. The constructor that fills it is an instruction of
       // its own.
       case MirInstructionKind::AllocateObject:
@@ -1301,7 +1320,6 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
       case MirInstructionKind::Borrow:
       case MirInstructionKind::ActivateBorrow:
       case MirInstructionKind::CallInput:
-      case MirInstructionKind::Construct:
       case MirInstructionKind::EndBorrow:
       case MirInstructionKind::Lifecycle:
       case MirInstructionKind::CallBody:

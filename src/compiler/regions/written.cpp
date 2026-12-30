@@ -411,6 +411,9 @@ public:
     for (const HirBinding &binding : body.bindings) {
       if (binding.variable) {
         bind(binding.variable->name());
+        // A type's argument can be a constant of the body.
+        if (binding.variable->isConstexpr())
+          scope.patterns.insert(binding.variable->name().lexeme);
         if (isPassiveScalarValueType(binding.info.type))
           number(binding.variable->type());
       }
