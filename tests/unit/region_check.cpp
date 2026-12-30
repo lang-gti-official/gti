@@ -6753,6 +6753,24 @@ interface Look<lifetime a> { int look(int&<a> at); };
   public: Keep() {} ~Keep() {} };
 class Chain<T> { mut Keep<Chain<T>> next; mut Keep<T> item;
   public: Chain() {} };
+[[unsafe_drop_unobserved]] class Fixed<lifetime a> { mut Peek<a>* at = nullptr;
+  public: Fixed() {} ~Fixed() {} };
+[[unsafe_drop_unobserved]] class FixedView<lifetime a> {
+  mut View<a>* at = nullptr; public: FixedView() {} ~FixedView() {} };
+struct Slot<lifetime a> { mut std::uninitialized<Peek<a>> raw{}; Slot() {} };
+[[unsafe_drop_unobserved]] class Stored<lifetime a> { mut Slot<a> slot{};
+  public: Stored() {} ~Stored() {} };
+class Leaks<lifetime a> { mut Peek<a>* at = nullptr; public: Leaks() {} };
+class Shape<lifetime a> { public: std::string_view<a> value;
+  Shape(std::string_view<a> value) : value(value) {}
+  virtual int sides() { return 0; } };
+int lockedShape(std::mutex<Shape<_>>& x) { return 0; }
+int lockedShapes(std::mutex<Shape<_>[2]>& x) { return 0; }
+int sharedShape(std::shared_ptr<Shape<_>>& x) { return 0; }
+int fixed(Fixed<_>& x) { return 0; }
+int fixedView(FixedView<_>& x) { return 0; }
+int stored(Stored<_>& x) { return 0; }
+int leaks(Leaks<_>& x) { return 0; }
 int lockedPlain(std::mutex<View<_>>& x) { return 0; }
 int locked(std::mutex<Peek<_>>& x) { return 0; }
 int quiet(Keep<View<_>>& x) { return 0; }
@@ -6772,7 +6790,11 @@ int main() { return 0; }
               std::pair("twice", true), std::pair("any", true),
               std::pair("shared", true), std::pair("plain", false),
               std::pair("chain", false), std::pair("loudChain", true),
-              std::pair("lockedPlain", false), std::pair("locked", true)}) {
+              std::pair("lockedShape", false), std::pair("lockedShapes", false),
+              std::pair("sharedShape", true), std::pair("fixed", true),
+              std::pair("fixedView", false), std::pair("stored", true),
+              std::pair("leaks", false), std::pair("lockedPlain", false),
+              std::pair("locked", true)}) {
           const SemanticType type =
               named(name).parameterTypes.front().arguments[0];
           // Both answers decide whether the end of a variable counts.

@@ -134,12 +134,17 @@ brk('a moved value keeps its destructor', BODY, '        output.problem.variable
 brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, into);\n    return;\n  case Kind::Lambda',
     '      observe(argument(value, i), BROKEN, into);\n    return;\n  case Kind::Lambda')
 
-brk('what is owned through a raw pointer is not destroyed', TYPES, '        scheme->destructor.written && destroysArgument(value, met, 0)) {',
-    '        !BROKEN && scheme->destructor.written && destroysArgument(value, met, 0)) {')
-brk('an owner through raw pointers in another one destroys nothing', TYPES, '    return scheme->destructor.written && destroysArgument(value, met, depth);',
-    '    return !BROKEN && scheme->destructor.written && destroysArgument(value, met, depth);')
-brk('an owner through raw pointers holds exactly its type', TYPES, '        open(owned.type) || runsDestructor(owned, met, depth + 1))\n      return true;\n  return false;',
-    '        (!BROKEN && open(owned.type)) || runsDestructor(owned, met, depth + 1))\n      return true;\n  return false;')
+brk('what is owned through a raw pointer is not destroyed', TYPES, '        scheme->destructor.written && destroysUnseen(value, met, 0)) {',
+    '        !BROKEN && scheme->destructor.written && destroysUnseen(value, met, 0)) {')
+brk('an owner through raw pointers in another one destroys nothing', TYPES, '    return scheme->destructor.written && destroysUnseen(value, met, depth);',
+    '    return !BROKEN && scheme->destructor.written && destroysUnseen(value, met, depth);')
+brk('an owner through raw pointers holds exactly its type', TYPES, '    if ((!itself && open(owned.type)) ||', '    if ((!BROKEN && !itself && open(owned.type)) ||')
+brk('a value in place can be of a derived class', TYPES, '  std::vector<Unseen> found;\n', '  std::vector<Unseen> found;\n  if (BROKEN) return {{argument(value, 0), false}};\n')
+
+brk('a raw pointer of an owner leads to nothing that it destroys', TYPES, '    if (kind == Kind::RawPointer && !next.type.arguments.empty()) {',
+    '    if (!BROKEN && kind == Kind::RawPointer && !next.type.arguments.empty()) {')
+brk('raw storage of an owner has nothing in it', TYPES, '        CompilerCapabilityTypeKind::UninitializedStorage)\n      for (std::size_t i = 0;',
+    '        CompilerCapabilityTypeKind::UninitializedStorage)\n      if (!BROKEN) for (std::size_t i = 0;')
 
 # --- what is seen of a loan
 brk('a loan that a caller made passes for one of the body', BODY, '    if (!loan || madeLoans.contains(loan->id))\n',

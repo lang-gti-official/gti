@@ -606,10 +606,16 @@ private:
   // Whether destroying the value runs a destructor of the program's.
   bool runsDestructor(const Typed &value, std::vector<SemanticType> &met,
                       std::size_t depth);
-  // Whether a destructor written `[[unsafe_drop_unobserved]]` runs one of the
-  // program's for an object of a type argument.
-  bool destroysArgument(const Typed &value, std::vector<SemanticType> &met,
-                        std::size_t depth);
+  // For a destructor written `[[unsafe_drop_unobserved]]`: what it may destroy
+  // beside the members, and whether that runs a destructor of the program's.
+  struct Unseen {
+    Typed object;
+    // It is of exactly this type, not of a class derived from it.
+    bool exact = false;
+  };
+  std::vector<Unseen> destroyedUnseen(const Typed &value);
+  bool destroysUnseen(const Typed &value, std::vector<SemanticType> &met,
+                      std::size_t depth);
   void findWriters(const Typed &value, std::vector<Projection> &path,
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);
