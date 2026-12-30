@@ -1045,6 +1045,16 @@ LoweredProgram CompiledScalarUnitBuilder::bindScoped(
     program.constructionSeal_ = lowered_detail::constructionSeal(program);
   return program;
 }
+void CompiledScalarUnitBuilder::addRelations(
+    const LoweredProgram &bound,
+    std::span<CompiledScalarSignature> signatures) {
+  for (const auto &binding : bound.compiledScalarBindings())
+    if (!binding.imported)
+      for (auto &signature : signatures)
+        if (signature.key == binding.key)
+          signature.relationPositions = relationPositions(
+              bound.mir(), *bound.mir().findFunctionInstance(binding.function));
+}
 LoweredProgram CompiledScalarUnitBuilder::bindExports(
     LoweredProgram program, SourceUnitId root,
     std::span<const CompiledScalarSignature> signatures) const {

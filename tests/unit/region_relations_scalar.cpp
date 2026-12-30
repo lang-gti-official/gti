@@ -47,9 +47,18 @@ GTI_UNIT_TEST(region_relations_scalar_interface) {
     if (!lowered.valid())
       throw std::runtime_error("the producer did not lower");
     const std::vector<std::string> names{"read"};
-    return CompiledScalarUnitBuilder().selectExports(
+    auto selected = CompiledScalarUnitBuilder().selectExports(
         *lowered.program, read.sourceUnit,
         {"numbers", "numbers", "numbers", ""}, names);
+    // A producer that starts with the keys alone has to say the same.
+    auto listed = selected;
+    listed.front().relationPositions = "not from the check";
+    CompiledScalarUnitBuilder::addRelations(
+        CompiledScalarUnitBuilder().bindExports(*lowered.program,
+                                                read.sourceUnit, selected),
+        listed);
+    expect(listed == selected, "two producers describe one function apart");
+    return selected;
   };
   const auto accepted = determinedRegionRelations("one position", {});
   const auto known = select(accepted);
@@ -100,6 +109,11 @@ GTI_UNIT_TEST(region_relations_scalar_interface) {
     expect(false, "exported a function that requires more of its callers");
   } catch (const std::invalid_argument &) {
   }
+  // The numbering alone is no proof: the check did not settle this function.
+  auto unsettled = accepted;
+  unsettled.determined = false;
+  expect(select(unsettled).front().relationPositions.empty(),
+         "exported what the check did not settle");
   // Without the check nothing changes, and nothing is claimed.
   const auto unknown = select(std::nullopt);
   const auto today = encodeCompiledLibraryInterface(unknown);

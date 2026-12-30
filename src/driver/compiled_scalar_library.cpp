@@ -810,6 +810,8 @@ public:
         (void)libraryIdentity(signatures);
         bound = CompiledScalarUnitBuilder().bindScoped(std::move(program),
                                                        exports, imports);
+        if (!selection)
+          CompiledScalarUnitBuilder::addRelations(*bound, signatures);
         if (mirOutput) {
           for (const auto &binding : bound->compiledScalarBindings()) {
             if (binding.imported)

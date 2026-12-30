@@ -1,0 +1,9 @@
+// The owner of the element ends with the function.
+//! out: the end of its value
+import std.vector;
+import std.utility;
+struct Plain<lifetime a> { int&<a> at; Plain(int&<a> at) : at(at) {} };
+std::vector<Plain> take(mut std::vector<std::vector<Plain>>& v) { return std::exchange(v[0], std::vector<Plain<_>>()); }
+
+std::vector<Plain> out(int& other) { int inner = 5; mut std::vector<std::vector<Plain<_>>> v{}; mut std::vector<Plain<_>> row{}; row.push_back(Plain<_>(inner)); v.push_back(std::move(row)); return take(v); }
+int main() { int n = 1; return out(n)[0].at - 5; }

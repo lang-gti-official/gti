@@ -61,6 +61,10 @@ public:
       std::span<const CompiledScalarImport> imports = {},
       std::span<const SourceSpan> publicDeclarations = {},
       std::span<const CompiledInterfaceUnit> producerUnits = {}) const;
+  // Says about each export of `bound` what `selectExports` says: what the check
+  // accepted, or nothing. For signatures that were made from their keys alone.
+  static void addRelations(const LoweredProgram &bound,
+                           std::span<CompiledScalarSignature>);
   [[nodiscard]] LoweredProgram
   bindExports(LoweredProgram, SourceUnitId root,
               std::span<const CompiledScalarSignature>) const;
