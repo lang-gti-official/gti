@@ -9,12 +9,14 @@
 #include "gti/staged_dependency_cache.h"
 #include "gti/support.h"
 #include "mir_body_verification_key.h"
+#include "mir_native_verification.h"
 #include "mir_staged_program_codec.h"
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
 #include "procedural_services.h"
 #include "staged_mir_program.h"
+#include "staged_region_check.h"
 #include "verified_macro_unit.h"
 
 #include <algorithm>
@@ -109,6 +111,8 @@ constexpr const char *kStructureNestingDetail =
 
 class Evaluation {
 public:
+  bool outsideStorage = false;
+
   Evaluation(const MirProgram &program, MirConstantLimits limits)
       : program(program), limits(limits) {}
 
@@ -223,9 +227,9 @@ public:
   MirConstantEvaluation
   runChecked(MirBodyAddress root, std::span<const ConstantValue> arguments,
              const std::optional<ConstantValue> &receiver) {
-    // Trusted staging skips ordinary revalidation, not a new admission
-    // obligation. Native staged authority must be connected explicitly.
-    if (program.requiresNativeBorrowProof())
+    // Only a staged program and a macro unit made from one say that the
+    // lifetime check accepted this MIR. MIR by itself does not.
+    if (program.requiresNativeBorrowProof() && !verified)
       return {.failure = ConstantEvaluationFailure::UnsupportedExpression,
               .function = root.kind == MirBodyKind::Function ? root.owner : 0,
               .body = root,
@@ -1185,8 +1189,10 @@ private:
         owner = &program.module();
       // Storage without an initializer body in this program stays outside
       // the profile, as before, rather than becoming an authoritative error.
-      if (!owner)
+      if (!owner) {
+        outsideStorage = true;
         return {.failure = ConstantEvaluationFailure::UnsupportedExpression};
+      }
       if (std::find(initializedStorageBodies.begin(),
                     initializedStorageBodies.end(),
                     owner) != initializedStorageBodies.end())
@@ -4876,6 +4882,26 @@ StagedMirProgram::lower(const HirProgram &source,
       new StagedMirProgram(std::move(result.program)));
 }
 
+std::unique_ptr<StagedMirProgram>
+StagedMirProgram::lowerNative(const StagedMirInput &input) {
+  const mir_detail::NativeBorrowVerification native;
+  MirLowerer lowerer;
+  lowerer.nativeVerification = &native;
+  lowerer.recordScopeEnds = true;
+  lowerer.stages = true;
+  if (input.reuse)
+    lowerer.functionJobs = input.reuse->bodyJobs;
+  auto result = lowerer.lowerForDiagnostics(input.hir, input.metadata);
+  if (!result.valid()) {
+    input.errors = std::move(result.errors);
+    return nullptr;
+  }
+  if (!input.regions->accepts(input.hir, result.program))
+    return nullptr;
+  return std::unique_ptr<StagedMirProgram>(
+      new StagedMirProgram(std::move(result.program)));
+}
+
 // An ordinary constant's stored program is used without verifying it again,
 // whether or not the compiler validates itself, so validation changes no
 // receipt or effect a build records.
@@ -4915,7 +4941,9 @@ static void checkTrustedStoredConstant(const MirProgram &program,
 std::unique_ptr<StagedMirProgram>
 StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
   const auto &[hir, metadata, graph, model, errors, session, stored,
-               canRetryPending] = input;
+               canRetryPending, regions] = input;
+  if (regions)
+    return lowerNative(input);
   if (!stored || !session)
     return lower(hir, metadata, session, errors);
   auto &cache = *stored;
@@ -5042,7 +5070,10 @@ MirConstantEvaluation StagedMirProgram::evaluate(
     MirBodyAddress root, std::span<const ConstantValue> arguments,
     MirConstantLimits limits, const std::optional<ConstantValue> &receiver,
     std::size_t *headroom) const {
-  return Evaluation(*this, limits, headroom).run(root, arguments, receiver);
+  Evaluation evaluation(*this, limits, headroom);
+  auto result = evaluation.run(root, arguments, receiver);
+  result.outsideStorage = evaluation.outsideStorage;
+  return result;
 }
 
 MirConstantEvaluation

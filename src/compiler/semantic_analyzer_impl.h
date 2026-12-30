@@ -166,6 +166,8 @@ private:
   const SemanticModel::LentFunction *previous = nullptr;
 };
 
+struct MacroProofAccess;
+
 class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {
@@ -406,6 +408,23 @@ public:
   }
   // Workers share the request's StagedConstantResults, which carries it.
   std::shared_ptr<HirConstantInstances> constantInstances;
+  bool nativeBorrowCheck = false;
+  // While the expression of a constant is judged: the scheme of the function
+  // that stands for it, which no declaration describes.
+  const RegionScheme *stagedExpressionScheme = nullptr;
+  class StagedRegionSchemes;
+  // Whether the lifetime check judges what constants run, in a worker too.
+  [[nodiscard]] bool nativeConstants() const {
+    return nativeBorrowCheck ||
+           (requestSession.stagedConstants &&
+            requestSession.stagedConstants->nativeBorrowCheck);
+  }
+  // What outlives this analysis: stores of finished macro programs, of their
+  // proofs and of their results, in memory or on disk. Another checker may have
+  // judged what they hold, and no row says which. So with the lifetime check
+  // an analysis neither reads nor fills one.
+  [[nodiscard]] const MacroProofAccess *storedMacroProofs() const;
+  void setProceduralVerificationCache(std::shared_ptr<MirVerificationCache>);
   [[nodiscard]] std::vector<GenericBody> genericBodies() const {
     std::vector<GenericBody> found;
     for (const SourceUnit &unit : sourceGraph->sourceUnits())
@@ -2560,6 +2579,8 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<HirConstantInstances> instances;
+    // SemanticVisitor::setNativeBorrowCheck, for the workers too.
+    bool nativeBorrowCheck = false;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -2605,6 +2626,9 @@ private:
     // compatibility evaluator keeps falling back to it; a context without
     // one reports this failure instead of an unexplained one.
     std::optional<ConstexprEvaluation> stagingRejection;
+    // Whether the latest staged evaluation had a program that the checks
+    // accepted, even if the MIR interpreter could not finish it.
+    bool stagedProgramAccepted = false;
     const Expr *immediateRoot = nullptr;
     const Expr *expressionRoot = nullptr;
     bool expressionNeedsMir = false;

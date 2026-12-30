@@ -539,23 +539,24 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   // table. Every remaining interpreter or verification input is in the wire
   // schema; adding a MIR field breaks this structured binding.
   auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-         nativeBorrowProofRequired, incompleteBodies, sourceDebugProfile,
-         target, executionProfile, programKind, failureMetadata, embeddingPlan,
-         programInitialization, textStaticSymbols, pendingImmutableData,
-         hostedStartupPlan, hostedStartupBody, moduleBody, threadLocalStorage,
-         payloadEnums, integralEnums, classes, classesByType,
-         noAmbientStorageImports, checkedPackageDefinitions,
-         omitsApplicationDefinitions, hiddenImplementations,
-         assumedPointerTargets, packageRetentions, packageConstructors,
-         regionRelations, packageDestructors, functions, nativeCallbacks,
-         threadTasks, constructors, destructors, lambdas] = program;
+         nativeBorrowProofRequired, stagedForNativeCheck, incompleteBodies,
+         sourceDebugProfile, target, executionProfile, programKind,
+         failureMetadata, embeddingPlan, programInitialization,
+         textStaticSymbols, pendingImmutableData, hostedStartupPlan,
+         hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
+         integralEnums, classes, classesByType, noAmbientStorageImports,
+         checkedPackageDefinitions, omitsApplicationDefinitions,
+         hiddenImplementations, assumedPointerTargets, packageRetentions,
+         packageConstructors, regionRelations, packageDestructors, functions,
+         nativeCallbacks, threadTasks, constructors, destructors, lambdas] =
+      program;
   static_cast<void>(classesByType);
   // Neither provisional HIR facts nor a body that lacks a part of its source
   // is part of a staged program.
   // Native-required programs are not representable by this legacy wire
   // schema. Never erase the obligation during encode or trusted restoration.
-  if (nativeBorrowProofRequired || !pendingImmutableData.empty() ||
-      !incompleteBodies.empty())
+  if (nativeBorrowProofRequired || stagedForNativeCheck ||
+      !pendingImmutableData.empty() || !incompleteBodies.empty())
     throw BadArchive{};
   // A staged payload must never confer checked package provenance or
   // stand for a partial application.

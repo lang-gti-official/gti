@@ -9,7 +9,8 @@
 
 GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   gti_unit::useEarlierBorrowCheck(
-      "the evaluation of constants, which comes before the native proof");
+      "the inputs of a stored macro program, which a native analysis has not");
+
   using namespace lang;
   using namespace lang::driver::worker;
   auto root =

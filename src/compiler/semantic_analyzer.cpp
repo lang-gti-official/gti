@@ -31,6 +31,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->recordsLambdaSchemes = recordsLambdaSchemes;
   fresh->recordsProjectedStores = recordsProjectedStores;
   fresh->constantInstances = constantInstances;
+  fresh->nativeBorrowCheck = nativeBorrowCheck;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
@@ -124,6 +125,16 @@ void SemanticVisitor::setConstantInstanceRecording(bool record) {
       record ? std::make_shared<HirConstantInstances>() : nullptr;
 }
 
+void SemanticVisitor::setNativeBorrowCheck(bool native) {
+  impl->nativeBorrowCheck = native;
+  impl->setProceduralVerificationCache(impl->proceduralVerificationCache);
+}
+
+void SemanticVisitor::Impl::setProceduralVerificationCache(
+    std::shared_ptr<MirVerificationCache> cache) {
+  proceduralVerificationCache = nativeConstants() ? nullptr : std::move(cache);
+}
+
 const HirConstantInstances *SemanticVisitor::constantInstances() const {
   return impl->constantInstances.get();
 }
@@ -139,7 +150,7 @@ void SemanticVisitor::setMacroUnitObserver(MacroUnitObserver observer) {
 void SemanticVisitor::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache, unsigned bodyJobs) {
   impl->proceduralBodyJobs = bodyJobs;
-  impl->proceduralVerificationCache = std::move(cache);
+  impl->setProceduralVerificationCache(std::move(cache));
 }
 
 void SemanticVisitor::setDeclarationsOnly(bool enabled) {

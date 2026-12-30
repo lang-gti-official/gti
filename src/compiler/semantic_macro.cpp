@@ -553,8 +553,10 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
     // They can still run a fixed dependency's program: the input arena,
     // lookup, scopes, budgets and hygiene all come from this invocation.
     const auto &effects = requestSession.programConcreteEffects;
+    // Another checker may have judged what a saved result came from.
     auto cache =
-        adoptedPreamble && applicationBodies && applicationBodies->macros
+        nativeConstants() ? nullptr
+        : adoptedPreamble && applicationBodies && applicationBodies->macros
             ? applicationBodies->macros
         : proceduralVerificationCache
             ? proceduralVerificationCache->stagedDependencies
@@ -1465,6 +1467,7 @@ auto SemanticVisitor::Impl::makeMacroProbe(const Call &call)
       target, sourceGraph, toolingOccurrences, nullptr, sources,
       rawPointerAudit, requireFunctionDefinitions, trustedBodies,
       sourceDebugProfile, compileLimits);
+  result->nativeBorrowCheck = nativeConstants();
   Impl &probe = *result;
   copyRequestSessionForSpeculativeModel(probe);
   // Constraint queries may select another typed macro before this probe has

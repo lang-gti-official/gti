@@ -902,34 +902,36 @@ struct StagedProgramIdentity {
     // The snapshot and global source table include the unfinished caller.
     // Normalize their references, never hash the entire application.
     const auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
-                 nativeBorrowProofRequired, incompleteBodies,
-                 sourceDebugProfile, target, executionProfile, programKind,
-                 failureMetadata, embeddingPlan, programInitialization,
-                 textStaticSymbols, pendingImmutableData, hostedStartupPlan,
-                 hostedStartupBody, moduleBody, threadLocalStorage,
-                 payloadEnums, integralEnums, classes, classesByType,
-                 noAmbientStorageImports, checkedPackageDefinitions,
-                 omitsApplicationDefinitions, hiddenImplementations,
-                 assumedPointerTargets, packageRetentions, packageConstructors,
-                 regionRelations, packageDestructors, functions,
-                 nativeCallbacks, threadTasks, constructors, destructors,
-                 lambdas] = program;
+                 nativeBorrowProofRequired, stagedForNativeCheck,
+                 incompleteBodies, sourceDebugProfile, target, executionProfile,
+                 programKind, failureMetadata, embeddingPlan,
+                 programInitialization, textStaticSymbols, pendingImmutableData,
+                 hostedStartupPlan, hostedStartupBody, moduleBody,
+                 threadLocalStorage, payloadEnums, integralEnums, classes,
+                 classesByType, noAmbientStorageImports,
+                 checkedPackageDefinitions, omitsApplicationDefinitions,
+                 hiddenImplementations, assumedPointerTargets,
+                 packageRetentions, packageConstructors, regionRelations,
+                 packageDestructors, functions, nativeCallbacks, threadTasks,
+                 constructors, destructors, lambdas] = program;
     // A derived lookup index, like the archive's.
     static_cast<void>(classesByType);
     // As for the archive, a unit never stands for a partial application:
     // its verification must not rest on assumptions about omitted code.
     // Staging binds no package definition either, so there is none to name.
-    if (nativeBorrowProofRequired || omitsApplicationDefinitions ||
-        !hiddenImplementations.empty() || !assumedPointerTargets.empty() ||
-        !checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
-        !packageConstructors.empty() || !packageDestructors.empty() ||
-        !incompleteBodies.empty())
+    if (omitsApplicationDefinitions || !hiddenImplementations.empty() ||
+        !assumedPointerTargets.empty() || !checkedPackageDefinitions.empty() ||
+        !packageRetentions.empty() || !packageConstructors.empty() ||
+        !packageDestructors.empty() || !incompleteBodies.empty())
       throw std::logic_error("Incomplete verified macro identity");
 
     // The program-wide native layout flag is not part of the identity: it can
     // come from the caller, and the code does not depend on it. The layouts
     // that the code does depend on are named one by one below.
     static_cast<void>(nativeObjectLayout);
+    // Another checker judged such a unit, and its MIR can differ.
+    if (nativeBorrowProofRequired)
+      w.fields(std::string_view("native-borrow-proof"), stagedForNativeCheck);
     w.fields(unit.profile, unit.host, unit.root, unit.input, unit.types, target,
              executionProfile, programKind, sourceDebugProfile, foreignStorage,
              embeddingPlan, programInitialization,

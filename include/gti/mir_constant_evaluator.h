@@ -48,6 +48,9 @@ struct MirConstantEvaluation {
   // of the configurable CompileLimits; null for internal storage bounds.
   std::size_t CompileLimits::*exhaustedLimit = nullptr;
   std::string detail;
+  // The program does not have the storage it reached: a runtime variable, or a
+  // constant that only the source interpreter knows.
+  bool outsideStorage = false;
   // For RuntimeOnlyCall, the signature-only callee execution reached.
   HirFunctionInstanceId runtimeCallee = 0;
   struct CallSite {

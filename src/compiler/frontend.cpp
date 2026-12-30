@@ -2316,6 +2316,7 @@ struct SemanticPreambleBuild::State {
   CompileLimits limits;
   bool reuseConstantEvaluations = true;
   bool recordsLambdaSchemes = false;
+  bool nativeBorrowCheck = false;
   bool deferConstexprBodies = true;
   std::shared_ptr<SemanticPreambleCache> cache;
   // A deferred build first looks for a preamble another build stored since
@@ -2360,6 +2361,7 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
                             state->sourceDebugProfile, state->limits);
     builder.setConstantEvaluationReuse(state->reuseConstantEvaluations);
     builder.setLambdaSchemeRecording(state->recordsLambdaSchemes);
+    builder.setNativeBorrowCheck(state->nativeBorrowCheck);
     builder.setConstexprBodyDeferral(state->deferConstexprBodies);
     builder.setCancellation(cancellation);
     auto preamble = builder.buildPreamble(std::move(prefix));
@@ -3078,7 +3080,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     key.context = frontendCacheContext + "\npreamble:" +
                   (options.toolingOccurrences ? "tooling" : "plain") +
                   (requireDefinitions ? ":definitions" : ":fragments") +
-                  (options.needsRegionFacts() ? "\nlambda-schemes" : "");
+                  (options.needsRegionFacts() ? "\nlambda-schemes" : "") +
+                  (options.borrowCheck.enforce ? "\nnative-borrow-check" : "");
     std::size_t trustedPrefixSize = 0;
     bool trustedPrefix = true;
     reuseImports = options.lowerEntryUnitOnly &&
@@ -3144,6 +3147,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                         options.reuseConstantEvaluations,
                     .recordsLambdaSchemes =
                         options.inspectSemantics || options.needsRegionFacts(),
+                    .nativeBorrowCheck = options.borrowCheck.enforce,
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3282,6 +3286,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
     semantic.setConstantInstanceRecording(options.needsRegionFacts());
+    semantic.setNativeBorrowCheck(options.borrowCheck.enforce);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     semantic.setDeclarationsOnly(options.declarationsOnly);

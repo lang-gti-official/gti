@@ -3723,6 +3723,9 @@ void SemanticVisitor::Impl::RegionSchemes::visitVariance(
 
 auto SemanticVisitor::Impl::RegionSchemes::scheme(const SchemeOwner &owner)
     -> const RegionScheme & {
+  if (impl.stagedExpressionScheme &&
+      owner == impl.stagedExpressionScheme->owner)
+    return *impl.stagedExpressionScheme;
   const Key key{owner.kind, owner.id};
   if (const auto found = schemes.find(key); found != schemes.end())
     return *found->second;
@@ -3950,6 +3953,40 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     const SchemeOwner &body, const RegionSource &fresh,
     std::vector<SchemeOutlives> &bounds,
     const std::function<void(Frame &)> &read) {
+  // A constant's expression is judged where it is evaluated, so its names mean
+  // what they mean there. Its value must last for the whole program, whatever
+  // the lifetimes of the code around it are, so those stand for `static` here.
+  // That is one of the choices that the code around it allows.
+  if (impl.stagedExpressionScheme &&
+      body == impl.stagedExpressionScheme->owner) {
+    std::vector<SchemeOutlives> bounds;
+    Frame frame;
+    frame.declared = &bounds;
+    frame.elide = fresh;
+    frame.openResults = true;
+    frame.add = [&fresh](const SchemeRegionInfo &) { return fresh(); };
+    const auto name = [&frame](const auto &declaration) {
+      for (const GenericParameter &parameter : declaration.lifetimeParameters())
+        frame.names[parameter.name.lexeme] = staticSchemeRegion;
+    };
+    if (impl.currentClass) {
+      const RegionScheme &open = scheme({Kind::Class, *impl.currentClass});
+      if (open.incomplete)
+        throw Incomplete{*open.incomplete};
+      for (const SchemeRegionInfo &region : open.regions)
+        if (!region.name.empty() && region.kind != SchemeRegionKind::Bound)
+          frame.names[region.name] = staticSchemeRegion;
+      frame.ownerNames = frame.names;
+    }
+    if (impl.currentFunctionDeclaration)
+      name(*impl.currentFunctionDeclaration);
+    if (impl.currentConstructorDeclaration)
+      name(*impl.currentConstructorDeclaration);
+    read(frame);
+    if (!bounds.empty())
+      throw Incomplete{"a lifetime in the body bounds a type parameter"};
+    return;
+  }
   const FunctionInfo *function = nullptr;
   ClassId owner = 0;
   static const std::vector<GenericParameterInfo> none;

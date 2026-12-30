@@ -5776,6 +5776,7 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
       target, sourceGraph, false, workMetrics, sources, rawPointerAudit, false,
       TrustedBodyAnalysis::Complete, sourceDebugProfile, compileLimits,
       &semanticModel);
+  worker->nativeBorrowCheck = nativeConstants();
   if (state->idleCatalogs.empty())
     worker->catalog = catalog.snapshotForInstanceAnalysis();
   else {

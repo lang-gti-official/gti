@@ -1,0 +1,17 @@
+// A function that evaluation cannot enter excuses nothing around its call.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+int count(int& x) { return x; }
+constexpr int read(bool now, int x) {
+  if (now) {
+    return x;
+  }
+  mut int q = x;
+  int& r = q;
+  int before = count(r);
+  q = 5;
+  return r + before;
+}
+static_assert(read(true, 3) == 3);
+
+int main() { return 0; }
