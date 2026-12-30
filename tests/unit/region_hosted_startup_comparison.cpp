@@ -1,6 +1,5 @@
 // Generated startup coverage is derived after the provider has expired;
 // absent target judgments and malformed schedules never count as an empty row.
-#include "../native_check_test_support.h"
 #include "gti/mir_verifier.h"
 #include "gti/region_check.h"
 #include "gti/region_link_records.h"
@@ -21,7 +20,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_global_hosted_startup_comparison) {
   auto built =
       Frontend(options).analyze("startup.gti", "int main() { return 0; }");
   if (!built.canGenerateCode() || !checked || !built.mir.hostedStartupPlan() ||
-      !built.mir.hostedStartup() || !gti_test::verifyMirProgram(built).valid())
+      !built.mir.hostedStartup() || !verifyMirProgram(built.mir).valid())
     return 1;
   // Provider was only borrowed inside inspectMir, not retained by the test.
   if (hostedStartupRegionComparison(built))
@@ -105,7 +104,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_global_hosted_startup_comparison) {
       plan.operations.front().instruction = 0;
     // Keep mirValid unchanged to prove a stale producer boolean is
     // insufficient.
-    if (gti_test::verifyMirProgram(built).valid() ||
+    if (verifyMirProgram(built.mir).valid() ||
         hostedStartupRegionComparison(built))
       return 12 + kind;
     plan = savedPlan;
@@ -141,7 +140,7 @@ int main(int count, std::vector<std::string> arguments) { return count; }
                                          {root / "stdlib" / "prelude.gti"}, {},
                                          {root / "stdlib"});
   if (!built.canGenerateCode() || !built.mir.hostedStartupPlan() ||
-      !gti_test::verifyMirProgram(built).valid())
+      !verifyMirProgram(built.mir).valid())
     return 1;
   const auto &plan = *built.mir.hostedStartupPlan();
   if (!plan.vectorConstructor || !plan.stringConstructor ||

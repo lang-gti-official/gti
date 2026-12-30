@@ -9,7 +9,6 @@
 #include "gti/mir_verifier.h"
 #include "gti/optimizer.h"
 #include "gti/standard_library.h"
-#include "native_check_test_support.h"
 
 #include <algorithm>
 #include <chrono>
@@ -177,7 +176,7 @@ void testSemanticAndLoweringRoots() {
          "export rows should be canonicalized by public symbol");
   expect(
       lang::verifyHirProgramPlans(frontend.semantics, frontend.hir).valid() &&
-          gti_test::verifyMirProgram(frontend).valid(),
+          lang::verifyMirProgram(frontend.mir).valid(),
       "verified HIR and MIR should retain exact embedding roots");
   expect(!frontend.failureMetadata.sites().empty() &&
              frontend.failureMetadata == frontend.mir.failureMetadata(),
@@ -228,7 +227,7 @@ void testSemanticAndLoweringRoots() {
   if (corruptedMirPlan) {
     corruptedMirPlan->exports.front().symbol = "zz_out_of_order";
   }
-  expect(!gti_test::verifyMirProgram(corruptedMir).valid(),
+  expect(!lang::verifyMirProgram(corruptedMir).valid(),
          "MIR verification should reject a forged export order");
 
   lang::OptimizationPipeline pipeline;
@@ -239,8 +238,7 @@ void testSemanticAndLoweringRoots() {
                     .mir = frontend.mir,
                     .level = lang::OptimizationLevel::O2,
                     .target = lang::TargetInfo::host(),
-                    .compatibility = &compatibility,
-                    .nativeProof = frontend.nativeRegionProof()});
+                    .compatibility = &compatibility});
   expect(optimized.valid() && optimized.sourceMir().embeddingPlan() ==
                                   optimized.mir.embeddingPlan(),
          "optimization should preserve the immutable embedding plan");
@@ -249,8 +247,8 @@ void testSemanticAndLoweringRoots() {
   }
   lang::LoweredProgramBuild lowered = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
-      optimized.mir, optimized.report.transformations, lang::TargetInfo::host(),
-      {}, frontend.nativeRegionProof());
+      optimized.mir, optimized.report.transformations,
+      lang::TargetInfo::host());
   expect(lowered.valid() && lowered.program->embeddingPlan() &&
              lowered.program->embeddingPlan()->exports.size() == 2 &&
              lang::verifyLoweredProgram(*lowered.program).empty(),

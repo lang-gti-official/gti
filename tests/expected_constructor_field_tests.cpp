@@ -1,6 +1,5 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
-#include "native_check_test_support.h"
 
 namespace {
 
@@ -9,7 +8,7 @@ void expectBackendAccepts(
     const lang::FrontendResult &frontend, const std::string &message,
     const lang::TargetInfo &target = lang::TargetInfo::host()) {
   std::string error;
-  expect(gti_test::verifyMirProgram(frontend).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          message + " (MIR verifies)");
   expect(gti_test::llvmEmits(frontend, lang::OptimizationLevel::O0, target,
                              &error),
@@ -68,7 +67,7 @@ int main() {
          "typed success, error and passive alternatives initialize fields");
   if (!frontend.canGenerateCode())
     return 1;
-  expect(gti_test::verifyMirProgram(frontend).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "field publication and rollback have independently valid MIR");
   expectBackendAccepts(frontend, "typed success, error and passive field "
                                  "alternatives compile");
@@ -193,7 +192,7 @@ int main() { Wrapped<int> value{}; return 0; }
             // The payload reaches the field as the prepared argument of the
             // implicit expected constructor; MIR verification checks its
             // exact constructor owner and local activation.
-            expect(!gti_test::verifyMirProgram(broken).valid(),
+            expect(!lang::verifyMirProgram(broken).valid(),
                    wrongTarget
                        ? "plain payload retains its selected constructor"
                        : "plain payload retains its local activation");

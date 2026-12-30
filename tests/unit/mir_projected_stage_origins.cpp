@@ -1,5 +1,4 @@
 // Exact staged projected places retain source, entry and parent identities.
-#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -41,7 +40,7 @@ int main() {
   return int(a[0].get().size() + a[1].get().size()) - 4;
 }
 )gti");
-  require(array.canGenerateCode() && gti_test::verifyMirProgram(array).valid(),
+  require(array.canGenerateCode() && verifyMirProgram(array.mir).valid(),
           "array projected receiver did not verify");
   if (!array.canGenerateCode()) {
     for (const auto &diagnostic : array.diagnostics)
@@ -96,7 +95,7 @@ int main() {
     if (!body)
       return;
     mutate(*body);
-    const auto result = gti_test::verifyMirProgram(changed);
+    const auto result = verifyMirProgram(changed);
     require(!result.valid(), name);
     if (message) {
       const bool reason =
@@ -158,7 +157,7 @@ int main() {
   Pair<_> other{y}; store(out, pair, other); return out.value;
 }
 )gti");
-  require(field.canGenerateCode() && gti_test::verifyMirProgram(field).valid(),
+  require(field.canGenerateCode() && verifyMirProgram(field.mir).valid(),
           "entry-field construction did not verify");
   if (!field.canGenerateCode())
     return failures;

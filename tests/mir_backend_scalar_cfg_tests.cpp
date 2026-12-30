@@ -2,7 +2,6 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_verifier.h"
 #include "gti/optimizer.h"
-#include "native_check_test_support.h"
 
 #include "llvm_backend_test_support.h"
 
@@ -133,12 +132,10 @@ bool hasBackedge(const lang::MirFunctionInstance *function) {
 lang::OptimizedProgram optimize(const lang::FrontendResult &frontend,
                                 lang::OptimizationLevel level,
                                 const lang::OptimizationResult &compatibility) {
-  return lang::OptimizationPipeline().run(
-      {.hir = frontend.hir,
-       .mir = frontend.mir,
-       .level = level,
-       .compatibility = &compatibility,
-       .nativeProof = frontend.nativeRegionProof()});
+  return lang::OptimizationPipeline().run({.hir = frontend.hir,
+                                           .mir = frontend.mir,
+                                           .level = level,
+                                           .compatibility = &compatibility});
 }
 
 lang::BackendArtifact
@@ -290,9 +287,9 @@ void testSelectedFamily(const std::filesystem::path &fixture) {
       optimize(frontend, lang::OptimizationLevel::O1, o1Compatibility);
   const lang::OptimizedProgram o3 =
       optimize(frontend, lang::OptimizationLevel::O3, o3Compatibility);
-  expect(o0.valid() && gti_test::verifyMirProgram(o0).valid() && o1.valid() &&
-             gti_test::verifyMirProgram(o1).valid() && o3.valid() &&
-             gti_test::verifyMirProgram(o3).valid(),
+  expect(o0.valid() && lang::verifyMirProgram(o0.mir).valid() && o1.valid() &&
+             lang::verifyMirProgram(o1.mir).valid() && o3.valid() &&
+             lang::verifyMirProgram(o3.mir).valid(),
          "the scalar CFG production MIR should verify at O0, O1, and O3");
   if (!o0.valid() || !o1.valid() || !o3.valid()) {
     return;
@@ -309,10 +306,10 @@ void testSelectedFamily(const std::filesystem::path &fixture) {
   expectSelectedDefinitions(frontend, o3.mir, o3Artifact);
 
   const lang::LoweredProgramBuild missingSource =
-      lang::LoweredProgramBuilder().build(
-          frontend.program, frontend.semantics, frontend.hir,
-          lang::MirProgram{}, o0.mir, o0.report.transformations,
-          lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
+      lang::LoweredProgramBuilder().build(frontend.program, frontend.semantics,
+                                          frontend.hir, lang::MirProgram{},
+                                          o0.mir, o0.report.transformations,
+                                          lang::TargetInfo::host());
   expect(!missingSource.valid(),
          "LoweredProgram construction must fail closed without canonical "
          "pre-optimization MIR");
@@ -352,10 +349,10 @@ void testSelectedFamily(const std::filesystem::path &fixture) {
     return;
   }
   std::swap(branch->terminator.target, branch->terminator.elseTarget);
-  expect(gti_test::verifyMirProgram(swapped).valid(),
+  expect(lang::verifyMirProgram(swapped).valid(),
          "swapping two type-compatible branch successors should remain valid "
          "MIR");
-  if (gti_test::verifyMirProgram(swapped).valid()) {
+  if (lang::verifyMirProgram(swapped).valid()) {
     expectEmissionRejected(
         frontend, swapped, o0Compatibility,
         "scalar-cfg-v1 must reject a branch-successor swap that has no "
@@ -384,10 +381,10 @@ void testSelectedFamily(const std::filesystem::path &fixture) {
          "comparison");
   if (comparison != nullptr) {
     comparison->operation = lang::MirOperation::Greater;
-    expect(gti_test::verifyMirProgram(substitutedOperation).valid(),
+    expect(lang::verifyMirProgram(substitutedOperation).valid(),
            "a same-domain comparison substitution should remain valid generic "
            "MIR");
-    if (gti_test::verifyMirProgram(substitutedOperation).valid()) {
+    if (lang::verifyMirProgram(substitutedOperation).valid()) {
       expectEmissionRejected(
           frontend, substitutedOperation, o0Compatibility,
           "scalar-cfg-v1 must reject a same-typed operation substitution that "
@@ -459,9 +456,9 @@ int main() {
                                        lang::OptimizationLevel::O0);
   const lang::OptimizedProgram optimized =
       optimize(frontend, lang::OptimizationLevel::O0, compatibility);
-  expect(optimized.valid() && gti_test::verifyMirProgram(optimized).valid(),
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
          "the concrete-member fixture should retain valid MIR");
-  if (!optimized.valid() || !gti_test::verifyMirProgram(optimized).valid()) {
+  if (!optimized.valid() || !lang::verifyMirProgram(optimized.mir).valid()) {
     return;
   }
   expect(!emit(frontend, optimized.mir, compatibility,
@@ -514,9 +511,9 @@ int main() {
                                        lang::OptimizationLevel::O0);
   const lang::OptimizedProgram optimized =
       optimize(frontend, lang::OptimizationLevel::O0, compatibility);
-  expect(optimized.valid() && gti_test::verifyMirProgram(optimized).valid(),
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
          "the foreign-field fixture should retain valid MIR");
-  if (!optimized.valid() || !gti_test::verifyMirProgram(optimized).valid()) {
+  if (!optimized.valid() || !lang::verifyMirProgram(optimized.mir).valid()) {
     return;
   }
   expect(!emit(frontend, optimized.mir, compatibility,
@@ -569,9 +566,9 @@ int main() {
                                        lang::OptimizationLevel::O0);
   const lang::OptimizedProgram optimized =
       optimize(frontend, lang::OptimizationLevel::O0, compatibility);
-  expect(optimized.valid() && gti_test::verifyMirProgram(optimized).valid(),
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
          "the per-body call fixture should retain valid MIR");
-  if (!optimized.valid() || !gti_test::verifyMirProgram(optimized).valid()) {
+  if (!optimized.valid() || !lang::verifyMirProgram(optimized.mir).valid()) {
     return;
   }
   expect(!emit(frontend, optimized.mir, compatibility,
@@ -622,9 +619,9 @@ int main() {
                                        lang::OptimizationLevel::O0);
   const lang::OptimizedProgram optimized =
       optimize(frontend, lang::OptimizationLevel::O0, compatibility);
-  expect(optimized.valid() && gti_test::verifyMirProgram(optimized).valid(),
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
          "the generic-owner fixture should retain valid MIR");
-  if (!optimized.valid() || !gti_test::verifyMirProgram(optimized).valid()) {
+  if (!optimized.valid() || !lang::verifyMirProgram(optimized.mir).valid()) {
     return;
   }
   expect(!emit(frontend, optimized.mir, compatibility,
@@ -653,9 +650,9 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
       pipeline.run(frontend.hir, lang::OptimizationLevel::O0);
   const lang::OptimizedProgram optimized =
       optimize(frontend, lang::OptimizationLevel::O0, compatibility);
-  expect(optimized.valid() && gti_test::verifyMirProgram(optimized).valid(),
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
          "the adversarial switch fixture should begin with verified O0 MIR");
-  if (!optimized.valid() || !gti_test::verifyMirProgram(optimized).valid()) {
+  if (!optimized.valid() || !lang::verifyMirProgram(optimized.mir).valid()) {
     return;
   }
 
@@ -691,7 +688,7 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
   switchTerminator->switchTargets[1].value =
       switchTerminator->switchTargets[0].value;
   const lang::MirVerificationResult verification =
-      gti_test::verifyMirProgram(incoherent);
+      lang::verifyMirProgram(incoherent);
   expect(!verification.valid(),
          "the generic MIR verifier should reject a duplicate switch case "
          "before backend family selection");
@@ -718,7 +715,7 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
     outOfDomainSwitch->switchTargets.front().value->value = {
         .negative = false,
         .magnitude = std::numeric_limits<std::uint64_t>::max()};
-    expect(!gti_test::verifyMirProgram(outOfDomain).valid(),
+    expect(!lang::verifyMirProgram(outOfDomain).valid(),
            "the generic MIR verifier should reject an out-of-domain switch "
            "case before native emission");
   }
@@ -744,7 +741,7 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
       negativeZeroSwitch->switchTargets.front().value) {
     negativeZeroSwitch->switchTargets.front().value->value = {.negative = true,
                                                               .magnitude = 0};
-    expect(!gti_test::verifyMirProgram(negativeZero).valid(),
+    expect(!lang::verifyMirProgram(negativeZero).valid(),
            "the generic MIR verifier should reject noncanonical signed "
            "negative zero before it becomes a duplicate native case label");
   }
@@ -770,7 +767,7 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
     (void)lang::rebuildMirValueUses(emptyBooleanFunction->body);
   }
   expect(emptyBooleanTerminator != nullptr &&
-             !gti_test::verifyMirProgram(emptyBooleanSwitch).valid(),
+             !lang::verifyMirProgram(emptyBooleanSwitch).valid(),
          "the generic verifier should reject an unsupported boolean switch "
          "selector even when it has no concrete case labels");
 
@@ -814,7 +811,7 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
     (void)lang::rebuildMirValueUses(enumFunction->body);
   }
   expect(enumTerminator != nullptr && enumSelectorPlace != 0 &&
-             !gti_test::verifyMirProgram(forgedEnumeratorOwner).valid(),
+             !lang::verifyMirProgram(forgedEnumeratorOwner).valid(),
          "a synthetic enum selector requires its exact concrete catalog row");
   // This synthetic switch replaces an integer selector. Publish the numeric
   // representation just as lowering does for a source integral enum; the
@@ -826,7 +823,7 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
                            .sourceUnit = 1,
                            .underlyingType = lang::SemanticType::Int32});
   expect(enumTerminator != nullptr && enumSelectorPlace != 0 &&
-             gti_test::verifyMirProgram(forgedEnumeratorOwner).valid(),
+             lang::verifyMirProgram(forgedEnumeratorOwner).valid(),
          "a well-formed synthetic enum switch should satisfy the generic "
          "selector and case-domain contract");
   auto incoherentEnumCatalog = forgedEnumeratorOwner;
@@ -836,15 +833,15 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
          "the synthetic enum publishes its exact integral representation");
   if (incoherentEnum != nullptr) {
     incoherentEnum->type = lang::SemanticType::enumType(syntheticEnum + 1);
-    expect(!gti_test::verifyMirProgram(incoherentEnumCatalog).valid(),
+    expect(!lang::verifyMirProgram(incoherentEnumCatalog).valid(),
            "an integral enum catalog row cannot substitute another exact "
            "type while retaining its declaration identity");
   }
   if (enumTerminator != nullptr && !enumTerminator->switchTargets.empty() &&
       enumTerminator->switchTargets.front().value &&
-      gti_test::verifyMirProgram(forgedEnumeratorOwner).valid()) {
+      lang::verifyMirProgram(forgedEnumeratorOwner).valid()) {
     enumTerminator->switchTargets.front().value->enumOwner = syntheticEnum + 1;
-    expect(!gti_test::verifyMirProgram(forgedEnumeratorOwner).valid(),
+    expect(!lang::verifyMirProgram(forgedEnumeratorOwner).valid(),
            "an enumerator case owner must match the switch enum identity");
   }
 
@@ -867,7 +864,7 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
          "the trait-forgery mutation should locate a scalar parameter place");
   if (parameterPlace != nullptr) {
     parameterPlace->traits.copyable = false;
-    const auto verification = gti_test::verifyMirProgram(forgedTraits);
+    const auto verification = lang::verifyMirProgram(forgedTraits);
     expect(
         !verification.valid() &&
             std::any_of(verification.errors.begin(), verification.errors.end(),
@@ -919,12 +916,10 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
              "scalar load");
     }
   }
-  expect(localPlaceId != 0 &&
-             gti_test::verifyMirProgram(duplicatedStorage).valid(),
+  expect(localPlaceId != 0 && lang::verifyMirProgram(duplicatedStorage).valid(),
          "two MIR places for one scalar binding should remain generically "
          "valid so backend storage materialization owns rejection");
-  if (localPlaceId != 0 &&
-      gti_test::verifyMirProgram(duplicatedStorage).valid()) {
+  if (localPlaceId != 0 && lang::verifyMirProgram(duplicatedStorage).valid()) {
     expectEmissionRejected(
         frontend, duplicatedStorage, compatibility,
         "one verified scalar storage identity must not materialize as two "
@@ -959,10 +954,10 @@ void testIncoherentSwitchRejected(const std::filesystem::path &fixture) {
         }
       }
     }
-    expect(gti_test::verifyMirProgram(forgedPlaceKey).valid(),
+    expect(lang::verifyMirProgram(forgedPlaceKey).valid(),
            "a self-consistent forged ownership key should remain generic MIR "
            "so the HIR snapshot contract owns rejection");
-    if (gti_test::verifyMirProgram(forgedPlaceKey).valid()) {
+    if (lang::verifyMirProgram(forgedPlaceKey).valid()) {
       expectEmissionRejected(
           frontend, forgedPlaceKey, compatibility,
           "a scalar binding place key must exactly match its current HIR "
@@ -985,9 +980,9 @@ void testProvenanceAndSnapshotCoherence(const std::filesystem::path &fixture) {
       pipeline.run(frontend.hir, lang::OptimizationLevel::O0);
   const lang::OptimizedProgram optimized =
       optimize(frontend, lang::OptimizationLevel::O0, compatibility);
-  expect(optimized.valid() && gti_test::verifyMirProgram(optimized).valid(),
+  expect(optimized.valid() && lang::verifyMirProgram(optimized.mir).valid(),
          "the scalar-CFG coherence fixture should begin with verified O0 MIR");
-  if (!optimized.valid() || !gti_test::verifyMirProgram(optimized).valid()) {
+  if (!optimized.valid() || !lang::verifyMirProgram(optimized.mir).valid()) {
     return;
   }
 
@@ -1014,10 +1009,10 @@ void testProvenanceAndSnapshotCoherence(const std::filesystem::path &fixture) {
          "the literal-provenance mutation should locate a source literal");
   if (sourceLiteral != nullptr) {
     sourceLiteral->literal = lang::Literal{std::uint64_t{99}};
-    expect(gti_test::verifyMirProgram(forgedLiteral).valid(),
+    expect(lang::verifyMirProgram(forgedLiteral).valid(),
            "an in-domain source-literal payload forgery should remain "
            "structurally valid MIR");
-    if (gti_test::verifyMirProgram(forgedLiteral).valid()) {
+    if (lang::verifyMirProgram(forgedLiteral).valid()) {
       expectEmissionRejected(
           frontend, forgedLiteral, compatibility,
           "a source-provenance literal that disagrees with HIR should be "
@@ -1029,9 +1024,9 @@ void testProvenanceAndSnapshotCoherence(const std::filesystem::path &fixture) {
       pipeline.run(frontend.hir, lang::OptimizationLevel::O1);
   const lang::OptimizedProgram o1 =
       optimize(frontend, lang::OptimizationLevel::O1, o1Compatibility);
-  expect(o1.valid() && gti_test::verifyMirProgram(o1).valid(),
+  expect(o1.valid() && lang::verifyMirProgram(o1.mir).valid(),
          "the CFG provenance mutation should begin with verified O1 MIR");
-  if (o1.valid() && gti_test::verifyMirProgram(o1).valid()) {
+  if (o1.valid() && lang::verifyMirProgram(o1.mir).valid()) {
     lang::MirProgram launderedFold = o1.mir;
     lang::MirFunctionInstance *optimizedFold =
         findMirFunction(frontend.hir, launderedFold, "cfg_fold");
@@ -1055,10 +1050,10 @@ void testProvenanceAndSnapshotCoherence(const std::filesystem::path &fixture) {
     if (rewritten != nullptr) {
       rewritten->literalProvenance = {
           .kind = lang::MirLiteralProvenanceKind::Source};
-      expect(gti_test::verifyMirProgram(launderedFold).valid(),
+      expect(lang::verifyMirProgram(launderedFold).valid(),
              "an identity fold relabeled as a source literal should remain "
              "structurally valid so CFG provenance coherence owns rejection");
-      if (gti_test::verifyMirProgram(launderedFold).valid()) {
+      if (lang::verifyMirProgram(launderedFold).valid()) {
         expectEmissionRejected(
             frontend, launderedFold, compatibility,
             "scalar-cfg-v1 must reject an optimized grouping literal whose "
@@ -1094,10 +1089,10 @@ void testProvenanceAndSnapshotCoherence(const std::filesystem::path &fixture) {
       std::holds_alternative<bool>(*syntheticConstant->literal)) {
     syntheticConstant->literal =
         lang::Literal{!std::get<bool>(*syntheticConstant->literal)};
-    expect(gti_test::verifyMirProgram(forgedShortCircuit).valid(),
+    expect(lang::verifyMirProgram(forgedShortCircuit).valid(),
            "a flipped synthesized short-circuit constant should remain "
            "structurally valid MIR");
-    if (gti_test::verifyMirProgram(forgedShortCircuit).valid()) {
+    if (lang::verifyMirProgram(forgedShortCircuit).valid()) {
       expectEmissionRejected(
           frontend, forgedShortCircuit, compatibility,
           "a synthesized short-circuit constant that disagrees with its HIR "
@@ -1154,7 +1149,7 @@ void testProvenanceAndSnapshotCoherence(const std::filesystem::path &fixture) {
     (void)lang::rebuildMirValueUses(missingInitializationFunction->body);
   }
   const lang::MirVerificationResult initializationVerification =
-      gti_test::verifyMirProgram(missingInitialization);
+      lang::verifyMirProgram(missingInitialization);
   expect(bypassedInitialization && !initializationVerification.valid(),
          "the generic MIR verifier should reject a scalar-CFG path that "
          "reaches a temporary load before initialization");
@@ -1180,10 +1175,10 @@ void testProvenanceAndSnapshotCoherence(const std::filesystem::path &fixture) {
         }
       }
     }
-    expect(gti_test::verifyMirProgram(staleFullExpression).valid(),
+    expect(lang::verifyMirProgram(staleFullExpression).valid(),
            "an internally coherent but HIR-stale full-expression table should "
            "remain structurally valid MIR");
-    if (gti_test::verifyMirProgram(staleFullExpression).valid()) {
+    if (lang::verifyMirProgram(staleFullExpression).valid()) {
       expectEmissionRejected(
           frontend, staleFullExpression, compatibility,
           "a selected scalar-CFG body with HIR-stale full-expression facts "
@@ -1211,9 +1206,9 @@ void testProvenanceAndSnapshotCoherence(const std::filesystem::path &fixture) {
     }
     (void)lang::rebuildMirValueUses(constantChoose->body);
   }
-  expect(changedReturn && gti_test::verifyMirProgram(constantReturn).valid(),
+  expect(changedReturn && lang::verifyMirProgram(constantReturn).valid(),
          "the constant-return mutation should remain valid MIR");
-  if (changedReturn && gti_test::verifyMirProgram(constantReturn).valid()) {
+  if (changedReturn && lang::verifyMirProgram(constantReturn).valid()) {
     expectEmissionRejected(
         frontend, constantReturn, compatibility,
         "a provenance-free constant return in an independently eligible "

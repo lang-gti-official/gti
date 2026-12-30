@@ -2,7 +2,6 @@
 #include "gti/mir_verifier.h"
 #include "gti/native_header.h"
 #include "gti/optimizer.h"
-#include "native_check_test_support.h"
 
 #include "llvm_backend_test_support.h"
 
@@ -220,7 +219,7 @@ int main() {
                 ? 1
                 : 0;
       }
-  expect(gti_test::verifyMirProgram(frontend).valid() && literalInputs == 1,
+  expect(lang::verifyMirProgram(frontend.mir).valid() && literalInputs == 1,
          "verified MIR should materialize a string-view literal as a "
          "NUL-terminated c_string call input");
   expect(emitsNatively(frontend),
@@ -354,7 +353,7 @@ int main() {
           outArguments += exactSlot && reread ? 1 : 0;
         }
     }
-    expect(gti_test::verifyMirProgram(frontend).valid() && outArguments == 1,
+    expect(lang::verifyMirProgram(frontend.mir).valid() && outArguments == 1,
            "opaque out arguments address real pointer slots without "
            "contextual staging or carrier reinterpretation");
     expect(emitsNatively(frontend),
@@ -474,7 +473,7 @@ int main() {
   expect(nativeHandles != frontend.mir.functionInstances().end() &&
              nativeHandles->cArrayCountParameter ==
                  std::optional<std::size_t>{0} &&
-             gti_test::verifyMirProgram(frontend).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "MIR should retain and verify the exact native-array count parameter");
   if (nativeHandles != frontend.mir.functionInstances().end()) {
     const std::size_t functionIndex = static_cast<std::size_t>(
@@ -485,7 +484,7 @@ int main() {
         const_cast<std::vector<lang::MirFunctionInstance> &>(
             missingPair.functionInstances());
     missingFunctions[functionIndex].cArrayCountParameter.reset();
-    expect(gti_test::verifyMirProgram(missingPair).valid(),
+    expect(lang::verifyMirProgram(missingPair).valid(),
            "An ordinary nested pointer return does not require native-array "
            "count metadata");
 
@@ -495,7 +494,7 @@ int main() {
             invalidPair.functionInstances());
     invalidFunctions[functionIndex].cArrayCountParameter =
         invalidFunctions[functionIndex].parameterTypes.size();
-    expect(!gti_test::verifyMirProgram(invalidPair).valid(),
+    expect(!lang::verifyMirProgram(invalidPair).valid(),
            "MIR verification should reject an out-of-range native-array count "
            "parameter identity");
   }

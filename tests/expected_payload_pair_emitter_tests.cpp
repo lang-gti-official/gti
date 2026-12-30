@@ -1,6 +1,5 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
-#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -43,7 +42,7 @@ void testStagedExtraction(std::string_view name,
   expect(frontend.canGenerateCode(), "inline expected payloads must verify");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMirProgram(frontend).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "inline expected payloads must produce verified MIR");
   std::string error;
   expect(gti_test::llvmEmits(frontend, lang::OptimizationLevel::O0,
@@ -157,7 +156,7 @@ void testStagedExtraction(std::string_view name,
         }
       }
       expect(changed, "each staging mutation must hit its intended record");
-      expect(!gti_test::verifyMirProgram(malformed).valid(),
+      expect(!lang::verifyMirProgram(malformed).valid(),
              "MIR must reject mismatched argument identity or failure cleanup");
     }
   }

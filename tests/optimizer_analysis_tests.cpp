@@ -7,7 +7,6 @@
 #include "gti/optimization/loops.h"
 #include "gti/optimization/safety.h"
 #include "gti/optimizer.h"
-#include "native_check_test_support.h"
 #include "private_stdlib_fixture.h"
 
 #include <algorithm>
@@ -1514,16 +1513,14 @@ int32_t main() { return selected(true) == 1 ? 0 : 1; }
   if (!frontend.canGenerateCode()) {
     return;
   }
-  const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
-      {.hir = frontend.hir,
-       .mir = frontend.mir,
-       .level = lang::OptimizationLevel::O2,
-       .nativeProof = frontend.nativeRegionProof()});
-  const lang::OptimizedProgram repeated = lang::OptimizationPipeline().run(
-      {.hir = frontend.hir,
-       .mir = frontend.mir,
-       .level = lang::OptimizationLevel::O2,
-       .nativeProof = frontend.nativeRegionProof()});
+  const lang::OptimizedProgram optimized =
+      lang::OptimizationPipeline().run({.hir = frontend.hir,
+                                        .mir = frontend.mir,
+                                        .level = lang::OptimizationLevel::O2});
+  const lang::OptimizedProgram repeated =
+      lang::OptimizationPipeline().run({.hir = frontend.hir,
+                                        .mir = frontend.mir,
+                                        .level = lang::OptimizationLevel::O2});
   const bool sparseProof = std::any_of(
       optimized.report.transformations.begin(),
       optimized.report.transformations.end(),
@@ -1552,7 +1549,7 @@ int32_t main() { return selected(true) == 1 ? 0 : 1; }
         std::numeric_limits<lang::MirValueId>::max());
     std::sort(forged.begin(), forged.end(), lang::mirTransformRecordLess);
   }
-  expect(sparse != forged.end() && !gti_test::verifyMirOptimizationCoherence(
+  expect(sparse != forged.end() && !lang::verifyMirOptimizationCoherence(
                                         frontend.mir, optimized.mir, forged)
                                         .valid(),
          "SCCP coherence replay should reject forged sparse evidence");

@@ -16,7 +16,7 @@ LoweredProgram lowerAlias(std::string declaration) {
     throw std::runtime_error("invalid alias fixture");
   auto result = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
+      frontend.mir, {}, TargetInfo::host());
   if (!result.valid())
     throw std::runtime_error("alias fixture did not lower");
   return std::move(*result.program);

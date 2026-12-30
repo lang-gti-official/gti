@@ -1,7 +1,7 @@
 // Provisional native verification cannot mint ordinary execution receipts.
 #include "../../src/compiler/mir_carrier_flow.h"
 #include "../../src/compiler/mir_native_verification.h"
-#include "../native_check_test_support.h"
+#include "../../src/compiler/mir_verification_support.h"
 #include "gti/frontend.h"
 #include "gti/mir_lowering.h"
 #include "gti/optimizer.h"
@@ -14,18 +14,32 @@
 #include <iostream>
 #include <type_traits>
 
-namespace {
-lang::MirVerificationResult mismatchedAnalysis(const lang::MirProgram &program,
-                                               const lang::MirProgram &other) {
-  lang::MirCarrierAnalysis analysis(other);
-  for (const auto address : lang::enumerateMirBodyAddresses(program))
-    if (const auto *body = lang::findMirBody(program, address))
-      return lang::MirNativeVerificationTestAccess::check(*body, address.owner,
-                                                          program, &analysis);
-  return {};
-}
-} // namespace
-
+namespace lang {
+struct MirNativeVerificationTestAccess {
+  static MirLoweringResult lower(const FrontendResult &source) {
+    const mir_detail::NativeBorrowVerification native;
+    MirLowerer lowerer;
+    lowerer.nativeVerification = &native;
+    lowerer.functionJobs = 4;
+    return lowerer.lower(source.hir, source.failureMetadata);
+  }
+  static MirVerificationResult mismatchedAnalysis(const MirProgram &program,
+                                                  const MirProgram &other) {
+    const mir_detail::NativeBorrowVerification native;
+    MirCarrierAnalysis analysis(other);
+    for (const auto address : enumerateMirBodyAddresses(program))
+      if (const auto *body = findMirBody(program, address))
+        return mir_detail::verifyMirBodyWithContext(
+            *body, address.owner, &program, &analysis, nullptr, &native);
+    return {};
+  }
+  static MirVerificationResult check(const MirProgram &program) {
+    const mir_detail::NativeBorrowVerification native;
+    return mir_detail::verifyMirProgramWithVerifiedBodies(program, nullptr,
+                                                          nullptr, &native);
+  }
+};
+} // namespace lang
 static_assert(!std::is_default_constructible_v<
               lang::mir_detail::NativeBorrowVerification>);
 
@@ -122,7 +136,9 @@ int main(){int x=1;int y=2;mut std::vector<View<_>> a{};mut std::vector<View<_>>
   }
   require(damaged && !MirNativeVerificationTestAccess::check(malformed).valid(),
           "private context bypassed mandatory body structure");
-  require(!mismatchedAnalysis(candidate.program, malformed).valid(),
+  require(!MirNativeVerificationTestAccess::mismatchedAnalysis(
+               candidate.program, malformed)
+               .valid(),
           "private context accepted analysis of a different graph");
   auto freshOrdinary = MirLowerer().lower(source.hir, source.failureMetadata);
   require(!freshOrdinary.valid() &&

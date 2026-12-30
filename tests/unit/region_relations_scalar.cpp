@@ -38,9 +38,9 @@ GTI_UNIT_TEST(region_relations_scalar_interface) {
     MirProgram mir = built.mir;
     if (row)
       mir.recordRegionRelations({MirBodyKind::Function, read.id}, *row);
-    auto lowered = LoweredProgramBuilder().build(
-        built.program, built.semantics, built.hir, mir, mir, {},
-        TargetInfo::host(), {}, built.nativeRegionProof());
+    auto lowered =
+        LoweredProgramBuilder().build(built.program, built.semantics, built.hir,
+                                      mir, mir, {}, TargetInfo::host());
     if (!lowered.valid())
       throw std::runtime_error("the producer did not lower");
     const std::vector<std::string> names{"read"};

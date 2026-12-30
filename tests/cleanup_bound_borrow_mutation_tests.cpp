@@ -2,7 +2,6 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
-#include "native_check_test_support.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -58,7 +57,7 @@ std::optional<lang::MirProgram> analyze(const std::string &name,
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     if (std::getenv("GTI_TEST_DUMP_MIR") != nullptr)
-      for (const auto &error : gti_test::verifyMirProgram(result).errors) {
+      for (const auto &error : lang::verifyMirProgram(result.mir).errors) {
         if (error.bodyKind == lang::MirBodyKind::Function) {
           if (const auto *function =
                   result.mir.findFunctionInstance(error.owner))
@@ -71,7 +70,7 @@ std::optional<lang::MirProgram> analyze(const std::string &name,
       }
     return std::nullopt;
   }
-  expect(gti_test::verifyMirProgram(result).valid(),
+  expect(lang::verifyMirProgram(result.mir).valid(),
          name + " control verifies");
   return std::move(result.mir);
 }
@@ -93,7 +92,7 @@ void rejected(lang::MirProgram program, const std::string &name,
     expect(lang::rebuildMirValueUses(
                const_cast<lang::MirDestructorInstance &>(destructor).body),
            name + " rebuilds destructor value uses");
-  const auto result = gti_test::verifyMirProgram(program);
+  const auto result = lang::verifyMirProgram(program);
   expect(!result.valid(), name + " is rejected");
   if (!message.empty())
     expect(std::any_of(result.errors.begin(), result.errors.end(),

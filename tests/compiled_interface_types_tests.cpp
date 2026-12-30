@@ -39,7 +39,7 @@ LoweredProgram lower(std::string source, std::string dependency = {}) {
   }
   auto result = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
+      frontend.mir, {}, TargetInfo::host());
   expect(result.valid(), "fixture must satisfy lowered contract");
   return std::move(*result.program);
 }

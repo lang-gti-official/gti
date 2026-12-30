@@ -6,7 +6,6 @@
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
 #include "gti/optimizer.h"
-#include "native_check_test_support.h"
 
 #include "llvm_backend_test_support.h"
 
@@ -206,17 +205,16 @@ void testLanguagePipeline() {
   const bool validMir =
       mir.find("f64:0x3fb999999999999a") != std::string::npos &&
       mir.find("operation=convert") != std::string::npos &&
-      gti_test::verifyMirProgram(result).valid();
+      lang::verifyMirProgram(result.mir).valid();
   expect(validMir, "MIR should retain width-tagged exact floating constants");
 
   const lang::OptimizationResult compatibility =
       lang::OptimizationPipeline().run(result.hir, lang::OptimizationLevel::O1);
-  const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
-      {.hir = result.hir,
-       .mir = result.mir,
-       .level = lang::OptimizationLevel::O1,
-       .compatibility = &compatibility,
-       .nativeProof = result.nativeRegionProof()});
+  const lang::OptimizedProgram optimized =
+      lang::OptimizationPipeline().run({.hir = result.hir,
+                                        .mir = result.mir,
+                                        .level = lang::OptimizationLevel::O1,
+                                        .compatibility = &compatibility});
   const auto literalPass = std::find_if(
       optimized.report.passes.begin(), optimized.report.passes.end(),
       [](const lang::OptimizationPassReport &pass) {
@@ -265,7 +263,7 @@ void testLanguagePipeline() {
   const lang::MirEditResult malformedEdit = editor.apply();
   expect(queuedMalformedFloat && !malformedEdit.changed &&
              !malformedEdit.verification.valid() &&
-             gti_test::verifyMirProgram(malformed).valid(),
+             lang::verifyMirProgram(malformed).valid(),
          "MIR editing should atomically reject binary32 constants with high "
          "bits outside their declared representation");
 

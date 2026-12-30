@@ -1,5 +1,4 @@
 // A returned address must select the field authorized for this exact variant.
-#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -22,8 +21,7 @@ int&<b> read<lifetime k, lifetime a, lifetime b>(Choice<a,b>&<k> value) {
 }
 int main() { return 0; }
 )");
-  if (!frontend.canGenerateCode() ||
-      !gti_test::verifyMirProgram(frontend).valid())
+  if (!frontend.canGenerateCode() || !verifyMirProgram(frontend.mir).valid())
     return 1;
 
   auto changed = frontend.mir;
@@ -49,7 +47,7 @@ int main() { return 0; }
       continue;
     // The representation and owner stay the same. Only the lifetime differs.
     fields[0]->field = fields[1]->field;
-    const auto proof = gti_test::verifyMirProgram(changed);
+    const auto proof = verifyMirProgram(changed);
     for (const auto &error : proof.errors)
       if (error.message ==
           "returned payload member has no matching region supplier")

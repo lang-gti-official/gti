@@ -2,7 +2,6 @@
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
 #include "lowered_program_test_support.h"
-#include "native_check_test_support.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -110,7 +109,7 @@ void rejectsMir(
   auto program = frontend.mir;
   auto &leaf = namedClass(program, frontend.semantics, "Leaf");
   edit(program, leaf);
-  const auto result = gti_test::verifyMirProgram(program);
+  const auto result = verifyMirProgram(program);
   expect(!result.valid() &&
              std::any_of(result.errors.begin(), result.errors.end(),
                          [](const auto &error) {
@@ -136,7 +135,7 @@ decltype(auto) referenceInput(Constructor &constructor,
 void testPlans(const FrontendResult &frontend) {
   expect(verifyHirProgramPlans(frontend.semantics, frontend.hir).valid(),
          "source selections verify in HIR");
-  expect(gti_test::verifyMirProgram(frontend).valid(),
+  expect(verifyMirProgram(frontend.mir).valid(),
          "concrete hierarchy selections verify in MIR");
   const auto &leaf = namedClass(frontend.mir, frontend.semantics, "Leaf");
   expect(leaf.virtualDispatch.size() == 4,
@@ -299,8 +298,7 @@ void testConstructorState(const FrontendResult &frontend) {
       OptimizationPipeline().run({.hir = frontend.hir,
                                   .mir = frontend.mir,
                                   .level = OptimizationLevel::O3,
-                                  .target = TargetInfo::host(),
-                                  .nativeProof = frontend.nativeRegionProof()});
+                                  .target = TargetInfo::host()});
   expect(optimized.valid(), "O3 preserves verified constructor state plans");
   for (const auto &constructor : frontend.mir.constructorInstances())
     expect(
@@ -317,7 +315,7 @@ void testConstructorState(const FrontendResult &frontend) {
                  row.dispatchState->afterBaseInitialization != 0;
         }));
     edit(program, constructor);
-    const auto result = gti_test::verifyMirProgram(program);
+    const auto result = verifyMirProgram(program);
     expect(!result.valid() &&
                std::any_of(result.errors.begin(), result.errors.end(),
                            [](const auto &error) {
@@ -459,19 +457,17 @@ void testExistingBaseBoundaries() {
               }
         }
       }
-    expect(found && gti_test::verifyMirProgram(frontend).valid(),
+    expect(found && verifyMirProgram(frontend.mir).valid(),
            "missing optional native state plan does not reject valid core MIR");
-    const auto optimized = OptimizationPipeline().run(
-        {.hir = frontend.hir,
-         .mir = frontend.mir,
-         .level = OptimizationLevel::O3,
-         .target = TargetInfo::host(),
-         .nativeProof = frontend.nativeRegionProof()});
+    const auto optimized =
+        OptimizationPipeline().run({.hir = frontend.hir,
+                                    .mir = frontend.mir,
+                                    .level = OptimizationLevel::O3,
+                                    .target = TargetInfo::host()});
     expect(optimized.valid(), "O3 preserves forwarded base argument contracts");
     const auto sealedForwarding = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-        optimized.mir, {}, TargetInfo::host(), {},
-        frontend.nativeRegionProof());
+        optimized.mir, {}, TargetInfo::host());
     expect(sealedForwarding.valid(),
            "source-sealed reference forwarding preserves the exact formal");
     if (std::string_view(name) == "MutableLeaf") {
@@ -497,7 +493,7 @@ void testExistingBaseBoundaries() {
                 address.loan = 0;
               }
             }
-        expect(!gti_test::verifyMirProgram(changed).valid(),
+        expect(!verifyMirProgram(changed).valid(),
                "a mutable base argument retains the exact entry loan source "
                "and permission, never an anonymous replacement");
       }
@@ -559,7 +555,7 @@ void testExistingBaseBoundaries() {
                 }
               }
             })})
-        expect(!gti_test::verifyMirProgram(changed).valid(),
+        expect(!verifyMirProgram(changed).valid(),
                "wrong reference type/access/extra projection rejects");
       const auto wrongFormal = mutate([](auto &constructor, auto &stage) {
         auto *place = const_cast<MirPlace *>(constructor.body.findPlace(
@@ -580,8 +576,7 @@ void testExistingBaseBoundaries() {
       });
       const auto sealed = LoweredProgramBuilder().build(
           frontend.program, frontend.semantics, frontend.hir, wrongFormal,
-          wrongFormal, {}, TargetInfo::host(), {},
-          frontend.nativeRegionProof());
+          wrongFormal, {}, TargetInfo::host());
       expect(!sealed.valid() &&
                  std::any_of(sealed.issues.begin(), sealed.issues.end(),
                              [](const auto &issue) {

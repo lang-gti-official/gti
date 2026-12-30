@@ -12,7 +12,6 @@
 #include "../../src/lsp/staged_macro_store.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
-#include "../native_check_test_support.h"
 #include "../temporary_directory.h"
 #include "gti/binary_float.h"
 #include "gti/frontend.h"
@@ -747,7 +746,7 @@ int main() { return staged_expected() - 42; }
           for (auto &candidate : candidateBlock.instructions)
             if (candidate.id == instruction.id)
               candidate.intrinsicCallContract = foreignContract;
-        expect(!gti_test::verifyMirProgram(malformed).valid(),
+        expect(!lang::verifyMirProgram(malformed).valid(),
                "staged intrinsic contracts reject a foreign semantic snapshot");
         const auto raw =
             lang::evaluateMirConstantFunction(malformed, function.id, {});
@@ -771,8 +770,7 @@ int main() { return staged_expected() - 42; }
       !lang::verifyHirProgramPlans(provider.model(), staged.program).valid() &&
           !lang::LoweredProgramBuilder()
                .build(frontend.program, provider.model(), staged.program,
-                      mir.program, mir.program, {}, lang::TargetInfo::host(),
-                      {}, frontend.nativeRegionProof())
+                      mir.program, mir.program, {}, lang::TargetInfo::host())
                .valid(),
       "preserving staged identity never permits whole-program publication");
 }
@@ -871,12 +869,11 @@ int main() { return twice<int32_t>(21) == 42 ? 0 : 1; }
     return lang::makeConstantInteger({.magnitude = value},
                                      {.width = 32, .signedValue = true});
   };
-  const lang::MirProgram constants = gti_test::constantMir(frontend);
   const auto evaluate = [&](std::string_view name, lang::ConstantValue argument,
                             lang::MirConstantLimits limits = {}) {
     const std::array arguments{argument};
-    auto result = lang::evaluateMirConstantFunction(constants, functionId(name),
-                                                    arguments, limits);
+    auto result = lang::evaluateMirConstantFunction(
+        frontend.mir, functionId(name), arguments, limits);
     return result;
   };
   for (const auto &[name, input, expected] :
@@ -1100,7 +1097,7 @@ static_assert(table<3>(7) == 7);
   expect(!badArgument && badArgument.failure ==
                              lang::ConstantEvaluationFailure::InvalidOperands,
          "MIR evaluator requires exactly typed arguments");
-  lang::MirProgram malformed = constants;
+  lang::MirProgram malformed = frontend.mir;
   const_cast<lang::MirFunctionInstance *>(
       malformed.findFunctionInstance(functionId("sum")))
       ->body.entry = 0;
@@ -1111,7 +1108,7 @@ static_assert(table<3>(7) == 7);
          "ordinary MIR verification runs before const execution");
   const auto optimized =
       lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                        .mir = constants,
+                                        .mir = frontend.mir,
                                         .level = lang::OptimizationLevel::O1});
   const auto transformed = lang::evaluateMirConstantFunction(
       optimized.mir, functionId("folded"), arguments);
@@ -1195,12 +1192,11 @@ int later() { return selected(); }
   const auto stagedMir =
       lang::MirLowerer().lower(staged.program, stagedMetadata.metadata);
   expect(stagedMetadata.valid() && stagedMir.valid() &&
-             gti_test::verifyMirProgram(stagedMir.program).valid(),
+             lang::verifyMirProgram(stagedMir.program).valid(),
          "staged bodies retain ordinary failure metadata and MIR verification");
   const auto publication = lang::LoweredProgramBuilder().build(
       frontend.program, provider.model(), staged.program, stagedMir.program,
-      stagedMir.program, {}, lang::TargetInfo::host(), {},
-      frontend.nativeRegionProof());
+      stagedMir.program, {}, lang::TargetInfo::host());
   expect(!publication.valid() && !publication.program.has_value(),
          "valid staged MIR cannot be sealed as a whole-program backend input");
   auto unavailable = stagedLowerer.lowerConstantFunction(
@@ -1411,7 +1407,6 @@ int main() { return copy_bytes("abc") == 3 ? 0 : 1; }
   for (const auto &function : frontend.hir.functionInstances())
     if (function.source && function.source->name().lexeme == "copy_bytes")
       id = function.id;
-  const lang::MirProgram constants = gti_test::constantMir(frontend);
   const auto copy = [&](std::size_t length, lang::MirConstantLimits limits) {
     limits.objectLayout = [](const lang::SemanticType &type)
         -> std::optional<lang::ObjectLayout> {
@@ -1433,7 +1428,7 @@ int main() { return copy_bytes("abc") == 3 ? 0 : 1; }
     };
     const std::array arguments{lang::ConstantValue{std::string(length, 'x')}};
     const auto result =
-        lang::evaluateMirConstantFunction(constants, id, arguments, limits);
+        lang::evaluateMirConstantFunction(frontend.mir, id, arguments, limits);
     if (!result &&
         result.failure != lang::ConstantEvaluationFailure::ResourceLimit)
       std::cerr << "copy_bytes id=" << id << " failed "
@@ -1468,7 +1463,7 @@ int main() { return copy_bytes("abc") == 3 ? 0 : 1; }
             changed = true;
           }
     }
-    expect(changed && !gti_test::verifyMirProgram(malformed).valid(),
+    expect(changed && !lang::verifyMirProgram(malformed).valid(),
            "constant character storage requires object lifetime permission");
   }
 }
@@ -1568,7 +1563,7 @@ int main() { return make_values(4).size() == 3 ? 0 : 1; }
         }
       }
     }
-    expect(changedStage && !gti_test::verifyMirProgram(malformed).valid(),
+    expect(changedStage && !lang::verifyMirProgram(malformed).valid(),
            "MIR rejects a passive array field write detached from its exact "
            "constructor stage");
   }
@@ -1683,7 +1678,6 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
       .exactType = std::make_shared<const lang::SemanticType>(point->type),
       .fields = {{point->declaredFields[0].symbol, integer(3)},
                  {point->declaredFields[1].symbol, integer(4)}}};
-  const lang::MirProgram constants = gti_test::constantMir(frontend);
   lang::HirFunctionInstanceId distance = 0;
   lang::HirConstructorInstanceId pointConstructor = 0;
   for (const auto &constructor : frontend.mir.constructorInstances())
@@ -1691,7 +1685,7 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
       pointConstructor = constructor.id;
   const std::array pointArguments{integer(3), integer(4)};
   const auto constructedPoint = lang::evaluateMirConstantConstructor(
-      constants, pointConstructor, pointArguments);
+      frontend.mir, pointConstructor, pointArguments);
   expect(constructedPoint &&
              constructedPoint.value ==
                  lang::ConstantValue{lang::makeConstantAggregate(aggregate)},
@@ -1707,8 +1701,8 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
       observePoint = function.id;
   }
   const std::array meshArguments{integer(3)};
-  const auto observed =
-      lang::evaluateMirConstantFunction(constants, inspectMesh, meshArguments);
+  const auto observed = lang::evaluateMirConstantFunction(
+      frontend.mir, inspectMesh, meshArguments);
   if (!observed || observed.value != integer(50))
     std::cerr << "Direct observer root=" << inspectMesh
               << " failure=" << static_cast<int>(observed.failure)
@@ -1718,17 +1712,17 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
   expect(observed && observed.value == integer(50),
          "direct MIR executes nested constructors, projected receivers and "
          "read-only method calls without compatibility fallback");
-  expect(!lang::evaluateMirConstantFunction(constants, observePoint, {}),
+  expect(!lang::evaluateMirConstantFunction(frontend.mir, observePoint, {}),
          "an instance method cannot execute without its exact receiver");
   const auto directMethod = lang::evaluateMirConstantFunction(
-      constants, observePoint, {}, {},
+      frontend.mir, observePoint, {}, {},
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)});
   expect(directMethod && directMethod.value == integer(25),
          "direct method roots receive exact fully initialized constant state");
-  expect(!lang::evaluateMirConstantFunction(constants, observePoint, {}, {},
+  expect(!lang::evaluateMirConstantFunction(frontend.mir, observePoint, {}, {},
                                             integer(3)),
          "a scalar cannot impersonate the method's structural receiver");
-  auto nonConstantMethod = constants;
+  auto nonConstantMethod = frontend.mir;
   auto &methodInstances = const_cast<std::vector<lang::MirFunctionInstance> &>(
       nonConstantMethod.functionInstances());
   for (auto &function : methodInstances)
@@ -1737,7 +1731,7 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
   expect(!lang::evaluateMirConstantFunction(nonConstantMethod, inspectMesh,
                                             meshArguments),
          "a called read-only method requires explicit constexpr eligibility");
-  auto nonConstantConstructor = constants;
+  auto nonConstantConstructor = frontend.mir;
   auto &constructorInstances =
       const_cast<std::vector<lang::MirConstructorInstance> &>(
           nonConstantConstructor.constructorInstances());
@@ -1787,20 +1781,20 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
   const std::array arguments{
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)}};
   const auto evaluated =
-      lang::evaluateMirConstantFunction(constants, distance, arguments);
+      lang::evaluateMirConstantFunction(frontend.mir, distance, arguments);
   expect(evaluated && evaluated.value == integer(25),
          "direct MIR record evaluation consumes ordinary verified field "
          "projections and passive drops");
   aggregate.fields.pop_back();
   const std::array incomplete{
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)}};
-  expect(!lang::evaluateMirConstantFunction(constants, distance, incomplete),
+  expect(!lang::evaluateMirConstantFunction(frontend.mir, distance, incomplete),
          "an incomplete constant record cannot supply an initialized field");
   aggregate.fields.push_back({point->declaredFields[1].symbol, true});
   const std::array mistyped{
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)}};
   const auto invalid =
-      lang::evaluateMirConstantFunction(constants, distance, mistyped);
+      lang::evaluateMirConstantFunction(frontend.mir, distance, mistyped);
   expect(!invalid && invalid.failure ==
                          lang::ConstantEvaluationFailure::InvalidOperands,
          "record identity alone does not authorize a mistyped constant field");
@@ -1808,7 +1802,7 @@ int main() { return distance(translate(Point(3, 4), 2)) == 50 ? 0 : 1; }
   const std::array duplicated{
       lang::ConstantValue{lang::makeConstantAggregate(aggregate)}};
   expect(
-      !lang::evaluateMirConstantFunction(constants, distance, duplicated),
+      !lang::evaluateMirConstantFunction(frontend.mir, distance, duplicated),
       "duplicated field identities cannot stand in for complete record state");
 }
 
@@ -2587,7 +2581,7 @@ export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
 GTI_UNIT_TEST(verified_macro_unit) {
   const auto unit = detachMacroUnit();
   if (!unit || unit->grammar() != SyntaxCategory::Tokens ||
-      !gti_test::verifyMirProgram(unit->program()).valid() ||
+      !verifyMirProgram(unit->program()).valid() ||
       unit->producerIdentity().size() != 64 ||
       unit->functionName(2) != "recurse" ||
       std::ranges::none_of(unit->dependencies(),

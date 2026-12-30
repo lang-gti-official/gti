@@ -1,5 +1,4 @@
 // HIR retains the exact conversion selected for a propagation failure exit.
-#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"
 #include "gti/mir_verifier.h"
@@ -104,7 +103,7 @@ GTI_UNIT_TEST(from_empty_result_needs_normal_return) {
         }
   if (!changed)
     return 3;
-  const auto result = gti_test::verifyMirProgram(forged);
+  const auto result = lang::verifyMirProgram(forged);
   for (const auto &error : result.errors)
     if (error.message.find(
             "owner-dependent return is missing its escaping loan") !=

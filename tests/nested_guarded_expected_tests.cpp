@@ -1,6 +1,5 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
-#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -13,7 +12,7 @@ int main() {
                            std::istreambuf_iterator<char>()};
   const auto frontend = analyzeWithStandardLibrary(path.string(), source);
   expect(frontend.canGenerateCode() &&
-             gti_test::verifyMirProgram(frontend).valid(),
+             lang::verifyMirProgram(frontend.mir).valid(),
          "nested guarded owner forwarding has valid MIR");
   if (!frontend.canGenerateCode())
     return 1;
@@ -81,7 +80,7 @@ int main() {
           !lang::mirTypeRelocationIsDefinedFailureFree(malformed, owner->type),
           "relocation rejects missing guards, non-generated moves, cycles and "
           "unions");
-    expect(!gti_test::verifyMirProgram(malformed).valid(),
+    expect(!lang::verifyMirProgram(malformed).valid(),
            "source result verification independently rejects malformed nested "
            "owner proof");
   }

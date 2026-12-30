@@ -2,7 +2,6 @@
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "gti/optimizer.h"
-#include "native_check_test_support.h"
 
 #include "llvm_backend_test_support.h"
 
@@ -206,7 +205,7 @@ void testSemanticLayoutAndAbi() {
   expect(packetMir != result.mir.classInstances().end() &&
              packetMir->cAbiRecord && packetMir->cAbiLayout &&
              packetMir->cAbiLayout->fields[3].offsetBytes == 20 &&
-             gti_test::verifyMirProgram(result).valid(),
+             lang::verifyMirProgram(result.mir).valid(),
          "MIR should retain and verify native-record layout metadata");
 
   lang::MirProgram activeNativeRecord = result.mir;
@@ -216,7 +215,7 @@ void testSemanticLayoutAndAbi() {
     activeNativeClasses[packetMir->id - 1].requiresActiveCleanup = true;
   }
   expect(packetMir != result.mir.classInstances().end() &&
-             !gti_test::verifyMirProgram(activeNativeRecord).valid(),
+             !lang::verifyMirProgram(activeNativeRecord).valid(),
          "MIR verification should reject active-cleanup metadata forged onto "
          "a passive native record");
 
@@ -309,7 +308,7 @@ int main() {
              board->cAbiLayout->fields[3].offsetBytes == 48,
          "array fields should take element facts from the record layout pass "
          "and scale by every extent");
-  expect(gti_test::verifyMirProgram(result).valid(),
+  expect(lang::verifyMirProgram(result.mir).valid(),
          "record-array field layout metadata should verify in MIR");
   expect(emitsNatively(result, lang::OptimizationLevel::O1),
          "the native backend should compile record-array, void-pointer-array "
@@ -335,7 +334,7 @@ int main() {
   return int(matrix.values[1][2]);
 }
 )");
-  expect(result.canGenerateCode() && gti_test::verifyMirProgram(result).valid(),
+  expect(result.canGenerateCode() && lang::verifyMirProgram(result.mir).valid(),
          "native nested indexing must retain verified array projections");
   if (!result.canGenerateCode()) {
     printDiagnostics(result);
@@ -947,7 +946,7 @@ int main() {
          "MIR should preserve C ABI union identity");
   if (selected != instances.end()) {
     selected->unionLayout->fields.front().sizeBytes += 1;
-    expect(!gti_test::verifyMirProgram(forged).valid(),
+    expect(!lang::verifyMirProgram(forged).valid(),
            "MIR must reject disagreement between ABI and union layout views");
   }
   const auto unsafeRead = analyze("union-unsafe.gti", R"(

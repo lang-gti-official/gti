@@ -108,12 +108,11 @@ int main(int argc, char **argv) {
       return 1;
     }
 
-    const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir,
-         .mir = frontend.mir,
-         .level = lang::OptimizationLevel::O1,
-         .target = target,
-         .nativeProof = frontend.nativeRegionProof()});
+    const lang::OptimizedProgram optimized =
+        lang::OptimizationPipeline().run({.hir = frontend.hir,
+                                          .mir = frontend.mir,
+                                          .level = lang::OptimizationLevel::O1,
+                                          .target = target});
     if (!optimized.valid()) {
       std::cerr << name << ": optimizer rejected corpus source\n";
       return 1;
@@ -121,7 +120,7 @@ int main(int argc, char **argv) {
     lang::LoweredProgramBuild lowered = lang::LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir,
         optimized.sourceMir(), optimized.mir, optimized.report.transformations,
-        target, {}, frontend.nativeRegionProof());
+        target);
     if (!lowered.valid()) {
       std::cerr << name << ": lowering rejected corpus source\n";
       for (const lang::LoweredProgramIssue &issue : lowered.issues) {

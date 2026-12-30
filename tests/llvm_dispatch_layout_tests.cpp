@@ -10,7 +10,6 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_effects.h"
 #include "lowered_program_test_support.h"
-#include "native_check_test_support.h"
 
 #include <algorithm>
 #include <array>
@@ -3680,12 +3679,12 @@ int main() {
         break;
       }
   expect(removed && rebuildMirValueUses(owner.fieldInitializers) &&
-             gti_test::verifyMirProgram(erased).valid(),
+             verifyMirProgram(erased).valid(),
          "erasing a real scalar initializer can resemble an otherwise valid "
          "core placeholder");
-  const auto forged = LoweredProgramBuilder().build(
-      mixed.program, mixed.semantics, mixed.hir, erased, erased, {},
-      TargetInfo::host(), {}, mixed.nativeRegionProof());
+  const auto forged =
+      LoweredProgramBuilder().build(mixed.program, mixed.semantics, mixed.hir,
+                                    erased, erased, {}, TargetInfo::host());
   expect(!forged.valid(), "source coherence rejects erasing a real declaration "
                           "initializer value/store");
   const auto missing = Frontend().analyze("llvm-missing-required-field.gti", R"(
@@ -3730,8 +3729,7 @@ int main() { return apply(40) - 41; }
       OptimizationPipeline().run({.hir = frontend.hir,
                                   .mir = frontend.mir,
                                   .level = OptimizationLevel::O2,
-                                  .target = TargetInfo::host(),
-                                  .nativeProof = frontend.nativeRegionProof()});
+                                  .target = TargetInfo::host()});
   expect(optimized.valid(), "real exact-receiver optimization verifies");
   if (!optimized.valid())
     return;

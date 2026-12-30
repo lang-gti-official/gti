@@ -1,6 +1,5 @@
 // HIR input identity rejects same-typed substitutions that MIR staging allows.
 #include "../../src/compiler/mir_async_hir_call_observer.h"
-#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
 
@@ -145,8 +144,8 @@ GTI_UNIT_TEST(mir_async_hir_call_correspondence) {
                         .parent_path()
                         .parent_path() /
                     "stdlib";
-  const auto result = gti_test::analyzeAdmitted(
-      options, std::filesystem::current_path() / "async-hir-call.gti", R"gti(
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "async-hir-call.gti", R"gti(
 import std.async;
 async int32_t read_pair(int32_t& a, int32_t& b) { return a + b; }
 async int32_t main() {

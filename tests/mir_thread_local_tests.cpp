@@ -2,7 +2,6 @@
 #include "gti/mir_editor.h"
 #include "gti/mir_lowering.h"
 #include "gti/mir_verifier.h"
-#include "native_check_test_support.h"
 
 #include <algorithm>
 #include <functional>
@@ -22,7 +21,7 @@ void reject(const lang::MirProgram &source, std::string_view message,
             std::string_view diagnostic) {
   auto forged = source;
   mutate(forged);
-  const auto result = gti_test::verifyMirProgram(forged);
+  const auto result = lang::verifyMirProgram(forged);
   expect(!result.valid(), message);
   const bool expected = std::any_of(
       result.errors.begin(), result.errors.end(), [&](const auto &error) {
@@ -66,7 +65,7 @@ int main() { return invoke(process_result); }
          "valid initializer inputs");
   if (!frontend.canGenerateCode())
     return;
-  expect(gti_test::verifyMirProgram(frontend).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "initializer locals verify without granting a caller activation");
   const auto symbol = [&](std::string_view name) {
     for (const auto &record : frontend.semantics.database().symbols())
@@ -154,7 +153,7 @@ int main() { return invoke(process_result); }
       expect(changed && (mutation != 0 || removedInitialization) &&
                  lang::rebuildMirValueUses(*body),
              "malformed initializer changes an exact slot and rebuilds uses");
-      const auto proof = gti_test::verifyMirProgram(forged);
+      const auto proof = lang::verifyMirProgram(forged);
       const std::string_view expected =
           mutation == 0   ? "initializer binding cannot claim caller entry"
           : mutation == 1 ? "initializer symbol does not name declared"
@@ -196,7 +195,8 @@ int main() {
   expect(frontend.canGenerateCode(), "thread-local fixture passes frontend");
   if (!frontend.canGenerateCode())
     return 1;
-  const auto lowered = gti_test::lowerMir(frontend);
+  const auto lowered =
+      lang::MirLowerer().lower(frontend.hir, frontend.failureMetadata);
   for (const auto &error : lowered.errors)
     std::cerr << error.message << '\n';
   expect(lowered.valid(), "thread-local fixture lowers and verifies");
@@ -362,7 +362,8 @@ int main() { return 0; }
   expect(precise.semanticValid && precise.hirValid,
          "precision fixture passes frontend");
   if (precise.semanticValid && precise.hirValid) {
-    const auto preciseMir = gti_test::lowerMir(precise);
+    const auto preciseMir =
+        lang::MirLowerer().lower(precise.hir, precise.failureMetadata);
     expect(preciseMir.valid(), "precision fixture lowers and verifies");
     if (preciseMir.valid())
       reject(

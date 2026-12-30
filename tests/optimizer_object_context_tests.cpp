@@ -3,7 +3,6 @@
 #include "gti/mir_effects.h"
 #include "gti/optimization/pass.h"
 #include "gti/optimizer.h"
-#include "native_check_test_support.h"
 #include "private_stdlib_fixture.h"
 
 #include <algorithm>
@@ -38,21 +37,18 @@ int checkTerminalContexts() {
   const auto analysis = lang::analyzeMirClosedCallSafetyChecks(frontend.mir);
   expect(analysis.converged,
          "terminal contexts converge without return summaries");
-  const auto o0 = lang::OptimizationPipeline().run(
-      {.hir = frontend.hir,
-       .mir = frontend.mir,
-       .level = lang::OptimizationLevel::O0,
-       .nativeProof = frontend.nativeRegionProof()});
-  const auto o2 = lang::OptimizationPipeline().run(
-      {.hir = frontend.hir,
-       .mir = frontend.mir,
-       .level = lang::OptimizationLevel::O2,
-       .nativeProof = frontend.nativeRegionProof()});
-  const auto o3 = lang::OptimizationPipeline().run(
-      {.hir = frontend.hir,
-       .mir = frontend.mir,
-       .level = lang::OptimizationLevel::O3,
-       .nativeProof = frontend.nativeRegionProof()});
+  const auto o0 =
+      lang::OptimizationPipeline().run({.hir = frontend.hir,
+                                        .mir = frontend.mir,
+                                        .level = lang::OptimizationLevel::O0});
+  const auto o2 =
+      lang::OptimizationPipeline().run({.hir = frontend.hir,
+                                        .mir = frontend.mir,
+                                        .level = lang::OptimizationLevel::O2});
+  const auto o3 =
+      lang::OptimizationPipeline().run({.hir = frontend.hir,
+                                        .mir = frontend.mir,
+                                        .level = lang::OptimizationLevel::O3});
   std::size_t observed = 0;
   for (const auto &instance : frontend.hir.functionInstances()) {
     if (!instance.source)
@@ -190,10 +186,7 @@ int main() {
        {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
         lang::OptimizationLevel::O3}) {
     const auto optimized = lang::OptimizationPipeline().run(
-        {.hir = frontend.hir,
-         .mir = frontend.mir,
-         .level = level,
-         .nativeProof = frontend.nativeRegionProof()});
+        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
     expect(optimized.valid(), "ordinary object field proofs must replay");
     for (const auto &record : optimized.report.transformations)
       expect(std::find(record.relatedPlaces.begin(), record.relatedPlaces.end(),
@@ -233,8 +226,8 @@ int main() {
       if (proof != forged.end()) {
         proof->relatedPlaces.push_back(
             std::numeric_limits<lang::MirPlaceId>::max());
-        expect(!gti_test::verifyMirOptimizationCoherence(frontend.mir,
-                                                         optimized.mir, forged)
+        expect(!lang::verifyMirOptimizationCoherence(frontend.mir,
+                                                     optimized.mir, forged)
                     .valid(),
                "forged object-field evidence must not replay");
       }
@@ -334,10 +327,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = changed.hir,
-           .mir = changed.mir,
-           .level = level,
-           .nativeProof = changed.nativeRegionProof()});
+          {.hir = changed.hir, .mir = changed.mir, .level = level});
       expect(optimized.valid(), "nested mutation controls must replay");
       for (const auto &function : changed.hir.functionInstances()) {
         if (!function.source)
@@ -398,10 +388,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = witness.hir,
-           .mir = witness.mir,
-           .level = level,
-           .nativeProof = witness.nativeRegionProof()});
+          {.hir = witness.hir, .mir = witness.mir, .level = level});
       expect(optimized.valid(), "witness formation proofs must replay");
       if (level == lang::OptimizationLevel::O0)
         expect(optimized.report.transformations.empty(),
@@ -527,10 +514,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = owned.hir,
-           .mir = owned.mir,
-           .level = level,
-           .nativeProof = owned.nativeRegionProof()});
+          {.hir = owned.hir, .mir = owned.mir, .level = level});
       expect(optimized.valid(), "owned value facts must independently replay");
       if (level == lang::OptimizationLevel::O0)
         expect(optimized.report.transformations.empty(),
@@ -613,10 +597,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = moved.hir,
-           .mir = moved.mir,
-           .level = level,
-           .nativeProof = moved.nativeRegionProof()});
+          {.hir = moved.hir, .mir = moved.mir, .level = level});
       expect(optimized.valid(),
              "scalar movement proofs must independently replay");
       for (const auto &function : moved.hir.functionInstances()) {
@@ -743,10 +724,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = staged.hir,
-           .mir = staged.mir,
-           .level = level,
-           .nativeProof = staged.nativeRegionProof()});
+          {.hir = staged.hir, .mir = staged.mir, .level = level});
       expect(optimized.valid(), "neutral staging proofs independently replay");
       for (const auto &function : staged.hir.functionInstances()) {
         if (!function.source)
@@ -850,10 +828,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = getters.hir,
-           .mir = getters.mir,
-           .level = level,
-           .nativeProof = getters.nativeRegionProof()});
+          {.hir = getters.hir, .mir = getters.mir, .level = level});
       expect(optimized.valid(), "getter field proofs independently replay");
       for (const auto &record : optimized.report.transformations)
         expect(std::find(record.relatedPlaces.begin(),
@@ -974,10 +949,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = nestedLoop.hir,
-           .mir = nestedLoop.mir,
-           .level = level,
-           .nativeProof = nestedLoop.nativeRegionProof()});
+          {.hir = nestedLoop.hir, .mir = nestedLoop.mir, .level = level});
       expect(optimized.valid(), "nested loop exit proofs independently replay");
       if (level == lang::OptimizationLevel::O0)
         expect(optimized.report.transformations.empty(),
@@ -1060,10 +1032,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3})
       expect(lang::OptimizationPipeline()
-                 .run({.hir = prefix.hir,
-                       .mir = prefix.mir,
-                       .level = level,
-                       .nativeProof = prefix.nativeRegionProof()})
+                 .run({.hir = prefix.hir, .mir = prefix.mir, .level = level})
                  .valid(),
              "source prefix field publication independently replays");
   }
@@ -1101,10 +1070,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = deep.hir,
-           .mir = deep.mir,
-           .level = level,
-           .nativeProof = deep.nativeRegionProof()});
+          {.hir = deep.hir, .mir = deep.mir, .level = level});
       expect(optimized.valid(),
              "long-chain contextual proofs independently replay");
       std::size_t proved = 0;
@@ -1161,10 +1127,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = bounded.hir,
-           .mir = bounded.mir,
-           .level = level,
-           .nativeProof = bounded.nativeRegionProof()});
+          {.hir = bounded.hir, .mir = bounded.mir, .level = level});
       expect(optimized.valid(), "budget rejection must independently replay");
       const auto countProofs = [&](lang::HirFunctionInstanceId owner) {
         std::size_t count = 0;
@@ -1262,10 +1225,7 @@ int main() {
          {lang::OptimizationLevel::O0, lang::OptimizationLevel::O2,
           lang::OptimizationLevel::O3}) {
       const auto optimized = lang::OptimizationPipeline().run(
-          {.hir = updates.hir,
-           .mir = updates.mir,
-           .level = level,
-           .nativeProof = updates.nativeRegionProof()});
+          {.hir = updates.hir, .mir = updates.mir, .level = level});
       expect(optimized.valid(),
              "entry-relative field evidence independently replays");
       if (level == lang::OptimizationLevel::O0)

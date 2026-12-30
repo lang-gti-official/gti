@@ -5,7 +5,6 @@
 #include "gti/optimization/closed_world.h"
 #include "gti/optimization/devirtualization.h"
 #include "gti/optimizer.h"
-#include "native_check_test_support.h"
 
 #include <algorithm>
 #include <iostream>
@@ -80,7 +79,7 @@ int main() { return apply(40) - 41; }
         expect(sameBlockInitialization,
                "ordering fixture initializes in the virtual call block");
         expect(rebuildMirValueUses(*renumberedBody) &&
-                   gti_test::verifyMirProgram(renumbered).valid(),
+                   verifyMirProgram(renumbered).valid(),
                "stable initialization identity may exceed later call identity");
         expect(proveMirExactReceiver(renumbered, address, instruction.id)
                    .has_value(),
@@ -138,10 +137,7 @@ int main() { return apply(40) - 41; }
   for (auto level :
        {OptimizationLevel::O0, OptimizationLevel::O2, OptimizationLevel::O3}) {
     auto optimized = OptimizationPipeline().run(
-        {.hir = frontend.hir,
-         .mir = frontend.mir,
-         .level = level,
-         .nativeProof = frontend.nativeRegionProof()});
+        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
     expect(optimized.valid(), "optimized exact receiver verifies");
     for (const auto &error : optimized.report.outputVerification.errors)
       std::cerr << error.message << '\n';
@@ -152,8 +148,8 @@ int main() { return apply(40) - 41; }
         });
     expect(count == (level == OptimizationLevel::O0 ? 0 : 1),
            "exactly one local receiver proof at O2/O3");
-    expect(gti_test::verifyMirOptimizationCoherence(
-               frontend.mir, optimized.mir, optimized.report.transformations)
+    expect(verifyMirOptimizationCoherence(frontend.mir, optimized.mir,
+                                          optimized.report.transformations)
                .valid(),
            "canonical source independently replays exact dispatch");
     if (count) {
@@ -163,18 +159,18 @@ int main() { return apply(40) - 41; }
             return r.kind == MirTransformKind::DevirtualizeCall;
           });
       record->relatedPlaces[0] = 0;
-      expect(!gti_test::verifyMirOptimizationCoherence(frontend.mir,
-                                                       optimized.mir, forged)
-                  .valid(),
-             "forged receiver place rejected");
+      expect(
+          !verifyMirOptimizationCoherence(frontend.mir, optimized.mir, forged)
+               .valid(),
+          "forged receiver place rejected");
       forged = optimized.report.transformations;
       std::erase_if(forged, [](const auto &r) {
         return r.kind == MirTransformKind::DevirtualizeCall;
       });
-      expect(!gti_test::verifyMirOptimizationCoherence(frontend.mir,
-                                                       optimized.mir, forged)
-                  .valid(),
-             "missing receiver evidence rejected");
+      expect(
+          !verifyMirOptimizationCoherence(frontend.mir, optimized.mir, forged)
+               .valid(),
+          "missing receiver evidence rejected");
     }
   }
 }
@@ -204,10 +200,7 @@ void testParameterReceiver(const std::string &name, const std::string &body,
   for (auto level :
        {OptimizationLevel::O1, OptimizationLevel::O2, OptimizationLevel::O3}) {
     auto optimized = OptimizationPipeline().run(
-        {.hir = frontend.hir,
-         .mir = frontend.mir,
-         .level = level,
-         .nativeProof = frontend.nativeRegionProof()});
+        {.hir = frontend.hir, .mir = frontend.mir, .level = level});
     expect(optimized.valid(), name + " verifies");
     for (const auto &error : optimized.report.outputVerification.errors)
       std::cerr << error.message << '\n';
@@ -221,16 +214,14 @@ void testParameterReceiver(const std::string &name, const std::string &body,
     for (auto &record : forged)
       if (record.proof == MirTransformProofKind::ExactParameterReceiver)
         record.requiredAnalyses.closedWorld = false;
-    expect(!gti_test::verifyMirOptimizationCoherence(frontend.mir,
-                                                     optimized.mir, forged)
+    expect(!verifyMirOptimizationCoherence(frontend.mir, optimized.mir, forged)
                 .valid(),
            name + " rejects a record that omits its closed-world proof input");
     forged = optimized.report.transformations;
     std::erase_if(forged, [](const auto &record) {
       return record.kind == MirTransformKind::DevirtualizeCall;
     });
-    expect(!gti_test::verifyMirOptimizationCoherence(frontend.mir,
-                                                     optimized.mir, forged)
+    expect(!verifyMirOptimizationCoherence(frontend.mir, optimized.mir, forged)
                 .valid(),
            name + " rejects missing parameter receiver evidence");
   }
@@ -325,11 +316,9 @@ void testConservative(const std::string &name, const std::string &body) {
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     return;
   }
-  auto optimized =
-      OptimizationPipeline().run({.hir = frontend.hir,
-                                  .mir = frontend.mir,
-                                  .level = OptimizationLevel::O3,
-                                  .nativeProof = frontend.nativeRegionProof()});
+  auto optimized = OptimizationPipeline().run({.hir = frontend.hir,
+                                               .mir = frontend.mir,
+                                               .level = OptimizationLevel::O3});
   expect(optimized.valid(), name + " verifies");
   expect(std::none_of(optimized.report.transformations.begin(),
                       optimized.report.transformations.end(),

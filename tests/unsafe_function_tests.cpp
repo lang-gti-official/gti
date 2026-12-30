@@ -3,7 +3,6 @@
 #include "gti/language_queries.h"
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
-#include "native_check_test_support.h"
 
 #include "llvm_backend_test_support.h"
 
@@ -190,7 +189,7 @@ int main() {
       }
     }
   }
-  expect(changed && !gti_test::verifyMirProgram(forgedMir).valid(),
+  expect(changed && !lang::verifyMirProgram(forgedMir).valid(),
          "MIR rejects an unsafe call with an erased marker");
 
   forgedMir = frontend.mir;
@@ -201,11 +200,11 @@ int main() {
       break;
     }
   }
-  expect(!gti_test::verifyMirProgram(forgedMir).valid(),
+  expect(!lang::verifyMirProgram(forgedMir).valid(),
          "MIR rejects an unsafe call whose target lost its contract");
   const auto drift = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, forgedMir, forgedMir,
-      {}, lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
+      {}, lang::TargetInfo::host());
   expect(!drift.valid(),
          "lowered construction rejects unsafe declaration drift");
 }
@@ -415,7 +414,7 @@ void testCallbackMutation() {
       function.requiresUnsafe = true;
     }
   }
-  expect(!gti_test::verifyMirProgram(forged).valid(),
+  expect(!lang::verifyMirProgram(forged).valid(),
          "MIR rejects a forged unsafe native callback target");
 }
 
@@ -591,7 +590,7 @@ int main() {
         break;
       }
     }
-    expect(changed && !gti_test::verifyMirProgram(erased).valid(),
+    expect(changed && !lang::verifyMirProgram(erased).valid(),
            "MIR rejects erasure of an unsafe member target's contract");
   }
   const auto formatted = lang::Formatter().format(source);
@@ -735,7 +734,7 @@ int main() {
             instruction.unsafeOperation = lang::UnsafeOperationKind::None;
             changed = true;
           }
-    expect(changed && !gti_test::verifyMirProgram(erased).valid(),
+    expect(changed && !lang::verifyMirProgram(erased).valid(),
            "MIR rejects erasure of a constructor's unsafe contract");
     const auto hover = lang::LanguageQueries().hover(
         frontend, frontend.sourceGraph.entryUnit(),

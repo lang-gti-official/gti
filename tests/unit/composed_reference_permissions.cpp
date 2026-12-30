@@ -1,5 +1,4 @@
 // Composed reference results preserve every owner and the declared permission.
-#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -34,7 +33,7 @@ int main() { mut int one = 1; mut int two = 2; return choose(one, two, true); }
         changed = true;
       }
     }
-    if (!changed || gti_test::verifyMirProgram(forged).valid())
+    if (!changed || verifyMirProgram(forged).valid())
       return 1;
   }
   return 0;

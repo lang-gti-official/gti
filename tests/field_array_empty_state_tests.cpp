@@ -1,6 +1,5 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
-#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -13,7 +12,7 @@ int main() {
   expect(frontend.canGenerateCode(), "class array fields have valid MIR");
   if (!frontend.canGenerateCode())
     return 1;
-  expect(gti_test::verifyMirProgram(frontend).valid(),
+  expect(lang::verifyMirProgram(frontend.mir).valid(),
          "class array fields produce verified MIR");
   std::size_t arrays = 0;
   std::size_t interfaces = 0;
@@ -81,7 +80,7 @@ int main() {
                 candidate.lifecycle.front().target =
                     candidate.lifecycle.front().source;
             }
-          expect(!gti_test::verifyMirProgram(malformed).valid(),
+          expect(!lang::verifyMirProgram(malformed).valid(),
                  "field array publication rejects missing transfer and wrong "
                  "rollback identity");
         }

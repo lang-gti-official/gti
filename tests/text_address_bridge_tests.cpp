@@ -3,7 +3,6 @@
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
 #include "lowered_program_test_support.h"
-#include "native_check_test_support.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -40,7 +39,7 @@ void forged(const lang::FrontendResult &frontend, lang::IntrinsicKind kind,
           mutation(function.body, instruction);
           changed = true;
         }
-  expect(changed && !gti_test::verifyMirProgram(mir).valid(), label);
+  expect(changed && !lang::verifyMirProgram(mir).valid(), label);
   bool rejected = false;
   try {
     (void)gti_test::lowerProgram(frontend, frontend.mir, mir);

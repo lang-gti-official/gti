@@ -55,8 +55,7 @@ int main() {
     const auto *originalFunctions = frontend.mir.functionInstances().data();
     lowered = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-        std::move(frontend.mir), {}, TargetInfo::host(), {},
-        frontend.nativeRegionProof());
+        std::move(frontend.mir), {}, TargetInfo::host());
     require(lowered.valid(), "invalid debug locations lowered program");
     require(lowered.program->mir().functionInstances().data() ==
                 originalFunctions,
@@ -175,14 +174,12 @@ int main() {
         OptimizationRequest{.hir = frontend.hir,
                             .mir = frontend.mir,
                             .level = OptimizationLevel::O0,
-                            .target = TargetInfo::host(),
-                            .nativeProof = frontend.nativeRegionProof()});
+                            .target = TargetInfo::host()});
     require(optimized.valid(), "invalid async debug frames");
     lowered = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir,
         optimized.sourceMir(), std::move(optimized.mir),
-        optimized.report.transformations, TargetInfo::host(), {},
-        frontend.nativeRegionProof());
+        optimized.report.transformations, TargetInfo::host());
     require(lowered.valid(), "invalid async debug lowered program");
   }
   std::vector<LoweredProgramIssue> issues;

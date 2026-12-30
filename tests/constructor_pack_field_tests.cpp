@@ -1,6 +1,5 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
-#include "native_check_test_support.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -17,7 +16,7 @@ int main() {
     expect(frontend.canGenerateCode(), "owning constructor packs must verify");
     if (!frontend.canGenerateCode())
       continue;
-    expect(gti_test::verifyMirProgram(frontend).valid(),
+    expect(lang::verifyMirProgram(frontend.mir).valid(),
            "constructor pack fields must produce verified MIR");
     std::string error;
     expect(gti_test::llvmEmits(frontend, lang::OptimizationLevel::O0,
@@ -56,7 +55,7 @@ int main() {
                 .projections.front()
                 .constantIndex = UINT64_MAX;
           expect(
-              !gti_test::verifyMirProgram(malformed).valid(),
+              !lang::verifyMirProgram(malformed).valid(),
               "constructor pack entry, binding and ordinal forgery must fail");
         }
       }

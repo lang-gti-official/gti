@@ -1,5 +1,4 @@
 // Forged MIR cannot hide or invent a global's type cleanup requirement.
-#include "../native_check_test_support.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -19,7 +18,7 @@ Owner root{};
 int main() { return 0; }
 )");
   if (!frontend.canGenerateCode() || !frontend.mirValid ||
-      !gti_test::verifyMirProgram(frontend).valid()) {
+      !lang::verifyMirProgram(frontend.mir).valid()) {
     std::cerr << "valid owning-global fixture failed" << std::endl;
     return 1;
   }
@@ -29,7 +28,7 @@ int main() { return 0; }
   if (plan.steps.size() != 1 || !plan.steps.front().requiresActiveCleanup)
     return 2;
   plan.steps.front().requiresActiveCleanup = false;
-  const auto result = gti_test::verifyMirProgram(forged);
+  const auto result = lang::verifyMirProgram(forged);
   for (const auto &error : result.errors)
     if (error.message == "program-initialization step omits required cleanup")
       return 0;
@@ -51,7 +50,7 @@ GTI_UNIT_TEST(program_storage_passive_cleanup_forgery) {
         "program-storage-passive-forgery.gti",
         std::string(fixture) + "\nint main() { return 0; }\n");
     if (!frontend.canGenerateCode() || !frontend.mirValid ||
-        !gti_test::verifyMirProgram(frontend).valid()) {
+        !lang::verifyMirProgram(frontend.mir).valid()) {
       std::cerr << "valid passive-global fixture failed: " << fixture
                 << std::endl;
       for (const auto &diagnostic : frontend.diagnostics)
@@ -64,7 +63,7 @@ GTI_UNIT_TEST(program_storage_passive_cleanup_forgery) {
     if (plan.steps.size() != 1 || plan.steps.front().requiresActiveCleanup)
       return 2;
     plan.steps.front().requiresActiveCleanup = true;
-    const auto result = gti_test::verifyMirProgram(forged);
+    const auto result = lang::verifyMirProgram(forged);
     bool rejected = false;
     for (const auto &error : result.errors)
       rejected |= error.message ==
@@ -97,7 +96,7 @@ Owner unreached{};
         "program-storage-terminal-forgery.gti",
         std::string(fixture) + "\nint main() { return 0; }\n");
     if (!frontend.canGenerateCode() || !frontend.mirValid ||
-        !gti_test::verifyMirProgram(frontend).valid()) {
+        !lang::verifyMirProgram(frontend.mir).valid()) {
       std::cerr << "valid terminal-global fixture failed: " << fixture
                 << std::endl;
       for (const auto &diagnostic : frontend.diagnostics)
@@ -113,7 +112,7 @@ Owner unreached{};
           forged.programInitializationPlan());
       const bool active = plan.steps[index].requiresActiveCleanup;
       plan.steps[index].requiresActiveCleanup = !active;
-      const auto result = gti_test::verifyMirProgram(forged);
+      const auto result = lang::verifyMirProgram(forged);
       bool rejected = false;
       for (const auto &error : result.errors)
         rejected |=
