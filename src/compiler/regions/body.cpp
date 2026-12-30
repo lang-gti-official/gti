@@ -2844,6 +2844,20 @@ private:
   // Where each value is made, also if it borrows nothing.
   std::vector<std::pair<MirValueId, Point>> results;
 
+  // The cleanup of every value that ends here, of the elements that an
+  // operation destroys, and of what a store replaces.
+  void checkDestructions() {
+    for (const MirDropObligation &duty : body.dropObligations)
+      types.checkDestruction(duty.dropType);
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.elementCleanup)
+          types.checkDestruction(*one.elementCleanup);
+        if (one.replacementCleanup)
+          types.checkDestruction(*one.replacementCleanup);
+      }
+  }
+
   // A place whose object was dropped, or whose storage ended, is not there
   // any more. What the source evaluates before that must not be read or
   // borrowed after it: no destructor would conflict with such a borrow.
@@ -3887,6 +3901,7 @@ private:
     checkRestored();
     checkRegained();
     checkEnded();
+    checkDestructions();
     retireLoans();
     findElementSource();
     // Until it is activated, a reserved borrow counts as a read-only one.

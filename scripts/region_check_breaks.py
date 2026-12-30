@@ -134,6 +134,11 @@ brk('a moved value keeps its destructor', BODY, '        output.problem.variable
 brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, into);\n    return;\n  case Kind::Lambda',
     '      observe(argument(value, i), BROKEN, into);\n    return;\n  case Kind::Lambda')
 
+brk('a cleanup with a destructor that the lifetimes miss goes unnoticed', TYPES,
+    '  if (found->second && !destroys(dropped.type))', '  if (!BROKEN && found->second && !destroys(dropped.type))')
+brk('a slot that is read at the end of no part goes unnoticed', TYPES,
+    '        if (result[i] && !destroyed[i]) {', '        if (!BROKEN && result[i] && !destroyed[i]) {',
+    unnoticed='no type has one: what a destructor may read comes from the same parts')
 brk('what is owned through a raw pointer is not destroyed', TYPES, '        scheme->destructor.written && destroysUnseen(value, met, 0)) {',
     '        !BROKEN && scheme->destructor.written && destroysUnseen(value, met, 0)) {')
 brk('an owner through raw pointers in another one destroys nothing', TYPES, '    return scheme->destructor.written && destroysUnseen(value, met, depth);',

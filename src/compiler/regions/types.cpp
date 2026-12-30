@@ -1,6 +1,8 @@
 #include "types.h"
 #include "../region_binder_contents.h"
 
+#include "gti/mir_effects.h"
+
 #include <algorithm>
 #include <unordered_set>
 #include <utility>
@@ -2870,6 +2872,23 @@ const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
         result[region - 1] = true;
     }};
     observe(value, true, into);
+    // What is read has to be in a part whose destructor `destroys` knows of.
+    if (std::ranges::find(result, true) != result.end()) {
+      std::vector<Projection> path;
+      std::vector<std::size_t> classes;
+      std::vector<Writer> found;
+      findWriters(value, path, classes, found);
+      std::vector<bool> destroyed(count, false);
+      for (const Writer &one : found)
+        for (const Region region : one.part.regions)
+          if (region != staticRegion && region <= count)
+            destroyed[region - 1] = true;
+      for (std::size_t i = 0; i < count; ++i)
+        if (result[i] && !destroyed[i]) {
+          fail("a type whose end reads what no destructor of it has");
+          break;
+        }
+    }
     return result;
   });
 }
@@ -2994,7 +3013,7 @@ bool TypeTable::runsDestructor(const Typed &value,
 
 void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
                             std::vector<std::size_t> &classes,
-                            std::vector<std::vector<Projection>> &found) {
+                            std::vector<Writer> &found) {
   const auto inner = [&](const Typed &child, Projection step) {
     path.push_back(step);
     findWriters(child, path, classes, found);
@@ -3012,7 +3031,7 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
       const Typed owned = argument(value, 0);
       if (open(owned.type)) {
         path.push_back({.kind = Projection::Kind::Owner});
-        found.push_back(path);
+        found.push_back({path, owned});
         path.pop_back();
       } else {
         inner(owned, {.kind = Projection::Kind::Owner});
@@ -3030,12 +3049,12 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
       return;
     const std::size_t id = declarationOf(value.type);
     if (scheme->destructor.written && !scheme->destructor.unobserved) {
-      found.push_back(path);
+      found.push_back({path, value});
       return;
     }
     if (std::vector<SemanticType> met;
         scheme->destructor.written && destroysUnseen(value, met, 0)) {
-      found.push_back(path);
+      found.push_back({path, value});
       return;
     }
     // Further objects of the class are parts of this one as a whole.
@@ -3043,7 +3062,7 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
         std::find(classes.begin(), classes.end(), id) != classes.end()) {
       std::vector<SemanticType> met;
       if (runsDestructor(value, met, 0))
-        found.push_back(path);
+        found.push_back({path, value});
       return;
     }
     classes.push_back(id);
@@ -3064,14 +3083,70 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
 const std::vector<std::vector<Projection>> &
 TypeTable::writingParts(const SemanticType &type) {
   return remember(writers, writerFailures, type, [&] {
-    std::vector<std::vector<Projection>> found;
     Typed value{.type = type};
     value.regions.assign(slots(type), staticRegion);
     std::vector<Projection> path;
     std::vector<std::size_t> classes;
+    std::vector<Writer> found;
     findWriters(value, path, classes, found);
-    return found;
+    std::vector<std::vector<Projection>> result;
+    for (Writer &one : found)
+      result.push_back(std::move(one.path));
+    return result;
   });
+}
+
+// Whether a cleanup runs a destructor that may use what the value borrows. One
+// that promises not to look at the elements is followed to the elements that it
+// destroys. Its own variables are no part of the value: a guard among them can
+// have a destructor and the element's type as its argument.
+bool TypeTable::cleanupRuns(const MirDropType &dropped) {
+  std::set<HirDestructorInstanceId> destructors;
+  std::set<HirFunctionInstanceId> functions;
+  std::vector<const MirBody *> work;
+  const auto runs = [&](const MirDropType &step) {
+    if (mirDropHasPolymorphicCleanup(step))
+      return true;
+    for (const HirDestructorInstanceId id : mirDropDestructorTargets(step)) {
+      const MirDestructorInstance *one = program.findDestructorInstance(id);
+      const MirClassInstance *owner =
+          one ? program.findClassInstance(one->owner) : nullptr;
+      if (!owner || !owner->unobservedDrop)
+        return true;
+      if (destructors.insert(id).second)
+        work.push_back(&one->body);
+    }
+    return false;
+  };
+  if (runs(dropped))
+    return true;
+  while (!work.empty()) {
+    const MirBody &body = *work.back();
+    work.pop_back();
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if ((one.elementCleanup && runs(*one.elementCleanup)) ||
+            (one.replacementCleanup && runs(*one.replacementCleanup)))
+          return true;
+        if (one.functionTarget && functions.insert(*one.functionTarget).second)
+          if (const auto *called =
+                  program.findFunctionInstance(*one.functionTarget))
+            work.push_back(&called->body);
+      }
+  }
+  return false;
+}
+
+void TypeTable::checkDestruction(const MirDropType &dropped) {
+  // The answer is kept by what the cleanup starts with: two cleanups of one
+  // type need not agree when one of them is wrong.
+  const auto [found, added] =
+      cleanups.try_emplace({mirDropDestructorTargets(dropped),
+                            mirDropHasPolymorphicCleanup(dropped)});
+  if (added)
+    found->second = cleanupRuns(dropped);
+  if (found->second && !destroys(dropped.type))
+    fail("a type whose destructor the lifetimes do not know of");
 }
 
 std::string numbering(const SignatureShape &signature) {
