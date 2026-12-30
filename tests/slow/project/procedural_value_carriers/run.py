@@ -330,7 +330,7 @@ constant_field: string pointer cleanup vector unique
 constant_field_element: string pointer cleanup vector unique
 constant_field_element_past: string pointer cleanup vector unique
 constant_field_copy: string pointer cleanup optional optional_text vector unique
-constant_field_reference: text_static text string pointer cleanup vector unique
+constant_field_reference: string pointer cleanup vector unique
 constant_field_pointer: string pointer cleanup array texts vector unique
 constant_field_element_pointer: string pointer cleanup array texts vector unique
 constant_field_element_pointer_past: string pointer cleanup array texts vector unique
