@@ -3699,11 +3699,12 @@ private:
   // argument has to name that parameter.
   [[nodiscard]] bool names(HirValueId id, SymbolId symbol) const {
     const HirValue *const value = source ? source->findValue(id) : nullptr;
+    // Only the object at the start of the place counts: an index, or another
+    // operand, can name a parameter that the field does not borrow from.
     return value && symbol != 0 &&
            (value->symbol == symbol ||
-            std::ranges::any_of(value->operands, [&](HirValueId one) {
-              return names(one, symbol);
-            }));
+            (!value->operands.empty() &&
+             names(value->operands.front(), symbol)));
   }
 
   [[nodiscard]] bool fills(const MirLoan &loan,

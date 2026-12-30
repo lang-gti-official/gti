@@ -2288,6 +2288,34 @@ int main() { int x = 1; int y = 2; Two<_, _> two{x, y}; return two.first; }
     std::cerr << "the constructor moves " << moved << " loans to fields\n";
     ++failures;
   }
+  // Code generation takes the address of such a field from the loan's source.
+  // With one lifetime for both parameters, no flow can tell them apart.
+  std::string together = changing;
+  for (const auto &[from, to] :
+       {std::pair<std::string_view, std::string_view>{"a, lifetime b>", "a>"},
+        {"&<b> second", "&<a> second"},
+        {"&<b> y", "&<a> y"},
+        {"Two<_, _>", "Two<_>"}})
+    together.replace(together.find(from), from.size(), to);
+  failures += check("one lifetime for both fields", together,
+                    {{"Two::constructor", accepted}});
+  moved = 0;
+  failures += check(
+      "parameters exchanged", together,
+      {{"Two::constructor", unsupported, "its initializer does not name"}},
+      [&](const HirProgram &hir, MirProgram &mir) {
+        std::vector<MirLoan *> kept;
+        for (MirLoan &loan : bodyOf(hir, mir, "Two::constructor").loans)
+          if (loan.storedField != 0)
+            kept.push_back(&loan);
+        moved = kept.size();
+        if (moved == 2)
+          std::swap(kept[0]->source, kept[1]->source);
+      });
+  if (moved != 2) {
+    std::cerr << "the constructor stores " << moved << " loans in fields\n";
+    ++failures;
+  }
   return failures != 0;
 }
 

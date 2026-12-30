@@ -37,7 +37,13 @@ public:
 // errors that only they can find: the walk that follows each loan through a
 // body (unless something observes it), what a body declares to store in its
 // callers' objects, and which instruction made a borrow, except for tasks. The
-// types say all of this, and the native judgment does not read those records.
+// types say all of this to the native judgment. It still reads some records:
+// the place that a loan of a constructor's parameter names, for one.
+//
+// Code generation reads records too: it takes some addresses from what a loan
+// notes. verifyMirLoanRecords and, for the fields of a constructor, the region
+// checker compare those with the instructions and the source. A record that
+// only names an owner is not compared.
 void delegateBorrowRejections(MirVerificationResult &result,
                               const NativeBorrowVerification *native);
 
