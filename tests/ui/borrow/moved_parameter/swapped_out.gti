@@ -1,0 +1,17 @@
+// A list that was moved into the function leaves it through a swap, so it must
+// not hold a borrow of a local.
+//@ check-fail
+import std;
+
+void add(mut std::vector<std::string_view>& far, mut std::vector<std::string_view> out) {
+  std::string note{"a text long enough to be on the heap"};
+  out.push_back(note.view());  //~ ERROR GTI-S2045 outlives this function
+  std::swap(far, out);
+}
+
+int main() {
+  mut std::vector<std::string_view> far{};
+  add(far, std::vector<std::string_view>());
+  std::println(far[0u64]);
+  return 0;
+}
