@@ -4265,7 +4265,7 @@ void Frontend::verifyLowering(
     inspected = true;
     if (options.requireRegions && lowered.valid() && lowered.errors.empty() &&
         lowered.diagnostics.empty() && result.inspectionGap.empty()) {
-      const PhaseTimeScope timeScope("region-check-required");
+      const PhaseTimeScope timeScope("region-check");
       const bool digests = options.regionObservation.enabled &&
                            options.regionObservation.digests;
       auto report = checkRegions(source, lowered.program, semantics, digests,
