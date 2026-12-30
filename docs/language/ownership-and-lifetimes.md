@@ -1039,7 +1039,10 @@ represented. Literal text and text the caller supplied (a parameter's) are
 exempt; a callee with declared lifetimes is checked by its lifetimes.
 
 MIR checks every body against signature contracts only, so some programs Rust
-accepts are still rejected, never the reverse:
+accepts are still rejected. GTI is never more lenient than Rust about memory: a
+borrow that ends too early or conflicts in Rust is rejected here too. GTI may
+accept a signature for which Rust wants a lifetime written out. These programs
+are rejected here only:
 
 - A region cannot travel through a type argument: `transform` with a mapper
   returning `int&<static>` is rejected (GTI-S2022), unlike Rust's
