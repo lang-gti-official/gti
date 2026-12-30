@@ -2871,6 +2871,18 @@ const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
   });
 }
 
+// A destructor that promises not to look at the elements still destroys them,
+// and it can own them through raw pointers, which no member shows.
+bool TypeTable::destroysArgument(const Typed &value,
+                                 std::vector<SemanticType> &met,
+                                 std::size_t depth) {
+  for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
+    if (const Typed owned = argument(value, i);
+        open(owned.type) || runsDestructor(owned, met, depth + 1))
+      return true;
+  return false;
+}
+
 bool TypeTable::runsDestructor(const Typed &value,
                                std::vector<SemanticType> &met,
                                std::size_t depth) {
@@ -2906,7 +2918,7 @@ bool TypeTable::runsDestructor(const Typed &value,
     for (const auto &[member, child] : members(value))
       if (runsDestructor(child, met, depth + 1))
         return true;
-    return false;
+    return scheme->destructor.written && destroysArgument(value, met, depth);
   }
   default:
     return false;
@@ -2951,6 +2963,11 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
       return;
     const std::size_t id = declarationOf(value.type);
     if (scheme->destructor.written && !scheme->destructor.unobserved) {
+      found.push_back(path);
+      return;
+    }
+    if (std::vector<SemanticType> met;
+        scheme->destructor.written && destroysArgument(value, met, 0)) {
       found.push_back(path);
       return;
     }

@@ -134,6 +134,13 @@ brk('a moved value keeps its destructor', BODY, '        output.problem.variable
 brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, into);\n    return;\n  case Kind::Lambda',
     '      observe(argument(value, i), BROKEN, into);\n    return;\n  case Kind::Lambda')
 
+brk('what is owned through a raw pointer is not destroyed', TYPES, '        scheme->destructor.written && destroysArgument(value, met, 0)) {',
+    '        !BROKEN && scheme->destructor.written && destroysArgument(value, met, 0)) {')
+brk('an owner through raw pointers in another one destroys nothing', TYPES, '    return scheme->destructor.written && destroysArgument(value, met, depth);',
+    '    return !BROKEN && scheme->destructor.written && destroysArgument(value, met, depth);')
+brk('an owner through raw pointers holds exactly its type', TYPES, '        open(owned.type) || runsDestructor(owned, met, depth + 1))\n      return true;\n  return false;',
+    '        (!BROKEN && open(owned.type)) || runsDestructor(owned, met, depth + 1))\n      return true;\n  return false;')
+
 # --- what is seen of a loan
 brk('a loan that a caller made passes for one of the body', BODY, '    if (!loan || madeLoans.contains(loan->id))\n',
     '    if (BROKEN || !loan || madeLoans.contains(loan->id))\n')

@@ -6736,6 +6736,94 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
       });
 }
 
+// A destructor that promises not to look at the elements still destroys them.
+// Raw pointers to them say nothing, only the type arguments do.
+GTI_UNIT_TEST(region_check_destruction_behind_pointers) {
+  return askTypes(
+      R"(
+import std.memory;
+import std.string;
+class View<lifetime a> { public: std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {} };
+class Peek<lifetime a> { public: std::string_view<a> value;
+  Peek(std::string_view<a> value) : value(value) {} ~Peek() { auto last = this.value.size(); } };
+interface Look<lifetime a> { int look(int&<a> at); };
+[[unsafe_drop_unobserved]] class Keep<T> { mut T* at = nullptr;
+  public: Keep() {} ~Keep() {} };
+class Chain<T> { mut Keep<Chain<T>> next; mut Keep<T> item;
+  public: Chain() {} };
+int quiet(Keep<View<_>>& x) { return 0; }
+int loud(Keep<Peek<_>>& x) { return 0; }
+int twice(Keep<Keep<Peek<_>>>& x) { return 0; }
+int any(Keep<Look<_>>& x) { return 0; }
+int shared(std::shared_ptr<Peek<_>>& x) { return 0; }
+int plain(std::shared_ptr<View<_>>& x) { return 0; }
+int chain(Chain<View<_>>& x) { return 0; }
+int loudChain(Chain<Peek<_>>& x) { return 0; }
+int main() { return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        int failures = 0;
+        for (const auto &[name, destroys] :
+             {std::pair("quiet", false), std::pair("loud", true),
+              std::pair("twice", true), std::pair("any", true),
+              std::pair("shared", true), std::pair("plain", false),
+              std::pair("chain", false), std::pair("loudChain", true)}) {
+          const SemanticType type =
+              named(name).parameterTypes.front().arguments[0];
+          // Both answers decide whether the end of a variable counts.
+          if (types.destroys(type) != destroys ||
+              types.observed(type) != std::vector{destroys}) {
+            std::cerr << name << ": another destruction "
+                      << types.destroys(type) << '\n';
+            ++failures;
+          }
+        }
+        return failures;
+      });
+}
+
+// The object behind the pointer may end before what its destructor reads, and
+// without such a destructor nothing is read.
+GTI_UNIT_TEST(region_check_shared_owner_ends) {
+  return check("shared owner ends", R"(
+import std.memory;
+import std.string;
+import std.utility;
+class View<lifetime a> { public: std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {} };
+class Peek<lifetime a> { public: std::string_view<a> value;
+  Peek(std::string_view<a> value) : value(value) {} ~Peek() { auto last = this.value.size(); } };
+[[unsafe_drop_unobserved]] class Keep<T> { mut T* at = nullptr;
+  public: Keep() {} ~Keep() {} void hold(T value) mut {} };
+void take(std::shared_ptr<Peek<_>> given) {}
+int held() { mut Keep<Peek<_>> kept{}; std::string x{"one"}; kept.hold(Peek<_>(x.view()));
+  return 0; }
+int heldQuietly() { mut Keep<View<_>> kept{}; std::string x{"one"};
+  kept.hold(View<_>(x.view())); return 0; }
+int late() { mut std::shared_ptr<Peek<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); return 0; }
+int inOrder() { std::string x{"one"}; mut std::shared_ptr<Peek<_>> kept{};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); return 0; }
+int quiet() { mut std::shared_ptr<View<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<View<_>>(View<_>(x.view())); return 0; }
+int givenAway() { mut std::shared_ptr<Peek<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); take(std::move(kept));
+  return 0; }
+int changed() { mut std::string x{"one"}; mut std::shared_ptr<Peek<_>> kept{};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); x = std::string("two"); return 0; }
+int main() { return held() + heldQuietly() + late() + inOrder() + quiet() +
+  givenAway() + changed(); }
+)",
+               {{"held", rejected},
+                {"heldQuietly", accepted},
+                {"late", rejected},
+                {"inOrder", accepted},
+                {"quiet", accepted},
+                {"givenAway", accepted},
+                {"changed", rejected, "conflicts with a borrow"}});
+}
+
 // LC-4: a type that is taken by something that is taken is given.
 GTI_UNIT_TEST(region_check_variance_of_callables) {
   return askTypes(
