@@ -186,7 +186,7 @@ nativeMutexConstructor(const MirProgram &program,
       (parameterRecipe && escapes) || !body.values.empty() ||
       !body.loans.empty() || !body.fullExpressions.empty() ||
       body.places.size() != 1 || body.dropObligations.size() > 1 ||
-      !verifyMirBody(body, constructor.id, nullptr, &program).valid())
+      !verifyMirBodyWithin(body, constructor.id, &program).valid())
     return {};
   const auto &parameter = body.places.front();
   if (parameter.root != MirPlaceRootKind::Binding ||
