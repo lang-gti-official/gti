@@ -46,7 +46,7 @@ public:
         expressionCache(scope.expressionCache), reuse(scope.reuse),
         packageGraph(scope.packageGraph), packageSources(scope.packageSources),
         packageConstructors(scope.packageConstructors),
-        constantConstructorSignatures(scope.constantConstructorSignatures),
+        constantSignatures(scope.constantSignatures),
         inspectsApart(scope.inspectsApart),
         beforeInspected(std::move(scope.beforeInspected)),
         overlook(std::move(scope.overlook)),
@@ -731,6 +731,8 @@ private:
     constantConstructors.clear();
     constantUnavailableFunctions.clear();
     constantUnavailableConstructors.clear();
+    constantNamedClasses.clear();
+    constantClassSite.reset();
     instanceIndex = HirInstanceIndex();
     nextValueId = 1;
     nextBindingId = 1;
@@ -917,7 +919,8 @@ private:
 
   [[nodiscard]] std::optional<HirClassInstanceId>
   enqueueClass(const SemanticType &type,
-               std::optional<SourceSpan> site = std::nullopt) {
+               std::optional<SourceSpan> site = std::nullopt,
+               bool objects = true) {
     const SemanticType resolvedType =
         baseModel == nullptr ? type
                              : baseModel->resolveExactClassSpecialization(type);
@@ -929,7 +932,7 @@ private:
       if (const std::optional<std::size_t> existing = instanceIndex.findClass(
               resolvedType.classId, resolvedType.arguments,
               resolvedType.valueArguments);
-          existing &&
+          existing && !(objects && constantNamedClasses.contains(*existing)) &&
           (!site || output.program.classes[*existing - 1].instantiationSite)) {
         return demand(DemandKind::Class, *existing);
       }
@@ -957,6 +960,10 @@ private:
             resolvedType.classId, resolvedType.arguments,
             resolvedType.valueArguments)) {
       HirClassInstance &instance = output.program.classes[*existing - 1];
+      if (objects && constantNamedClasses.contains(*existing)) {
+        rejectConstantClass(instance.source->name(), site);
+        return std::nullopt;
+      }
       if (!instance.instantiationSite && site) {
         classDiscoveryDepths[*existing - 1].origin =
             nextDiscovery(site, instance.source->name()).origin;
@@ -992,16 +999,22 @@ private:
     // constant executor checks their concrete operations and cleanup recipes;
     // staging never turns arbitrary runtime capabilities into constant ones.
     // Checked erasure needs the opaque type's identity to verify its loans.
-    if (constantClosure &&
+    const bool capability =
+        declaration->compilerCapability != CompilerCapabilityTypeKind::None &&
+        declaration->compilerCapability !=
+            CompilerCapabilityTypeKind::ErasedObject;
+    const bool withoutObjects =
+        constantClosure &&
         (declaration->kind == ClassKind::Union || declaration->polymorphic ||
          !declaration->bases.empty() || lifecycleBoundBorrowCarrier ||
-         (declaration->compilerCapability != CompilerCapabilityTypeKind::None &&
-          declaration->compilerCapability !=
-              CompilerCapabilityTypeKind::ErasedObject))) {
-      lifecycleValid = false;
+         capability);
+    if (withoutObjects && (objects || capability || !constantSignatures)) {
+      rejectConstantClass(declaration->declaration->name(), site);
       return std::nullopt;
     }
     const HirClassInstanceId id = output.program.classes.size() + 1;
+    if (withoutObjects)
+      constantNamedClasses.insert(id);
     const GenericSubstitution capabilitySubstitution = classSubstitution(
         *declaration, resolvedType.arguments, resolvedType.valueArguments);
     const auto concreteCondition =
@@ -1099,9 +1112,30 @@ private:
       // Keep the lexical declaration shell even when only its child is used.
       // No outer object is constructed or captured. Register this instance
       // before following the parent, whose fields can refer back to the child.
-      (void)enqueueClass(SemanticType::classType(declaration->enclosingClass));
+      (void)enqueueClass(SemanticType::classType(declaration->enclosingClass),
+                         std::nullopt, false);
     }
     return demand(DemandKind::Class, id);
+  }
+
+  // Constant code has no objects of such a class. Says which one it needs.
+  void rejectConstantClass(const Token &name,
+                           const std::optional<SourceSpan> &site) {
+    lifecycleValid = false;
+    if (!constantSignatures || output.constantRejection)
+      return;
+    const auto &use = site ? site : constantClassSite;
+    Token location = name;
+    if (use) {
+      location =
+          Token(name.kind, name.lexeme, {}, use->start, use->line, use->source);
+      location.sourceLength = static_cast<std::uint32_t>(use->end - use->start);
+    }
+    output.constantRejection = HirLoweringResult::ConstantRejection{
+        std::move(location),
+        "The code that it runs uses class '" + name.lexeme +
+            "', so its lifetimes were not checked.",
+        true};
   }
 
   [[nodiscard]] HirFunctionInstanceId
@@ -1198,7 +1232,7 @@ private:
       owner = enqueueClass(SemanticType::classType(declaration.ownerClass,
                                                    classTypeArguments,
                                                    classValueArguments),
-                           classUse);
+                           classUse, !declaration.staticMember);
     }
     (void)enqueueClass(returnType, classUse);
     for (const SemanticType &parameter : parameterTypes) {
@@ -1390,8 +1424,8 @@ private:
     // As for a function: the evaluator stops where such a constructor is
     // reached, and its body is never lowered.
     const bool signatureOnly =
-        constantClosure && constantConstructorSignatures && !constant &&
-        !defaulted && !designated && !construction.generatedDefault &&
+        constantClosure && constantSignatures && !constant && !defaulted &&
+        !designated && !construction.generatedDefault &&
         construction.kind == ConstructorKind::Ordinary &&
         construction.declaration != nullptr && construction.constructor != 0;
     if (constantClosure && !signatureOnly && !implicitTransfer &&
@@ -2389,8 +2423,9 @@ private:
       return;
     HirClassInstanceId owner = 0;
     if (step->ownerClass) {
-      owner =
-          enqueueClass(SemanticType::classType(step->ownerClass)).value_or(0);
+      owner = enqueueClass(SemanticType::classType(step->ownerClass),
+                           std::nullopt, false)
+                  .value_or(0);
       if (!owner)
         return;
     }
@@ -2424,8 +2459,9 @@ private:
                                     : baseModel->findBinding(*declaration);
       HirClassInstanceId ownerClass = 0;
       if (step.kind == ProgramStorageKind::StaticField) {
-        ownerClass =
-            enqueueClass(SemanticType::classType(step.ownerClass)).value_or(0);
+        ownerClass = enqueueClass(SemanticType::classType(step.ownerClass),
+                                  std::nullopt, false)
+                         .value_or(0);
       }
       if (step.id == 0 || declaration == nullptr || info == nullptr ||
           step.symbol == 0 ||
@@ -2675,6 +2711,8 @@ private:
       }
     for (auto &owner : output.program.classes) {
       owner.virtualDispatch.clear();
+      if (constantNamedClasses.contains(owner.id))
+        continue;
       const auto *declaration = baseModel->findClassType(owner.declaration);
       if (!declaration) {
         lifecycleValid = false;
@@ -2886,9 +2924,14 @@ private:
     }
     const GenericSubstitution substitution = classSubstitution(
         *declaration, snapshot.typeArguments, snapshot.valueArguments);
+    // Only its static members and aliases are named, so it has no layout.
+    const bool named = constantNamedClasses.contains(index + 1);
+    constantClassSite = snapshot.instantiationSite;
     std::vector<HirBaseInstance> bases;
     bases.reserve(declaration->bases.size());
     for (const ClassBaseTypeInfo &base : declaration->bases) {
+      if (named)
+        break;
       const SemanticType type = substitute(base.type, substitution);
       const std::optional<HirClassInstanceId> instance = enqueueClass(type);
       bases.push_back({.instance = instance.value_or(0),
@@ -2896,8 +2939,9 @@ private:
                        .interface = base.interface});
     }
     output.program.classes[index].bases = std::move(bases);
-    enqueueVirtualMembers(declaration->declaration->members(), substitution,
-                          snapshot.typeArguments, snapshot.valueArguments);
+    if (!named)
+      enqueueVirtualMembers(declaration->declaration->members(), substitution,
+                            snapshot.typeArguments, snapshot.valueArguments);
     SemanticInstanceAnalysis analysis;
     const SemanticModel *model = baseModel;
     // An empty concrete pack is still an instance. Its recorded field and
@@ -2952,6 +2996,8 @@ private:
     std::unordered_set<HirBindingId> fieldBindings;
     fields.reserve(declaration->fields.size());
     for (const ClassFieldTypeInfo &field : declaration->fields) {
+      if (named)
+        break;
       SemanticType type = substitute(field.type, substitution);
       BindingInfo info{.type = type,
                        .access = field.declaration != nullptr &&
@@ -3087,7 +3133,9 @@ private:
     finishInitializerSourceDebug(staticFieldInitializers);
     output.program.classes[index].staticFieldInitializers =
         std::move(staticFieldInitializers);
-    output.program.classes[index].destructor = enqueueDestructor(snapshot.id);
+    if (!named)
+      output.program.classes[index].destructor = enqueueDestructor(snapshot.id);
+    constantClassSite.reset();
   }
 
   // Keeps a library-internal location once its diagnostic is re-anchored
@@ -9828,7 +9876,7 @@ private:
   const SourceGraph *packageGraph;
   const std::unordered_set<const FunctionDecl *> *packageSources;
   bool packageConstructors = false;
-  bool constantConstructorSignatures = false;
+  bool constantSignatures = false;
   // While `inspected` is made.
   bool inspectsEveryBody = false;
   bool inspectsApart = false;
@@ -9889,6 +9937,10 @@ private:
   std::vector<HirFunctionInstanceId> constantUnavailableFunctions;
   std::unordered_map<HirConstructorInstanceId, const ConstructorDecl *>
       constantUnavailableConstructors;
+  // Classes that constant code has no objects of, but names.
+  std::unordered_set<HirClassInstanceId> constantNamedClasses;
+  // Where the class is needed whose fields are being lowered.
+  std::optional<SourceSpan> constantClassSite;
   std::size_t processedClasses = 0;
   HirInstanceIndex instanceIndex;
   std::size_t processedFunctions = 0;

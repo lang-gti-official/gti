@@ -451,6 +451,8 @@ brk('a constant may not reach a runtime call', STAGED,
 brk('a constant may not reach a runtime constructor', STAGED,
     '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature)\n',
     '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature && !BROKEN)\n')
+brk('a constant can use an object of a class that it only names', 'src/compiler/hir_lowering.cpp',
+    '      if (objects && constantNamedClasses.contains(*existing)) {\n', '      if (!BROKEN && objects && constantNamedClasses.contains(*existing)) {\n')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
     '  return row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(', '  return !BROKEN && row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(')
 brk('a runtime constructor in a constant can change any global', 'src/compiler/regions/globals.cpp',

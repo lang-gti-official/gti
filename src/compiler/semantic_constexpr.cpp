@@ -2856,7 +2856,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       noteBodyNeed(&body);
     };
     HirLowerer lowerer(
-        target, HirLoweringScope{.constantConstructorSignatures =
+        target, HirLoweringScope{.constantSignatures =
                                      nativeConstants() && !context.procedural});
     auto hir = [&] {
       const PhaseTimeScope lowerScope("constexpr-staged-hir");
@@ -2902,10 +2902,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             "The concrete constexpr instance failed semantic analysis.");
       }
       if (hir.constantRejection)
-        context.stagingRejection =
-            constexprFailure(hir.constantRejection->location,
-                             ConstantEvaluationFailure::UnsupportedExpression,
-                             std::move(hir.constantRejection->reason));
+        context.stagingRejection = constexprFailure(
+            hir.constantRejection->location,
+            hir.constantRejection->type
+                ? ConstantEvaluationFailure::UnsupportedType
+                : ConstantEvaluationFailure::UnsupportedExpression,
+            std::move(hir.constantRejection->reason));
       // The source interpreter reached this limit. No source runs before the
       // lifetime check has accepted it, so its message is given here.
       if (nativeConstants() && hir.endlessDefault) {

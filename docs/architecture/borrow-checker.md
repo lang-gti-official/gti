@@ -99,8 +99,13 @@ macro call is judged by itself, and then it runs:
   as a signature, and evaluation stops where one is reached. The check relies on
   that (`recordStops`): nothing after such a call runs, so the callee needs
   nothing of the constant. Rust refuses the call in a `const fn` also where it
-  is not reached. There is no such form for a lambda or for an object of a class
-  with a base, so a body that names one is refused.
+  is not reached. There is no such form for a lambda, so a body that has
+  one is refused.
+- A constant has no objects of an interface, a union or a class that is
+  polymorphic or has a base, and a body that uses one is refused, also on a path
+  that is not taken. Such a class can still own a static member that the
+  constant uses. It is then lowered by name, without fields (`constantNamedClasses`
+  in `hir_lowering.cpp`).
 - The evaluator can also interpret a body from its source, for constructs that
   staging does not lower. It does so only for a body that was judged. Otherwise
   the constant is refused.
