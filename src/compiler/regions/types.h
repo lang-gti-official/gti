@@ -230,6 +230,8 @@ public:
   [[nodiscard]] ClassQueries classQueries() const;
 
   void setReport(Report value) { report = std::move(value); }
+  // Whether this is the program of a constant. See `Generator::namesOpen`.
+  bool staged = false;
 
   // Declaration facts are cached independently of each body's access modes.
   [[nodiscard]] const std::optional<RegionStorageDeclaration> &

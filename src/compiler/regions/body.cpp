@@ -56,7 +56,7 @@ public:
             const HirBody *source, const BodyWrites &writes)
       : hir(hir), program(program), types(types), address(address), body(body),
         inferred(inferred), lending(lending), source(source), writes(writes) {
-    types.setReport([this, open = isOpen()](std::string reason) {
+    types.setReport([this, open = isOpen() || namesOpen()](std::string reason) {
       if (!open || reason != openType)
         unsupported(reason);
     });
@@ -2351,6 +2351,31 @@ private:
                                 [&](const MirConstructorInstance &made) {
                                   return made.owner == type->id;
                                 });
+  }
+
+  // A constant in a generic body can be needed before `T` is known, as in
+  // `is_class<Cell<T>>()`. Such a call only names the type. A body that has no
+  // place and no value of an open type can neither hold nor lend anything of
+  // one, so what the type would hold is no question here.
+  [[nodiscard]] bool namesOpen() const {
+    return types.staged && !holdsOpen(body.returnType) &&
+           std::ranges::none_of(body.places,
+                                [this](const MirPlace &place) {
+                                  return holdsOpen(place.type);
+                                }) &&
+           std::ranges::none_of(body.values, [this](const MirValue &value) {
+             return holdsOpen(value.info.type);
+           });
+  }
+
+  // Reflection's own values only describe the types that they name.
+  [[nodiscard]] bool holdsOpen(const SemanticType &type) const {
+    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||
+           (!types.describes(type) &&
+            std::ranges::any_of(type.arguments,
+                                [this](const SemanticType &argument) {
+                                  return holdsOpen(argument);
+                                }));
   }
 
   // Whether `to` allows changes through a reference that `from` only reads.

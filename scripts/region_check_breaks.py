@@ -409,6 +409,11 @@ brk('a constant runs what the check refused', STAGED,
     '  return errors_.empty();', '  return BROKEN || errors_.empty();')
 brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
     '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
+brk('a constant that only names an open type is refused', BODY,
+    'return types.staged && !holdsOpen(', 'return types.staged && !BROKEN && !holdsOpen(')
+brk('a constant that holds an open type is accepted', BODY,
+    '    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes', '    if (BROKEN)\n      return false;\n    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes',
+    unnoticed='no evaluation starts with a value of an open type')
 brk('a constant may not reach a runtime call', STAGED,
     '    if (signature)\n', '    if (signature && !BROKEN)\n')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',

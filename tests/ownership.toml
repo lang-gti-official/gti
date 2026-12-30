@@ -1626,6 +1626,8 @@ paths = [
   "src/compiler/regions/body.h",
   "src/compiler/regions/body.cpp",
   "src/compiler/regions/check.cpp",
+  "src/compiler/regions/staged.cpp",
+  "src/compiler/staged_region_check.h",
   "src/compiler/regions/types.h",
   "src/compiler/regions/types.cpp",
   "src/compiler/regions/problem.h",

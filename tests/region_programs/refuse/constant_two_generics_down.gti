@@ -1,5 +1,6 @@
 // A constant runs a wrong body for the type of a use, two calls down.
-//! bad: an assignment
+//! Cannot assign to storage while an overlapping borrow
+//! native
 struct Keep<lifetime a> { int&<a> at; constexpr Keep(int&<a> x) : at(x) {} };
 constexpr int bad<T>(bool b = false) { if (b) { mut int x = 1; Keep<_> k{x}; x = 2; return k.at; } return 2; }
 int inner<T>(T x) { constexpr int n = bad<T>(); return n; } int use<T>(T x) { return inner(x); } int main() { return use(3); }

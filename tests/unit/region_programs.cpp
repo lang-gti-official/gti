@@ -76,8 +76,12 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
         files[i], source, {library / "prelude.gti"}, {}, {library});
     if (native) {
       for (const Diagnostic &error : result.diagnostics)
-        if (error.severity == DiagnosticSeverity::Error)
+        if (error.severity == DiagnosticSeverity::Error) {
           reasons.push_back(error.code + " " + error.message);
+          // Why a constraint has no value is a note of the error about it.
+          for (const RelatedDiagnostic &note : error.related)
+            reasons.push_back(note.message);
+        }
       judged = result.mirValid || !reasons.empty();
     }
     const bool ok =

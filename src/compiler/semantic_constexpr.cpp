@@ -1611,8 +1611,8 @@ auto SemanticVisitor::Impl::executeStagedConstexpr(
                ? std::move(*context.stagingRejection)
                : constexprFailure(
                      callSite, ConstantEvaluationFailure::UnsupportedExpression,
-                     "The lifetimes in the code that this constant runs could "
-                     "not be checked.");
+                     "The code that this constant runs could not be lowered, "
+                     "so its lifetimes were not checked.");
   return result;
 }
 
@@ -2726,11 +2726,23 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                        error.borrow.kind == MirBorrowRejectionKind::Escape;
               }))
         return escapes();
-      if (nativeConstants() && !mirErrors.empty())
+      if (nativeConstants() && !mirErrors.empty()) {
+        Token at = callSite;
+        if (const auto &where = mirErrors.front().source) {
+          Token there = callSite;
+          there.source = where->source;
+          there.position = where->start;
+          there.sourceLength = where->end - where->start;
+          there.line = where->line;
+          if (!isCompilerTrustedRequester(there))
+            at = std::move(there);
+        }
         context.stagingRejection = constexprFailure(
-            callSite, ConstantEvaluationFailure::UnsupportedExpression,
+            at, ConstantEvaluationFailure::UnsupportedExpression,
             "The code that this constant runs has no verified MIR: " +
                 mirErrors.front().message);
+        context.stagingRejection->trace.calls.push_back(tokenSpan(callSite));
+      }
       return std::nullopt;
     }
     if (lowered->macro && onMacroUnit)
@@ -2958,6 +2970,12 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   }
   const bool requiresMir =
       expressionRoot || context.requireMir || closure->requiresMir;
+  // The old checker refused such a result before anything ran.
+  if (nativeConstants() && expressionRoot && result.detail.empty() &&
+      result.failure == ConstantEvaluationFailure::NonConstantReference &&
+      containsBorrowedState(info->returnType))
+    result.detail = "A published constexpr borrow must refer to immutable "
+                    "constexpr program storage.";
   // Until the ordinary MIR profile covers aggregates/references and every
   // existing statement, retain the legacy driver's admitted subset. Work
   // already executed still consumes the shared budget; arithmetic and resource

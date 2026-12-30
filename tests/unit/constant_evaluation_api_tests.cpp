@@ -2438,6 +2438,9 @@ export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
 }
 
 GTI_UNIT_TEST(staged_macro_cache_admission) {
+  gti_unit::useEarlierBorrowCheck(
+      "the count of bodies in a session that a native analysis does not share");
+
   // Each different template argument needs a distinct verified closure. The
   // macro arrives after the cache has already seen its full entry capacity.
   const std::string library = R"(

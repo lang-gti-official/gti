@@ -74,6 +74,9 @@ macro call is judged by itself, and then it runs:
   check, because later declarations can still change them.
 - The expression of a constant has no caller. Its value has to be `static`, and
   a lifetime that the code around it names means `static` in it.
+- In a generic body a constant can be needed before `T` is known, as in
+  `is_class<Cell<T>>()`. A body that only names such a type is judged without
+  it. One that has a place or a value of it is not accepted.
 - The evaluator can also interpret a body from its source, for constructs that
   staging does not lower. It does so only for a body that was judged. Otherwise
   the constant is refused.

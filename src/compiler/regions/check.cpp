@@ -133,6 +133,7 @@ public:
         constantCoverage(constantCoverage), programFollows(programFollows),
         closedCalls(hir, program, staged), types(program, schemes, digests),
         writtenTypes(schemes.declarations(), hir, program.target()) {
+    types.staged = staged;
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
     initializing = findInitializing();
