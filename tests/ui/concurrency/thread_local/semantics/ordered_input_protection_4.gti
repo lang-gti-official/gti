@@ -1,3 +1,5 @@
-// Ordered input protection: stabilized constructor, borrowed-value and exclusive inputs obey the same ordered protection rule.
+// Ordered input protection: an exclusive input only reserves its storage while
+// the later inputs are read.
+//@ run-pass
 //@ execution-profile: concurrent
-thread_local mut int value = 1; int modify() { value = 2; return 3; } int read(mut int& input, int copied) { return input + copied; } int main() { return read(value, value); }  //~ ERROR GTI-S2045
+thread_local mut int value = 1; int modify() { value = 2; return 3; } int read(mut int& input, int copied) { return input + copied; } int main() { return read(value, value) - 2; }

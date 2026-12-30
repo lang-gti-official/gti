@@ -10,8 +10,8 @@ int read(View& v) { return v.value; }
 void keep(mut std::vector<View>& list) {
   int local = 0;
   mut std::vector<View> inner{};
-  inner.push_back(View(local));
-  list = std::move(inner);  //~ ERROR GTI-S2045
+  inner.push_back(View(local));  //~ ERROR GTI-S2045
+  list = std::move(inner);
 }
 int main() {
   mut std::vector<View> list{};

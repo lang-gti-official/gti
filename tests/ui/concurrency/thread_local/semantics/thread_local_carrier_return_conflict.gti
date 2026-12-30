@@ -1,10 +1,10 @@
-// A record returned from a thread-local keeps that storage borrowed while it
-// is live, like any other static-storage carrier.
+// A record that borrows a thread-local cannot leave the function: the variable
+// ends with its thread.
 struct View { int& item; View(int& source) : item(source) {} };
 thread_local mut int state = 1;
-View worker() { return View(state); }
+View worker() { return View(state); }  //~ ERROR GTI-S2017
 int main() {
   View v = worker();
-  state = 4;  //~ ERROR GTI-S2017 overlapping borrow
+  state = 4;
   return v.item - 4;
 }

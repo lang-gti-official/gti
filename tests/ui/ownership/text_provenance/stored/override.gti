@@ -70,6 +70,7 @@ public:
   }
   void trade(mut std::vector<std::string_view>& texts) mut override {
     std::swap(this.lines, texts); //~ ERROR GTI-S2017
+    //~| ERROR GTI-S2017
   }
 };
 

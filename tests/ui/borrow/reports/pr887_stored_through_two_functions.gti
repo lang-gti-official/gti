@@ -8,7 +8,7 @@ void add(mut std::vector<std::string_view>& list, std::span<std::string_view> te
   for (auto text : texts) list.push_back(text);
 }
 void forward(mut std::vector<std::string_view>& list, std::vector<std::string_view>& texts) {
-  add(list, texts.as_span());  //~ ERROR GTI-S2045
+  add(list, texts.as_span());
 }
 int main() {
   mut std::string owner{"text"};

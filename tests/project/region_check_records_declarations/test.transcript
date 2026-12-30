@@ -1,5 +1,7 @@
 // The records of tests/project/region_check_records, after edits of
 // declarations.
+// These programs are wrong on purpose: only the reporting mode lets them build.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_REGION_CHECK=all,records
 $ gti build
 stderr: region-check record: accepted slots (

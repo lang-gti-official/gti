@@ -2,18 +2,18 @@
 import std.memory;
 import std.string;
 import std.utility;
-struct Result {
-  std::string_view subject;
+struct Result<lifetime a> {
+  std::string_view<a> subject;
   std::shared_ptr<int> metadata;
-  Result(std::string_view text, std::shared_ptr<int> data)
+  Result(std::string_view<a> text, std::shared_ptr<int> data)
       : subject(text), metadata(std::move(data)) {}
 };
 struct Pattern {
   std::shared_ptr<int> data;
   Pattern(int value) : data(std::make_shared<int>(value)) {}
-  Result match(std::string_view text) { return Result(text, this.data.clone()); }
+  Result<a> match<lifetime a>(std::string_view<a> text) { return Result(text, this.data.clone()); }
 };
-Result search(std::string_view text, Pattern& pattern) {
+Result<a> search<lifetime a>(std::string_view<a> text, Pattern& pattern) {
   return pattern.match(text);
 }
 int main() {

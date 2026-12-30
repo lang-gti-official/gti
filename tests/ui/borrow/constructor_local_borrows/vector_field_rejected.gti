@@ -24,8 +24,8 @@ public:
   mut std::vector<View<a>> items{};
   Local(int&<a> x) {
     int t = 3;
-    View<a> v = View<a>(t);
-    this.items.push_back(v);  //~ ERROR GTI-S2045
+    View<a> v = View<a>(t);  //~ ERROR GTI-S2045
+    this.items.push_back(v);
   }
 };
 

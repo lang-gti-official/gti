@@ -1,4 +1,4 @@
-// An erased callable object whose call operator moves a borrowing container into a reference lane is rejected.
+// An erased callable object whose call operator moves a borrowing container into a reference lane keeps the container's owner borrowed.
 import std.functional;
 import std.vector;
 
@@ -24,9 +24,9 @@ int main() {
   inner.push_back(Plain(owner[0]));
   mut std::vector<std::vector<Plain>> outer{};
   Put put{};
-  std::function_ref<void(mut std::vector<std::vector<Plain>>&, std::vector<Plain>)> call{put};  //~ ERROR GTI-S2017
+  std::function_ref<void(mut std::vector<std::vector<Plain>>&, std::vector<Plain>)> call{put};
   call(outer, std::move(inner));
-  owner.clear();
-  owner.shrink_to_fit();
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return outer[0u64][0u64].get() - 41;
 }

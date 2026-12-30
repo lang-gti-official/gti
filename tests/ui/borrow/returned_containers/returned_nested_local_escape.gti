@@ -13,10 +13,10 @@ std::vector<std::vector<View<a>>> wrap<lifetime a>(int&<a> x) {
   mut std::vector<int> local{};
   local.push_back(41);
   mut std::vector<View<a>> inner{};
-  inner.push_back(View<a>(local[0]));
+  inner.push_back(View<a>(local[0]));  //~ ERROR GTI-S2045
   mut std::vector<std::vector<View<a>>> outer{};
   outer.push_back(std::move(inner));
-  return outer;  //~ ERROR GTI-S2017
+  return outer;
 }
 
 int main() {

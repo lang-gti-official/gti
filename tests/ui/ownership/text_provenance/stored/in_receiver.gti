@@ -1,4 +1,4 @@
-// A method cannot leave text of an argument, or of its own storage, in its object.
+// A method cannot leave text of its own storage in its object. It may leave text of an argument there: its caller answers for that.
 import std.string;
 import std.vector;
 class Note {
@@ -12,10 +12,10 @@ class List {
 public:
   mut std::vector<std::string_view> items{};
   List() {}
-  void note(Note& note) mut { this.items.push_back(note.text()); } //~ ERROR GTI-S2017
+  void note(Note& note) mut { this.items.push_back(note.text()); }
   void local() mut {
     Note note{};
-    this.items.push_back(note.text()); //~ ERROR GTI-S2017
+    this.items.push_back(note.text()); //~ ERROR GTI-S2045
   }
   void add(std::string_view item) mut { this.items.push_back(item); }
 };

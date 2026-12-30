@@ -1,5 +1,7 @@
 // The lifetime check says which function's signature an error comes from. It
 // writes a better signature only into the package that is compiled.
+// These programs are wrong on purpose: only the reporting mode lets them build.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_REGION_CHECK=past-refusals
 $ gti build client
 stderr: the result of Fixed::name does not borrow what its signature says

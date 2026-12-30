@@ -26,6 +26,6 @@ int main() {
   inner.push_back(View(owner[0]));
   outer.push_back(std::move(inner));
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return first(outer) - 41;
 }

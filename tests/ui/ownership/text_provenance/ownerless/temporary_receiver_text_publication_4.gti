@@ -18,7 +18,7 @@ public:
   Result find(std::string_view subject) {
     mut std::vector<std::size_t> spans{};
     spans.push_back(1);
-    return Result(subject, std::move(spans));
+    return Result(subject, std::move(spans));  //~ ERROR GTI-S2127
   }
 };
 int main() {

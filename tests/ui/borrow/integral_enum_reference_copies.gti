@@ -1,6 +1,8 @@
 // A value that can hold no borrow (a payload-free enum, or a struct or enum
 // made only of scalars and such enums) copied out of a reference into a field
-// keeps no borrow, like a bool. One holding text copied the same way does.
+// keeps no borrow, like a bool. One holding text copied the same way keeps the
+// text's borrow, and its caller answers for that.
+//@ run-pass
 import std.string_view;
 
 enum class Mode { A, B };
@@ -82,14 +84,14 @@ class Panel {
   mut Captioned base_{};
 public:
   Panel() = default;
-  void set(Caption caption) mut { this.base_.set(caption); } //~ ERROR GTI-S2045
+  void set(Caption caption) mut { this.base_.set(caption); }
 };
 
 class Card {
   mut Labelled base_{};
 public:
   Card() = default;
-  void set(Label label) mut { this.base_.set(label); } //~ ERROR GTI-S2045
+  void set(Label label) mut { this.base_.set(label); }
 };
 
 int main() {

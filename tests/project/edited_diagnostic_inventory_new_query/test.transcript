@@ -3,10 +3,9 @@ env GTI_EDIT_COMPARE=1
 $ gti run
 ? 4
 // Only helper changes; neither the previous helper nor main checked Pass.
+// The edited program is valid, in an edited and in a whole build.
 $ cp edited.gti src/main.gti
-$ gti build --verbose
-? 65
-stderr: error[GTI-S2017]
-$ gti build --no-cache
-? 65
-stderr: error[GTI-S2017]
+$ gti run --verbose
+? 4
+$ gti run --no-cache
+? 4

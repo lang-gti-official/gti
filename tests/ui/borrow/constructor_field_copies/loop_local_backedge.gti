@@ -11,7 +11,7 @@ public:
   mut View<a> item;
   mut int seen = 0;
   C(int&<a> x) : item(View<a>(x)) {
-    for (mut int i = 0; i < 2; ++i) { View<a> v = this.item; this.seen = v.get(); int t = 9; this.item = View<a>(t); }  //~ ERROR GTI-S2017
+    for (mut int i = 0; i < 2; ++i) { View<a> v = this.item; this.seen = v.get(); int t = 9; this.item = View<a>(t); }  //~ ERROR GTI-S2045
   }
   int copied() { View<a> v = this.item; return v.get(); }
 };

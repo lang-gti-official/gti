@@ -8,7 +8,7 @@ class Sink {
   mut Holder& out;
 public:
   Sink(mut Holder& out) : out(out) {}
-  void put(Point& s) mut { this.out = Holder(s); }  //~ ERROR GTI-S2045
+  void put(Point& s) mut { this.out = Holder(s); }
 };
 int main() {
   mut std::vector<Point> owners{};
@@ -16,6 +16,6 @@ int main() {
   Point other{1};
   mut Holder v{other};
   { mut Sink k{v}; k.put(owners[0u64]); }
-  for (mut int i = 0; i < 1000; ++i) { owners.push_back(Point(7)); }
+  for (mut int i = 0; i < 1000; ++i) { owners.push_back(Point(7)); }  //~ ERROR GTI-S2017
   return v.p.y;
 }

@@ -71,15 +71,14 @@ $ gti run --verbose
 ? 4
 stderr: compiled every function, because the indirect call targets could not be proved unchanged
 !stderr: gti edit compare
-// A borrow error that only the hidden implementation causes is still found.
+// A borrow that only the hidden implementation makes relevant is judged as in
+// a whole build: `pass` ends before what it borrows, so the program is valid.
 $ cp base.gti src/main.gti
 $ gti run
 ? 4
 $ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
-$ gti build
-? 65
-stderr: GTI-S2017
+$ gti run
+? 4
 !stderr: gti edit compare
-$ gti build --no-cache
-? 65
-stderr: GTI-S2017
+$ gti run --no-cache
+? 4

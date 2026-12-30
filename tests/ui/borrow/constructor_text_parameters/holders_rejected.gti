@@ -33,24 +33,24 @@ int by_value() {
   mut std::vector<std::string_view> views{};
   views.push_back("static");
   { ByValue<_> keep{out, RH<std::string_view>(views[0u64])}; }
-  views.clear();
-  return int(out[0u64].r.size()); //~ ERROR GTI-S2017
+  views.clear();  //~ ERROR GTI-S2017
+  return int(out[0u64].r.size());
 }
 int in_box() {
   mut std::vector<Box<RH<std::string_view>>> out{};
   mut std::vector<std::string_view> views{};
   views.push_back("static");
   { InBox<_> keep{out, Box<RH<std::string_view>>(RH<std::string_view>(views[0u64]))}; }
-  views.clear();
-  return int(out[0u64].v.r.size()); //~ ERROR GTI-S2017
+  views.clear();  //~ ERROR GTI-S2017
+  return int(out[0u64].v.r.size());
 }
 int in_pair() {
   mut std::vector<std::pair<RH<std::string_view>, int>> out{};
   mut std::vector<std::string_view> views{};
   views.push_back("static");
   { InPair<_> keep{out, std::pair<RH<std::string_view>, int>(RH<std::string_view>(views[0u64]), 1)}; }
-  views.clear();
-  return int(out[0u64].first.r.size()); //~ ERROR GTI-S2017
+  views.clear();  //~ ERROR GTI-S2017
+  return int(out[0u64].first.r.size());
 }
 int by_reference() {
   mut std::vector<RH<std::string_view>> out{};
@@ -58,7 +58,7 @@ int by_reference() {
   views.push_back("static");
   RH<std::string_view> held = RH<std::string_view>(views[0u64]);
   { ByReference<_> keep{out, held}; }
-  views.clear();
-  return int(out[0u64].r.size()); //~ ERROR GTI-S2017
+  views.clear();  //~ ERROR GTI-S2017
+  return int(out[0u64].r.size());
 }
 int main() { return 0; }

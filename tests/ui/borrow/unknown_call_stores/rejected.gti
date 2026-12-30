@@ -33,52 +33,52 @@ struct Through { mut Inner i; Through(mut Sink<_>& y) : i(Inner(y)) { int d = th
 int nested(mut Sink<_>& y) { Nested f{y}; return 0; }
 int through(mut Sink<_>& y) { Through f{y}; return 0; }
 
-int recursive() {  //~ ERROR GTI-S2017
+int recursive() {
   mut std::vector<std::string> xs{};
   xs.push_back(std::string("a heap allocated element name"));
   mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; int d = rec(b, 2); }
-  xs.clear();
+  { mut Sink<_> b{out, xs[0u64]}; int d = rec(b, 2); }  //~ ERROR GTI-S2017
+  xs.clear();  //~ ERROR GTI-S2017
   return 0;
 }
-int mutually_recursive() {  //~ ERROR GTI-S2017
+int mutually_recursive() {
   mut std::vector<std::string> xs{};
   xs.push_back(std::string("a heap allocated element name"));
   mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; int d = mutual(b, 2); }
-  xs.clear();
+  { mut Sink<_> b{out, xs[0u64]}; int d = mutual(b, 2); }  //~ ERROR GTI-S2017
+  xs.clear();  //~ ERROR GTI-S2017
   return 0;
 }
-int lambda_argument() {  //~ ERROR GTI-S2017
+int lambda_argument() {
   mut std::vector<std::string> xs{};
   xs.push_back(std::string("a heap allocated element name"));
   mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; int d = iife(b); }
-  xs.clear();
+  { mut Sink<_> b{out, xs[0u64]}; int d = iife(b); }  //~ ERROR GTI-S2017
+  xs.clear();  //~ ERROR GTI-S2017
   return 0;
 }
-int lambda_capture() {  //~ ERROR GTI-S2017
+int lambda_capture() {
   mut std::vector<std::string> xs{};
   xs.push_back(std::string("a heap allocated element name"));
   mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; int d = captured(b); }
-  xs.clear();
+  { mut Sink<_> b{out, xs[0u64]}; int d = captured(b); }  //~ ERROR GTI-S2017
+  xs.clear();  //~ ERROR GTI-S2017
   return 0;
 }
-int nested_field() {  //~ ERROR GTI-S2017
+int nested_field() {
   mut std::vector<std::string> xs{};
   xs.push_back(std::string("a heap allocated element name"));
   mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; int d = nested(b); }
-  xs.clear();
+  { mut Sink<_> b{out, xs[0u64]}; int d = nested(b); }  //~ ERROR GTI-S2017
+  xs.clear();  //~ ERROR GTI-S2017
   return 0;
 }
-int member_method() {  //~ ERROR GTI-S2017
+int member_method() {
   mut std::vector<std::string> xs{};
   xs.push_back(std::string("a heap allocated element name"));
   mut std::vector<Guard<_>> out{};
-  { mut Sink<_> b{out, xs[0u64]}; int d = through(b); }
-  xs.clear();
+  { mut Sink<_> b{out, xs[0u64]}; int d = through(b); }  //~ ERROR GTI-S2017
+  xs.clear();  //~ ERROR GTI-S2017
   return 0;
 }
 int main() { return recursive() + mutually_recursive() + lambda_argument() + lambda_capture() + nested_field() + member_method(); }

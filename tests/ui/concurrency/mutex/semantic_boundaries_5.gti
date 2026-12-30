@@ -1,9 +1,11 @@
-// Semantic boundaries: an outstanding guard should statically exclude relocking its owner.
+// Semantic boundaries: a second lock beside an outstanding guard is a deadlock
+// and no memory error. `lock` takes the mutex read-only, as in Rust.
+//@ check-pass
 //@ execution-profile: concurrent
 import std.mutex;
 int main() {
   std::mutex<int32_t> value{1};
   std::mutex_guard<int32_t> first = value.lock();
-  std::mutex_guard<int32_t> second = value.lock();  //~ ERROR GTI-S2017
+  std::mutex_guard<int32_t> second = value.lock();
   return 0;
 }

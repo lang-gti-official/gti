@@ -1,4 +1,6 @@
-// A guard published from a stored (direct) mutex reference conflicts once with a second lock while it lives; the explanation is its destruction.
+// A second lock through a stored (direct) mutex reference while a guard lives is
+// a deadlock and no memory error.
+//@ check-pass
 //@ execution-profile: concurrent
 import std.mutex;
 void see(std::mutex<int32_t>& value) {}
@@ -8,7 +10,7 @@ public:
   User(std::mutex<int32_t>& owner) : owner(owner) {}
   void use() {
     auto guard = this.owner.lock();
-    auto second = this.owner.lock();  //~ ERROR GTI-S2017
+    auto second = this.owner.lock();
   }
 };
 int main() { return 0; }

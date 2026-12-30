@@ -7,12 +7,12 @@ struct Label {
   ~Label() { std::println(this.text); }
 };
 
-int main() {  //~ ERROR GTI-S2017
+int main() {
   mut std::vector<Label> v{};
   v.push_back(Label());
   {
     std::string owner{"dynamic"};
-    v[0].text = owner.view();
+    v[0].text = owner.view();  //~ ERROR GTI-S2017
   }
   return 0;
 }

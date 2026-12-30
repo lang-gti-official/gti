@@ -1,4 +1,4 @@
-// An erased callable whose target stores a borrowing value through a reference lane is rejected.
+// An erased callable whose target stores a borrowing value through a reference lane keeps the value's owner borrowed.
 import std.functional;
 import std.vector;
 
@@ -14,9 +14,9 @@ int main() {
   owner.push_back(41);
   mut std::vector<Plain> outer{};
   auto store = [](mut std::vector<Plain>& out, Plain in) -> void { out.push_back(in); };
-  std::function_ref<void(mut std::vector<Plain>&, Plain)> call{store};  //~ ERROR GTI-S2017
+  std::function_ref<void(mut std::vector<Plain>&, Plain)> call{store};
   call(outer, Plain(owner[0]));
-  owner.clear();
-  owner.shrink_to_fit();
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return outer[0u64].get() - 41;
 }

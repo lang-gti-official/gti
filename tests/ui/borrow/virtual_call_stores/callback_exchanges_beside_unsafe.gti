@@ -27,9 +27,9 @@ bool swap_then_unsafe() {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    exchange(out, in);  //~ ERROR GTI-S2017
+    exchange(out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 bool unsafe_then_swap() {
@@ -42,9 +42,9 @@ bool unsafe_then_swap() {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    exchange(out, in);  //~ ERROR GTI-S2017
+    exchange(out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 bool std_swap() {
@@ -57,9 +57,9 @@ bool std_swap() {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    exchange(out, in);  //~ ERROR GTI-S2017
+    exchange(out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 bool push_back() {
@@ -72,9 +72,9 @@ bool push_back() {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    exchange(out, in);  //~ ERROR GTI-S2017
+    exchange(out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 bool named_function() {
@@ -87,9 +87,9 @@ bool named_function() {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    exchange(out, in);  //~ ERROR GTI-S2017
+    exchange(out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 bool copyable() {
@@ -103,9 +103,9 @@ bool copyable() {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    exchange(out, in);  //~ ERROR GTI-S2017
+    exchange(out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 bool int_result() {
@@ -120,9 +120,9 @@ bool int_result() {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    [[discard]] exchange(out, in);  //~ ERROR GTI-S2017
+    [[discard]] exchange(out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 bool in_vector() {
@@ -137,9 +137,9 @@ bool in_vector() {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    all[0u64](out, in);  //~ ERROR GTI-S2017
+    all[0u64](out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 bool nested_callback() {
@@ -149,16 +149,16 @@ bool nested_callback() {
   }};
   mut Exchange exchange{
       [mut inner = std::move(first)](mut List &a, mut List &b) {
-        inner(a, b);  //~ ERROR GTI-S2017
+        inner(a, b);
       }};
   mut List out{};
   {
     std::string owner{"a text long enough for the heap"};
     mut List in{};
     in.push_back(owner.view());
-    exchange(out, in);  //~ ERROR GTI-S2017
+    exchange(out, in);
   }
-  return out[0u64] == "a text long enough for the heap";
+  return out[0u64] == "a text long enough for the heap";  //~ ERROR GTI-S2017
 }
 
 int main() {

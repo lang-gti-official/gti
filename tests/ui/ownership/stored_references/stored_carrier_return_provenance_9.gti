@@ -1,4 +1,4 @@
-// Stored carrier return provenance: a same-typed projection beyond the designated stored referent should not masquerade as the exact external dependency.
+// Stored carrier return provenance: a projection beyond the stored referent has the same lifetime as the carrier, so it can be returned.
 class Node {
 public:
   Node& next;
@@ -10,5 +10,5 @@ public:
   NodeCarrier(Node& source) : referent(source) {}
 };
 Node& escape_referent_projection(NodeCarrier carrier) {
-  return carrier.referent.next;  //~ ERROR GTI-S2085
+  return carrier.referent.next;
 }

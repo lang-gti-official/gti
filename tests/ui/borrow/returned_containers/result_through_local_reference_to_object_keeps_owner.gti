@@ -74,8 +74,8 @@ int ownerWritten() {
   i.items.push_back(Plain<_>(n));
   Source<_>& s = i;
   std::vector<Plain<_>> v = s.all();
-  n = 2;
-  return v[0u64].get();  //~ ERROR GTI-S2017
+  n = 2;  //~ ERROR GTI-S2017
+  return v[0u64].get();
 }
 
 int main() {

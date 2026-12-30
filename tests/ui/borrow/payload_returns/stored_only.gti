@@ -9,7 +9,7 @@ enum class Choice<lifetime a> { left(Item<a> x), right(Item<a> x) };
 
 int&<a> field<lifetime k, lifetime a>(Choice<a>&<k> value) {
   switch (value) {
-  case Choice::left(auto& item): { return item.owned; }  //~ ERROR GTI-S2085
+  case Choice::left(auto& item): { return item.owned; }  //~ ERROR GTI-S2127
   case Choice::right(auto& item): { return item.owned; }
   }
 }

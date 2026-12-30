@@ -1,4 +1,6 @@
-// A read keeps its owner live and cannot prove a returned reference.
+// What a stored span refers to lives longer than the table that stores the span,
+// so a borrow of it outlasts a change of the table and may be returned.
+//@ check-pass
 import std.span;
 import std.vector;
 
@@ -13,11 +15,11 @@ public:
   Table() = default;
   uint8_t read() mut {
     uint8_t& byte = this.entries[0].bytes[0];
-    this.entries.clear();  //~ ERROR GTI-S2017
+    this.entries.clear();
     return byte;
   }
   uint8_t& escape(std::size_t row) {
-    return this.entries[row].bytes[0];  //~ ERROR GTI-S2085 Cannot return this reference because the stored view
+    return this.entries[row].bytes[0];
   }
 };
 

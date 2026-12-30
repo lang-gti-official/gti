@@ -1,4 +1,6 @@
-// A nested owning callback does not erase the surrounding record's view.
+// A nested owning callback and an unrelated local text do not keep a record from
+// being returned: its view comes from the factory.
+//@ run-pass
 import std.functional;
 import std.memory;
 import std.string;
@@ -12,7 +14,7 @@ struct Plan {
 
 interface Factory { std::unique_ptr<Plan> make(); };
 
-std::unique_ptr<Plan> consume(Factory& factory, std::string& path) { //~ ERROR GTI-S2017
+std::unique_ptr<Plan> consume(Factory& factory, std::string& path) {
   auto plan = factory.make();
   auto name = std::string(path.view());
   return std::move(plan);

@@ -39,8 +39,8 @@ int32_t element_then_moved_grow() {
   mut C1 c1{holder};
   mut C2 c2{c1};
   C3 c3{c2};
-  auto& e = c3.r.r.peek().items[0];  //~ ERROR GTI-S2017
-  mut C3 moved = std::move(c3);
+  auto& e = c3.r.r.peek().items[0];
+  mut C3 moved = std::move(c3);  //~ ERROR GTI-S2017
   grow3(moved);
   return e - 1;
 }
@@ -53,9 +53,9 @@ int32_t vector_then_moved_grow() {
   mut C2 c2{c1};
   C3 c3{c2};
   auto& e = c3.r.r.peek().items;
-  mut C3 moved = std::move(c3);
+  mut C3 moved = std::move(c3);  //~ ERROR GTI-S2017
   grow3(moved);
-  return e[0] - 1;  //~ ERROR GTI-S2017
+  return e[0] - 1;
 }
 
 // A field reference, then a write through the moved carrier.
@@ -65,8 +65,8 @@ int32_t field_then_moved_write() {
   mut C2 c2{c1};
   C3 c3{c2};
   auto& e = c3.r.r.peek().n;
-  mut C3 moved = std::move(c3);
-  moved.r.r.get().n = 5;  //~ ERROR GTI-S2017
+  mut C3 moved = std::move(c3);  //~ ERROR GTI-S2017
+  moved.r.r.get().n = 5;
   return e - 1;
 }
 

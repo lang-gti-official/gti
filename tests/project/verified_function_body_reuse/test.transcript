@@ -9,11 +9,11 @@ stderr: verified function bodies
 $ python3 edit.py overlap
 $ gti build
 ? 65
-stderr: main.gti:6:14: error[GTI-S2045]
+stderr: main.gti:6:3: error[GTI-S2045]
 stderr: The conflicting transitive storage access occurs here.
 $ gti build --no-cache
 ? 65
-stderr: main.gti:6:14: error[GTI-S2045]
+stderr: main.gti:6:3: error[GTI-S2045]
 stderr: The conflicting transitive storage access occurs here.
 $ python3 edit.py recover
 $ gti run

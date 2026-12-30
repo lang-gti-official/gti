@@ -9,7 +9,7 @@ struct Pair<lifetime a, lifetime b> {
   Pair(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
 };
 View<b> pick<lifetime a, lifetime b, lifetime c>(Pair<a,b>&<c> pair) {
-  return View<_>(pair.second);
+  return View<_>(pair.second);  //~ ERROR GTI-S2127
 }
 int main() {
   mut int first=3;

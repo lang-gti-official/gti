@@ -17,13 +17,13 @@ struct Frame {
   Frame() = default;
 };
 
-bool cell(std::mutex<Frame>& box) {  //~ ERROR GTI-S2017
+bool cell(std::mutex<Frame>& box) {
   mut std::string_view text = "";
   {
     auto guard = box.lock();
     text = guard.get().rows[0].cells[0].view();
   }
-  return text == "x";
+  return text == "x";  //~ ERROR GTI-S2017
 }
 
 int main() { return 0; }

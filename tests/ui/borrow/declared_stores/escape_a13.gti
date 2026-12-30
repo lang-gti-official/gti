@@ -9,8 +9,8 @@ public:
   void fill() mut {
     std::string owner{"a text long enough to be on the heap for sure"};
     mut std::vector<std::string_view> list{};
-    keep(list, owner);
-    this.kept = std::move(list);  //~ ERROR GTI-S2045
+    keep(list, owner);  //~ ERROR GTI-S2045
+    this.kept = std::move(list);
   }
 };
 int main() { mut Holder h{}; h.fill(); std::println(h.kept[0u64]); return 0; }

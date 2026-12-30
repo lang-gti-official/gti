@@ -1,4 +1,6 @@
-// Expected payload range loans: a breaking move of the payload owner still conflicts with the live element loan.
+// Expected payload range loans: a move of the payload's owner that leaves the
+// loop does not conflict with the element, which is not used again.
+//@ run-pass
 import std.string;
 
 expected<std::string, int32_t> make_text() {
@@ -14,6 +16,6 @@ public:
 
 void move_owner() {
   mut auto text = make_text();
-  for (auto& byte : text.value()) { auto moved = std::move(text); break; }  //~ ERROR GTI-S2017
+  for (auto& byte : text.value()) { auto moved = std::move(text); break; }
 }
 int main() { return 0; }

@@ -13,7 +13,7 @@ public:
 
 class WrongFactory {
 public:
-  View make(int& source) { return View(source); }  //~ ERROR GTI-S2085 Returned value does not relay the exact external owner dependency carried by parameter 'source'.
+  View make(int& source) { return View(source); }  //~ ERROR GTI-S2127 The result can borrow from 'source', but the function's lifetimes do not say so.
 public:
   WrongFactory() = default;
 };

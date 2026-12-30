@@ -1,2 +1,2 @@
-// Lifetimes: rejected with GTI-S2127.
-int&<static> forever(int& input) { return input; }  //~ ERROR GTI-S2127
+// Lifetimes: rejected with GTI-S2045.
+int&<static> forever(int& input) { return input; }  //~ ERROR GTI-S2045

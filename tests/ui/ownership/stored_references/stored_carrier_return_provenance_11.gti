@@ -1,4 +1,4 @@
-// Stored carrier return provenance: a carrier-shell reference with a type unlike the external referent should report the incoherent owner-dependency type.
+// Stored carrier return provenance: a reference to a by-value carrier's own field should fail at the returned field, also when its type is unlike the external referent's.
 class ReadCarrier {
 public:
   int& referent;
@@ -6,5 +6,5 @@ public:
   ReadCarrier(int& source) : referent(source) {}
 };
 uint64_t& escape_incompatible(ReadCarrier carrier) {
-  return carrier.position;  //~ ERROR GTI-S2085
+  return carrier.position;  //~ ERROR GTI-S2017
 }

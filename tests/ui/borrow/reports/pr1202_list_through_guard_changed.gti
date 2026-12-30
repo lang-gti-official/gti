@@ -15,8 +15,8 @@ public:
 std::vector<View<a>> f<lifetime a>(mut int&<a> s) {
   Guard<a> v = Guard<a>(s);
   mut std::vector<View<a>> w{};
-  w.push_back(View<a>(v.owner));
-  return w;  //~ ERROR GTI-S2017
+  w.push_back(View<a>(v.owner));  //~ ERROR GTI-S2017
+  return w;
 }
 int main() {
   mut int x = 7;

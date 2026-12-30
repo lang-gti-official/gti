@@ -1,6 +1,8 @@
 // The RFC 0021 check can look past the lifetime errors that it replaces, to
 // compare the two. What it then says is never a verdict, and the build still
 // ends with today's error.
+// The reports are of the reporting mode.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_REGION_CHECK=past-refusals
 $ gti refused.gti -o refused
 ? 65

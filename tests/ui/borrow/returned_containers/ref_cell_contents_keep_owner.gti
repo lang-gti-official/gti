@@ -15,9 +15,9 @@ int main() {
   owner.push_back(41);
   mut std::vector<View> inner{};
   inner.push_back(View(owner[0]));
-  std::ref_cell<std::vector<View>> cell{std::move(inner)};  //~ ERROR GTI-S2017
-  owner.clear();
-  owner.shrink_to_fit();
+  std::ref_cell<std::vector<View>> cell{std::move(inner)};
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   auto views = cell.borrow();
   return (*views)[0].get() - 41;
 }

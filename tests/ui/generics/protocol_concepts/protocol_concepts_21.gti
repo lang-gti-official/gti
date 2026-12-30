@@ -6,6 +6,6 @@ public:
   Reading(int& owner) : external(owner), owned(3) {}
 };
 int&<a> invalid<lifetime a>(Reading<a> value) {
-  return value.owned;  //~ ERROR GTI-S2085
+  return value.owned;  //~ ERROR GTI-S2017
 }
 int main() { return 0; }

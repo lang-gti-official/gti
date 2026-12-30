@@ -28,8 +28,8 @@ std::vector<View<a>> fromLocal<lifetime a>(mut std::vector<int>&<a> s) {
   Guard<a> v = Guard<a>(s);
   mut std::vector<View<a>> w{};
   int& e = first(v);
-  w.push_back(View<_>(e));
-  return w;  //~ ERROR GTI-S2017
+  w.push_back(View<_>(e));  //~ ERROR GTI-S2045
+  return w;
 }
 
 int main() { return 0; }

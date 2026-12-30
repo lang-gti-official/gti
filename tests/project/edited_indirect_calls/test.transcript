@@ -80,7 +80,8 @@ $ gti run --verbose
 ? 59
 stderr: compiled only
 stderr: gti edit compare:
-// A target in a file main does not import starts writing what main holds.
+// A target in a file main does not import starts writing what main holds. Its
+// pointer type is another one than main calls, so the program stays valid.
 $ cp base.gti src/main.gti
 $ cp base_glue.gti src/glue.gti
 $ cp base_targets.gti src/targets.gti
@@ -88,9 +89,13 @@ $ python3 edit.py "helper(0)" "helper(60)"
 $ gti run
 ? 64
 $ python3 edit.py src/targets.gti "  state::fourth = state::fourth + 1;" "  state::other = state::other + 1;"
+$ gti run --verbose
+? 64
+stderr: compiled every function, because what a function called through a pointer can do changed
+// A target of the type that main calls does the same.
+$ python3 edit.py src/targets.gti "  state::counter = state::counter + 1;" "  state::other = state::other + 1;"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a function called through a pointer can do changed
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // A target edited without changing what it can do.
 $ cp base.gti src/main.gti

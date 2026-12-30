@@ -5,8 +5,8 @@ void keep<lifetime a>(mut std::vector<std::string_view<a>>& list, std::string&<a
 void fill(mut std::vector<std::string_view>& out) {
   std::string owner{"a text long enough to be on the heap for sure"};
   mut std::vector<std::string_view> list{};
-  keep(list, owner);
+  keep(list, owner);  //~ ERROR GTI-S2045
   std::string_view v = list[0u64];
-  out.push_back(v);  //~ ERROR GTI-S2045
+  out.push_back(v);
 }
 int main() { mut std::vector<std::string_view> l{}; fill(l); std::println(l[0u64]); return 0; }

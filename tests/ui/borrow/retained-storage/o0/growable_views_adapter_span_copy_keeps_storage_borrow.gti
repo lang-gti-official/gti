@@ -1,5 +1,6 @@
-// Copying a text view through a span keeps the vector's storage borrowed.
-//@ check-fail
+// Borrowed storage: a text view copied out of a vector through a span borrows
+// the text and not the vector, so the vector may grow.
+//@ run-pass
 import std.span;
 import std.string;
 import std.vector;
@@ -10,6 +11,6 @@ int main() {
   values.push_back(name.view());
   auto view = values.as_span();
   auto selected = view[0];
-  values.reserve(64);  //~ ERROR GTI-S2017 Mutable method cannot use move-only storage while a reference borrowed from it may still be live.
+  values.reserve(64);
   return selected == "first" ? 0 : 1;
 }

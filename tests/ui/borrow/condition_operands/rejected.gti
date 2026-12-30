@@ -109,9 +109,10 @@ int conditional_both(mut Cache& cache, bool k) {
 }
 
 int assigned_in_loop(mut Cache& cache) {
+  // `current` is replaced before it is read again.
   mut std::string_view current = "key!";
   for (mut int i = 0; i < 3; ++i) {
-    if (current != "key!" || cache.replace() == 0) {  //~ ERROR GTI-S2017
+    if (current != "key!" || cache.replace() == 0) {
       return 1;
     }
     current = cache.get();

@@ -1,5 +1,5 @@
-// A function cannot leave a borrow it took in its caller's container: nothing
-// there would protect the referent.
+// A borrow that a function leaves in its caller's container cannot be used after
+// its referent ends. The caller answers for it.
 //@ check-fail
 import std.utility;
 import std.vector;
@@ -13,7 +13,7 @@ public:
 };
 
 void put(mut std::vector<Reading>& kept, int& value) {
-  kept.push_back(Reading(value));  //~ ERROR GTI-S2045
+  kept.push_back(Reading(value));
 }
 int main() {
   mut std::vector<Reading> kept{};
@@ -22,7 +22,7 @@ int main() {
     put(kept, inner);
   }
   mut int total = 0;
-  for (Reading& reading : kept)
+  for (Reading& reading : kept)  //~ ERROR GTI-S2017
     total += reading.read();
   return total;
 }

@@ -3,11 +3,11 @@
 //@ diagnostic-note: Retained borrow originates here.
 import std.string;
 import std.utility;
-class Label {
+class Label<lifetime a> {
 public:
-  std::string_view text;
-  Label(std::string_view input) : text(input) {}
-  std::string_view read() { return this.text; }
+  std::string_view<a> text;
+  Label(std::string_view<a> input) : text(input) {}
+  std::string_view<a> read() { return this.text; }
 };
 std::string_view relay(Label value) { return value.text; }
 Label make_label(std::string_view input) { return Label(input); }

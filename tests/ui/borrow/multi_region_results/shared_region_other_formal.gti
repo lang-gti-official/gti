@@ -5,7 +5,7 @@ public:
   Plain(int&<a> value) : value(value) {}
 };
 Plain<a> elided<lifetime a>(int&<a> x, int&<a> y, int& z) {
-  return Plain<a>(z);  //~ ERROR GTI-S2127 regions do not name
+  return Plain<a>(z);  //~ ERROR GTI-S2127 The result can borrow from 'z', but the function's lifetimes do not say so.
 }
 int main() {
   int x = 1; int y = 2; int z = 3;

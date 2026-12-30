@@ -26,10 +26,10 @@ public:
 struct Holder {
   mut Exclusive stored;
   Holder(Exclusive value) : stored(std::move(value)) {}
-  mut Exclusive& get() mut { return this.stored; }
+  mut Exclusive& get() mut { return this.stored; }  //~ ERROR GTI-S2127
   Exclusive& inspect() { return this.stored; }
 };
-mut Exclusive& relay(mut Exclusive& value) { return value; }
+mut Exclusive& relay(mut Exclusive& value) { return value; }  //~ ERROR GTI-S2127
 Exclusive& observe(Exclusive& value) { return value; }
 
 class First {

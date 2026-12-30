@@ -1,4 +1,6 @@
-// A destructor's stores end with the object that held the borrow.
+// A destructor stores a borrow in a list, but the class does not say that the
+// borrow lives as long as what the list holds. A destructor has no caller that
+// could answer for it.
 //@ check-fail
 import std.vector;
 
@@ -17,10 +19,10 @@ class Saver {
 public:
   Saver(mut std::vector<Reading>& kept, Reading reading)
       : kept(kept), reading(reading) {}
-  ~Saver() { this.kept.push_back(this.reading); }
+  ~Saver() { this.kept.push_back(this.reading); }  //~ ERROR GTI-S2127
 };
 
-int main() {  //~ ERROR GTI-S2017
+int main() {
   int value = 1;
   mut std::vector<Reading> kept{};
   {

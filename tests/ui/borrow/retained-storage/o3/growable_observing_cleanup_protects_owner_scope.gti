@@ -13,8 +13,8 @@ public:
   Observed(int& input) : source(input) {}
   ~Observed() { std::println(this.source); }
 };
-int main() {  //~ ERROR GTI-S2017 Cannot use a borrowed value after its owner or retained dependency has become unavailable.
+int main() {
   mut std::vector<Observed> values{};
-  { int owner = 11; values.push_back(Observed(owner)); }
+  { int owner = 11; values.push_back(Observed(owner)); }  //~ ERROR GTI-S2017 The borrowed value would be destroyed before its last use.
   return 0;
 }

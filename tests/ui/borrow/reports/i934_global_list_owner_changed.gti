@@ -9,6 +9,6 @@ int main() {
   mut std::vector<std::string_view> list{};
   list.push_back(owner.view());
   kept = std::move(list);  //~ ERROR GTI-S2045
-  owner = std::string("a new text");
+  owner = std::string("a new text");  //~ ERROR GTI-S2017
   return kept[0u64] == "text" ? 0 : 1;
 }

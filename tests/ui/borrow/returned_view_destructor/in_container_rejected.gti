@@ -42,22 +42,22 @@ View<a> view<lifetime a, lifetime b>(Guard<a>&<b> g)
 std::vector<View<a>> fromCall<lifetime a>(mut std::vector<int>&<a> s) {
   Guard<a> v = Guard<a>(s);
   mut std::vector<View<a>> w{};
-  w.push_back(view(v));
-  return w;  //~ ERROR GTI-S2017
+  w.push_back(view(v));  //~ ERROR GTI-S2045
+  return w;
 }
 
 std::vector<View<a>> fromMember<lifetime a>(mut std::vector<int>&<a> s) {
   Holder<a> v = Holder<a>(s);
   mut std::vector<View<a>> w{};
-  w.push_back(view(v.guard));
-  return w;  //~ ERROR GTI-S2017
+  w.push_back(view(v.guard));  //~ ERROR GTI-S2045
+  return w;
 }
 
 Record<a> inRecord<lifetime a>(mut std::vector<int>&<a> s) {
   Guard<a> v = Guard<a>(s);
   mut std::vector<View<a>> w{};
-  w.push_back(view(v));
-  return Record<a>(std::move(w));  //~ ERROR GTI-S2017
+  w.push_back(view(v));  //~ ERROR GTI-S2045
+  return Record<a>(std::move(w));
 }
 
 int main() { return 0; }

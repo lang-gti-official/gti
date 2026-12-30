@@ -52,7 +52,7 @@ int move_owner() {
 std::span<int> escape_owner() {
   std::vector<int> values = make();
   auto cursor = chunk_cursor(values.as_span());
-  return *cursor;  //~ ERROR GTI-S2127
+  return *cursor;  //~ ERROR GTI-S2017
 }
 int temporary_owner() {
   auto cursor = chunk_cursor(make().as_span());  //~ ERROR GTI-S2045

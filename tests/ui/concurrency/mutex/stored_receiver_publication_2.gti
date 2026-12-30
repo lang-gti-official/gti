@@ -1,4 +1,6 @@
-// Stored receiver publication: ancestor access/publication rejects in semantics while an unused exclusive carrier remains alive.
+// Stored receiver publication: a mutex may be read beside a guard of it, which
+// borrows it read-only.
+//@ run-pass
 //@ execution-profile: concurrent
 import std.mutex;
 void see(std::mutex<int32_t>& value) {}
@@ -6,7 +8,7 @@ class User {
   std::mutex<int32_t>& owner;
 public:
   User(std::mutex<int32_t>& owner) : owner(owner) {}
-  void use() { auto guard = this.owner.lock(); see(this.owner); }  //~ ERROR GTI-S2017
+  void use() { auto guard = this.owner.lock(); see(this.owner); }
 };
 int main() {
   std::mutex<int32_t> owner{7};

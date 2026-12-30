@@ -19,7 +19,7 @@ void store(std::string_view input) {
 }
 int main() {
   std::string owner{"local"};
-  /*😀*/ store(owner.view());  //~ ERROR GTI-S2045 Static storage requires a view
+  /*😀*/ store(owner.view());  //~ ERROR GTI-S2045 This call can keep the borrow for the whole program
   return 0;
 }
 // --- step 3

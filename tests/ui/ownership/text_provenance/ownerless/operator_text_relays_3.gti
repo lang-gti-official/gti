@@ -3,8 +3,8 @@ import std.string;
 class Same {
 public:
   Same() {}
-  std::string_view operator()(std::string_view s) { return s; }
-  std::string_view operator[](std::string_view s) { return s; }
+  std::string_view<a> operator()<lifetime a>(std::string_view<a> s) { return s; }
+  std::string_view<a> operator[]<lifetime a>(std::string_view<a> s) { return s; }
 };
 class Plain {
   mut std::string s;

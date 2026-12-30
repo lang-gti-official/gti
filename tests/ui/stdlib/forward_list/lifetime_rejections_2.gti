@@ -51,7 +51,7 @@ struct UserRawOwner { mut UserMutableField field{};  public: UserRawOwner() = de
 std::forward_list<int32_t>::const_iterator escaped() {
   mut std::forward_list<int32_t> values{};
   values.push_front(1);
-  return values.begin();  //~ ERROR GTI-S2127
+  return values.begin();  //~ ERROR GTI-S2017
 }
 int entry() { auto cursor = escaped(); return *cursor; }
 }

@@ -44,7 +44,7 @@ int swapped() {
   v.push_back(std::move(t));
   auto r = swap_out(v);
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return r[0u64].get() - 41;
 }
 
@@ -57,7 +57,7 @@ int exchanged_back() {
   v.push_back(std::move(t));
   auto r = exchange_back(v);
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return r[0u64].get() - 41;
 }
 
@@ -70,7 +70,7 @@ int exchanged() {
   v.push_back(std::move(t));
   auto r = exchange_out(v);
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return r[0u64].get() - 41;
 }
 
@@ -83,7 +83,7 @@ int cloned() {
   v.push_back(std::move(t));
   auto r = exchange_clone(v);
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return r[0u64].get() - 41;
 }
 
@@ -95,7 +95,7 @@ int optional_swapped() {
   mut std::optional<std::vector<Plain<_>>> o{std::move(t)};
   auto r = swap_optional(o);
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return r[0u64].get() - 41;
 }
 

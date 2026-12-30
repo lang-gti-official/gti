@@ -13,6 +13,6 @@ public:
 
 int& get(Keeper& k) { return k.own[0u64]; }
 
-int& use(Keeper<_> k) { return get(k); }  //~ ERROR GTI-S2085
+int& use(Keeper<_> k) { return get(k); }  //~ ERROR GTI-S2017
 
 int main() { return 0; }

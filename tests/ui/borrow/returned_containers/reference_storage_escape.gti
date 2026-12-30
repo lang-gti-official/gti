@@ -1,4 +1,6 @@
-// A container result may not borrow storage of a reference parameter its signature does not name.
+// A container result may borrow storage of the only reference parameter: with
+// no lifetimes written, that is what the signature says.
+//@ run-pass
 import std.vector;
 
 class Reading {
@@ -18,7 +20,7 @@ public:
 std::vector<Wrapper> wrap(mut std::vector<Reading>& items) {
   mut std::vector<Wrapper> out{};
   out.push_back(Wrapper(items[0u64]));
-  return out;  //~ ERROR GTI-S2017
+  return out;
 }
 
 int main() {
@@ -26,5 +28,5 @@ int main() {
   mut std::vector<Reading> source{};
   source.push_back(Reading(n));
   std::vector<Wrapper> wrapped = wrap(source);
-  return wrapped[0u64].read() - 41;  //~ ERROR GTI-S2017
+  return wrapped[0u64].read() - 41;
 }

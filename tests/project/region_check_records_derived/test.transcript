@@ -1,5 +1,8 @@
 // A body edit can add an implementation that changes callable lifetime
 // constraints in an untouched file. The earlier caller row cannot decide it.
+// The check cannot decide one of these programs: only the reporting mode lets
+// it build.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_REGION_CHECK=all,records
 $ gti build --verbose
 stderr: region-check record: accepted unchanged (

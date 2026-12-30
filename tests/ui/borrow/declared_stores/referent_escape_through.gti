@@ -1,5 +1,6 @@
 // A borrow reached through a reference held in storage, or made in a lambda,
-// cannot be kept in another root's caller storage either.
+// may be kept in another root's caller storage too: the caller answers for it.
+//@ run-pass
 class Pt {
 public:
   mut int x;
@@ -16,18 +17,18 @@ class Holder {
   PV lease;
 public:
   Holder(Pt& p) : lease(PV(p)) {}
-  void lend(mut PV& h) { h = PV(this.lease.p); } //~ ERROR GTI-S2045
+  void lend(mut PV& h) { h = PV(this.lease.p); }
 };
 class Ctx {
   Pt& r;
 public:
   Ctx(Pt& r) : r(r) {}
-  void lend(mut PV& h) { h = PV(this.r); } //~ ERROR GTI-S2045
+  void lend(mut PV& h) { h = PV(this.r); }
 };
 
-void rebuild(mut PV& h, PV src) { h = PV(src.p); } //~ ERROR GTI-S2045
+void rebuild(mut PV& h, PV src) { h = PV(src.p); }
 void through_lambda(mut PV& h, Pt& s) {
-  auto f = [](mut PV& o, Pt& q) -> void { o = PV(q); }; //~ ERROR GTI-S2045
+  auto f = [](mut PV& o, Pt& q) -> void { o = PV(q); };
   f(h, s);
 }
 

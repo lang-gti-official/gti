@@ -15,7 +15,7 @@ View<a> parameter<lifetime a, lifetime b>(int&<a> x, View<b> other, bool k) {
   if (k) {
     view = other;
   }
-  return view;  //~ ERROR GTI-S2085
+  return view;  //~ ERROR GTI-S2127
 }
 
 View<a> first_parameter<lifetime a, lifetime b>(int&<a> x, View<b> other, bool k) {
@@ -23,7 +23,7 @@ View<a> first_parameter<lifetime a, lifetime b>(int&<a> x, View<b> other, bool k
   if (k) {
     view = View<_>(x);
   }
-  return view;  //~ ERROR GTI-S2085
+  return view;  //~ ERROR GTI-S2127
 }
 
 int main() { return 0; }

@@ -7,10 +7,10 @@ public:
   Peek(std::vector<int>&<a> value) : value(value) {}
   ~Peek() { int seen = this.value[0u64]; }
 };
-int main() {  //~ ERROR GTI-S2017
+int main() {
   mut std::vector<Peek<_>> list{};
   mut std::vector<int> x{};
   x.push_back(1);
-  list.push_back(Peek<_>(x));
+  list.push_back(Peek<_>(x));  //~ ERROR GTI-S2017
   return 0;
 }

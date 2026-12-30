@@ -2318,11 +2318,6 @@
    "report": "async functions are not judged yet"
   },
   {
-   "name": "global_ends_before_reader",
-   "got": "unsupported",
-   "report": "RFC 0021 judges it; a mutable global is not judged yet"
-  },
-  {
    "name": "review_chain_two",
    "got": "unsupported",
    "report": "not judged yet: a body that was not lowered completely"

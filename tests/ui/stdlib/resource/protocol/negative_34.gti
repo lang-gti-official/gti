@@ -4,6 +4,6 @@ import std.memory;
 
 std::resource_ref<std::process_resource> escape() {
   std::process_resource local{};
-  unsafe { return std::bind_resource(local); }  //~ ERROR GTI-S2127
+  unsafe { return std::bind_resource(local); }  //~ ERROR GTI-S2017
 }
 int main() { return 0; }

@@ -1,5 +1,6 @@
-// No body may leave a borrow it took where only its caller could protect it.
-//@ check-fail
+// A body may leave a borrow it took in its caller's container. The caller
+// answers for it, and here every referent outlives its container.
+//@ run-pass
 import std.utility;
 import std.vector;
 
@@ -22,9 +23,9 @@ class Shelf {
   mut std::vector<Reading> items{};
 
 public:
-  Shelf(int& value) { this.items.push_back(Reading(value)); }  //~ ERROR GTI-S2045
+  Shelf(int& value) { this.items.push_back(Reading(value)); }
   Shelf() = default;
-  void add(int& value) mut { this.items.push_back(Reading(value)); }  //~ ERROR GTI-S2045
+  void add(int& value) mut { this.items.push_back(Reading(value)); }
 };
 
 class Filler {
@@ -32,12 +33,12 @@ class Filler {
 
 public:
   Filler(mut std::vector<Reading>& kept, int& value) {
-    kept.push_back(Reading(value));  //~ ERROR GTI-S2045
+    kept.push_back(Reading(value));
   }
 };
 
 void count(mut std::vector<Counter>& kept, mut int& value) {
-  kept.push_back(Counter(value));  //~ ERROR GTI-S2045
+  kept.push_back(Counter(value));
 }
 
 int main() {

@@ -155,10 +155,10 @@ struct Holder {
             assert "owner" in storage["message"], storage
             assert storage["data"]["phase"] == "semantics", storage
             assert storage["data"]["hints"] and not storage["data"].get("fixes"), storage
-            start = moved_view.index("int main()")
+            start = moved_view.index("owner.view()")
             assert storage["range"] == {
                 "start": lsp_position(moved_view, start),
-                "end": lsp_position(moved_view, moved_view.rindex("}") + 1)}, storage
+                "end": lsp_position(moved_view, start + len("owner.view()"))}, storage
             assert not any(d.get("code", "").startswith("GTI-B") for d in errors), errors
             local_view = moved_view.replace("  mut Holder held{};", "").replace(
                 "    held.text = std::move(view);",

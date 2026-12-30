@@ -17,7 +17,7 @@ int cleared() {
   outer.push_back(std::move(inner));
   std::vector<std::vector<Plain>> copy = outer.clone();
   owner.clear();  //~ ERROR GTI-S2017
-  owner.shrink_to_fit();
+  owner.shrink_to_fit();  //~ ERROR GTI-S2017
   return copy[0u64][0u64].get() - 41;
 }
 

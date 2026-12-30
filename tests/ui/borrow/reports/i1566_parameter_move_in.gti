@@ -38,8 +38,8 @@ int main() {
   mut Bytes s{};
   {
     std::string o = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
-    fill(s, o.view());
+    fill(s, o.view());  //~ ERROR GTI-S2045
     }
-    int seen = read(s.get<Slot>());  //~ ERROR GTI-S2017
+    int seen = read(s.get<Slot>());
     return seen - 1;
 }

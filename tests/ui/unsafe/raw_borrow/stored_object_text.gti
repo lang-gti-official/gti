@@ -31,7 +31,7 @@ int main() {
   mut int result = 0;
   {
     std::string title{"text on the heap that main frees here"};
-    result = show(slot, title.view());  //~ ERROR GTI-S2017
+    result = show(slot, title.view());
   }
-  return result + int(slot.label.size());
+  return result + int(slot.label.size());  //~ ERROR GTI-S2017
 }

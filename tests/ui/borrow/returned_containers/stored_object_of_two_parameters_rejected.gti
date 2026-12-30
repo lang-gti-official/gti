@@ -39,22 +39,22 @@ void second_untied<lifetime a>(mut std::vector<std::vector<Same<a>>>& out,
                             int&<a> x, int& y) {
   mut std::vector<Same<_>> row{};
   row.push_back(Same<_>(x, y));
-  out.push_back(std::move(row));  //~ ERROR GTI-S2045
+  out.push_back(std::move(row));  //~ ERROR GTI-S2127
 }
 
 void first_untied<lifetime a>(mut std::vector<std::vector<Same<a>>>& out,
                             int& x, int&<a> y) {
   mut std::vector<Same<_>> row{};
   row.push_back(Same<_>(x, y));
-  out.push_back(std::move(row));  //~ ERROR GTI-S2045
+  out.push_back(std::move(row));  //~ ERROR GTI-S2127
 }
 
 void local_part<lifetime a>(mut std::vector<std::vector<Same<a>>>& out,
                             int&<a> x) {
   int local = 1;
   mut std::vector<Same<_>> row{};
-  row.push_back(Same<_>(x, local));
-  out.push_back(std::move(row));  //~ ERROR GTI-S2045
+  row.push_back(Same<_>(x, local));  //~ ERROR GTI-S2045
+  out.push_back(std::move(row));
 }
 
 int separate_left_changed() {

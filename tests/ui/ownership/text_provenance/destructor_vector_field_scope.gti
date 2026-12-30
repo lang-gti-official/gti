@@ -14,12 +14,12 @@ public:
   Box() = default;
 };
 
-int main() {  //~ ERROR GTI-S2017
+int main() {
   mut Box box{};
   box.labels.push_back(Label());
   {
     std::string owner{"dynamic"};
-    box.labels[0u64].text = owner.view();
+    box.labels[0u64].text = owner.view();  //~ ERROR GTI-S2017
   }
   return 0;
 }

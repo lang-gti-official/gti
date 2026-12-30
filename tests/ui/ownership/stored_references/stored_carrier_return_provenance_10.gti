@@ -1,4 +1,4 @@
-// Stored carrier return provenance: an ordinary reference-return summary should not launder a same-typed projection of the carried referent.
+// Stored carrier return provenance: a helper can return a projection of the carried referent, which has the same lifetime.
 class Node {
 public:
   Node& next;
@@ -11,5 +11,5 @@ public:
 };
 Node& project(Node& source) { return source.next; }
 Node& escape_through_helper(NodeCarrier carrier) {
-  return project(carrier.referent);  //~ ERROR GTI-S2085
+  return project(carrier.referent);
 }

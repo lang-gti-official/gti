@@ -10,14 +10,14 @@ struct Frame {
   Frame() = default;
 };
 
-bool titled(std::mutex<Frame>& box) {  //~ ERROR GTI-S2017
+bool titled(std::mutex<Frame>& box) {
   mut std::string_view text = "";
   {
     auto guard = box.lock();
     auto& frame = guard.get();
     text = frame.title.view();
   }
-  return text == "x";
+  return text == "x";  //~ ERROR GTI-S2017
 }
 
 int main() { return 0; }

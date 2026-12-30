@@ -8,8 +8,8 @@ public:
   H() : l(std::vector<std::string_view>()) {
     std::string owner{"a text long enough to be on the heap for sure"};
     mut std::vector<std::string_view> list{};
-    keep(list, owner);
-    this.l = std::move(list);  //~ ERROR GTI-S2045
+    keep(list, owner);  //~ ERROR GTI-S2045
+    this.l = std::move(list);
   }
 };
 int main() { H h{}; std::println(h.l[0u64]); return 0; }

@@ -45,7 +45,7 @@ X& chained_alias(W& w) {
   return r;
 }
 mut X& exclusive_alias(mut M& m) {
-  mut X& r = m.x;
+  mut X& r = m.x;  //~ ERROR GTI-S2127
   return r;
 }
 Holder<Box>& unwrap(Holder<Holder<Box>>& outer) { return outer.item; }

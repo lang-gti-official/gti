@@ -42,11 +42,11 @@ int written_inside() {
   }
   return int(outer.size());
 }
-int outlived() {  //~ ERROR GTI-S2017
+int outlived() {
   mut std::vector<std::vector<Guard>> outer{};
   int value = 2;
   for (mut int i = 0; i < 2; i += 1) {
-    outer.push_back(guards(value));
+    outer.push_back(guards(value));  //~ ERROR GTI-S2017
   }
   return int(outer.size());
 }
@@ -58,11 +58,11 @@ int owner_in_body() {
   }
   return int(outer.size());
 }
-int owned_part_outlived() {  //~ ERROR GTI-S2017
+int owned_part_outlived() {
   mut std::vector<std::vector<Guard>> outer{};
   Owner owner{};
   for (mut int i = 0; i < 2; i += 1) {
-    outer.push_back(guards(owner.items[0u64]));
+    outer.push_back(guards(owner.items[0u64]));  //~ ERROR GTI-S2017
   }
   return int(outer.size());
 }
