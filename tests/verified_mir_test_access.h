@@ -6,10 +6,14 @@
 #pragma once
 
 #include "../src/compiler/mir_native_verification.h"
+#include "../src/compiler/mir_verification_queries.h"
 #include "../src/compiler/mir_verification_support.h"
 #include "gti/frontend.h"
+#include "gti/mir_editor.h"
 #include "gti/mir_lowering.h"
+#include "gti/optimization/pass.h"
 
+#include <span>
 #include <vector>
 
 namespace lang {
@@ -41,6 +45,28 @@ struct MirNativeVerificationTestAccess {
     return mir_detail::verifyVerifiedMirOptimizationCoherence(
         source, optimized, records, false, false, &native);
   }
+  static MirEditResult apply(MirEditor &editor,
+                             MirBodyAnalysisManager &analyses) {
+    const mir_detail::NativeBorrowVerification native;
+    analyses.nativeVerification = &native;
+    auto result = editor.apply(analyses);
+    analyses.nativeVerification = nullptr;
+    return result;
+  }
+  static MirDebugAvailabilityBatch
+  query(const MirProgram &program, MirBodyAddress address,
+        std::span<const MirDebugAvailabilityRequest> requests) {
+    const mir_detail::NativeBorrowVerification native;
+    return mir_detail::queryMirDebugAvailability(program, address, requests,
+                                                 &native);
+  }
+  static mir_detail::MirExistingPlaceQueryBatch
+  query(const MirProgram &program, MirBodyAddress address,
+        std::span<const mir_detail::MirExistingPlaceQuery> requests) {
+    const mir_detail::NativeBorrowVerification native;
+    return mir_detail::verifyMirBodyWithPlaceQueries(program, address, requests,
+                                                     &native);
+  }
 };
 } // namespace lang
 
@@ -67,5 +93,43 @@ verifyMirRewrites(const lang::MirProgram &source,
              ? lang::MirNativeVerificationTestAccess::check(source, optimized,
                                                             records)
              : lang::verifyMirOptimizationCoherence(source, optimized, records);
+}
+
+// Applies the queued edits of `program`. Without this, an edit of natively
+// lowered MIR is refused whatever it changes, so a test that expects a refusal
+// would show nothing.
+[[nodiscard]] inline lang::MirEditResult
+applyEdits(lang::MirEditor &editor, const lang::MirProgram &program,
+           lang::MirBodyAnalysisManager &analyses) {
+  return program.requiresNativeBorrowProof()
+             ? lang::MirNativeVerificationTestAccess::apply(editor, analyses)
+             : editor.apply(analyses);
+}
+
+[[nodiscard]] inline lang::MirEditResult
+applyEdits(lang::MirEditor &editor, const lang::MirProgram &program) {
+  if (!program.requiresNativeBorrowProof())
+    return editor.apply();
+  lang::MirBodyAnalysisManager analyses;
+  return lang::MirNativeVerificationTestAccess::apply(editor, analyses);
+}
+
+[[nodiscard]] inline lang::MirDebugAvailabilityBatch queryDebugAvailability(
+    const lang::MirProgram &program, lang::MirBodyAddress address,
+    std::span<const lang::MirDebugAvailabilityRequest> requests) {
+  return program.requiresNativeBorrowProof()
+             ? lang::MirNativeVerificationTestAccess::query(program, address,
+                                                            requests)
+             : lang::queryMirDebugAvailability(program, address, requests);
+}
+
+[[nodiscard]] inline lang::mir_detail::MirExistingPlaceQueryBatch
+queryPlaces(const lang::MirProgram &program, lang::MirBodyAddress address,
+            std::span<const lang::mir_detail::MirExistingPlaceQuery> requests) {
+  return program.requiresNativeBorrowProof()
+             ? lang::MirNativeVerificationTestAccess::query(program, address,
+                                                            requests)
+             : lang::mir_detail::verifyMirBodyWithPlaceQueries(program, address,
+                                                               requests);
 }
 } // namespace gti_test

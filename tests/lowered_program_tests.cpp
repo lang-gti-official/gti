@@ -524,7 +524,7 @@ int main() { return probe(4); }
           requests.push_back(
               {local->declaration.id, {block.id, instruction.id, true}});
     const auto observed =
-        lang::queryMirDebugAvailability(lowered.program, address, requests);
+        gti_test::queryDebugAvailability(lowered.program, address, requests);
     expect(!requests.empty() && observed.verification.valid() &&
                observed.requested.front().readability ==
                    lang::MirDebugReadability::DefinitelyReadable,
@@ -544,7 +544,7 @@ int main() { return probe(4); }
         const std::vector<lang::MirDebugAvailabilityRequest> atEnd{
             {end.local, end.point}};
         const auto ended =
-            lang::queryMirDebugAvailability(lowered.program, address, atEnd);
+            gti_test::queryDebugAvailability(lowered.program, address, atEnd);
         expect(
             ended.verification.valid() && ended.requested.size() == 1 &&
                 ended.requested.front().readability ==
@@ -578,7 +578,7 @@ int main() { return probe(4); }
            "MIR rejects foreign lexical-end points");
     const std::vector<lang::MirDebugAvailabilityRequest> invalid{
         {0, {body->entry, 0, false, true}}};
-    expect(!lang::queryMirDebugAvailability(lowered.program, address, invalid)
+    expect(!gti_test::queryDebugAvailability(lowered.program, address, invalid)
                 .verification.valid(),
            "source-local facade rejects a forged identity");
     auto promoted = *body;
@@ -1057,8 +1057,7 @@ int main() { Receiver value{}; return packed(value.read(), 9, 11) - 4; }
     expect(withoutEntry.verification.valid() &&
                withoutEntry.requested.front().readability == State::Unknown,
            "a body alone cannot invent a receiver or pack entry contract");
-    const auto exact = lang::mir_detail::verifyMirBodyWithPlaceQueries(
-        frontend.mir, address, requests);
+    const auto exact = gti_test::queryPlaces(frontend.mir, address, requests);
     expect(
         exact.verification.valid() &&
             exact.requested.front().readability == State::DefinitelyReadable,
@@ -1079,7 +1078,7 @@ int main() { Receiver value{}; return packed(value.read(), 9, 11) - 4; }
       if (local != locals.end()) {
         const std::vector<lang::MirDebugAvailabilityRequest> sourceRequests{
             {local->declaration.id, {body.entry, 0, false, true}}};
-        const auto source = lang::queryMirDebugAvailability(
+        const auto source = gti_test::queryDebugAvailability(
             frontend.mir, address, sourceRequests);
         expect(source.verification.valid() &&
                    source.requested.front().readability ==
@@ -1130,8 +1129,7 @@ int main() { Receiver value{}; return packed(value.read(), 9, 11) - 4; }
       } else {
         target.body.kind = lang::MirBodyKind::Module;
       }
-      const auto rejected = lang::mir_detail::verifyMirBodyWithPlaceQueries(
-          forged, address, requests);
+      const auto rejected = gti_test::queryPlaces(forged, address, requests);
       expect(!rejected.verification.valid() && rejected.requiredStops.empty() &&
                  rejected.requested.front().readability == State::Unknown,
              "forged formal/receiver identities cannot publish entry "
@@ -1822,7 +1820,7 @@ int main() { Receiver owner{}; return owner.read(); }
              "fragment retains its exact typed field and existing load value");
       const std::vector<lang::MirDebugAvailabilityRequest> request{
           {fragment.local, fragment.begin}};
-      const auto observed = lang::queryMirDebugAvailability(
+      const auto observed = gti_test::queryDebugAvailability(
           built.program->mir(), body.identity.address, request);
       expect(observed.verification.valid() &&
                  observed.requested.front().readability ==
@@ -1985,8 +1983,7 @@ int main() { return first(7, Owner(), Owner()) == 7 ? 0 : 1; }
       using Query = lang::mir_detail::MirExistingPlaceQuery;
       using State = lang::mir_detail::MirDebugReadability;
       const std::vector<Query> entry{{place.id, {body.entry, 0, false, true}}};
-      const auto initial = lang::mir_detail::verifyMirBodyWithPlaceQueries(
-          frontend.mir, address, entry);
+      const auto initial = gti_test::queryPlaces(frontend.mir, address, entry);
       expect(initial.verification.valid() &&
                  initial.requested.front().readability ==
                      State::DefinitelyReadable,
@@ -2001,9 +1998,7 @@ int main() { return first(7, Owner(), Owner()) == 7 ? 0 : 1; }
         auto *changed = const_cast<lang::MirFunctionInstance *>(
             forged.findFunctionInstance(function.id));
         changed->body.dropObligations.at(drop.id - 1).initiallyActive = false;
-        const auto unavailable =
-            lang::mir_detail::verifyMirBodyWithPlaceQueries(forged, address,
-                                                            entry);
+        const auto unavailable = gti_test::queryPlaces(forged, address, entry);
         expect(!unavailable.verification.valid() ||
                    unavailable.requested.front().readability !=
                        State::DefinitelyReadable,
@@ -2025,8 +2020,7 @@ int main() { return first(7, Owner(), Owner()) == 7 ? 0 : 1; }
             const std::vector<Query> after{
                 {place.id, {block.id, instruction.id, true}}};
             const auto unavailable =
-                lang::mir_detail::verifyMirBodyWithPlaceQueries(frontend.mir,
-                                                                address, after);
+                gti_test::queryPlaces(frontend.mir, address, after);
             expect(unavailable.verification.valid() &&
                        unavailable.requested.front().readability ==
                            State::Unavailable,
@@ -2312,7 +2306,7 @@ int main() { return probe(3); }
              "source ranges are nonempty and block-local");
       requests.push_back({range.local, range.begin});
     }
-    const auto observed = lang::queryMirDebugAvailability(
+    const auto observed = gti_test::queryDebugAvailability(
         built.program->mir(), body.identity.address, requests);
     expect(
         observed.verification.valid() &&

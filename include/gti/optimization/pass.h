@@ -21,6 +21,7 @@
 #include <vector>
 
 namespace lang {
+struct MirNativeVerificationTestAccess;
 namespace mir_detail {
 class NativeBorrowVerification;
 }
@@ -177,6 +178,7 @@ private:
   [[nodiscard]] bool accepts(const MirProgram &program);
 
   friend class OptimizationPipeline;
+  friend struct MirNativeVerificationTestAccess;
   const mir_detail::NativeBorrowVerification *nativeVerification = nullptr;
   const MirProgram *verifiedInput = nullptr;
   bool verifyEdits = true;

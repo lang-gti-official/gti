@@ -379,7 +379,7 @@ int32_t main() {
     lang::MirEditor editor(candidate, "forged-mutable-call-proof");
     editor.queueSafetyDischarge({.body = address, .instruction = *addition},
                                 *discharge);
-    const auto edited = editor.apply();
+    const auto edited = gti_test::applyEdits(editor, candidate);
     expect(!edited.valid() && !edited.changed &&
                lang::MirPrinter().print(candidate) == before,
            "the editor must reject stale pre-call scalar facts atomically");
@@ -1038,7 +1038,8 @@ int32_t main() {
         {.body = firstSafetyRecord->body,
          .instruction = firstSafetyRecord->instruction},
         *firstSafetyRecord->safetyDischarge);
-    const lang::MirEditResult cachedEdit = cachedEditor.apply(cachedAnalyses);
+    const lang::MirEditResult cachedEdit =
+        gti_test::applyEdits(cachedEditor, cachedCandidate, cachedAnalyses);
     expect(cachedSafety != nullptr && cachedSafety->converged &&
                cachedEdit.valid() && cachedEdit.changed &&
                cachedEdit.appliedPatches == 1 &&
@@ -1129,7 +1130,8 @@ int32_t main() {
         {.body = dynamicAddress, .instruction = unproven->first},
         unproven->second);
   }
-  const lang::MirEditResult rejected = editor.apply();
+  const lang::MirEditResult rejected =
+      gti_test::applyEdits(editor, editorCandidate);
   expect(unproven.has_value() && !rejected.valid() && !rejected.changed &&
              lang::MirPrinter().print(editorCandidate) == beforeEditor,
          "the controlled editor should atomically reject an unproved dynamic "

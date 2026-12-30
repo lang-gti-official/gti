@@ -2393,14 +2393,27 @@ int main() {
       lang::OptimizationRequest{.hir = frontend.hir,
                                 .mir = o1.mir,
                                 .level = lang::OptimizationLevel::O1,
-                                .compatibility = &compatibility});
+                                .compatibility = &compatibility,
+                                .nativeProof = frontend.nativeRegionProof()});
   const lang::OptimizationPassReport *repeatedFold =
       findPass(repeated.report, "fold-literal-identities");
-  expect(!repeated.valid() && repeated.report.passes.size() == 4 &&
-             repeatedFold != nullptr && !repeatedFold->changed &&
-             repeatedFold->appliedEdits == 0 &&
-             lang::MirPrinter().print(repeated.mir) ==
-                 lang::MirPrinter().print(o1.mir),
+  // With a proof, the pipeline refuses the program before any pass.
+  const bool refusedByProof =
+      std::ranges::any_of(repeated.report.inputVerification.errors,
+                          [](const lang::MirVerificationError &error) {
+                            return error.message ==
+                                   "native proof does not match optimizer "
+                                   "source MIR";
+                          }) &&
+      repeated.report.passes.empty();
+  expect(!repeated.valid() &&
+             (frontend.mir.requiresNativeBorrowProof()
+                  ? refusedByProof
+                  : repeated.report.passes.size() == 4 &&
+                        repeatedFold != nullptr && !repeatedFold->changed &&
+                        repeatedFold->appliedEdits == 0 &&
+                        lang::MirPrinter().print(repeated.mir) ==
+                            lang::MirPrinter().print(o1.mir)),
          "an already optimized program must not masquerade as the canonical "
          "pre-optimization snapshot on a second pipeline run");
 
@@ -2564,7 +2577,7 @@ int main() {
         {.body = candidates.back().address.body,
          .instruction = std::numeric_limits<lang::MirInstructionId>::max()},
         lang::MirOperation::Identity, candidates.back().literal);
-    const lang::MirEditResult edited = editor.apply();
+    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
     expect(!edited.valid() && !edited.changed &&
                lang::MirPrinter().print(invalid) == before,
            "a mixed valid/out-of-range patch batch should fail atomically");
@@ -2575,7 +2588,7 @@ int main() {
     lang::MirEditor editor(invalid, "editor-duplicate-test");
     queue(editor, candidates.front());
     queue(editor, candidates.front());
-    const lang::MirEditResult edited = editor.apply();
+    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
     expect(!edited.valid() && !edited.changed &&
                lang::MirPrinter().print(invalid) == before,
            "duplicate patches should be rejected without partial mutation");
@@ -2588,7 +2601,7 @@ int main() {
         {.body = candidates.front().address.body,
          .instruction = std::numeric_limits<lang::MirInstructionId>::max()},
         lang::MirOperation::Identity, candidates.front().literal);
-    const lang::MirEditResult edited = editor.apply();
+    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
     expect(!edited.valid() && !edited.changed &&
                lang::MirPrinter().print(invalid) == before,
            "a stale instruction guard should reject the complete patch set");
@@ -2601,7 +2614,7 @@ int main() {
         {.body = candidates.front().address.body,
          .instruction = candidates.front().instruction},
         lang::MirOperation::Identity, lang::Literal{true});
-    const lang::MirEditResult edited = editor.apply();
+    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
     expect(!edited.valid() && !edited.changed &&
                !edited.verification.errors.empty() &&
                lang::MirPrinter().print(invalid) == before,
@@ -2617,7 +2630,7 @@ int main() {
          .instruction = candidates.front().instruction},
         lang::MirOperation::Identity,
         lang::Literal{std::numeric_limits<std::uint64_t>::max()});
-    const lang::MirEditResult edited = editor.apply();
+    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
     expect(!edited.valid() && !edited.changed &&
                !edited.verification.errors.empty() &&
                lang::MirPrinter().print(invalid) == before,
@@ -2640,7 +2653,7 @@ int main() {
     const std::string before = lang::MirPrinter().print(invalid);
     lang::MirEditor editor(invalid, "editor-proof-test");
     queue(editor, candidates.front());
-    const lang::MirEditResult edited = editor.apply();
+    const lang::MirEditResult edited = gti_test::applyEdits(editor, invalid);
     expect(identity != nullptr && !edited.valid() && !edited.changed &&
                lang::MirPrinter().print(invalid) == before,
            "the editor should reject an identity with no exact source before "
@@ -2661,8 +2674,10 @@ int main() {
   expect(lang::MirPrinter().print(forward) == original &&
              forwardEditor.pendingPatchCount() == candidates.size(),
          "queued patches should not mutate MIR before the apply boundary");
-  const lang::MirEditResult forwardEdit = forwardEditor.apply();
-  const lang::MirEditResult reverseEdit = reverseEditor.apply();
+  const lang::MirEditResult forwardEdit =
+      gti_test::applyEdits(forwardEditor, forward);
+  const lang::MirEditResult reverseEdit =
+      gti_test::applyEdits(reverseEditor, reverse);
   expect(forwardEdit.valid() && reverseEdit.valid() && forwardEdit.changed &&
              reverseEdit.changed &&
              forwardEdit.transformations == reverseEdit.transformations &&
@@ -2683,7 +2698,7 @@ int main() {
   lang::MirEditor revisionedEditor(revisioned, "editor-revision-test");
   queue(revisionedEditor, candidates.front());
   const lang::MirEditResult revisionedEdit =
-      revisionedEditor.apply(revisionedAnalyses);
+      gti_test::applyEdits(revisionedEditor, revisioned, revisionedAnalyses);
   expect(revisionedEdit.valid() && revisionedEdit.changed &&
              revisionedEdit.analysesInvalidated &&
              revisionedAnalyses.revision(revisionedBody) == 1 &&
@@ -9447,7 +9462,7 @@ int main() {
       editor.queueLiteralReplacement({address, instruction.id},
                                      instruction.operation,
                                      lang::Literal{std::uint64_t{7}});
-      const auto rejected = editor.apply(analyses);
+      const auto rejected = gti_test::applyEdits(editor, unchanged, analyses);
       expect(!rejected.valid() && !rejected.changed &&
                  std::any_of(rejected.verification.errors.begin(),
                              rejected.verification.errors.end(),

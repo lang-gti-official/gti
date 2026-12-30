@@ -23097,7 +23097,8 @@ mir_detail::verifyMirBodyWithPlaceQueries(
 mir_detail::MirExistingPlaceQueryBatch
 mir_detail::verifyMirBodyWithPlaceQueries(
     const MirProgram &program, MirBodyAddress address,
-    std::span<const MirExistingPlaceQuery> requests) {
+    std::span<const MirExistingPlaceQuery> requests,
+    const NativeBorrowVerification *native) {
   const auto entries = debugEntryPlaces(program, address);
   if (!entries.verification.valid()) {
     MirExistingPlaceQueryBatch batch{.verification = entries.verification};
@@ -23106,8 +23107,8 @@ mir_detail::verifyMirBodyWithPlaceQueries(
     return batch;
   }
   const auto *body = findMirBody(program, address);
-  return verifyMirBodyWithPlaceQueriesImpl(*body, address.owner, requests,
-                                           entries.initialized, &program);
+  return verifyMirBodyWithPlaceQueriesImpl(
+      *body, address.owner, requests, entries.initialized, &program, native);
 }
 
 MirDebugAvailabilityBatch queryMirDebugAvailability(
