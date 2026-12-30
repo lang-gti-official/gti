@@ -6742,6 +6742,7 @@ GTI_UNIT_TEST(region_check_destruction_behind_pointers) {
   return askTypes(
       R"(
 import std.memory;
+import std.mutex;
 import std.string;
 class View<lifetime a> { public: std::string_view<a> value;
   View(std::string_view<a> value) : value(value) {} };
@@ -6752,6 +6753,8 @@ interface Look<lifetime a> { int look(int&<a> at); };
   public: Keep() {} ~Keep() {} };
 class Chain<T> { mut Keep<Chain<T>> next; mut Keep<T> item;
   public: Chain() {} };
+int lockedPlain(std::mutex<View<_>>& x) { return 0; }
+int locked(std::mutex<Peek<_>>& x) { return 0; }
 int quiet(Keep<View<_>>& x) { return 0; }
 int loud(Keep<Peek<_>>& x) { return 0; }
 int twice(Keep<Keep<Peek<_>>>& x) { return 0; }
@@ -6768,7 +6771,8 @@ int main() { return 0; }
              {std::pair("quiet", false), std::pair("loud", true),
               std::pair("twice", true), std::pair("any", true),
               std::pair("shared", true), std::pair("plain", false),
-              std::pair("chain", false), std::pair("loudChain", true)}) {
+              std::pair("chain", false), std::pair("loudChain", true),
+              std::pair("lockedPlain", false), std::pair("locked", true)}) {
           const SemanticType type =
               named(name).parameterTypes.front().arguments[0];
           // Both answers decide whether the end of a variable counts.
