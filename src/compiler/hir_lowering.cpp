@@ -1665,6 +1665,7 @@ private:
     if (named) {
       lowered.traits.movable = lowered.traits.moveAssignable = true;
       lowered.traits.containsBorrowedState = false;
+      lowered.traits.relocation = RelocationKind::Structural;
       lowered.requiresActiveCleanup = false;
     }
     lowered.enumerators.reserve(info->enumerators.size());

@@ -850,7 +850,7 @@ brk('a `thread_local` keeps what its initializer borrows', BODY, '      declared
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
     'an unknown lifetime asks as much of a value as `static` does')
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
-brk('an open class is used', BODY, '!(open && reason == openType)', '!open',
+brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))',
     'a class without a concrete use has no objects')
 brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);',
@@ -936,6 +936,8 @@ def broken_sources():
         text = texts.get(path) or (ROOT / path).read_text()
         if anchor not in text:
             sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
+        if "BROKEN" not in replacement:
+            sys.exit(f"error: break {number} ({name}) would be in all the others too")
         texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"(regionBreak() == {number})"), 1)
     # The copies include each other's headers and never the originals, so each
     # header of the checker is copied, and each source that includes one.

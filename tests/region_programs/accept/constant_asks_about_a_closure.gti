@@ -1,5 +1,6 @@
 // A concept can ask a constexpr function about a closure whose body the compiler
 // has not finished. The function names the type and has no closure.
+//! native
 import std.algorithm;
 import std.vector;
 constexpr bool takes<F>() {
