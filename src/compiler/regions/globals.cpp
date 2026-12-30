@@ -810,6 +810,8 @@ bool emptyGlobalBody(const HirProgram &hir, const MirProgram &program,
   }
 }
 
+} // namespace
+
 void mergeAccesses(RegionGlobalAccesses &into,
                    const RegionGlobalAccesses &from) {
   const auto certain = [](const RegionGlobalAccesses &one) {
@@ -825,6 +827,7 @@ void mergeAccesses(RegionGlobalAccesses &into,
   into.writes.insert(into.writes.end(), from.writes.begin(), from.writes.end());
 }
 
+namespace {
 bool foreignDeclaration(const MirFunctionInstance &target,
                         const HirProgram &hir) {
   const auto *instance = hir.findFunctionInstance(target.id);
