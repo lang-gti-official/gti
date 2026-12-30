@@ -134,7 +134,7 @@ RESTRICTED_STORAGE = re.compile(
     r"Values carrying stored references cannot have global or static storage duration"
     r"|Thread-local storage cannot retain a checked reference")
 RUST_BORROW = frozenset({
-    "E0106", "E0373", "E0499", "E0502", "E0503", "E0505", "E0506", "E0515", "E0521",
+    "E0106", "E0309", "E0310", "E0373", "E0499", "E0502", "E0503", "E0505", "E0506", "E0515", "E0521",
     "E0597", "E0621", "E0700", "E0712", "E0713", "E0716"})
 RUST_LIFETIME = "lifetime may not live long enough"
 # A closure or function that needs one lifetime where a trait promises every one.
@@ -151,7 +151,7 @@ RUST_SIGNATURE = "`impl` item signature doesn't match `trait` item signature"
 FUNCTION = "a function"
 # The task of a program with an async `main`, which rustc's `main` cannot be.
 MAIN = {"main_task": "main"}
-RUST_RELATION = frozenset({"lifetime", "E0308", "E0106", "E0521", "E0621", "E0700"})
+RUST_RELATION = frozenset({"lifetime", "E0308", "E0106", "E0309", "E0310", "E0521", "E0621", "E0700"})
 
 # Types that may not hold a borrow: a unique allocation, `std::function` over one, and
 # library owners whose constraints an object with a reference does not meet.
