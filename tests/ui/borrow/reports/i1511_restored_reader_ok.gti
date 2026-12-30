@@ -1,5 +1,7 @@
-// #1511: The text outlives the place it is stored in.
-//@ check-pass
+// #1511: The text outlives the place it is stored in. Refused all the same: `as`
+// returns an object restored from a raw address, and `put` stores another borrow
+// in it. Nothing in the program says what that object borrows. In
+// `callbacks/restored_object_static_text_ok.gti` the text is `static`.
 import std.memory;
 import std.string;
 class Raw<lifetime a> {
@@ -12,9 +14,9 @@ class Any<lifetime s> {
   std::erased_object&<s> object;
 public:
   Any<T>(T&<s> target) : object(std::erase_ref(target)) {}
-  T&<s> as<T>() { unsafe { return std::restore_ref<T>(this.object); } }
+  T&<s> as<T>() { unsafe { return std::restore_ref<T>(this.object); } }  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of Any::as
 };
-int main() {
+int main() {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of main
   std::string text{"a text that is long enough to be on the heap"};
   mut std::string_view out = "none";
   {

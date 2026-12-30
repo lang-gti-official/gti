@@ -1,6 +1,7 @@
-// Borrowed storage: restored reference alias return.
-//@ run-pass
-//@ stderr-empty
+// Refused: `relay_mut` returns an object restored from a raw address, and a caller
+// could store another borrow in it. Nothing in the program says what that object
+// borrows. The `_ok` twin uses the restored object inside the function that
+// restores it.
 import std.string;
 import std.utility;
 
@@ -15,10 +16,10 @@ public:
 unsafe Cell& relay_read(std::erased_object& object) {
   unsafe { Cell& cell = std::restore_ref<Cell>(object); return cell; }
 }
-unsafe mut Cell& relay_mut(mut std::erased_object& object) {
+unsafe mut Cell& relay_mut(mut std::erased_object& object) {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of relay_mut
   unsafe { mut Cell& cell = std::restore_mut<Cell>(object); return cell; }
 }
-int main() {
+int main() {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of main
   mut int value = 3;
   mut Cell cell{value};
   { std::erased_object& object = std::erase_ref(cell);

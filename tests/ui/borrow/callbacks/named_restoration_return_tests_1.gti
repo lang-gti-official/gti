@@ -1,5 +1,7 @@
-// Named restoration return tests: the program is accepted.
-//@ check-pass
+// Refused: `restore_writer` returns an object restored from a raw address, and a caller
+// could store another borrow in it. Nothing in the program says what that object
+// borrows. The `_ok` twin uses the restored object inside the function that
+// restores it.
 import std.memory;
 struct Reader {
   int& value;
@@ -14,10 +16,10 @@ struct Writer {
 unsafe Reader& restore_reader(std::erased_object& object) {
   unsafe { Reader& restored = std::restore_ref<Reader>(object); return restored; }
 }
-unsafe mut Writer& restore_writer(mut std::erased_object& object) {
+unsafe mut Writer& restore_writer(mut std::erased_object& object) {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of restore_writer
   unsafe { mut Writer& restored = std::restore_mut<Writer>(object); return restored; }
 }
-int main() {
+int main() {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of main
   int value = 9;
   Reader reader{value};
   std::erased_object& object = std::erase_ref(reader);

@@ -2810,7 +2810,7 @@
   {
    "name": "i1511_restored_reader_ok",
    "got": "unsupported",
-   "report": "restoring an erased object is not supported yet"
+   "report": "refused by design: nothing says what an object restored from a raw address borrows"
   },
   {
    "name": "i1511_restored_with_free_lifetime_ok",
