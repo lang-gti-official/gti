@@ -134,7 +134,7 @@ public:
   BodyAudit(const MirProgram &program, const MirBody &body,
             MirBodyAddress address, const RawSummaries &summaries)
       : program(program), body(body), address(address), summaries(summaries),
-        unionMembers(mirUnionMembers(program)) {
+        unionMembers(program.unionMembers()) {
     for (const auto &loan : body.loans)
       for (const auto carrier : loan.carriers)
         if (!loan.entry && loan.kind != MirLoanKind::Stored &&
@@ -229,7 +229,7 @@ private:
   const MirBody &body;
   MirBodyAddress address;
   const RawSummaries &summaries;
-  std::unordered_set<SymbolId> unionMembers;
+  const std::unordered_set<SymbolId> &unionMembers;
   std::map<HirBindingId, MirLoanId> carriedLoan;
   std::vector<StorageState> entryStates;
   std::vector<std::vector<char>> entryLoans;

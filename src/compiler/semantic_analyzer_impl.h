@@ -4105,7 +4105,9 @@ private:
   [[nodiscard]] std::vector<SemanticLoanPlace>
   loanPlaces(const ExprPtr &expression, bool transient = false);
 
-  [[nodiscard]] bool isUnionMember(SymbolId field) const;
+  [[nodiscard]] bool isUnionMember(SymbolId field) const {
+    return unionMemberSymbols.contains(field);
+  }
   [[nodiscard]] UnionMemberQuery unionMemberQuery() const {
     return [this](SymbolId field) { return isUnionMember(field); };
   }
@@ -8406,6 +8408,8 @@ private:
     // Field and payload symbols written `std::string_view<static>`
     // (staticTextDeclaration): they hold only ownerless text (L-OWN-02).
     std::unordered_set<SymbolId> staticTextSymbols;
+    // The members of every union. They share their storage.
+    std::unordered_set<SymbolId> unionMemberSymbols;
     std::unordered_set<const VariableDecl *> predeclaredVariables;
     std::unordered_map<const VariableDecl *, const Token *>
         mutableFieldGroupOrigins;
@@ -9193,6 +9197,8 @@ private:
   std::vector<EnumInfo> &enums = requestSession.catalog.enums;
   std::unordered_set<SymbolId> &staticTextSymbols =
       requestSession.catalog.staticTextSymbols;
+  std::unordered_set<SymbolId> &unionMemberSymbols =
+      requestSession.catalog.unionMemberSymbols;
   std::vector<std::unordered_map<std::string, SemanticType>>
       &typeParameterScopes = requestSession.typeParameterScopes;
   std::vector<std::unordered_map<std::string, CompileTimeValue>>

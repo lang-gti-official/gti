@@ -543,12 +543,12 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
          programKind, failureMetadata, embeddingPlan, programInitialization,
          textStaticSymbols, pendingImmutableData, hostedStartupPlan,
          hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
-         integralEnums, classes, classesByType, noAmbientStorageImports,
-         checkedPackageDefinitions, omitsApplicationDefinitions,
-         hiddenImplementations, assumedPointerTargets, packageRetentions,
-         packageConstructors, regionRelations, packageDestructors, functions,
-         nativeCallbacks, threadTasks, constructors, destructors, lambdas] =
-      program;
+         integralEnums, classes, classesByType, unionMembers,
+         noAmbientStorageImports, checkedPackageDefinitions,
+         omitsApplicationDefinitions, hiddenImplementations,
+         assumedPointerTargets, packageRetentions, packageConstructors,
+         regionRelations, packageDestructors, functions, nativeCallbacks,
+         threadTasks, constructors, destructors, lambdas] = program;
   static_cast<void>(classesByType);
   // Neither provisional HIR facts nor a body that lacks a part of its source
   // is part of a staged program.
@@ -568,6 +568,13 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
                  payloadEnums, integralEnums, classes, noAmbientStorageImports,
                  functions, nativeCallbacks, threadTasks, constructors,
                  destructors, lambdas);
+  if constexpr (!std::is_const_v<Program>) {
+    unionMembers.clear();
+    for (const auto &instance : classes)
+      if (instance.kind == ClassKind::Union)
+        for (const auto &member : instance.declaredFields)
+          unionMembers.insert(member.symbol);
+  }
   archive.relations(regionRelations);
 }
 

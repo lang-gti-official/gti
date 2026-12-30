@@ -525,6 +525,9 @@ MirLowerer::lowerProgram(const HirProgram &source,
              .requiresActiveCleanup = field->requiresActiveCleanup});
       }
     }
+    if (lowered.kind == ClassKind::Union)
+      for (const MirClassFieldInfo &member : lowered.declaredFields)
+        result.program.unionMembers_.insert(member.symbol);
     result.program.classes.push_back(std::move(lowered));
   }
 

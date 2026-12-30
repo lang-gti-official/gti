@@ -907,14 +907,15 @@ struct StagedProgramIdentity {
                  programInitialization, textStaticSymbols, pendingImmutableData,
                  hostedStartupPlan, hostedStartupBody, moduleBody,
                  threadLocalStorage, payloadEnums, integralEnums, classes,
-                 classesByType, noAmbientStorageImports,
+                 classesByType, unionMembers, noAmbientStorageImports,
                  checkedPackageDefinitions, omitsApplicationDefinitions,
                  hiddenImplementations, assumedPointerTargets,
                  packageRetentions, packageConstructors, regionRelations,
                  packageDestructors, functions, nativeCallbacks, threadTasks,
                  constructors, destructors, lambdas] = program;
-    // A derived lookup index, like the archive's.
+    // Derived lookup indexes, like the archive's.
     static_cast<void>(classesByType);
+    static_cast<void>(unionMembers);
     // As for the archive, a unit never stands for a partial application:
     // its verification must not rest on assumptions about omitted code.
     // Staging binds no package definition either, so there is none to name.
@@ -1276,12 +1277,10 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
       if (target.kind == MirPlaceRootKind::Symbol && held && !held->empty())
         writer.write(isStaticTextSymbol(program, target.identity));
   // The members of a union are one storage: paths that part there overlap.
-  const auto unionMembers =
-      program ? mirUnionMembers(*program) : std::unordered_set<SymbolId>{};
   for (const auto &place : body.places)
     for (const auto &part : place.projections)
       if (part.kind == MirProjectionKind::Field)
-        writer.write(unionMembers.contains(part.field));
+        writer.write(!program || program->unionMembers().contains(part.field));
   // Whether a returned value may carry borrows its type does not name.
   writer.write(program && opaqueBorrowResult(*program, body.returnType));
   return writer.finish(loanReceiptTag);

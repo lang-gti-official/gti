@@ -11649,6 +11649,8 @@ auto SemanticVisitor::Impl::recordClassTypes() -> void {
           staticTextDeclaration(field.declaration->type(), type);
       if (staticText && symbol != 0)
         staticTextSymbols.insert(symbol);
+      if (owner.kind == ClassKind::Union && symbol != 0)
+        unionMemberSymbols.insert(symbol);
       fields.push_back({.declaration = field.declaration,
                         .type = type,
                         .staticText = staticText});

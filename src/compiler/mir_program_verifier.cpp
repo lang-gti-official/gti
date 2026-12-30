@@ -27256,9 +27256,9 @@ verifyMirProgramContracts(const MirProgram &program,
   appendVerification(result, verifyMirProgramInitialization(program));
   appendVerification(result, verifyMirHostedStartup(program));
   if (program.hostedStartupPlan() && program.hostedStartup() != nullptr) {
-    appendVerification(result,
-                       verifyMirBody(*program.hostedStartup(),
-                                     program.hostedStartupPlan()->entry));
+    appendVerification(result, verifyMirBody(*program.hostedStartup(),
+                                             program.hostedStartupPlan()->entry,
+                                             nullptr, &program));
   }
   verifyBody(program.module(), 0);
   for (const auto &storage : program.threadLocalStorage())
