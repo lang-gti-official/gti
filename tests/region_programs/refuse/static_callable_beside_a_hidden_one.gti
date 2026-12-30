@@ -1,6 +1,10 @@
 // The same with one type for both.
 //! main: the end of its value
-import std;
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
 using A = std::function_ptr<int(std::string_view)>;
 using L = std::function_ptr<int(std::string_view<static>)>;
 int any(std::string_view t) { return 1; }
