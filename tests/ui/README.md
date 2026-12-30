@@ -176,6 +176,7 @@ build-release/gti-test --tidy                   # validate directives/layout
 build-release/gti-test --filter 'borrow/.*move' # paths matching a regex
 build-release/gti-test --opt O3 --slowest 10    # optimized run tests, costs
 build-release/gti-test --isolate                # each case in a fresh gti
+build-release/gti-test --preamble always        # each case after a reused library
 build-release/gti-test --package                # run cases as a library + client
 build-release/gti-test --json r.json --junit r.xml  # reports
 ```
