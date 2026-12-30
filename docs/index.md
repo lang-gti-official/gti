@@ -24,6 +24,8 @@ contracts.
   [HIR](architecture/hir.md), and [MIR](architecture/mir.md) cover their respective phases.
 - [Borrow checker with lifetimes](architecture/borrow-checker.md) covers the
   checker of RFC 0021, who answers for what, and which parts are temporary.
+- [Draft RFC 0016 amendment](architecture/rfc-0016-procedural-macros.md)
+  covers verified procedural macro programs and their invocation inputs.
 - [Optimization](architecture/optimization.md) and [backend](architecture/backend.md)
   cover MIR optimization and native LLVM lowering.
 - [Standard library and runtime](architecture/standard-library-and-runtime.md)

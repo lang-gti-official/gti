@@ -389,6 +389,7 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   auto worker = unevaluatedExpressionWorker(&input.model);
   worker->sourceGraph = &input.graph;
   worker->sources = &input.sources;
+  configureEditedBodyProofs(*worker);
   worker->suggestEnumSwitchCases = suggestEnumSwitchCases && !lookup;
   worker->analyzedProgram = &input.program;
   worker->cancellation = cancellation;

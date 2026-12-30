@@ -112,14 +112,18 @@ public:
   Evaluation(const MirProgram &program, MirConstantLimits limits)
       : program(program), limits(limits) {}
 
-  Evaluation(const StagedMirProgram &staged, MirConstantLimits limits)
+  Evaluation(const StagedMirProgram &staged, MirConstantLimits limits,
+             std::size_t *headroom)
       : Evaluation(staged.program(), limits) {
+    callHeadroom = headroom;
     verified = true;
   }
 
   Evaluation(const VerifiedMacroUnit &unit, MirConstantLimits limits,
-             MirProceduralRequest *request = nullptr)
+             MirProceduralRequest *request = nullptr,
+             std::size_t *headroom = nullptr)
       : Evaluation(unit.program(), limits) {
+    callHeadroom = headroom;
     verified = true;
     procedural = request;
   }
@@ -2455,7 +2459,7 @@ private:
     requireStructureDepth(nesting);
     if (!charge(1))
       return fail(caller, ConstantEvaluationFailure::ResourceLimit);
-    if (depth >= limits.callDepth)
+    if (!admitsDepth(depth))
       return depthLimitFailure(caller);
     if (!storageType(recipe.type) || recipe.polymorphicCleanup ||
         recipe.recursiveCleanup || recipe.lambdaInstance)
@@ -4012,7 +4016,7 @@ private:
         active.pop_back();
       }
     } frameExit{liveFrames, activeFrames, frame.serial};
-    if (depth >= limits.callDepth) {
+    if (!admitsDepth(depth)) {
       auto failure = depthLimitFailure(frame);
       failure.entered = false;
       return failure;
@@ -4586,6 +4590,17 @@ private:
   }
   const MirProgram &program;
   MirConstantLimits limits;
+  std::size_t *callHeadroom = nullptr;
+  // Observe both depth checks, including cleanup calls that do not enter
+  // a source body. Never increase the remaining allowance of the parent.
+  bool admitsDepth(std::size_t depth) const {
+    if (callHeadroom)
+      *callHeadroom =
+          depth >= limits.callDepth
+              ? 0
+              : std::min(*callHeadroom, limits.callDepth - depth - 1);
+    return depth < limits.callDepth;
+  }
   bool verified = false;
   MirProceduralRequest *procedural = nullptr;
   mutable bool recordsIndexed = false;
@@ -5023,12 +5038,11 @@ StagedMirProgram::prepare(const StagedMirInput &input, std::string *reference) {
   return result;
 }
 
-MirConstantEvaluation
-StagedMirProgram::evaluate(MirBodyAddress root,
-                           std::span<const ConstantValue> arguments,
-                           MirConstantLimits limits,
-                           const std::optional<ConstantValue> &receiver) const {
-  return Evaluation(*this, limits).run(root, arguments, receiver);
+MirConstantEvaluation StagedMirProgram::evaluate(
+    MirBodyAddress root, std::span<const ConstantValue> arguments,
+    MirConstantLimits limits, const std::optional<ConstantValue> &receiver,
+    std::size_t *headroom) const {
+  return Evaluation(*this, limits, headroom).run(root, arguments, receiver);
 }
 
 MirConstantEvaluation
@@ -5056,8 +5070,11 @@ VerifiedMacroUnit::evaluate(MirProceduralRequest &request, std::size_t steps,
       }
     throw std::logic_error("Missing verified macro layout dependency");
   };
-  Evaluation evaluation(*this, limits, &request);
+  std::size_t headroom = callDepth;
+  Evaluation evaluation(*this, limits, &request, &headroom);
   auto result = evaluation.runProcedural(root);
+  if (result.expression)
+    result.callHeadroom = headroom;
   if (std::getenv("GTI_TRACE_MACRO_UNITS"))
     std::fprintf(stderr, "macro-run %s steps=%zu\n", identity.c_str(),
                  result.execution.steps);

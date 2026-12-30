@@ -19,6 +19,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -754,6 +755,25 @@ FailureMetadataBuilder::Session::build(const HirProgram &hir) {
     sourceTable = std::move(table);
   }
   result.metadata.sources = sourceTable;
+  // A staged procedure is a separate program. Keep its entire HIR source
+  // domain for nominal identities, even files with no failure sites. The
+  // session's full table remains immutable for application or constant HIR.
+  // Never drop a diagnostic anchor, including a generated caller origin.
+  const auto &domain = hir.analysisSeal().sourceGraph;
+  if (hir.analysisSeal().activeStatements.empty() &&
+      !hir.functionInstances().empty() &&
+      hir.functionInstances().front().proceduralFunction &&
+      domain.entry == hir.functionInstances().front().sourceUnit &&
+      !domain.units.empty()) {
+    std::unordered_set<SourceUnitId> used;
+    for (const auto &unit : domain.units)
+      used.insert(unit.id);
+    for (const auto &[key, origin] : reportingSites)
+      used.insert(key.sourceUnit);
+    std::erase_if(result.metadata.sources, [&](const auto &source) {
+      return !used.contains(source.sourceUnit);
+    });
+  }
 
   struct PendingSite {
     FailureSiteDescriptor descriptor;

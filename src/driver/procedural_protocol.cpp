@@ -242,8 +242,8 @@ Request Request::decode(std::string_view bytes) {
   return q;
 }
 std::string Response::encode(std::string_view binding) const {
-  const auto &[status, observations, receipt, packet, storage, edges, error] =
-      *this;
+  const auto &[status, observations, receipt, packet, storage, edges, error,
+               peakDepth] = *this;
   Writer w;
   w.put(protocol);
   w.text(binding);
@@ -265,6 +265,9 @@ std::string Response::encode(std::string_view binding) const {
   w.text(receipt);
   writeBudget(w, storage);
   w.text(error);
+  require(status == Success ? peakDepth && peakDepth <= packet[DepthLimit]
+                            : !peakDepth);
+  w.put(peakDepth);
   w.put(edges.size());
   for (const auto &e : edges)
     writeEdge(w, e);
@@ -275,7 +278,8 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
   Reader r{bytes};
   require(r.get() == protocol && r.text() == binding);
   Response out;
-  auto &[status, observations, receipt, p, storage, edges, error] = out;
+  auto &[status, observations, receipt, p, storage, edges, error, peakDepth] =
+      out;
   status = r.get();
   for (unsigned i = 0; i < Trace; i++)
     p[i] = r.get();
@@ -293,6 +297,9 @@ Response Response::decode(std::string_view bytes, std::string_view binding) {
           (receipt.size() == 64 || (!observations && receipt.empty())));
   storage = readBudget(r);
   error = r.text();
+  peakDepth = r.get();
+  require(status == Success ? peakDepth && peakDepth <= p[DepthLimit]
+                            : !peakDepth);
   auto count = r.get();
   require(count <= maxEdges && r.bytes.size() >= count * 64);
   for (Word i = 0; i < count; ++i)
@@ -3169,8 +3176,19 @@ Response finishServed(Graph &graph, Response &out, Invocation &ctx) {
       p[Result] = 0;
       p[Failure] =
           static_cast<Word>(ConstantEvaluationFailure::UnsupportedExpression);
-    } else
+    } else {
       (void)graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
+      // Each checked push writes its nonzero frame in the next initially
+      // zero caller slot. A pop leaves that slot written. beginCleanup
+      // marks the same slot even if it never calls a destructor. Never
+      // send inactive frames (or their contents) to the compiler.
+      require(p[DepthLimit] && p[DepthLimit] == graph.q.depth);
+      out.peakDepth = 1;
+      while (out.peakDepth <= p[DepthLimit] &&
+             p[SyntaxWords + 3 * (out.peakDepth - 1)])
+        ++out.peakDepth;
+      require(out.peakDepth <= p[DepthLimit]);
+    }
   }
   out.storage = *graph.used;
   return out;
@@ -3489,7 +3507,9 @@ MirProceduralEvaluation InputBroker::finish(const Response &out,
           p[Invocations] == 1 && p[RequestIdentity] == q.id &&
           p[Generation] == q.generation && p[StepLimit] == q.input.steps &&
           p[DepthLimit] == q.depth && p[Steps] <= q.input.steps + 1 &&
-          p[Depth] <= q.depth && out.edges.size() <= maxEdges);
+          p[Depth] <= q.depth && out.edges.size() <= maxEdges &&
+          (out.status == Success ? out.peakDepth && out.peakDepth <= q.depth
+                                 : !out.peakDepth));
   if (r.cancelled && r.cancelled())
     throw SyntaxError("Syntax request cancelled.");
   // Validate backwards references, syntax work and failure ordering in
@@ -3530,6 +3550,7 @@ MirProceduralEvaluation InputBroker::finish(const Response &out,
     result.expression =
         graph.arena.seal(graph.get<SyntaxExpression>(p[Result]));
     result.execution.voidResult = true;
+    result.callHeadroom = q.depth - out.peakDepth;
   } else {
     if (!p[Owner] && !p[Depth] && !p[Block] && !p[Instruction] && !p[Detail] &&
         !p[Site] && !p[Result] &&

@@ -220,7 +220,8 @@ public:
     bool resolving = false;
     // Only a bounded, repeatable attempt owned by the active analyzer may
     // stop before producing a result to request helpers for staged HIR.
-    bool canReschedule = false;
+    const std::unordered_map<const FunctionDecl *, std::size_t> *reschedulable =
+        nullptr;
     // Cache writes made while the attempt is open. They take effect only if
     // it ends clean (see commitWrites), so a result computed while a needed
     // body was unavailable never enters a cache.
@@ -297,8 +298,17 @@ public:
   [[nodiscard]] bool resolvingAttemptOpen() const {
     return resolvingAttempts != 0;
   }
-  [[nodiscard]] bool canRescheduleAttempt() const {
-    return !openAttempts.empty() && openAttempts.back()->canReschedule;
+  // A non-owning stage passes its needs to the nearest resolver. Only
+  // that resolver has the declaration index and controls the retry budget.
+  // A final attempt, a held-back definition or a private worker without a
+  // resolver still has to produce its ordinary result.
+  [[nodiscard]] bool canReschedule(const FunctionDecl *body) const {
+    if (state(body) != BodyState::Deferred)
+      return false;
+    for (auto it = openAttempts.rbegin(); it != openAttempts.rend(); ++it)
+      if ((*it)->resolving)
+        return (*it)->reschedulable && (*it)->reschedulable->contains(body);
+    return false;
   }
   [[nodiscard]] std::size_t needCount() const { return recordedNeeds.size(); }
   [[nodiscard]] const std::vector<const FunctionDecl *> &needs() const {

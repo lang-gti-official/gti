@@ -657,7 +657,8 @@ GTI_UNIT_TEST(procedural_resident_waiters) {
 // form for the comma in a refused macro's helper and refuses the macro while
 // its plan is made.
 std::vector<std::shared_ptr<const VerifiedMacroUnit>>
-newMacros(const std::filesystem::path &root, unsigned count, bool refused) {
+newMacros(const std::filesystem::path &root, unsigned count, bool refused,
+          bool otherFirst = false) {
   const auto directory = std::filesystem::temp_directory_path() /
                          ("gti-new-macros-" + std::to_string(::getpid()));
   std::filesystem::create_directories(directory);
@@ -670,6 +671,11 @@ newMacros(const std::filesystem::path &root, unsigned count, bool refused) {
                         : "")
             << "return 3; }\n";
     std::ofstream main(directory / "main.gti");
+    if (otherFirst) {
+      std::ofstream(directory / "other.gti")
+          << "export module other;\nexport int earlier() { return 1; }\n";
+      main << "import \"other.gti\";\n";
+    }
     main << "import \"library.gti\";\nint main() {\n  mut int n = 0;\n";
     for (unsigned i = 0; i < count; ++i) {
       library << "export #macro(proc) std::syntax::expr m" << i
@@ -706,8 +712,28 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_prepared_waiters) {
   installCrashHandlers("gti_unit_tests");
   configureResidentForTest(1, 1, 64);
   auto units = newMacros(root, 5, false);
+  // A second analysis provides independent verified graphs with the same
+  // bindings, as a restore does. The plan must not pin the original MIR.
+  const auto copies = newMacros(root, 5, false);
+  for (size_t i = 0; i < copies.size(); ++i)
+    require(copies[i] != units[i] && copies[i]->planIdentity().size() == 64 &&
+            copies[i]->planIdentity() == units[i]->planIdentity());
   const auto expected = run(units.back(), "{a}");
   require(expected.text == "a");
+  const auto madeBeforeReload = preparationCounters().made;
+  const std::weak_ptr<const VerifiedMacroUnit> old = units.back();
+  units.back().reset();
+  require(old.expired());
+  require(run(copies.back(), "{fresh}").text == "fresh" &&
+          preparationCounters().made == madeBeforeReload);
+  // Renumbering declarations is harmless for a library, but the detached
+  // plan contains the old graph's symbol numbers. Never attach it by the
+  // portable producer digest alone.
+  const auto shifted = newMacros(root, 5, false, true).back();
+  require(shifted->producerIdentity() == copies.back()->producerIdentity() &&
+          shifted->planIdentity() != copies.back()->planIdentity());
+  require(run(shifted, "{a}") == expected &&
+          preparationCounters().made == madeBeforeReload + 1);
 
   enum class End { Made, Cancelled, Foreign, Crash };
   for (const auto end : {End::Made, End::Cancelled, End::Foreign, End::Crash}) {
@@ -741,7 +767,7 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_prepared_waiters) {
     entered.get_future().wait();
     std::atomic<bool> done{false};
     auto waiter = std::async(std::launch::async, [&] {
-      const auto outcome = run(macro, "{a}");
+      const auto outcome = run(copies[units.size() - 1], "{a}");
       done = true;
       return outcome;
     });

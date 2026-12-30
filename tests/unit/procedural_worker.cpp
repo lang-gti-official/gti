@@ -127,6 +127,7 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_worker) {
   require(proof.ir.find("llvm.lifetime.") == std::string::npos);
   const auto &q = proof.request;
   const auto &out = proof.response;
+  require(out.peakDepth == 2 && !expansion.callHeadroom);
   require(out.edges.size() == 4 && out.packet[abi::Invocations] == 1);
   const auto bytes = q.encode(), binding = digest(bytes),
              reply = out.encode(binding);
@@ -251,6 +252,8 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_worker) {
         unsigned(abi::Invocations), unsigned(abi::NativeLayout)})
     reject([&](auto &x) { x.packet[index]++; });
   reject([](auto &x) { x.packet[abi::Steps]++; });
+  reject([](auto &x) { x.peakDepth = 0; });
+  reject([](auto &x) { x.peakDepth = x.packet[abi::DepthLimit] + 1; });
   reject([](auto &x) { x.packet[abi::Depth] = x.packet[abi::DepthLimit] + 1; });
   reject([](auto &x) { x.packet.pop_back(); });
   reject([](auto &x) { x.packet.resize(abi::SyntaxWords - 1); });

@@ -103,10 +103,15 @@ public:
   explicit PackageStagedPrograms(
       std::map<std::string, std::string> rows = {},
       std::shared_ptr<StagedMacroStore> project = {});
+  static void bindProducers(MirVerificationCache &, bool source);
+  static void unbindProducers(MirVerificationCache &);
   void includeConstantSource(std::string path) {
     sources.insert(std::move(path));
   }
   bool cachesPackageConstants() const override { return !sources.empty(); }
+  bool containsPackageProgram(std::string_view key) const override {
+    return project && !key.empty() && rows.contains(std::string(key));
+  }
   bool containsPackageSource(std::string_view path) const override {
     return sources.contains(path);
   }
