@@ -1,4 +1,5 @@
 #include "types.h"
+#include "../region_binder_contents.h"
 
 #include <algorithm>
 #include <unordered_set>
@@ -744,19 +745,73 @@ void completePattern(RegionType &type, const RegionType &object) {
     completePattern(type.arguments[i], object.arguments[i]);
 }
 
+// Gives signatures beside each other numbers of their own. A type argument that
+// holds a signature brings the same ones to each place where it stands. A
+// signature that repeats those of one around it keeps them.
+void separateSignatures(RegionType &signature) {
+  Region next = 0;
+  const std::function<void(const RegionType &)> last =
+      [&](const RegionType &part) {
+        for (const auto *regions :
+             {&part.regions, &part.binder.printable().regions})
+          for (const Region region : *regions)
+            if (region != boundRegion)
+              next = std::max(next, region);
+        for (const RegionType &argument : part.arguments)
+          last(argument);
+      };
+  last(signature);
+  std::unordered_set<Region> seen;
+  const std::function<void(RegionType &,
+                           const std::unordered_map<Region, Region> &)>
+      rename = [&](RegionType &part,
+                   const std::unordered_map<Region, Region> &changed) {
+        const auto change = [&](Region &region) {
+          if (const auto found = changed.find(region); found != changed.end())
+            region = found->second;
+        };
+        std::ranges::for_each(part.regions, change);
+        auto &[regions, bounds] = contentsOf(part.binder);
+        std::ranges::for_each(regions, change);
+        for (SchemeOutlives &bound : bounds) {
+          change(bound.shorter);
+          if (Region *const longer = std::get_if<SchemeRegion>(&bound.longer))
+            change(*longer);
+        }
+        for (RegionType &argument : part.arguments)
+          rename(argument, changed);
+      };
+  const std::function<void(RegionType &, std::unordered_set<Region>)> visit =
+      [&](RegionType &part, std::unordered_set<Region> around) {
+        const auto &own = part.binder.printable().regions;
+        std::unordered_map<Region, Region> changed;
+        for (const Region region : own)
+          if (!around.contains(region) && !seen.insert(region).second)
+            changed.emplace(region, ++next);
+        if (!changed.empty())
+          rename(part, changed);
+        around.insert(own.begin(), own.end());
+        for (RegionType &argument : part.arguments)
+          visit(argument, around);
+      };
+  visit(signature, {});
+}
+
 } // namespace
 
-void TypeTable::checkSignatures(const RegionType &type,
+void TypeTable::checkSignatures(const RegionType &shown,
                                 const std::unordered_set<Region> &fresh,
                                 bool outside) {
-  if (type.erased.kind == Kind::Lambda || !isSignature(type.erased.kind)) {
+  if (shown.erased.kind == Kind::Lambda || !isSignature(shown.erased.kind)) {
     // The scheme of a closure states its call.
     const std::size_t first =
-        type.erased.kind == Kind::Lambda ? firstCapture(type.erased) : 0;
-    for (std::size_t i = first; i < type.arguments.size(); ++i)
-      checkSignatures(type.arguments[i], fresh, outside);
+        shown.erased.kind == Kind::Lambda ? firstCapture(shown.erased) : 0;
+    for (std::size_t i = first; i < shown.arguments.size(); ++i)
+      checkSignatures(shown.arguments[i], fresh, outside);
     return;
   }
+  RegionType type = shown;
+  separateSignatures(type);
   // The same type with nothing written. Its signatures bind every lifetime
   // that they name, except those that are `static` there as well.
   const auto matches = [&](const RegionTypes &plain) {

@@ -1,6 +1,6 @@
 // `invoke` passes any text to its callable, and this one keeps it for good. The
 // call through the base cannot tell, so the object must not be made.
-//! Cannot prove the lifetime requirements of store
+//! This callable takes borrows of one lifetime only
 //! native
 import std.functional;
 import std.string;

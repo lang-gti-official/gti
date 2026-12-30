@@ -861,9 +861,9 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
           if (!proofHints && code && source)
             if (const auto place = callableMade(*code, *source, hir, mir))
               diagnostic.primary = *place;
-          diagnostic.hints.push_back(
-              "A callable here takes borrows of one lifetime only, such as "
-              "'static', but it can be called with shorter ones.");
+          diagnostic.message =
+              "This callable takes borrows of one lifetime only, such as "
+              "'static', but it can be called with shorter ones.";
           diagnostic.hints.push_back(
               "Use a function whose parameters name no lifetime.");
         } else {

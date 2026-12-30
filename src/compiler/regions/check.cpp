@@ -277,6 +277,8 @@ private:
   std::map<Key, std::vector<Key>> callees;
   // The bodies that make each closure.
   std::map<HirLambdaId, std::vector<Key>> makers;
+  // The same, by the body that makes them.
+  std::map<Key, std::set<HirLambdaId>> madeIn;
   std::vector<Key> order;
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
@@ -1088,8 +1090,10 @@ private:
           if (instruction.lambdaTarget &&
               instruction.kind == MirInstructionKind::Call)
             list.emplace_back(MirBodyKind::Lambda, *instruction.lambdaTarget);
-          else if (instruction.lambdaTarget)
+          else if (instruction.lambdaTarget) {
             makers[*instruction.lambdaTarget].push_back(key);
+            madeIn[key].insert(*instruction.lambdaTarget);
+          }
         }
       // Another thread calls these.
       for (const MirThreadTaskAdapter &task : program.threadTaskAdapters())
@@ -2893,8 +2897,8 @@ private:
   void addJudged(const Key &key, WrittenTypes::Judged &judged) {
     const BodyWrites &own = writesOf(key);
     judged.insert(own.judged.begin(), own.judged.end());
-    for (const auto &[closure, made] : makers)
-      if (std::ranges::find(made, key) != made.end())
+    if (const auto made = madeIn.find(key); made != madeIn.end())
+      for (const HirLambdaId closure : made->second)
         addJudged({MirBodyKind::Lambda, closure}, judged);
   }
 
@@ -2920,11 +2924,14 @@ private:
     const auto known = writtenBodies.find(key);
     if (known != writtenBodies.end())
       return known->second;
-    const auto owner = [&](std::optional<HirClassInstanceId> id) {
-      const auto found = std::ranges::find_if(
-          hir.classInstances(),
-          [&](const HirClassInstance &one) { return id && one.id == *id; });
-      return found == hir.classInstances().end() ? nullptr : found->source;
+    const auto &classes = hir.classInstances();
+    const auto instance = [&](HirClassInstanceId id) {
+      return id != 0 && id <= classes.size() ? &classes[id - 1] : nullptr;
+    };
+    const auto owner =
+        [&](std::optional<HirClassInstanceId> id) -> const ClassDecl * {
+      const HirClassInstance *const type = id ? instance(*id) : nullptr;
+      return type ? type->source : nullptr;
     };
     std::optional<std::string> result;
     const auto search = [&](const auto *instance) {
@@ -2946,13 +2953,12 @@ private:
       search(hir.findConstructorInstance(key.second));
     if (key.first == MirBodyKind::Destructor)
       search(hir.findDestructorInstance(key.second));
-    for (const HirClassInstance &type : hir.classInstances())
-      if (type.id == key.second) {
-        if (key.first == MirBodyKind::FieldInitializers)
-          initializers(type.source, type.fieldInitializers);
-        if (key.first == MirBodyKind::StaticFieldInitializers)
-          initializers(type.source, type.staticFieldInitializers);
-      }
+    if (key.first == MirBodyKind::FieldInitializers)
+      if (const HirClassInstance *const type = instance(key.second))
+        initializers(type->source, type->fieldInitializers);
+    if (key.first == MirBodyKind::StaticFieldInitializers)
+      if (const HirClassInstance *const type = instance(key.second))
+        initializers(type->source, type->staticFieldInitializers);
     if (key.first == MirBodyKind::Module)
       initializers(nullptr, hir.module());
     // Its text is a part of the body around it, whose names it can use.
