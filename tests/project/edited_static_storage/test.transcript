@@ -1,5 +1,7 @@
 // An edit keeps the previous build's static storage. A change of what the
 // storage holds, how large it is or how it is initialized needs a whole build.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 $ gti run
 ? 0

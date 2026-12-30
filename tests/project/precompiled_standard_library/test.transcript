@@ -1,4 +1,6 @@
 // A project and the package it depends on bind standard-library code that the toolchain compiled, and link only what they use. A different standard library, or an archive that is damaged or another compiler's, compiles the same program from source and says so.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 toolchain.py $GTI
 env GTI_STDLIB_PATH=$DIR/toolchain/stdlib
 $ gti run --verbose

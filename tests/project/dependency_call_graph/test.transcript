@@ -1,4 +1,6 @@
 // Restore a whole dependency graph with loans and writes after renumbering. Recheck changed callers and changed leaves.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 ? 9
 $ sh -c "sed 's/return compute/return extra() + compute/' main.gti > next && mv next main.gti"

@@ -2,6 +2,8 @@
 // argument, its base or its field's class a borrow is a declaration edit, so
 // the build starts over and records the new fact; no edit assumes the old one.
 // Each variant starts from a complete build of the base program.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 $ cp base.gti src/main.gti
 $ python3 edit.py "helper(0)" "helper(10)"

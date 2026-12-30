@@ -1,6 +1,8 @@
 // A concrete Outer owns a shared abstract Inner. Its borrow-free concrete
 // Inner implementation appears only in omitted diagnostic code. A body edit
 // must preserve the producer's nested inventory fact and reuse one function.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 env GTI_TRACE_HIR_DEMANDS=1
 $ gti run

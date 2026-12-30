@@ -1,4 +1,6 @@
 // An edited function's counted text shares native storage with equal fixed C literals, including after resizing.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --incremental --verbose
 ? 11
 $ python3 -c "from pathlib import Path; p = Path('main.gti'); p.write_text(p.read_text().replace('inspect(\"one\")', 'inspect(\"second\")'))"

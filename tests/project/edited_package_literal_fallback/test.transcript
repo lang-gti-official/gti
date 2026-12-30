@@ -1,6 +1,8 @@
 // Independent package macro expansions may be demanded while a caller macro
 // is active. A later entry-body string edit must preserve their separate
 // syntax budgets and incremental reuse, with the same result as a fresh build.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 $ gti run --verbose
 ? 13

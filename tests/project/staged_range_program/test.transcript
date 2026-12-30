@@ -1,4 +1,6 @@
 // A fresh macro input reuses the range-loop program. Changing the owner invalidates it.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 ? 2
 !stderr: compiled procedural macro programs

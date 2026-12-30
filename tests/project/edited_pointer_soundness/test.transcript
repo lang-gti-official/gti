@@ -2,6 +2,8 @@
 // function that takes a pointer. An edit that makes the pointer's target,
 // or a lambda behind it, write that global must be rejected as a whole
 // build rejects it, although the program records no class inventory.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run
 ? 2
 $ python3 edit.py "int target(int value) { return value; }" "int target(int value) {@@  total = total + 1;@@  return value;@@}"

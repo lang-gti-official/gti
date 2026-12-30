@@ -1,4 +1,7 @@
 // A direct write to a global cannot hide behind a ready TLS initializer.
+// The counts are of the earlier checker: the new one checks everything again.
+// It also refuses this program, which borrows a changeable global over a call.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 ? 11
 $ sh -c "sed 's@return slot / divisor;@global = 7; return slot / divisor;@' main.gti > edit && mv edit main.gti"

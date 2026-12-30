@@ -1,5 +1,7 @@
 // Four compiled package reads can access a sibling field during a mutable
 // borrow. A warm application edit executes the new body. Overlap fails.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
 $ gti run --incremental --verbose
 ? 16

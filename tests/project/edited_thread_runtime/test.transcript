@@ -2,6 +2,8 @@
 // An edit that first needs it compiles everything, so the program starts it,
 // even when neither the entry nor any caller of the edited function
 // needs compiling again.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run
 ? 1
 $ python3 edit.py "int work<T>(T value) { return 1; }" "int work<T>(T value) {@@  mut std::mtx_t handle = 0;@@  unsafe {@@    if (std::mtx_init(handle, std::mtx_plain) == std::thrd_success) {@@      std::mtx_destroy(handle);@@    }@@  }@@  return 1;@@}"

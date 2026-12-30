@@ -1,5 +1,7 @@
 // Editing a method compiles only what the edit affects, although a
 // constructor sets a field, or reads its own parameter, of the same name.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 $ cp names.gti src/main.gti
 $ gti run

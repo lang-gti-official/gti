@@ -1,4 +1,6 @@
 // Rebind an imported expansion to the edited caller, invalidating damaged results and changed helpers.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ cd app
 $ gti run --verbose
 ? 25

@@ -1,6 +1,8 @@
 // A newly called application helper can introduce a written lambda containing
 // a package-macro-generated lambda. Its known owner permits a diagnostic
 // demand closure proof while the unchanged implementation is rechecked.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 env GTI_TRACE_HIR_DEMANDS=1
 $ gti run

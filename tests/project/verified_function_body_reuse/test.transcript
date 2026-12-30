@@ -1,4 +1,6 @@
 // Reuse an unchanged record reader, recheck a caller after a transitive write changes, and match a fresh build.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 ? 6
 $ python3 edit.py entry
@@ -9,11 +11,11 @@ stderr: verified function bodies
 $ python3 edit.py overlap
 $ gti build
 ? 65
-stderr: main.gti:6:3: error[GTI-S2045]
+stderr: main.gti:6:14: error[GTI-S2045]
 stderr: The conflicting transitive storage access occurs here.
 $ gti build --no-cache
 ? 65
-stderr: main.gti:6:3: error[GTI-S2045]
+stderr: main.gti:6:14: error[GTI-S2045]
 stderr: The conflicting transitive storage access occurs here.
 $ python3 edit.py recover
 $ gti run

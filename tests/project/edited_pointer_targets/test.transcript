@@ -3,6 +3,8 @@
 // them. An edited program assumes each recorded target, and an edit that
 // changes what one can do starts over. Each scenario first rebuilds the
 // base program.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 $ gti run
 ? 3
