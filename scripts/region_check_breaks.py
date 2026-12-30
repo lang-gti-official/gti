@@ -468,7 +468,11 @@ brk('a body of a constant that was not judged is not noticed', STAGED,
 brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
     'if (!result && !context.stagedProgramAccepted) {', 'if (!BROKEN && !result && !context.stagedProgramAccepted) {')
 brk('a constant that was not judged answers no', CONSTEXPR,
-    'if (refused && !context.dispensable) {', 'if (!BROKEN && refused && !context.dispensable) {')
+    'if (refused && !context.dispensable && !askedAgain) {', 'if (!BROKEN && refused && !context.dispensable && !askedAgain) {')
+brk('a constant that helps to answer an open question is an error', CONSTEXPR,
+    '  const bool askedAgain =\n', '  const bool askedAgain = !BROKEN &&\n')
+brk('a constant without the open type is dropped with the open question', CONSTEXPR,
+    ' && openConstantInputs(substitution);', ' && (BROKEN || openConstantInputs(substitution));')
 brk('a constant that was not judged is dropped with the question', CONSTEXPR,
     'requestSession.bodyContext->keep(std::move(keep));', '(BROKEN ? void() : requestSession.bodyContext->keep(std::move(keep)));')
 brk('a limit that is met before a constant runs answers no', CONSTEXPR,

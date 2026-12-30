@@ -1,0 +1,3 @@
+export module lib;
+export int helper(int value);
+export int twice(int value) { return value * 2; }

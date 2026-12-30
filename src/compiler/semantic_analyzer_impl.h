@@ -9088,6 +9088,9 @@ private:
     bool analyzingPackFoldElement = false;
     bool analyzingDependentConstantCondition = false;
     bool constantConditionGenericDependency = false;
+    // This worker analyses bodies for a question that needs no answer. See
+    // ConstexprInterpreter::dispensable.
+    bool dispensableQuestion = false;
     bool allowPayloadEnumeratorReference = false;
     bool currentStaticMemberFunction = false;
     bool allowPackTypeReference = false;
@@ -9942,7 +9945,12 @@ private:
   };
   StagedWorker stagedWorker;
   [[nodiscard]] Impl &
-  stagedWorkerFor(const std::shared_ptr<ConstexprWorkBudget> &work);
+  stagedWorkerFor(const std::shared_ptr<ConstexprWorkBudget> &work,
+                  bool dispensable = false);
+  // Whether the constant depends on a parameter that has no concrete type or
+  // value, of its own code or of the body that asks for it.
+  [[nodiscard]] bool
+  openConstantInputs(const GenericSubstitution &substitution) const;
 };
 
 // The frozen analyzer of a trusted prefix (see semantic_preamble.h). It owns

@@ -1459,8 +1459,42 @@ bool errorReportedIn(const std::vector<SourceSpan> &declarations,
 }
 } // namespace
 
+bool SemanticVisitor::Impl::openConstantInputs(
+    const GenericSubstitution &substitution) const {
+  const auto openType = [](const SemanticType &type) {
+    return hasUnresolvedImmediateInput(type);
+  };
+  const auto openValue = [](const CompileTimeValue &value) {
+    return value.kind == CompileTimeValue::Parameter;
+  };
+  return std::ranges::any_of(substitution.types, openType,
+                             [](const auto &named) -> const SemanticType & {
+                               return named.second;
+                             }) ||
+         std::ranges::any_of(substitution.values, openValue,
+                             [](const auto &named) -> const CompileTimeValue & {
+                               return named.second;
+                             }) ||
+         std::ranges::any_of(
+             typeParameterScopes,
+             [&](const auto &scope) {
+               return std::ranges::any_of(scope, [&](const auto &named) {
+                 return openType(
+                     substituteType(named.second, instanceTypeSubstitution));
+               });
+             }) ||
+         std::ranges::any_of(valueParameterScopes, [&](const auto &scope) {
+           return std::ranges::any_of(scope, [&](const auto &named) {
+             return openValue(named.second) &&
+                    !instanceValueSubstitution.contains(
+                        named.second.parameterId);
+           });
+         });
+}
+
 auto SemanticVisitor::Impl::stagedWorkerFor(
-    const std::shared_ptr<ConstexprWorkBudget> &work) -> Impl & {
+    const std::shared_ptr<ConstexprWorkBudget> &work, bool dispensable)
+    -> Impl & {
   std::size_t definitions = 0;
   for (const FunctionDecl *definition : constexprDefinitionsAnalyzed)
     definitions += declaredBeforeCurrent(definition) ? 1 : 0;
@@ -1525,6 +1559,8 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
     worker.instanceMemo = std::make_shared<StagedInstanceMemo>();
   }
   worker.impl->requestSession.constexprWork = work;
+  worker.impl->requestSession.dispensableQuestion =
+      dispensable || requestSession.dispensableQuestion;
   worker.impl->requestSession.bodyContext = requestSession.bodyContext;
   worker.impl->requestSession.stagedConstants = requestSession.stagedConstants;
   // Concrete constant bodies also demand source access summaries. Share
@@ -1811,7 +1847,11 @@ auto SemanticVisitor::Impl::executeStagedConstexpr(
     // take that path.
     refused = true;
   }
-  if (refused && !context.dispensable) {
+  // The open question that this constant helps to answer is asked again for
+  // each concrete type, and so is the constant if it depends on that type.
+  const bool askedAgain =
+      requestSession.dispensableQuestion && openConstantInputs(substitution);
+  if (refused && !context.dispensable && !askedAgain) {
     ConstexprInterpreter::Refused refusal{.location = result->location,
                                           .detail = result->detail,
                                           .errors =
@@ -2872,7 +2912,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         *this,
         [&](const StagedInstanceKeyView &request,
             const StagedInstanceProvider::InstanceRequest &analyze) {
-          auto &worker = stagedWorkerFor(context.work);
+          auto &worker = stagedWorkerFor(context.work, context.dispensable);
           const bool inPlace = canonicalModel.onlyDemandObservesReads();
           if (!inPlace && !stageBaseSnapshot) {
             stageBaseSnapshot = std::make_unique<SemanticModel>(canonicalModel);
@@ -3074,24 +3114,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
     if (stagedConstants->instances) {
       // Whether the constant is in a body whose own parameters are still open.
-      const auto open = [&](const auto &named) {
-        return hasUnresolvedImmediateInput(
-            substituteType(named.second, instanceTypeSubstitution));
-      };
-      const auto openValue = [&](const auto &named) {
-        return named.second.kind == CompileTimeValue::Parameter &&
-               !instanceValueSubstitution.contains(named.second.parameterId);
-      };
-      const bool generic =
-          std::ranges::any_of(typeParameterScopes,
-                              [&](const auto &scope) {
-                                return std::ranges::any_of(scope, open);
-                              }) ||
-          std::ranges::any_of(valueParameterScopes, [&](const auto &scope) {
-            return std::ranges::any_of(scope, openValue);
-          });
       stagedConstants->instances->note(
-          hir.program, expressionEntry ? &*expressionEntry : nullptr, generic);
+          hir.program, expressionEntry ? &*expressionEntry : nullptr,
+          openConstantInputs({}));
     }
     // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
