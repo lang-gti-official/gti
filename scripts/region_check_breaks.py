@@ -1057,7 +1057,8 @@ brk('a conflict is left to a program that never follows', CHECK,
 brk('every conflict of a library is left to the program', CHECK,
     '        ++report.leftToProgram;\n        continue;\n      }\n', '        ++report.leftToProgram;\n        continue;\n      }\n      if (BROKEN && programFollows)\n        continue;\n')
 brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
-    '  into.chosenElsewhere = !certain(into) && !certain(from) &&\n', '  into.chosenElsewhere = (BROKEN || (!certain(into) && !certain(from))) &&\n')
+    '  into.chosenElsewhere = !certain(into) && !certain(from) &&\n', '  into.chosenElsewhere = (BROKEN || (!certain(into) && !certain(from))) &&\n',
+    unnoticed='nothing yet: only an export of a compiled library surely changes any global, and the program judges that call again')
 
 
 order = []

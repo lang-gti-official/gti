@@ -7474,6 +7474,8 @@ GTI_UNIT_TEST(borrowing_composition_check_nested_constructor_arguments) {
 }
 
 GTI_UNIT_TEST(borrowing_composition_check_mixed_return_origins) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
   borrowing_composition::checkMixedReturnOrigins();
   return ::failures == 0 ? 0 : 1;
 }
@@ -7492,11 +7494,15 @@ GTI_UNIT_TEST(complete_borrow_global_origin_contract) {
 }
 
 GTI_UNIT_TEST(complete_borrow_whole_input_field_contract) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
   complete_borrow::testWholeInputFieldContract();
   return complete_borrow::failures == 0 ? 0 : 1;
 }
 
 GTI_UNIT_TEST(complete_borrow_dependency_source_identity) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
   complete_borrow::testDependencySourceIdentity();
   return complete_borrow::failures == 0 ? 0 : 1;
 }

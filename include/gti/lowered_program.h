@@ -923,7 +923,7 @@ public:
     return compiledScalarProducer() || compiledModuleProducer();
   }
   // The functions that certainly touch no global storage.
-  [[nodiscard]] std::unordered_set<HirFunctionInstanceId>
+  [[nodiscard]] std::unordered_set<LoweredFunctionInstanceId>
   functionsWithoutAmbientStorage() const;
   [[nodiscard]] bool compiledScalarProducer() const {
     return compiledScalarProducer_;
