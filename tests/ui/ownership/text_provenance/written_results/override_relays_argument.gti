@@ -1,7 +1,7 @@
-//@ run-pass
 // The base takes and returns `T`, which has no lifetime to write. An override
 // for a text type says that its result is the argument's (Rust: `impl<'a>
 // Picker<&'a str>`), and calls through the base hold it to that.
+//@ run-pass
 import std.string;
 class Picker<T> {
 public:
