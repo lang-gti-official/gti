@@ -70,6 +70,11 @@ checkStaged(const HirProgram &, const MirProgram &, RegionSchemeProvider &);
                                                     const Solution &,
                                                     TypeTable &,
                                                     const HirProgram &);
+// Adds what another call or body does. What surely changes any global is not
+// left to the program, in whatever order the parts come. The lists keep every
+// entry; canonicalRegionGlobalEffects puts them in order.
+void mergeAccesses(RegionGlobalAccesses &into,
+                   const RegionGlobalAccesses &from);
 using GlobalEffectsTable = std::map<CalleeKey, RegionGlobalEffects>;
 // Diagnostic projection over one live MIR generation. The ordinal sites in
 // this table are local to this invocation and must never be persisted.
