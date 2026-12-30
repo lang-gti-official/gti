@@ -6,7 +6,7 @@
 
 #include <map>
 
-GTI_UNIT_TEST_OWN_CHECK(region_storage_declaration_facts) {
+GTI_UNIT_TEST(region_storage_declaration_facts) {
   using namespace lang;
   std::map<SymbolId, std::optional<RegionStorageDeclaration>> facts;
   FrontendOptions options;

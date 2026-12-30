@@ -7,7 +7,7 @@
 #include <iostream>
 #include <string>
 
-GTI_UNIT_TEST_OWN_CHECK(mir_caller_store_witness) {
+GTI_UNIT_TEST(mir_caller_store_witness) {
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()

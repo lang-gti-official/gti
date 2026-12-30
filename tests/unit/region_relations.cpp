@@ -327,7 +327,7 @@ GTI_UNIT_TEST(region_relations_bindings) {
 }
 
 // Where a build's own analysis lacks a body, its row answers for it, if it can.
-GTI_UNIT_TEST_OWN_CHECK(region_check_recorded_callees) {
+GTI_UNIT_TEST(region_check_recorded_callees) {
   const auto root = gti_test::temporaryDirectory();
   int failures = 0;
   const auto fail = [&](std::string_view what, std::string_view why) {
@@ -446,7 +446,7 @@ int main() {
 }
 
 // LC-10 also applies to a bound package function that takes and returns int.
-GTI_UNIT_TEST_OWN_CHECK(region_check_closed_callee) {
+GTI_UNIT_TEST(region_check_closed_callee) {
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
   int failures = 0;

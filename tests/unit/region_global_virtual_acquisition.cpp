@@ -8,7 +8,7 @@
 #include <iostream>
 #include <map>
 
-GTI_UNIT_TEST_OWN_CHECK(region_global_virtual_acquisition) {
+GTI_UNIT_TEST(region_global_virtual_acquisition) {
   using namespace lang;
   using namespace lang::regions;
   std::map<std::string, RegionGlobalEffects> effects;

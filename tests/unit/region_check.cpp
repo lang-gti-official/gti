@@ -209,7 +209,7 @@ public:
 } // namespace
 
 // LC-2, LC-3: every type constructor keeps the lifetimes inside it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_values) {
+GTI_UNIT_TEST(region_check_values) {
   return check("values", classes + R"(
 enum class Slot<T> { none, some(T value) };
 void same<lifetime a>(mut Box<View<a>>& to, mut Box<View<a>>& from) {
@@ -242,7 +242,7 @@ int main() { return 0; }
 
 // LC-5: a borrow is live on the paths that still need it, from where it was
 // made.
-GTI_UNIT_TEST_OWN_CHECK(region_check_control_flow) {
+GTI_UNIT_TEST(region_check_control_flow) {
   return check("control flow", classes + R"(
 int after(mut int& x) {
   View<_> seen{x};
@@ -296,7 +296,7 @@ int main() {
 
 // LC-7: a store between unwritten lifetimes becomes the callers' duty, and a
 // written lifetime gets nothing.
-GTI_UNIT_TEST_OWN_CHECK(region_check_inferred_relations) {
+GTI_UNIT_TEST(region_check_inferred_relations) {
   return check("stores through parameters", classes + R"(
 void put(mut Box<View<_>>& box, View<_> next) { box.set(next); }
 void twice(mut Box<View<_>>& box, View<_> next, int depth) {
@@ -351,7 +351,7 @@ int main() {
 }
 
 // LC-8: only a destructor that may look at a borrow needs it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_destructors) {
+GTI_UNIT_TEST(region_check_destructors) {
   return check("destructors", classes + R"(
 class Peek<lifetime a> {
   int&<a> value;
@@ -392,7 +392,7 @@ int main() { int x = 1; return looks() + silent() + order() + wrongOrder(x); }
 }
 
 // Places and access kinds: disjoint parts, reborrows and two-phase borrows.
-GTI_UNIT_TEST_OWN_CHECK(region_check_places) {
+GTI_UNIT_TEST(region_check_places) {
   return check("places", R"(
 class Pair {
 public:
@@ -442,7 +442,7 @@ int main() {
 
 // Change one MIR fact at a time after ordinary lowering. Check the original
 // program and an unmodified sibling in the same edited MIR.
-GTI_UNIT_TEST_OWN_CHECK(region_check_unactivated_assignment) {
+GTI_UNIT_TEST(region_check_unactivated_assignment) {
   const std::string source = R"(
 class Line {
   mut int cells[2] = {1, 2};
@@ -477,7 +477,7 @@ int main() { return 0; }
   return normal + damaged + (edits != 1);
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_detached_capture) {
+GTI_UNIT_TEST(region_check_detached_capture) {
   const std::string source = R"(
 int read() { mut int x = 0; int& y = x; return y; }
 int other() { mut int x = 0; int& y = x; return y; }
@@ -513,7 +513,7 @@ int main() { return 0; }
   return normal + damaged + (edits != 1);
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_kept_access) {
+GTI_UNIT_TEST(region_check_kept_access) {
   const std::string source = R"(
 int read() { mut int x = 0; int& y = x; int& z = x; return y + z; }
 int other() { mut int x = 0; int& y = x; int& z = x; return y + z; }
@@ -554,7 +554,7 @@ int main() { return 0; }
   return normal + changed + (edits != 1);
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_consumed_end) {
+GTI_UNIT_TEST(region_check_consumed_end) {
   const std::string source = R"(
 import std.utility;
 struct Box { mut int value; Box(int v) : value(v) {} };
@@ -607,7 +607,7 @@ int alternative(const HirProgram &hir, MirProgram &mir, std::string_view name) {
   return edits;
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_alternative_receiver) {
+GTI_UNIT_TEST(region_check_alternative_receiver) {
   const std::string source = R"(
 class Item { public: mut int value = 0; Item() = default;
   void operator+=(int n) mut { this.value += n; }
@@ -632,7 +632,7 @@ int main() { return 0; }
   return normal + altered + (edits != 1);
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_alternative_consumption) {
+GTI_UNIT_TEST(region_check_alternative_consumption) {
   const std::string source = R"(
 struct Box { mut int value; Box(int v) : value(v) {} };
 class Alternative<lifetime a> {
@@ -740,7 +740,7 @@ const MirInstruction *uniqueOrigin(const MirBody &mir,
   return found;
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_storage_identity) {
+GTI_UNIT_TEST(region_check_storage_identity) {
   // Defining h changes the reference it holds. It cannot retire a loan
   // of h itself.
   return checkLoanGraph(
@@ -770,7 +770,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_storage_identity) {
       });
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_receiver_per_arm) {
+GTI_UNIT_TEST(region_check_receiver_per_arm) {
   return checkLoanGraph(
       "choice", [](const MirBody &mir, const regions::GeneratedBody &body) {
         const auto *op = uniqueOrigin(mir, MirInstructionKind::Call);
@@ -817,7 +817,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_receiver_per_arm) {
 
 // Borrows that one statement makes and uses later: the reference to a row of
 // an assigned element, and the iterator of a range loop.
-GTI_UNIT_TEST_OWN_CHECK(region_check_later_uses) {
+GTI_UNIT_TEST(region_check_later_uses) {
   return check("later uses", R"(
 import std.vector;
 class Line {
@@ -877,7 +877,7 @@ int main() {
 
 // The type arguments of the instance decide what a signature's types are, in
 // a pack and in a specialization too. A constructor's object is an input.
-GTI_UNIT_TEST_OWN_CHECK(region_check_instances) {
+GTI_UNIT_TEST(region_check_instances) {
   return check("instances", classes + R"(
 class Pick<T, K> {
   T item;
@@ -949,7 +949,7 @@ int main() { return many() + leased() + held() + changed(); }
 
 // A reference to an interface keeps what the object behind it borrows, though
 // the interface's own type names no lifetime.
-GTI_UNIT_TEST_OWN_CHECK(region_check_bases) {
+GTI_UNIT_TEST(region_check_bases) {
   return check("bases", classes + R"(
 interface Shape { int get(); };
 class Seen<lifetime a> : public Shape {
@@ -981,7 +981,7 @@ int main() { return early() + late(); }
 
 // LC-3: every row of the table relates what enters with what comes out. In
 // each pair of functions the first is wrong only through that row.
-GTI_UNIT_TEST_OWN_CHECK(region_check_flow_rows) {
+GTI_UNIT_TEST(region_check_flow_rows) {
   const int joins = check(
       "joins", R"(
 import std.string;
@@ -1094,7 +1094,7 @@ int main() {
 
 // The same for unsafe code: a pointer's slots go where the pointer goes, and
 // a construction behind one is a flow by type.
-GTI_UNIT_TEST_OWN_CHECK(region_check_raw_flows) {
+GTI_UNIT_TEST(region_check_raw_flows) {
   return check("raw flows",
                "import std.string;\nimport std.vector;\n" + classes + R"(
 class Name<lifetime a> {
@@ -1135,7 +1135,7 @@ int main() { return constructed() + constructedOwn() + moved(); }
 
 // A definition outside its class can swap the names of the method's lifetimes.
 // Its callers follow the positions, not the names.
-GTI_UNIT_TEST_OWN_CHECK(region_check_renamed_lifetimes) {
+GTI_UNIT_TEST(region_check_renamed_lifetimes) {
   return check("renamed lifetimes", classes + R"(
 class Both {
 public:
@@ -1180,7 +1180,7 @@ int main() {
 }
 
 // LC-10: what a callee without a body needs is unknown, not nothing.
-GTI_UNIT_TEST_OWN_CHECK(region_check_missing_bodies) {
+GTI_UNIT_TEST(region_check_missing_bodies) {
   return check("missing bodies", classes + R"(
 void put(mut View<_>& to, View<_> value);
 void putWritten<lifetime a, lifetime b>(mut View<a>&<b> to, View<a> value);
@@ -1253,7 +1253,7 @@ int main() {
 
 // A callee whose own body is not judged leaves its needs open, like one without
 // a body. An error of the caller stands if no need could make it right.
-GTI_UNIT_TEST_OWN_CHECK(region_check_unjudged_callees) {
+GTI_UNIT_TEST(region_check_unjudged_callees) {
   return check("unjudged callees", classes + R"(
 int only<T, U = View<static>>(T value) { return 1; }
 int look(View<_> value) { return only(1) + value.get(); }
@@ -1305,7 +1305,7 @@ int main() {
 
 // LC-7: a global keeps only what is `static`. Where the lifetime of an input
 // is not written, its callers have to provide that.
-GTI_UNIT_TEST_OWN_CHECK(region_check_stores_in_globals) {
+GTI_UNIT_TEST(region_check_stores_in_globals) {
   const std::string text = R"(
 import std.string;
 import std.string_view;
@@ -1417,7 +1417,7 @@ int main() {
 }
 
 // LC-6: what a raw pointer refers to has a lifetime like any other input.
-GTI_UNIT_TEST_OWN_CHECK(region_check_lifetimes_behind_pointers) {
+GTI_UNIT_TEST(region_check_lifetimes_behind_pointers) {
   return check("lifetimes behind raw pointers", R"(
 import std.string;
 import std.string_view;
@@ -1474,7 +1474,7 @@ int main() {
 }
 
 // LC-9: a caller through the interface sees only the interface's signature.
-GTI_UNIT_TEST_OWN_CHECK(region_check_overrides) {
+GTI_UNIT_TEST(region_check_overrides) {
   const std::string keeper = R"(
 import std.vector;
 class View<lifetime a> {
@@ -1613,7 +1613,7 @@ int main() { mut Keeper<_> k{}; int n = 4; k.put(n); return k.first(); }
 
 // LC-5 and LC-8: replacing a whole object destroys the old value and ends its
 // borrows. A destructor is known where the class is, and not behind an owner.
-GTI_UNIT_TEST_OWN_CHECK(region_check_destroyed_values) {
+GTI_UNIT_TEST(region_check_destroyed_values) {
   const int replaced = check("replaced", R"(
 import std.string;
 class Peek<lifetime a> {
@@ -1712,7 +1712,7 @@ int main() { return plain() + loud() + lookedLater() + held(); }
 
 // What is put into raw storage is kept by the owner that is named for it, also
 // when the address reached the operation through an untyped pointer.
-GTI_UNIT_TEST_OWN_CHECK(region_check_raw_owners) {
+GTI_UNIT_TEST(region_check_raw_owners) {
   return check("raw owners", "import std.memory;\n" + classes + R"(
 unsafe T* typed<T>(int64_t* from) {
   return std::typed_address<T>(std::erase_address(from));
@@ -1855,7 +1855,7 @@ int main() {
 }
 
 // Rules that one program each depends on.
-GTI_UNIT_TEST_OWN_CHECK(region_check_single_rules) {
+GTI_UNIT_TEST(region_check_single_rules) {
   // LC-4: a class that writes through its type argument may not shorten it.
   const int variance = check("a written type argument", classes + R"(
 class Link<T, lifetime a> {
@@ -2021,7 +2021,7 @@ int main() { return chained() + chainedOwn(); }
 
 // Relations through a value that has ended outlast it: what enters the last
 // handle later still reaches the box the first one was made for.
-GTI_UNIT_TEST_OWN_CHECK(region_check_ended_links) {
+GTI_UNIT_TEST(region_check_ended_links) {
   return check("ended links", classes + R"(
 mut Box<View<b>>&<a> same<lifetime a, lifetime b>(mut Box<View<b>>&<a> to) {
   return to;
@@ -2064,7 +2064,7 @@ int main() { return temporaries() + temporariesOwn(); }
 
 // LC-5: what one pass round a loop stores is seen by the next, through as
 // many variables as it takes.
-GTI_UNIT_TEST_OWN_CHECK(region_check_loop_passes) {
+GTI_UNIT_TEST(region_check_loop_passes) {
   return check("loop passes", classes + R"(
 int chain(mut int& x, int& start) {
   mut View<_> a{start}; mut View<_> b{start}; mut View<_> c{start};
@@ -2102,7 +2102,7 @@ int main() {
 
 // The path a failure takes is a path: these bodies have no other way out, and
 // `here` ends on it while the caller still has a view of it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_failure_paths) {
+GTI_UNIT_TEST(region_check_failure_paths) {
   return check("failure paths", "import std.panic;\n" + classes + R"(
 void fails<lifetime a>(mut View<a>& to, int&<a> kept) {
   int here = 1;
@@ -2122,7 +2122,7 @@ int main() { return 0; }
 
 // Nothing leaves a function with a failure. MIR that hands one a borrowed
 // value is not understood.
-GTI_UNIT_TEST_OWN_CHECK(region_check_failures_with_values) {
+GTI_UNIT_TEST(region_check_failures_with_values) {
   return check(
       "failures with values", classes + R"(
 int half(View<_> view, int by) { return view.get() / by; }
@@ -2146,7 +2146,7 @@ int main() { int x = 1; return half(View<_>(x), 1); }
 
 // The relations a body asks of its callers are its own: neither the order of
 // the functions nor which caller comes first changes them.
-GTI_UNIT_TEST_OWN_CHECK(region_check_declaration_order) {
+GTI_UNIT_TEST(region_check_declaration_order) {
   const std::string keep = R"(
 void keep(mut Box<View<_>>& to, View<_> view) { pass(to, view, 1); }
 )";
@@ -2187,7 +2187,7 @@ int bad() {
 
 // A class that only runs callbacks over another one does not hold it. One that
 // also stores it does, and lends itself for good.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callback_recursion) {
+GTI_UNIT_TEST(region_check_callback_recursion) {
   return check("callback recursion", R"(
 import std.functional;
 import std.vector;
@@ -2246,7 +2246,7 @@ int main() {
 }
 
 // A method's result that names a base is checked against this object's base.
-GTI_UNIT_TEST_OWN_CHECK(region_check_base_results) {
+GTI_UNIT_TEST(region_check_base_results) {
   return check("base results", R"(
 class Base {
   int& value;
@@ -2281,7 +2281,7 @@ int main() {
 
 // A container's elements are its own, so they are shortened like a field
 // (LC-4), and only while nothing can write a shorter one back.
-GTI_UNIT_TEST_OWN_CHECK(region_check_owned_elements) {
+GTI_UNIT_TEST(region_check_owned_elements) {
   int failures = check("owned elements", R"(
 import std.vector;
 import std.deque;
@@ -2371,7 +2371,7 @@ int main() { outlives(); return 0; }
 
 // `std::less<K>` and a hasher name the key and store nothing, so they do not
 // keep a container's keys from taking a shorter lifetime (LC-4).
-GTI_UNIT_TEST_OWN_CHECK(region_check_empty_classes) {
+GTI_UNIT_TEST(region_check_empty_classes) {
   const std::string types = R"(
 import std.functional;
 import std.map;
@@ -2467,7 +2467,7 @@ int main() { return wrong() + right(); }
 
 // Matching an argument with its parameter's type is not a check of it: every
 // slot of the actual value must still flow into the parameter.
-GTI_UNIT_TEST_OWN_CHECK(region_check_repeated_parameters) {
+GTI_UNIT_TEST(region_check_repeated_parameters) {
   return check("repeated parameters", classes + R"(
 class Pair<T, U> {
   T one;
@@ -2513,7 +2513,7 @@ int main() { return pairs() + pairsAfter() + values(); }
 
 // What a mutable raw pointer refers to keeps its lifetimes, so a store through
 // the pointer reaches the object (gti#1353, gti#935).
-GTI_UNIT_TEST_OWN_CHECK(region_check_raw_pointers) {
+GTI_UNIT_TEST(region_check_raw_pointers) {
   return check("raw pointers", R"(
 import std.string;
 mut std::string_view kept = "none";
@@ -2591,7 +2591,7 @@ int main() {
 }
 
 // What callers provide for a store also proves a `return` that needs no more.
-GTI_UNIT_TEST_OWN_CHECK(region_check_kept_and_returned) {
+GTI_UNIT_TEST(region_check_kept_and_returned) {
   return check("kept and returned", R"(
 import std.memory;
 import std.string;
@@ -2654,7 +2654,7 @@ int main() {
 
 // A call through an erased callable is not covered yet. The library's part of
 // it is unsupported, and says nothing false about the program's.
-GTI_UNIT_TEST_OWN_CHECK(region_check_erased_calls) {
+GTI_UNIT_TEST(region_check_erased_calls) {
   return check("erased calls", R"(
 import std.functional;
 import std.string;
@@ -2702,7 +2702,7 @@ int main() {
 // A closure's result can borrow what the closure captured. Its signature says
 // that the result lives as long as the parameter, so the caller has to provide
 // that for the captured variable.
-GTI_UNIT_TEST_OWN_CHECK(region_check_closure_returns_capture) {
+GTI_UNIT_TEST(region_check_closure_returns_capture) {
   return check("a closure that returns what it captured", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int ended() {
@@ -2833,7 +2833,7 @@ int main() {
 
 // An unwritten result of a closure comes from whatever its body returns: an
 // argument, a capture, or the closure itself. Nothing else has to live on.
-GTI_UNIT_TEST_OWN_CHECK(region_check_closure_result_source) {
+GTI_UNIT_TEST(region_check_closure_result_source) {
   return check("the source of a closure's result", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int argumentEnded() {
@@ -2939,7 +2939,7 @@ int main() { return 0; }
                {}, {}, true) != 0;
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_closure_result_forms) {
+GTI_UNIT_TEST(region_check_closure_result_forms) {
   return check("more results of closures", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int noParameterEnded() {
@@ -3012,7 +3012,7 @@ int main() { return 0; }
 
 // What a callee keeps is known before its caller is accepted, whichever of them
 // comes first, and also if they call each other or the callee has an error.
-GTI_UNIT_TEST_OWN_CHECK(region_check_needs_before_callers) {
+GTI_UNIT_TEST(region_check_needs_before_callers) {
   return check("needs before callers", R"(
 import std.string;
 struct Named { mut std::string_view name = ""; Named() {} };
@@ -3150,7 +3150,7 @@ int main() { return 0; }
 
 // What a global holds counts as `static`. A parameter, a local and a captured
 // variable have a symbol too, and none of them may pass for a global.
-GTI_UNIT_TEST_OWN_CHECK(region_check_local_is_no_global) {
+GTI_UNIT_TEST(region_check_local_is_no_global) {
   int globals = 0, locals = 0, captured = 0, wrong = 0;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
@@ -3196,7 +3196,7 @@ int main() { return sum(1); }
 
 // The program keeps a constant for each name in an enum, so a borrow of one can
 // be kept forever. A local of the enum's type is a variable like any other.
-GTI_UNIT_TEST_OWN_CHECK(region_check_borrowed_enumerator) {
+GTI_UNIT_TEST(region_check_borrowed_enumerator) {
   return check("borrowed enumerators", R"(
 enum class Mode { ready, stopped };
 Mode& same(Mode& mode) { return mode; }
@@ -3220,7 +3220,7 @@ int main() { return 0; }
 
 // LC-9: a callable for any lifetime can be used as one for a lifetime from
 // outside, never the other way.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callable_slots) {
+GTI_UNIT_TEST(region_check_callable_slots) {
   return check("callable slots", R"(
 import std.functional;
 import std.vector;
@@ -3300,7 +3300,7 @@ int main() { return 0; }
 
 // A generic holder whose type parameter occurs only inside a callable field
 // retains the callable's per-call slots rather than its arguments' borrows.
-GTI_UNIT_TEST_OWN_CHECK(region_check_generic_callable_holder) {
+GTI_UNIT_TEST(region_check_generic_callable_holder) {
   return check("generic callable holder", R"(
 import std.functional;
 import std.utility;
@@ -3326,7 +3326,7 @@ int main() { return run(); }
 
 // Material fields, explicit outside slots and a generic result tied to its
 // input keep their lifetimes even beside a stored callable.
-GTI_UNIT_TEST_OWN_CHECK(region_check_generic_callable_holder_rejections) {
+GTI_UNIT_TEST(region_check_generic_callable_holder_rejections) {
   return check("generic callable holder rejections", R"(
 import std.functional;
 import std.vector;
@@ -3406,7 +3406,7 @@ int main() { return 0; }
 
 // The same through generic code, containers and closures. A generic body that
 // calls its argument with its own local needs one for any lifetime.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callables_in_generic_code) {
+GTI_UNIT_TEST(region_check_callables_in_generic_code) {
   return check("callables in generic code", R"(
 import std.functional;
 import std.optional;
@@ -3466,7 +3466,7 @@ int main() { return 0; }
 
 // A generic function that calls a closure with two lifetimes. A closure that
 // keeps what it is given needs them to be one, and the shorter one ends first.
-GTI_UNIT_TEST_OWN_CHECK(region_check_closure_called_twice) {
+GTI_UNIT_TEST(region_check_closure_called_twice) {
   return check("a closure called twice", R"(
 import std.vector;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -3505,7 +3505,7 @@ int main() { return 0; }
 
 // A callable that lives longer than what it is called with: right if each call
 // chooses the lifetime. If its type has one, its destructor could use that.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callable_before_owner) {
+GTI_UNIT_TEST(region_check_callable_before_owner) {
   return check(
       "callable before owner", R"(
 import std.functional;
@@ -3549,7 +3549,7 @@ int main() { return 0; }
 
 // LC-9: each call through a `std::function` has its own lifetimes, and what the
 // function needs beyond the signature is asked where the call is.
-GTI_UNIT_TEST_OWN_CHECK(region_check_calls_through_function) {
+GTI_UNIT_TEST(region_check_calls_through_function) {
   return check("calls through a function", R"(
 import std.functional;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -3610,7 +3610,7 @@ int main() { return 0; }
 
 // A callable for any lifetime must not become one for a single lifetime where
 // an object keeps others: the next call would get what this one put there.
-GTI_UNIT_TEST_OWN_CHECK(region_check_shared_callable_slot) {
+GTI_UNIT_TEST(region_check_shared_callable_slot) {
   return check("shared callable slot", R"(
 import std.functional;
 import std.memory;
@@ -3665,7 +3665,7 @@ int main() { return 0; }
 
 // A temporary without a destructor ends where its own full expression does: on
 // every way out of it, and not with a statement that a macro runs inside it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_full_expressions) {
+GTI_UNIT_TEST(region_check_full_expressions) {
   return check("full expressions", R"(
 class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
 class Plain {
@@ -3783,7 +3783,7 @@ int main() {
 
 // The same where only one way through an expression makes the temporary. Its
 // end is on every way, and says nothing about a borrow that was never made.
-GTI_UNIT_TEST_OWN_CHECK(region_check_conditional_temporaries) {
+GTI_UNIT_TEST(region_check_conditional_temporaries) {
   return check("temporaries made on one way", R"(
 class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
 class Plain {
@@ -3854,7 +3854,7 @@ int main() { return 0; }
 
 // A view of a temporary, kept (`w_`) or only used (`v_`), in each kind of
 // statement.
-GTI_UNIT_TEST_OWN_CHECK(region_check_temporary_statements) {
+GTI_UNIT_TEST(region_check_temporary_statements) {
   return check("temporaries in every statement", R"(
 import std.string;
 import std.string_view;
@@ -3936,7 +3936,7 @@ int main() { return 0; }
 // A destructor below the consumed object, in a base, a field or a type
 // argument. `w_free` and `w_pass_deep` are accepted because the function they
 // call is not.
-GTI_UNIT_TEST_OWN_CHECK(region_check_consumed_forms) {
+GTI_UNIT_TEST(region_check_consumed_forms) {
   return check("consumed objects by form", R"(
 import std.memory;
 import std.utility;
@@ -4012,7 +4012,7 @@ int main() { return 0; }
 // A closure whose signature says `static`, called through a type parameter, a
 // copy, another closure and beside other arguments. A generic function answers
 // for its own call.
-GTI_UNIT_TEST_OWN_CHECK(region_check_closure_signatures) {
+GTI_UNIT_TEST(region_check_closure_signatures) {
   return check("lifetimes in the signatures of closures", R"(
 import std.string;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -4055,7 +4055,7 @@ int main() { return 0; }
 }
 
 // What a caller makes and a forwarding function of the library moves on.
-GTI_UNIT_TEST_OWN_CHECK(region_check_forwarded_objects) {
+GTI_UNIT_TEST(region_check_forwarded_objects) {
   return check("borrowing objects through forwarders", R"(
 import std.memory;
 import std.optional;
@@ -4087,7 +4087,7 @@ int main() { return uniqueKept() + optionKept() + listKept(); }
 
 // These functions take their arguments by value. An object that keeps one keeps
 // a borrow of the library's own copy, which ends with the call.
-GTI_UNIT_TEST_OWN_CHECK(region_check_forwarded_arguments) {
+GTI_UNIT_TEST(region_check_forwarded_arguments) {
   return check("borrowed arguments through forwarders", R"(
 import std.memory;
 import std.optional;
@@ -4113,7 +4113,7 @@ int main() { return uniqueCopied() + optionCopied() + listCopied(); }
 
 // A temporary of an initializer lives until the end of the program or of the
 // object, where nothing can still use it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_temporary_without_end) {
+GTI_UNIT_TEST(region_check_temporary_without_end) {
   return check("temporaries without an end", R"(
 class Plain { public: int n; Plain(int n) : n(n) {} int get() { return this.n; } };
 class Holder { public: mut int kept = Plain(4).get(); Holder() {} };
@@ -4128,7 +4128,7 @@ int main() { return start - Holder().kept; }
 // A `thread_local` ends with its thread, so a borrow of one is never `static`.
 // Mutable ambient loans meet direct and transitive accesses at their actual
 // points. A distinct field or a call after the last use remains valid.
-GTI_UNIT_TEST_OWN_CHECK(region_check_mutable_global_effects) {
+GTI_UNIT_TEST(region_check_mutable_global_effects) {
   return check("direct and transitive mutable globals", R"(
 mut int state = 1;
 mut int other = 2;
@@ -4190,7 +4190,7 @@ int main() { return directGood() + callGood() + disjoint() + fieldDisjoint() +
 
 // A global-dependent requirement cannot repeatedly publish and retract its
 // own recursive input relation. Unrelated acyclic inference still converges.
-GTI_UNIT_TEST_OWN_CHECK(region_check_global_inference_cycles) {
+GTI_UNIT_TEST(region_check_global_inference_cycles) {
   return check("recursive global inference revocation", R"(
 mut int state = 1;
 void need(int&<static> p) {}
@@ -4229,7 +4229,7 @@ int main() { return independent(); }
 
 // Global mutable receivers reserve first and activate at the call, exactly as
 // local receivers do. Activation must meet previously live shared borrows.
-GTI_UNIT_TEST_OWN_CHECK(region_check_global_borrow_activation) {
+GTI_UNIT_TEST(region_check_global_borrow_activation) {
   return check("global receiver activation", R"(
 struct State {
   mut int n = 1;
@@ -4269,7 +4269,7 @@ int main() { return directGood() + callGood() + nestedGood() + fieldGood() + thr
 
 // Scalar failure detectors do not access globals. Actual calls and cleanup
 // reached through their failure successors still contribute their effects.
-GTI_UNIT_TEST_OWN_CHECK(region_check_global_failure_detectors) {
+GTI_UNIT_TEST(region_check_global_failure_detectors) {
   return check("global loans across scalar failure detectors", R"(
 namespace numbers { using Number = uint64_t; }
 mut int state = 1;
@@ -4306,7 +4306,7 @@ int main() { return readOnly(1) + exclusive(2) +
 // An operation of a container reaches a global only through the code that it
 // runs: a read of another global leaves an exclusive borrow alone, and the end
 // of an element is what its destructor does.
-GTI_UNIT_TEST_OWN_CHECK(region_check_global_read_effect_modes) {
+GTI_UNIT_TEST(region_check_global_read_effect_modes) {
   return check("global loans across unknown reads", R"(
 import std.vector;
 mut std::vector<int> values{};
@@ -4337,7 +4337,7 @@ int main() { return shared() + ended() + local(); }
                {}, {}, true) != 0;
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_thread_local_borrows) {
+GTI_UNIT_TEST(region_check_thread_local_borrows) {
   const std::string ends = "the end of the thread that 'name' belongs to";
   return check("borrows of a thread_local", R"(
 import std.string;
@@ -4387,7 +4387,7 @@ int main() {
 
 // A scope ends its tasks before it returns, so they borrow like any call. The
 // front end gives a thread of its own only tasks that borrow nothing.
-GTI_UNIT_TEST_OWN_CHECK(region_check_thread_tasks) {
+GTI_UNIT_TEST(region_check_thread_tasks) {
   return check(
       "thread tasks", R"(
 import std.string;
@@ -4421,7 +4421,7 @@ int main() { return 0; }
 
 // What a consumed object borrowed may leave a consuming method. The caller,
 // who destroys the object, answers for a destructor that may still use it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_consumed_objects) {
+GTI_UNIT_TEST(region_check_consumed_objects) {
   return check("consumed objects", R"(
 import std.memory;
 import std.utility;
@@ -4590,7 +4590,7 @@ int main() {
 // A call through a function pointer gets and gives what its signature says, as
 // if nothing were written in it. What the function needs beyond that is lost at
 // such a call, so the pointer to it is not judged where it is made.
-GTI_UNIT_TEST_OWN_CHECK(region_check_function_pointers) {
+GTI_UNIT_TEST(region_check_function_pointers) {
   return check("calls through function pointers", R"(
 import std.functional;
 import std.string;
@@ -4650,7 +4650,7 @@ int main() { return 0; }
 // result that outlives its source, two arguments that change places, and a
 // pointer in a field that is called later. What is unsupported is not accepted
 // either.
-GTI_UNIT_TEST_OWN_CHECK(region_check_function_pointer_pairs) {
+GTI_UNIT_TEST(region_check_function_pointer_pairs) {
   const std::string_view needs = "a callable for one lifetime where";
   const std::string_view related = "relates its own";
   return check("pairs through function pointers", R"(
@@ -4705,7 +4705,7 @@ int main() { return 0; }
 
 // C calls a native callback with what the callback's signature says. A caller
 // can shorten both texts to one lifetime, so `same` and `order` need no more.
-GTI_UNIT_TEST_OWN_CHECK(region_check_native_callbacks) {
+GTI_UNIT_TEST(region_check_native_callbacks) {
   const std::string_view needs =
       "a conversion to a callable that cannot say what the function needs";
   return check("signatures of native callbacks", R"(
@@ -4740,7 +4740,7 @@ int main() { return 0; }
 
 // What is written in a signature is not kept anywhere yet, so it has to say
 // the same as one with nothing written, by whatever names.
-GTI_UNIT_TEST_OWN_CHECK(region_check_function_pointer_signatures) {
+GTI_UNIT_TEST(region_check_function_pointer_signatures) {
   const std::string_view outside = "names a lifetime from outside";
   return check("signatures of function pointers", R"(
 import std.functional;
@@ -4779,7 +4779,7 @@ int main() { return 0; }
 // LC-7: a requirement about a type argument is checked at every call that
 // names one, also if no value has the type. An argument whose lifetimes the
 // call doesn't show is not judged. `n_given` shows them with its value.
-GTI_UNIT_TEST_OWN_CHECK(region_check_hidden_requirements) {
+GTI_UNIT_TEST(region_check_hidden_requirements) {
   const std::string_view hidden =
       "a requirement on a type argument that the call does not show";
   return check("requirements on type arguments", R"(
@@ -4828,7 +4828,7 @@ int main() { user(); return 0; }
 // Whoever calls through a callable sees only its signature. A function whose
 // body or signature asks for more is not accepted where it becomes one, also
 // if nothing in sight calls it. Each has a twin that asks for nothing.
-GTI_UNIT_TEST_OWN_CHECK(region_check_lost_needs) {
+GTI_UNIT_TEST(region_check_lost_needs) {
   const std::string text = R"(
 import std.functional;
 import std.string;
@@ -4922,7 +4922,7 @@ int main() { return 0; }
 // A body's lifetimes come from the body and from the signatures and published
 // relations of what it calls, never from a callee's code. What a call does to
 // a global is published as well, so there the callee's code can decide.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callee_bodies) {
+GTI_UNIT_TEST(region_check_callee_bodies) {
   const std::string globals = R"(
 import std.functional;
 import std.string;
@@ -4976,7 +4976,7 @@ int main() { return caller(); }
 }
 
 // Constructors that nothing calls are checked too (gti#1187).
-GTI_UNIT_TEST_OWN_CHECK(region_check_uncalled_constructors) {
+GTI_UNIT_TEST(region_check_uncalled_constructors) {
   return check("uncalled constructors", R"(
 class Plain {
 public:
@@ -5010,7 +5010,7 @@ int main() { return 0; }
 
 // Reconstructing the class pattern cannot invent a static result, or
 // remove the requirement when the caller actually writes static.
-GTI_UNIT_TEST_OWN_CHECK(region_check_specialized_result) {
+GTI_UNIT_TEST(region_check_specialized_result) {
   return check("specialized result", R"(
 struct Callback<R&<environment>(Args...), lifetime environment> {
   R&<environment> value;
@@ -5039,7 +5039,7 @@ int main(){return 0;}
 
 // LC-7: a constructor with an unwritten parameter lifetime says by its body
 // that the object keeps it. With a lifetime of its own it has to write that.
-GTI_UNIT_TEST_OWN_CHECK(region_check_constructor_lifetimes) {
+GTI_UNIT_TEST(region_check_constructor_lifetimes) {
   const std::string common = R"(
 class Plain<lifetime a> { public: int&<a> n; Plain(int&<a> x) : n(x) {} };
 class Under<lifetime a> { public: int&<a> n; Under(int& x) : n(x) {} };
@@ -5161,7 +5161,7 @@ int main() { return 0; }
 
 // The callee's signature says whether it borrows its argument. MIR passes a
 // temporary receiver as a value.
-GTI_UNIT_TEST_OWN_CHECK(region_check_temporary_objects) {
+GTI_UNIT_TEST(region_check_temporary_objects) {
   return check("temporary objects", classes + R"(
 class Base {
 public:
@@ -5252,7 +5252,7 @@ int main() { return 0; }
 }
 
 // A reserved mutable borrow starts with its first use, whatever uses it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_mutable_payloads) {
+GTI_UNIT_TEST(region_check_mutable_payloads) {
   return check("mutable payloads", R"(
 enum class Cursor { at(mut int& target), done };
 void write(mut Cursor& c) {
@@ -5290,7 +5290,7 @@ int main() { return two() + read() + after(); }
 
 // Lowering can give up on a part of a body and go on. The check must not
 // accept what is left. An endless loop leaves nothing out.
-GTI_UNIT_TEST_OWN_CHECK(region_check_incomplete_bodies) {
+GTI_UNIT_TEST(region_check_incomplete_bodies) {
   // One error can stand for a part that several bodies lack.
   const int instances = check(
       "instances", R"(
@@ -5375,7 +5375,7 @@ int main() { return endless(3); }
 }
 
 // A call through a base may run an override that the check does not cover.
-GTI_UNIT_TEST_OWN_CHECK(region_check_doubted_overrides) {
+GTI_UNIT_TEST(region_check_doubted_overrides) {
   return check("doubted overrides", classes + R"(
 mut int calls = 1;
 class Shape {
@@ -5416,7 +5416,7 @@ int main() {
 
 // A result is borrowed where the source names it, before the variables end. MIR
 // makes the borrow there, and the return names it again after the drops.
-GTI_UNIT_TEST_OWN_CHECK(region_check_ended_places) {
+GTI_UNIT_TEST(region_check_ended_places) {
   const std::string source = R"(
 class Guard<lifetime a> {
 public:
@@ -5497,7 +5497,7 @@ int main() { return 0; }
 
 // MIR leaves some base and field initializers out. What they would do with a
 // borrowed argument is then unknown, and not nothing.
-GTI_UNIT_TEST_OWN_CHECK(region_check_missing_initializers) {
+GTI_UNIT_TEST(region_check_missing_initializers) {
   const std::string source = R"(
 class View<lifetime a> {
 public:
@@ -5585,7 +5585,7 @@ int main() {
 
 // A range loop keeps one borrow in a chain of variables, and a temporary in a
 // loop is made again after each of its ends. Neither is a use after the end.
-GTI_UNIT_TEST_OWN_CHECK(region_check_repeated_places) {
+GTI_UNIT_TEST(region_check_repeated_places) {
   return check("repeated places", R"(
 import std.iterator;
 import std.vector;
@@ -5617,7 +5617,7 @@ int main() {
 
 // Each arm of a `?:` makes a temporary that ends behind the join. MIR borrows
 // from the value there and destroys it under its other name.
-GTI_UNIT_TEST_OWN_CHECK(region_check_temporaries_of_arms) {
+GTI_UNIT_TEST(region_check_temporaries_of_arms) {
   return check("temporaries of arms", R"(
 import std.vector;
 bool yes() { return true; }
@@ -5666,7 +5666,7 @@ int main() {
 
 // Nothing borrowed enters an operation in silence: each operand is related,
 // or the operation states why it is not.
-GTI_UNIT_TEST_OWN_CHECK(region_check_unrelated_operands) {
+GTI_UNIT_TEST(region_check_unrelated_operands) {
   const std::string source = classes + R"(
 int seen(int& x) {
   View<_> view{x};
@@ -5766,7 +5766,7 @@ int main() { mut int x = 1; return seen(x); }
 
 // Tools match these lines: every body of the program is accounted for, and a
 // rejection names its place and kind.
-GTI_UNIT_TEST_OWN_CHECK(region_check_report_lines) {
+GTI_UNIT_TEST(region_check_report_lines) {
   const std::string source = R"(
 class View {
 public:
@@ -5872,7 +5872,7 @@ int checkPlaces(const std::string &source, const Places &expected) {
 // `->` and a subscript lend their receiver as the use around them needs it. A
 // use that only reads may overlap the borrow of the receiver of the call, and
 // one that changes the element may not.
-GTI_UNIT_TEST_OWN_CHECK(region_check_accessor_in_argument) {
+GTI_UNIT_TEST(region_check_accessor_in_argument) {
   return check("accessors in an argument", R"(
 class Node {
 public:
@@ -5908,7 +5908,7 @@ int main() {
 
 // What a temporary's end destroys and an operator that is not spelled as a
 // call have no place of their own. Both are on the line of their statement.
-GTI_UNIT_TEST_OWN_CHECK(region_check_error_places) {
+GTI_UNIT_TEST(region_check_error_places) {
   // The temporary ends with the statement, and not where it was borrowed.
   const std::string arm = R"(
 import std.string;
@@ -6031,7 +6031,7 @@ GTI_UNIT_TEST(region_check_summary) {
 
 // An object that is replaced is destroyed then, whether or not the MIR spells
 // the destruction out.
-GTI_UNIT_TEST_OWN_CHECK(region_check_replaced_object_is_destroyed) {
+GTI_UNIT_TEST(region_check_replaced_object_is_destroyed) {
   const std::string source = R"(
 import std.string;
 import std.utility;
@@ -6084,7 +6084,7 @@ int main() { return replaced() + moved(); }
 }
 
 // A borrowed value that is used and that no instruction made is noticed.
-GTI_UNIT_TEST_OWN_CHECK(region_check_value_without_origin) {
+GTI_UNIT_TEST(region_check_value_without_origin) {
   const std::string source = classes + R"(
 int seen() { int x = 1; View<_> view{x}; return view.get(); }
 int main() { return seen(); }
@@ -6098,7 +6098,7 @@ int main() { return seen(); }
 
 // LC-8: another class can stand behind an owner of an interface, and its
 // destructor may look at what the interface borrows.
-GTI_UNIT_TEST_OWN_CHECK(region_check_owned_interface) {
+GTI_UNIT_TEST(region_check_owned_interface) {
   int failures = 1;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
@@ -6167,7 +6167,7 @@ int askTypes(
 
 // A program can't make these: the front end only converts to a signature of the
 // same form. If it ever let another one through, that must not pass for proven.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callable_of_another_form) {
+GTI_UNIT_TEST(region_check_callable_of_another_form) {
   return askTypes(
       "int main() { return 0; }", [](regions::TypeTable &types, const Named &) {
         const auto shape = [](std::vector<SemanticType> parameters,
@@ -6247,7 +6247,7 @@ struct LoudOdd<T> {
 
 // LC-8: a type that owns further values of itself observes what a destructor
 // on the way reads, and nothing because of the recursion alone.
-GTI_UNIT_TEST_OWN_CHECK(region_check_recursive_types) {
+GTI_UNIT_TEST(region_check_recursive_types) {
   const auto uses = [](const std::string &name, const std::string &type,
                        const std::string &value) {
     return "int " + name + "() {\n  mut int x = 1;\n  mut " + type + " kept{" +
@@ -6273,7 +6273,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_recursive_types) {
 }
 
 // An associated type keeps the lifetimes of the type that it is taken from.
-GTI_UNIT_TEST_OWN_CHECK(region_check_associated_types) {
+GTI_UNIT_TEST(region_check_associated_types) {
   return check("associated types", R"(
 import std.functional;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -6300,7 +6300,7 @@ int main() { return 0; }
 }
 
 // The value that reads lies three classes deep, or in every second element.
-GTI_UNIT_TEST_OWN_CHECK(region_check_deep_destruction) {
+GTI_UNIT_TEST(region_check_deep_destruction) {
   return check("deep destruction", R"(
 import std.memory;
 import std.utility;
@@ -6348,7 +6348,7 @@ int main() { return two() + three() + quiet() + swapped() + swappedBehind() +
 }
 
 // The same for what a destructor may write, and the limits of both answers.
-GTI_UNIT_TEST_OWN_CHECK(region_check_destruction_of_types) {
+GTI_UNIT_TEST(region_check_destruction_of_types) {
   std::string nested = "class Deep0<lifetime a> { public: View<a> item; "
                        "Deep0(View<a> item) : item(item) {} };\n";
   for (int i = 1; i < 26; ++i) {
@@ -6410,7 +6410,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_destruction_of_types) {
 }
 
 // LC-4: a type that is taken by something that is taken is given.
-GTI_UNIT_TEST_OWN_CHECK(region_check_variance_of_callables) {
+GTI_UNIT_TEST(region_check_variance_of_callables) {
   return askTypes(
       R"(
 import std.functional;
@@ -6444,7 +6444,7 @@ int main() { return 0; }
 }
 
 // A signature that could not be described stays so for every later body.
-GTI_UNIT_TEST_OWN_CHECK(region_check_failed_signature_stays) {
+GTI_UNIT_TEST(region_check_failed_signature_stays) {
   return askTypes(
       classes + "int look(View<_>& x) { return 0; }\n"
                 "int main() { return 0; }\n",
@@ -6530,7 +6530,7 @@ void passThroughParameter(MirBody &body) {
 } // namespace
 
 // A block's parameter takes the borrows of what the jump hands on.
-GTI_UNIT_TEST_OWN_CHECK(region_check_block_parameters) {
+GTI_UNIT_TEST(region_check_block_parameters) {
   const std::string source = classes + R"(
 int late() {
   mut int x = 1;
@@ -6561,7 +6561,7 @@ int main() { return late() + early(); }
 
 // LC-9: an override that takes more for granted than its base, or returns
 // another lifetime. Today's compiler refuses both, so the schemes are changed.
-GTI_UNIT_TEST_OWN_CHECK(region_check_override_clauses) {
+GTI_UNIT_TEST(region_check_override_clauses) {
   class Changed : public RegionSchemeProvider {
   public:
     Changed(RegionSchemeProvider &from, const HirProgram &hir) : from(from) {
@@ -6683,7 +6683,7 @@ public:
 
 // MIR passes an owner by value to an operation that borrows it. The borrow is
 // of the place that the owner was read from.
-GTI_UNIT_TEST_OWN_CHECK(region_check_owners_by_value) {
+GTI_UNIT_TEST(region_check_owners_by_value) {
   return check(
       "owners by value", "import std.array;\nint main() { return 0; }\n",
       {{"late", rejected, "conflicts with a borrow"}, {"early", accepted}}, {},
@@ -6708,7 +6708,7 @@ int early(mut gti_internal::unique_owner<int> owner,
 }
 
 // The two views exchange what they borrow.
-GTI_UNIT_TEST_OWN_CHECK(region_check_swapped_texts) {
+GTI_UNIT_TEST(region_check_swapped_texts) {
   return check("swapped texts", R"(
 import std.string;
 import std.string_view;
@@ -6741,7 +6741,7 @@ int main() { return leaves() + stays(); }
 }
 
 // Programs of an independent review that looked for borrows this check loses.
-GTI_UNIT_TEST_OWN_CHECK(region_check_reviewed_programs) {
+GTI_UNIT_TEST(region_check_reviewed_programs) {
   return check("loops", R"(import std.string;
 import std.string_view;
 import std.utility;
@@ -6859,7 +6859,7 @@ int main() { return 0; }
 
 // The slots of a closure are those of its captures (LC-1). Its body is judged
 // like a method of the closure, and a call of it like a call of that method.
-GTI_UNIT_TEST_OWN_CHECK(region_check_closures) {
+GTI_UNIT_TEST(region_check_closures) {
   return check("closures", R"(
 import std.string;
 import std.string_view;
@@ -7037,7 +7037,7 @@ int main() {
 
 // A closure's text is a part of the function around it. A lifetime written in
 // either one leaves both unjudged.
-GTI_UNIT_TEST_OWN_CHECK(region_check_written_in_closures) {
+GTI_UNIT_TEST(region_check_written_in_closures) {
   return check("lifetimes written in closures", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int take<T>(T x) { return 1; }
@@ -7075,7 +7075,7 @@ int main() { return 0; }
 // What a closure's signature writes is in its scheme, so it binds its calls. A
 // lifetime of the function or class around it says more than the scheme does:
 // it is the same one in every call.
-GTI_UNIT_TEST_OWN_CHECK(region_check_written_closure_signatures) {
+GTI_UNIT_TEST(region_check_written_closure_signatures) {
   return check("lifetimes in the signatures of closures", R"(
 import std.string;
 using Text = std::string_view<static>;
@@ -7121,7 +7121,7 @@ int main() { return resultWrong() + resultRight() + aliasWrong() + parameterWron
 // A callee that takes a closure as `F` sees only its captures' slots. What the
 // closure stores is a relation between the callee's argument and one of them,
 // and each call inside is judged by itself.
-GTI_UNIT_TEST_OWN_CHECK(region_check_closure_argument) {
+GTI_UNIT_TEST(region_check_closure_argument) {
   constexpr std::string_view head = R"(
 import std.string;
 import std.string_view;
@@ -7187,7 +7187,7 @@ int main() { return user(); }
 
 // The same where the lifetime reaches the signature through a type parameter,
 // by each kind of place that can hold it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_signature_type_parameters) {
+GTI_UNIT_TEST(region_check_signature_type_parameters) {
   return check("signature type parameters", R"(
 import std.functional;
 import std.utility;
@@ -7269,7 +7269,7 @@ int main() { return 0; }
 }
 
 // LC-3: a lifetime written in a body is the lifetime of that name.
-GTI_UNIT_TEST_OWN_CHECK(region_check_written_lifetimes) {
+GTI_UNIT_TEST(region_check_written_lifetimes) {
   constexpr std::string_view reason = "written in the body";
   return check("written lifetimes", R"(
 import std.functional;
@@ -7640,7 +7640,7 @@ int main() { mut List<int> l{}; mut ChoiceOf<int> c{};
 // lifetime written before the `::` is one like any other (LC-3, gti#1476).
 // What a written lifetime reaches: the type of a variable for as long as it
 // lives, every type argument, and the lifetimes of a class before a `::`.
-GTI_UNIT_TEST_OWN_CHECK(region_check_written_reach) {
+GTI_UNIT_TEST(region_check_written_reach) {
   return check("reach of written lifetimes", R"(
 import std.vector;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {}
@@ -7729,7 +7729,7 @@ int main() { return 0; }
 // What a field's initializer writes is not described, and neither is a lifetime
 // of the function around a closure. These stay without a verdict, like what no
 // operation of the MIR shows.
-GTI_UNIT_TEST_OWN_CHECK(region_check_written_beyond_reach) {
+GTI_UNIT_TEST(region_check_written_beyond_reach) {
   return check("written lifetimes beyond reach", R"(
 class V<lifetime a> {
 public:
@@ -7786,7 +7786,7 @@ int main() {
 
 // What an initializer gives to a field has to live as long as the class says.
 // Every constructor runs it, so no caller could provide what it lacks.
-GTI_UNIT_TEST_OWN_CHECK(region_check_field_initializers) {
+GTI_UNIT_TEST(region_check_field_initializers) {
   return check("what the initializers of fields keep", R"(
 import std.string;
 import std.vector;
@@ -7819,7 +7819,7 @@ int main() { return 0; }
 
 // A field can hold what each call of a callable gives another lifetime. Its
 // first value then has to serve any lifetime, too.
-GTI_UNIT_TEST_OWN_CHECK(region_check_field_initializer_for_any_lifetime) {
+GTI_UNIT_TEST(region_check_field_initializer_for_any_lifetime) {
   const std::string source = R"(
 import std.functional;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -7839,7 +7839,7 @@ int main() { Held<int(V<_>)> h{}; int k = 1; return h.model.call(V<_>(k)) - 1; }
 }
 
 // Each captured variable is a part of the closure with its own lifetimes.
-GTI_UNIT_TEST_OWN_CHECK(region_check_second_capture) {
+GTI_UNIT_TEST(region_check_second_capture) {
   return check("the second capture", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int first(mut int& a, int& b) {
@@ -7859,7 +7859,7 @@ int main() { return 0; }
 
 // The analysis for the check evaluates constants as the ordinary one does. One
 // that it refused would leave the whole program without a verdict.
-GTI_UNIT_TEST_OWN_CHECK(region_check_constant_address) {
+GTI_UNIT_TEST(region_check_constant_address) {
   return check("a constant that holds an address", R"(
 constexpr int one = 3;
 constexpr const int* where = &one;
@@ -7871,7 +7871,7 @@ int main() { return now() - 3; }
 
 // Each constant below stays within the limit for generic instances, and the
 // program has none. The check needs what all of them ran, which is more.
-GTI_UNIT_TEST_OWN_CHECK(region_check_many_constant_instances) {
+GTI_UNIT_TEST(region_check_many_constant_instances) {
   FrontendOptions options;
   options.limits.genericInstances = 50;
   RegionCheckReport report;
@@ -7907,7 +7907,7 @@ int main() {
 
 // A default type argument of a function can write a lifetime that the call does
 // not show. The check judges the call only if it does not rely on one.
-GTI_UNIT_TEST_OWN_CHECK(region_check_default_type_arguments) {
+GTI_UNIT_TEST(region_check_default_type_arguments) {
   constexpr std::string_view reason = "can bring a lifetime";
   return check("default type arguments", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -7936,7 +7936,7 @@ int main() { return 0; }
 // Two names that the compiler gives a meaning bring no lifetime into a body:
 // what a `constexpr for` makes for each element, and the bytes of a file. An
 // element is a new value of its type, so it borrows nothing from the sequence.
-GTI_UNIT_TEST_OWN_CHECK(region_check_built_in_names) {
+GTI_UNIT_TEST(region_check_built_in_names) {
   const int elements =
       check("elements of a sequence of types", R"(
 import std.string;
@@ -8000,7 +8000,7 @@ int main() { auto zones = std::chrono::tzdb::try_load_default(); return 0; }
 
 // Reflection can name a method's type parameter without constructing it.
 // Material occurrences and unknown identities still need a concrete type.
-GTI_UNIT_TEST_OWN_CHECK(region_check_reflected_method_identity) {
+GTI_UNIT_TEST(region_check_reflected_method_identity) {
   const std::string source = R"(
 import std.meta;
 class Queries {
@@ -8045,7 +8045,7 @@ int main() {
 }
 
 // `field.get(object)` is the field itself, also in a `constexpr for`.
-GTI_UNIT_TEST_OWN_CHECK(region_check_reflected_fields) {
+GTI_UNIT_TEST(region_check_reflected_fields) {
   return check("reflected fields", R"(
 import std.meta;
 import std.string;
@@ -8158,7 +8158,7 @@ int main() { return 0; }
                {}, {}, true);
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_enum_cases) {
+GTI_UNIT_TEST(region_check_enum_cases) {
   return check("enum cases", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 enum class Slot<lifetime a> { none, some(V<a> value) };
@@ -8208,7 +8208,7 @@ int main() { return good(); }
 
 // A callable's slots leave out what its signature names. That is right for a
 // lifetime that the signature binds, and would lose any other one (LC-10).
-GTI_UNIT_TEST_OWN_CHECK(region_check_signature_lifetimes) {
+GTI_UNIT_TEST(region_check_signature_lifetimes) {
   constexpr std::string_view outside = "names a lifetime from outside";
   return check("signature lifetimes", R"(
 import std.functional;
@@ -8341,7 +8341,7 @@ int main() {
 
 // A field that keeps an unwritten lifetime takes what `add` gives it, so the
 // caller has to keep that alive. Today's checker refuses `add` itself.
-GTI_UNIT_TEST_OWN_CHECK(region_check_stored_argument) {
+GTI_UNIT_TEST(region_check_stored_argument) {
   return check("stored argument", R"(
 class Reading {
   int& value;
@@ -8401,7 +8401,7 @@ int main() {
 
 // The library's views that change their elements: their parts and entries
 // borrow the view, and today's rules for the callers stay.
-GTI_UNIT_TEST_OWN_CHECK(region_check_library_mutable_views) {
+GTI_UNIT_TEST(region_check_library_mutable_views) {
   return check(
       "mutable views", R"(
 import std.map;
@@ -8573,7 +8573,7 @@ int main() { return oneAfterTheOther() + parts() + oneEntryAfterTheOther(); }
 }
 
 // An error that is overlooked fails no instance of a generic function, either.
-GTI_UNIT_TEST_OWN_CHECK(region_check_past_refusal_in_an_instance) {
+GTI_UNIT_TEST(region_check_past_refusal_in_an_instance) {
   return check("a generic body that is refused today", R"(
 T& local<T>(T value) { return value; }
 int main() { return local<int>(2); }
@@ -8583,7 +8583,7 @@ int main() { return local<int>(2); }
 
 // A function of the library that returns a borrow of its own local. Only the
 // library can use the operations below its owners, so each owner gets `peek`.
-GTI_UNIT_TEST_OWN_CHECK(region_check_library_returns_a_local) {
+GTI_UNIT_TEST(region_check_library_returns_a_local) {
   struct Case {
     const char *name;
     const char *file;
@@ -8662,7 +8662,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_library_returns_a_local) {
 
 // Programs that are accepted although a model of the rules rejected them. Each
 // was translated to Rust, for rustc 1.99.
-GTI_UNIT_TEST_OWN_CHECK(region_check_accepted_beside_the_model) {
+GTI_UNIT_TEST(region_check_accepted_beside_the_model) {
   const std::string view = R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 )";
@@ -8752,7 +8752,7 @@ int main() { return 0; }
 // new reference names (gti#1337). GTI cannot assign an object that keeps a
 // `mut` reference, so only a loop overwrites one. The comments give rustc
 // 1.99's verdict on a translation.
-GTI_UNIT_TEST_OWN_CHECK(region_check_overwritten_reference) {
+GTI_UNIT_TEST(region_check_overwritten_reference) {
   return check("borrows through a reference that is overwritten", R"(
 import std.memory;
 class Box {
@@ -8851,7 +8851,7 @@ int main() { return 0; }
 // LC-5: an element of a mutable `for` loop borrows what an
 // `[[unsafe_disjoint]]` cursor holds, unless the cursor lends a part of itself.
 // tests/unit/region_loop_elements.cpp has the plain cases.
-GTI_UNIT_TEST_OWN_CHECK(region_check_loop_element_sources) {
+GTI_UNIT_TEST(region_check_loop_element_sources) {
   return check("what an element of a range loop borrows", R"(
 class Box {
 public:
@@ -9005,7 +9005,7 @@ int main() { return 0; }
 // Each of them is needed until the call, so they are compared with each other
 // as the arguments of a function are. rustc 1.99 gives the same verdicts for
 // `Item: AddAssign<&Item>` and so on.
-GTI_UNIT_TEST_OWN_CHECK(region_check_operands_of_one_instruction) {
+GTI_UNIT_TEST(region_check_operands_of_one_instruction) {
   return check("operators that borrow a place twice", R"(
 class Item {
 public:
@@ -9097,7 +9097,7 @@ int main() { return 0; }
 // again, and the value of an index is read before, so an argument cannot change
 // those paths. GTI accepts `through`, `whole` and `element`, which rustc
 // rejects (E0499): the argument has ended when the receiver is borrowed.
-GTI_UNIT_TEST_OWN_CHECK(region_check_operator_receiver_paths) {
+GTI_UNIT_TEST(region_check_operator_receiver_paths) {
   return check("arguments that change the receiver's path", R"(
 import std.vector;
 import std.memory;
@@ -9174,7 +9174,7 @@ int main() { return 0; }
 // where they are, so they are borrowed after the operand (LC-5). A stored
 // reference counts as borrowed before, as rustc 1.99 has it for every receiver:
 // it rejects `rowField`, `rowLocal`, `rows` and `whole` too.
-GTI_UNIT_TEST_OWN_CHECK(region_check_operator_receiver_order) {
+GTI_UNIT_TEST(region_check_operator_receiver_order) {
   return check("operands that use the receiver", R"(
 import std.vector;
 import std.memory;
@@ -9239,7 +9239,7 @@ int main() { return 0; }
 // An implicit constructor makes the argument of a function or a method, never
 // that of an operator or a constructor. What it keeps is borrowed until the
 // call.
-GTI_UNIT_TEST_OWN_CHECK(region_check_implicit_constructor_operands) {
+GTI_UNIT_TEST(region_check_implicit_constructor_operands) {
   return check("arguments made by implicit constructors", R"(
 class Data { public: mut int n = 1; Data() = default; };
 class Wrap<lifetime a> { public: Data&<a> of; implicit Wrap(Data&<a> of) : of(of) {} };
@@ -9268,7 +9268,7 @@ int main() { return 0; }
 
 // No operand may be made at the point of another that it conflicts with: the
 // solver would not compare them. Lowering makes no such join.
-GTI_UNIT_TEST_OWN_CHECK(region_check_operands_of_one_step) {
+GTI_UNIT_TEST(region_check_operands_of_one_step) {
   const std::string source = R"(
 class Item { public: mut int n = 1; Item() = default; };
 void joined(bool first, mut Item& x) { int n = first ? 1 : 2; x.n = n; }
@@ -9340,7 +9340,7 @@ void keep<lifetime o>(mut Kept<o>& kept, int&<o> number) { kept = Kept<o>(number
 // held to it, except that the attribute lets it return a stored `mut`
 // reference's lifetime out of a shorter `mut this`. By hand such an element
 // borrows the cursor, or two of them could be the same.
-GTI_UNIT_TEST_OWN_CHECK(region_check_written_loop_elements) {
+GTI_UNIT_TEST(region_check_written_loop_elements) {
   return check("elements with a written lifetime", cursorProgram(R"(
 int zero = 0;
 [[unsafe_disjoint]] class Written<lifetime a> {
@@ -9450,7 +9450,7 @@ int vouchedByHand(mut Box* at) {
 
 // Without a written lifetime an element borrows the cursor until the body is
 // proved to lend what the cursor refers to.
-GTI_UNIT_TEST_OWN_CHECK(region_check_unproved_loop_elements) {
+GTI_UNIT_TEST(region_check_unproved_loop_elements) {
   return check("elements that borrow the cursor", cursorProgram(R"(
 mut int steps = 0;
 mut Box& again_of(mut Again<_>& step) { return *step; }
@@ -9580,7 +9580,7 @@ int readOnly(mut Pair* at) {
 
 // The compiler walks a fixed array itself, and each step has another element.
 // rustc 1.99 gives the same verdicts for `for box in boxes.iter_mut()`.
-GTI_UNIT_TEST_OWN_CHECK(region_check_array_loop_elements) {
+GTI_UNIT_TEST(region_check_array_loop_elements) {
   return check("elements of an array in a range loop", R"(
 class Box {
 public:
@@ -9682,7 +9682,7 @@ int main() { return 0; }
 // it declares. A variable with an inferred type takes the value, and
 // `V<static>` is a value that can also live shorter. rustc 1.99 says the same
 // of `let mut v = Vec::<V<'static>>::new()` and `let mut v: Vec<V<'static>>`.
-GTI_UNIT_TEST_OWN_CHECK(region_check_written_lifetime_of_a_value) {
+GTI_UNIT_TEST(region_check_written_lifetime_of_a_value) {
   return check("a lifetime written in the value of an `auto` variable", R"(
 import std.vector;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -9710,7 +9710,7 @@ int main() { return 0; }
 // so the signature leaves the relation to its callers (LC-7), and each of them
 // has to provide it: what the object keeps ends no sooner than the object is
 // last used. A signature that names both lifetimes is held to its text.
-GTI_UNIT_TEST_OWN_CHECK(region_check_unwritten_inputs_kept_in_inputs) {
+GTI_UNIT_TEST(region_check_unwritten_inputs_kept_in_inputs) {
   return check("an unwritten input kept in another one", R"(
 class Pt { public: mut int x; Pt(int x) : x(x) {} };
 class PV { public: Pt& p; PV(Pt& p) : p(p) {} };
@@ -9759,7 +9759,7 @@ int main() { return 0; }
 
 // A body that uses a name which is an alias for a type with a lifetime
 // somewhere is not judged. A variable of that name is no such use.
-GTI_UNIT_TEST_OWN_CHECK(region_check_variables_named_like_types) {
+GTI_UNIT_TEST(region_check_variables_named_like_types) {
   return check(
       "a variable with the name of an alias", R"(
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -9777,7 +9777,7 @@ int main() { return 0; }
 // A constructor can choose what its one reference refers to among several
 // parameters. Bodies are lowered for the check whether or not a construction
 // reaches them, with the suppliers that a construction would name.
-GTI_UNIT_TEST_OWN_CHECK(region_check_constructor_with_two_suppliers) {
+GTI_UNIT_TEST(region_check_constructor_with_two_suppliers) {
   return check("one stored reference from two parameters", R"(
 int&<s> choose<lifetime s>(int&<s> left, int&<s> right, bool first) {
   if (first) { return left; }
@@ -9804,7 +9804,7 @@ int main() { return 0; }
 
 // Stable method receiver paths borrow after argument effects, while an
 // argument kept through the call or an invalidated owner still conflicts.
-GTI_UNIT_TEST_OWN_CHECK(region_check_method_receiver_order) {
+GTI_UNIT_TEST(region_check_method_receiver_order) {
   return check("method receiver order", R"(
 import std.vector;
 class Item {
@@ -9837,7 +9837,7 @@ int main() { return 0; }
 
 // Index expressions are saved before argument effects; replacing a stable
 // object changes what its later borrow sees. Indirect paths stay protected.
-GTI_UNIT_TEST_OWN_CHECK(region_check_method_receiver_identity) {
+GTI_UNIT_TEST(region_check_method_receiver_identity) {
   return check("method receiver identity", R"(
 import std.memory;
 import std.utility;
@@ -9888,7 +9888,7 @@ int main() { return impureIndex() + replacedStable() + readStable(); }
 
 // A signature-only outer parameter composes with each inner lifetime slot:
 // mutable storage stays invariant, and two negative layers are covariant.
-GTI_UNIT_TEST_OWN_CHECK(region_check_signature_composed_variance) {
+GTI_UNIT_TEST(region_check_signature_composed_variance) {
   return check("composed signature variance", R"(
 import std.functional;
 import std.utility;
@@ -9961,7 +9961,7 @@ void reverseBlocks(MirBody &body) {
 
 // Deferred receiver classification follows MIR definitions, including when
 // split argument blocks are stored in a different physical order.
-GTI_UNIT_TEST_OWN_CHECK(region_check_method_receiver_blocks) {
+GTI_UNIT_TEST(region_check_method_receiver_blocks) {
   const std::string source =
       R"(class View<lifetime a> { public: int&<a> n; View(int&<a> n) : n(n) {} };
 
@@ -9993,7 +9993,7 @@ int main() { return 0; }
 
 // A call-result borrow marked reserved must be activated before its retained
 // reference is used. The generator must notice a missing activation itself.
-GTI_UNIT_TEST_OWN_CHECK(region_check_unstarted_reserved_borrow) {
+GTI_UNIT_TEST(region_check_unstarted_reserved_borrow) {
   const std::string source = R"(
 class Grid {
 public:
@@ -10043,7 +10043,7 @@ int main() { return reserved(); }
 
 // The destination slot decides the access of a newly formed reference. A
 // weaker operand request can still supply a writable slot from writable data.
-GTI_UNIT_TEST_OWN_CHECK(region_check_reference_slot_access) {
+GTI_UNIT_TEST(region_check_reference_slot_access) {
   const std::string source = R"(
 int slot(mut int& x) { mut int& y = x; y = 2; return x; }
 int main() { mut int x = 0; return slot(x); }
@@ -10073,7 +10073,7 @@ int main() { mut int x = 0; return slot(x); }
 
 // A split argument preserves receiver loans and reservations regardless of
 // canonical block numbering. Stored receiver paths retain their early loan.
-GTI_UNIT_TEST_OWN_CHECK(region_check_split_receiver_reservations) {
+GTI_UNIT_TEST(region_check_split_receiver_reservations) {
   const std::string source = R"(class Item {
 public:
  mut int n = 1;
@@ -10105,7 +10105,7 @@ int main() { return 0; }
 }
 
 // The index evaluates before operator[] returns, the compound RHS after it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_index_reservation_end) {
+GTI_UNIT_TEST(region_check_index_reservation_end) {
   const std::string source = R"(class Row {
   mut int cells[2] = {};
 public:
@@ -10147,7 +10147,7 @@ int main() { return 0; }
 
 // A returned callable binds its own input lifetimes, while a static or
 // generic outside slot keeps the declared invocation restriction.
-GTI_UNIT_TEST_OWN_CHECK(region_check_returned_callable_signatures) {
+GTI_UNIT_TEST(region_check_returned_callable_signatures) {
   return check("returned callable signatures", R"(import std.functional;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int readInt(int& n) { return n; }
@@ -10172,7 +10172,7 @@ int main() { return 0; }
 
 // Binding the callable's invocation slots does not extend an ordinary
 // reference to the object that holds the callable.
-GTI_UNIT_TEST_OWN_CHECK(region_check_returned_callable_capture) {
+GTI_UNIT_TEST(region_check_returned_callable_capture) {
   return check("returned callable capture", R"(import std.functional;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int read(V<_> v) { return v.n; }
@@ -10190,7 +10190,7 @@ int main() { return 0; }
 }
 
 // Written bounds on generic callable slots apply after their rank is decided.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callable_declared_bound) {
+GTI_UNIT_TEST(region_check_callable_declared_bound) {
   return check("a generic callable's declared bound", R"(
 import std.functional;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
@@ -10211,7 +10211,7 @@ int main() { return 0; }
 
 // Erasure retains separate callable places and distinguishes callable-only
 // parameters from parameters whose value the object also stores.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callable_slot_contracts) {
+GTI_UNIT_TEST(region_check_callable_slot_contracts) {
   return askTypes(
       R"(
 import std.functional;
@@ -10291,8 +10291,7 @@ GTI_UNIT_TEST(region_check_callable_row_rank_identity) {
 
 // A doubted erased model supplies no body proof;
 // uncertainty must neither invent a rejection nor hide an unrelated conflict.
-GTI_UNIT_TEST_OWN_CHECK(
-    region_check_erasure_doubt_preserves_independent_errors) {
+GTI_UNIT_TEST(region_check_erasure_doubt_preserves_independent_errors) {
   const std::string prefix = R"(
 import std.functional;
 import std.string;
@@ -10348,7 +10347,7 @@ int main() {
 
 // Omitted callees must seed doubt propagation
 // again when removing their provisional receiver tie withdraws a rejection.
-GTI_UNIT_TEST_OWN_CHECK(region_check_omitted_receiver_tie_reaches_grandcaller) {
+GTI_UNIT_TEST(region_check_omitted_receiver_tie_reaches_grandcaller) {
   const std::string source = R"(
 import std.functional;
 import std.string;
@@ -10430,7 +10429,7 @@ int main() { int n = 1; return grandcaller(n)+recursive(n, true); }
 // `link` ties the object's callable to what the call is given, and nobody knows
 // what it needs without its body. So the error in `forward` is not certain, and
 // a caller of `forward` cannot be accepted, either.
-GTI_UNIT_TEST_OWN_CHECK(region_check_omitted_callee_withdraws_its_error) {
+GTI_UNIT_TEST(region_check_omitted_callee_withdraws_its_error) {
   const std::string source = R"(
 import std.functional;
 import std.string;
@@ -10482,7 +10481,7 @@ int main() { int k = 0; return grandcaller(k); }
 
 // Uncertain callable ties cannot erase written caller bounds or material
 // retention.
-GTI_UNIT_TEST_OWN_CHECK(
+GTI_UNIT_TEST(
     region_check_erasure_doubt_preserves_written_and_material_errors) {
   const std::string declarations = R"(
 import std.functional;
@@ -10565,7 +10564,7 @@ int main() {
 
 // A shared payload has a callback signature with lifetimes chosen at each
 // invocation. Both borrowing the payload and destroying it preserve that type.
-GTI_UNIT_TEST_OWN_CHECK(region_check_shared_callback_storage) {
+GTI_UNIT_TEST(region_check_shared_callback_storage) {
   const std::string source = R"fixture(
 import std.memory;
 import std.functional;
@@ -10601,7 +10600,7 @@ int main() {
 
 // Equal erasures do not equate T and U. A swapped pointer needs the caller
 // to prove both directions; an unused type argument must add no requirement.
-GTI_UNIT_TEST_OWN_CHECK(region_check_forwarded_pointee_positions) {
+GTI_UNIT_TEST(region_check_forwarded_pointee_positions) {
   using Edges = std::set<std::pair<std::size_t, std::size_t>>;
   return check("explicit pointer type arguments", R"fixture(
 import std.memory;
@@ -10629,7 +10628,7 @@ int main() {
 
 // The callback's bound slots stay with the same storage. The owner still
 // determines the lifetime of the outer reference, including for mutation.
-GTI_UNIT_TEST_OWN_CHECK(region_check_raw_callback_owner) {
+GTI_UNIT_TEST(region_check_raw_callback_owner) {
   return check("raw callback owner", R"fixture(
 import std.memory;
 import std.functional;
@@ -10658,7 +10657,7 @@ int main() { return 0; }
                {}, {}, true);
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_structural_reflected_identity) {
+GTI_UNIT_TEST(region_check_structural_reflected_identity) {
   return check("structural reflected identity requires_8", R"(
 // General requires: symbolic type identities preserve equality and outer distinctions.
 //@ check-pass
@@ -10724,7 +10723,7 @@ int main() {
 
 // What reflection gives can name `T` itself, which nothing makes concrete. An
 // unknown type or a projection there still says that something went wrong.
-GTI_UNIT_TEST_OWN_CHECK(region_check_reflected_open_argument) {
+GTI_UNIT_TEST(region_check_reflected_open_argument) {
   int failures = 0;
   unsigned seen = 0;
   FrontendOptions options;
@@ -10778,7 +10777,7 @@ int main() { static_assert(count() == 1); return 0; }
   return failures + (seen != 0 ? 0 : 1);
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_structural_reflected_identity_controls) {
+GTI_UNIT_TEST(region_check_structural_reflected_identity_controls) {
   const std::string source = R"(
 import std.meta;
 class Cell<T> { public: Cell() = default; };
@@ -10967,7 +10966,7 @@ int conflict() { mut int value = 0; int& kept = value; value = 1; return kept; }
   return failures;
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_nonmaterial_nominal_identity_controls) {
+GTI_UNIT_TEST(region_check_nonmaterial_nominal_identity_controls) {
   class Changed : public RegionSchemeProvider {
   public:
     Changed(RegionSchemeProvider &from, RegionScheme row) : from(from) {
@@ -11131,7 +11130,7 @@ int main() { return tag<Pair<std::meta::return_type<Queries, 0>, int>&>(); }
 
 // Even a nonmaterial use cannot discard the rank proof of a nominal callable
 // carrier.
-GTI_UNIT_TEST_OWN_CHECK(region_check_nonmaterial_signature_carrier) {
+GTI_UNIT_TEST(region_check_nonmaterial_signature_carrier) {
   return check("nominal callable identity still needs rank proof", R"(
 import std.meta;
 import std.functional;
@@ -11145,7 +11144,7 @@ int main() { return tag<Carrier<std::meta::return_type<Queries, 0>>>(); }
 
 // An ambient read during invocation meets the already activated receiver.
 // The same read while evaluating another argument still meets only reservation.
-GTI_UNIT_TEST_OWN_CHECK(region_check_global_invocation_after_activation) {
+GTI_UNIT_TEST(region_check_global_invocation_after_activation) {
   return check("global invocation after activation", R"(
 struct State {
   mut int n = 1;
@@ -11183,7 +11182,7 @@ int main() { return goodLocalReceiver() + goodNestedRead() + goodSharedReceiver(
 // Parking is transport, not proof that the callee received the argument.
 // The staged mutation removes only pass()'s final assignment. Parking and
 // liveness remain, and this accepted case must then become unsupported.
-GTI_UNIT_TEST_OWN_CHECK(region_check_parked_arguments_require_consumption) {
+GTI_UNIT_TEST(region_check_parked_arguments_require_consumption) {
   return check("parked arguments need a final relation", R"(
 void put(mut int& value) { value = 2; }
 int ordinary() { mut int value = 1; put(value); return value; }
@@ -11228,7 +11227,7 @@ int main() { return ordinary() + branch(true) + goodCleanup() + goodFlowBack(); 
 
 // SSA temporary receivers and references retained for a consuming object's
 // destructor are input borrows. They must precede the invocation too.
-GTI_UNIT_TEST_OWN_CHECK(region_check_late_input_borrows_before_invocation) {
+GTI_UNIT_TEST(region_check_late_input_borrows_before_invocation) {
   return check("late input borrows precede invocation", R"(
 struct State {
   mut int value = 1;
@@ -11256,7 +11255,7 @@ int main() { return temporaryReceiver() + goodConsumed(); }
 }
 
 // InitializeBase keeps its prepared reference through construction.
-GTI_UNIT_TEST_OWN_CHECK(region_check_invocation_base_preparation) {
+GTI_UNIT_TEST(region_check_invocation_base_preparation) {
   return check("base constructor operand preparation", R"(
 class Base { public: int e; Base(int& e, int n) : e(e + n) {} };
 class Derived : public Base {
@@ -11268,7 +11267,7 @@ int main() { int value = 3; Derived base{value, 2}; return base.e; }
                {{"main", accepted}}, {}, {}, true);
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_unstaged_base_preparation) {
+GTI_UNIT_TEST(region_check_unstaged_base_preparation) {
   return check("unstaged base operand remains uncovered", R"(
 struct Shelf {
   mut int value = 3;
@@ -11289,7 +11288,7 @@ int main() { mut Shelf shelf{}; Derived base{shelf}; return base.e; }
 
 // Delaying an indexed result does not delay protection of the receiver
 // while the accessor itself is executing.
-GTI_UNIT_TEST_OWN_CHECK(region_check_index_invocation_activation) {
+GTI_UNIT_TEST(region_check_index_invocation_activation) {
   return check(
       "index invocation before result activation", R"(
 struct State {
@@ -11310,7 +11309,7 @@ int main() { return goodAccessor(); }
 
 // A loop asks for its end while the iterator already has the range. That is
 // fine only if the end keeps nothing, whatever its type names.
-GTI_UNIT_TEST_OWN_CHECK(region_check_end_that_keeps_the_range) {
+GTI_UNIT_TEST(region_check_end_that_keeps_the_range) {
   const std::string keeps = R"(
 import std.vector;
 struct End<lifetime a> { std::vector<int>&<a> all; End(std::vector<int>&<a> all) : all(all) {} };
@@ -11349,7 +11348,7 @@ int main() {
 
 // An object that nothing went into has whichever lifetime its use asks for,
 // and what is stored in it later still has to outlive it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_defaulted_object) {
+GTI_UNIT_TEST(region_check_defaulted_object) {
   return check("an object made of nothing", R"(
 import std.string;
 import std.vector;
@@ -11367,7 +11366,7 @@ int main() { return int(kept() + made("text").items.size()); }
 
 // A task borrows what the call was given until it is awaited or destroyed, and
 // a suspension lets everything else run.
-GTI_UNIT_TEST_OWN_CHECK(region_check_tasks) {
+GTI_UNIT_TEST(region_check_tasks) {
   return check("tasks", R"(
 import std.async;
 import std.functional;
@@ -11472,7 +11471,7 @@ async int main() { Server s{std::function<std::task<int>()>(async []() -> int { 
 // A callee knows the lifetimes in a type argument as ordinary ones. Given a
 // callable for any lifetime it stays one for any, unless the callee or another
 // argument relates those lifetimes to something.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callable_as_type_argument) {
+GTI_UNIT_TEST(region_check_callable_as_type_argument) {
   return check("a callable as a type argument", R"(
 import std.functional;
 import std.string;
@@ -11506,7 +11505,7 @@ int main() { return 0; }
 }
 
 // A macro's type parameters, and a field that is called without `this`.
-GTI_UNIT_TEST_OWN_CHECK(region_check_written_names) {
+GTI_UNIT_TEST(region_check_written_names) {
   return check("names in macros and called fields", R"(
 import std.functional;
 import std.string;
@@ -11531,7 +11530,7 @@ int main() { return 0; }
 }
 
 // The rows of an array, a closure with `auto` parameters and enum payloads.
-GTI_UNIT_TEST_OWN_CHECK(region_check_rows_closures_payloads) {
+GTI_UNIT_TEST(region_check_rows_closures_payloads) {
   return check("rows, closures and payloads", R"(
 import std.string;
 enum class Any { Plain(int value), Text(std::string_view value), Empty };
@@ -11554,7 +11553,7 @@ int main() { return 0; }
 }
 
 // Lifetimes that a callee only relates to each other.
-GTI_UNIT_TEST_OWN_CHECK(region_check_callable_related_arguments) {
+GTI_UNIT_TEST(region_check_callable_related_arguments) {
   return check("lifetimes that are related to each other", R"(
 import std.functional;
 import std.memory;

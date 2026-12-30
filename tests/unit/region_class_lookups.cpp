@@ -30,7 +30,7 @@ public:
 )";
 } // namespace
 
-GTI_UNIT_TEST_OWN_CHECK(region_check_class_lookups) {
+GTI_UNIT_TEST(region_check_class_lookups) {
   using Table = regions::TypeTable;
   using Key = Table::BodyKey;
   const auto root = std::filesystem::path(__FILE__)
@@ -153,7 +153,7 @@ int main() {
 // Each invocation makes a separate frontend program. Only another
 // function changes. Compare the earlier report with the newly linked
 // class inventory without installing any rows from that report.
-GTI_UNIT_TEST_OWN_CHECK(region_check_class_lookups_across_analyses) {
+GTI_UNIT_TEST(region_check_class_lookups_across_analyses) {
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()
@@ -226,7 +226,7 @@ int main() {
 
 // Suggestion trials repeat the callable lookup in a rejected body. They must
 // not attach it to the last override checked, even a signature-only method.
-GTI_UNIT_TEST_OWN_CHECK(region_check_class_lookup_suggestions) {
+GTI_UNIT_TEST(region_check_class_lookup_suggestions) {
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()

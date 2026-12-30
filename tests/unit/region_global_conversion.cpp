@@ -8,7 +8,7 @@
 #include <iostream>
 #include <map>
 
-GTI_UNIT_TEST_OWN_CHECK(region_global_conversion_effects) {
+GTI_UNIT_TEST(region_global_conversion_effects) {
   using namespace lang;
   RegionCheckReport report;
   FrontendOptions options;

@@ -106,7 +106,7 @@ GTI_UNIT_TEST(region_check_past_refusals) {
 
 // The analysis of an instance finds some of these errors. With one overlooked
 // the instances still count as lowered, and otherwise it stays an error.
-GTI_UNIT_TEST_OWN_CHECK(region_check_overlooked_in_instance) {
+GTI_UNIT_TEST(region_check_overlooked_in_instance) {
   const std::string source =
       "class Field<T> { public: T item; Field(T item) : item(item) {} };\n"
       "int first<lifetime a>(int&<a> x) { Field<int&<a>> f{x}; return 1; }\n"
@@ -161,7 +161,7 @@ GTI_UNIT_TEST(region_check_repeated_errors) {
 
 // The check also reads constructors that nothing calls. Their borrows and
 // their classes must be as a call would find them.
-GTI_UNIT_TEST_OWN_CHECK(region_check_uncalled_borrows) {
+GTI_UNIT_TEST(region_check_uncalled_borrows) {
   int failures = 0;
   for (const std::string source :
        {// One borrow, two borrows, and a class for one form of argument.
@@ -193,7 +193,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_uncalled_borrows) {
 
 // Each body that is linked must be accounted for, and not only some of them:
 // a judged package says nothing about the application that calls it.
-GTI_UNIT_TEST_OWN_CHECK(region_check_linked_bodies) {
+GTI_UNIT_TEST(region_check_linked_bodies) {
   const std::string source =
       "class Held { int value; public: Held(int v) : value(v) {}\n"
       "  int get() { return this.value; } };\n"
@@ -288,7 +288,7 @@ verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
 
 // Generic code gets no MIR where nothing instantiates it, and the report says
 // which bodies that leaves without a verdict.
-GTI_UNIT_TEST_OWN_CHECK(region_check_uninstantiated_bodies) {
+GTI_UNIT_TEST(region_check_uninstantiated_bodies) {
   const std::string source = R"(
 T used<T>(T x) { return x; }
 T unused<T>(T x) { return x; }
@@ -340,7 +340,7 @@ int main() { return used<int>(1) + Box<int>(2).get(); }
 
 // What only a constant runs is judged like everything else, once for each
 // instance and with what it calls.
-GTI_UNIT_TEST_OWN_CHECK(region_check_constant_instances) {
+GTI_UNIT_TEST(region_check_constant_instances) {
   // The use comes in a branch that the evaluation does not take: today's
   // evaluator refuses every reference that it meets.
   const std::string wrong = "mut int y = x; int& r = y; y = 5; result = r;";
@@ -418,7 +418,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_constant_instances) {
 
 // A closure cannot run in a constant today. When it can, its body has to be
 // judged as well.
-GTI_UNIT_TEST_OWN_CHECK(region_check_constant_closure_refused) {
+GTI_UNIT_TEST(region_check_constant_closure_refused) {
   FrontendResult analysed;
   (void)verdictsOf("constexpr int apply<F>(F f) { return f(4); }\n"
                    "constexpr int four = apply([](int x) -> int {\n"
@@ -430,7 +430,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_constant_closure_refused) {
 
 // Should the program lack what a constant runs, each such body counts as one
 // that could not be checked.
-GTI_UNIT_TEST_OWN_CHECK(region_check_constant_instances_missing) {
+GTI_UNIT_TEST(region_check_constant_instances_missing) {
   std::optional<RegionCheckReport> report;
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
@@ -455,7 +455,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_constant_instances_missing) {
 // The constructor of a class for one form of argument needs no arguments to be
 // chosen, so it is judged even if nothing calls it. Even when the argument
 // is a borrow, local use is valid and retaining a local in the caller is not.
-GTI_UNIT_TEST_OWN_CHECK(region_check_specialized_constructors) {
+GTI_UNIT_TEST(region_check_specialized_constructors) {
   const std::string classes =
       "class Reading<lifetime a> { int&<a> value; public:\n"
       "  Reading(int&<a> value) : value(value) {} };\n"
@@ -492,7 +492,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_specialized_constructors) {
 // Today's checker refuses `put` after its MIR is complete, so this check judges
 // it: the relation that it needs is published, and the callers meet it or not.
 // It stops the lowering of `lost`, whose statement is then missing.
-GTI_UNIT_TEST_OWN_CHECK(region_check_refused_bodies) {
+GTI_UNIT_TEST(region_check_refused_bodies) {
   const std::string source =
       "class Reading<lifetime a> { int&<a> value; public:\n"
       "  Reading(int&<a> value) : value(value) {}\n"
@@ -540,7 +540,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_refused_bodies) {
 // One closure called with several types is several bodies, and only the first
 // has a name of its own.
 // Nothing says which of them has no verdict, so none is accounted for then.
-GTI_UNIT_TEST_OWN_CHECK(region_check_shared_names) {
+GTI_UNIT_TEST(region_check_shared_names) {
   const std::string source =
       "int tick(mut int& calls) { calls += 1; return 1; }\n"
       "int main() { mut int n = 0;\n"
@@ -685,7 +685,7 @@ int main() { mut auto v = std::vector<int>(); v.push_back(1); return v[0]; }
 
 // Behind an error that is overlooked, the MIR can still be refused. What the
 // check says of such MIR is shown, marked, when both are asked for.
-GTI_UNIT_TEST_OWN_CHECK(region_check_past_refusal_beside_error) {
+GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
   const char *before = std::getenv("GTI_REGION_CHECK");
   const std::string saved = before ? before : "";
   const auto root = std::filesystem::path(__FILE__)
@@ -732,7 +732,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_past_refusal_beside_error) {
 // The check in the build's own analysis leaves the result as it is: the
 // program that is compiled, the messages and the statistics. The constructors
 // that nothing calls are judged all the same.
-GTI_UNIT_TEST_OWN_CHECK(region_check_in_the_build) {
+GTI_UNIT_TEST(region_check_in_the_build) {
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   setenv("GTI_REGION_CHECK", "all", 1);
@@ -825,7 +825,7 @@ int main() {
 // calls it. Only instances exist of what is generic. The build leaves out
 // copies of field initializers of the standard library's classes, which no
 // code runs and the library's own check judges.
-GTI_UNIT_TEST_OWN_CHECK(region_check_in_the_build_uncalled) {
+GTI_UNIT_TEST(region_check_in_the_build_uncalled) {
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   setenv("GTI_REGION_CHECK", "all", 1);
@@ -954,7 +954,7 @@ GTI_UNIT_TEST(region_check_proof_identity) {
 
 // Only the build's own successful check may publish a record. Comparison
 // runs can print evidence, including errors, without leaving a reusable row.
-GTI_UNIT_TEST_OWN_CHECK(region_check_record_admission) {
+GTI_UNIT_TEST(region_check_record_admission) {
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   int failures = 0;
@@ -1057,7 +1057,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_record_admission) {
 
 // One stable body identity must correspond to one accepted judgment. A
 // report that also names an unjudged sibling cannot certify that instance.
-GTI_UNIT_TEST_OWN_CHECK(region_check_record_identity) {
+GTI_UNIT_TEST(region_check_record_identity) {
   int failures = 0;
   const auto run = [&](const char *what, bool expectRow, const auto &edit) {
     FrontendOptions options;
@@ -1117,7 +1117,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_record_identity) {
 
 // Only a complete source judgment can clear an error. The same primary
 // conflict with two borrow origins must yield two distinct explanations.
-GTI_UNIT_TEST_OWN_CHECK(region_check_native_diagnostics) {
+GTI_UNIT_TEST(region_check_native_diagnostics) {
   const std::string source =
       "int main() {\n  int a = 1;\n  int b = 2;\n  return a + b;\n}\n";
   SourceManager sources;
@@ -1342,7 +1342,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_native_diagnostics) {
 
 // A written lifetime in a `return` is the result's, and an override that keeps
 // its argument is told apart from a function that lacks a relation.
-GTI_UNIT_TEST_OWN_CHECK(region_check_describes_returns_and_overrides) {
+GTI_UNIT_TEST(region_check_describes_returns_and_overrides) {
   const std::string source = R"(import std.string;
 import std.string_view;
 import std.vector;
@@ -1444,7 +1444,7 @@ int main() { return 0; }
 
 // Constant-specific evidence must identify the evaluated instance, not every
 // use of the same declaration. Compare the generic int and bool instances.
-GTI_UNIT_TEST_OWN_CHECK(region_check_source_identity) {
+GTI_UNIT_TEST(region_check_source_identity) {
   const std::string source = "constexpr int part<T>(int x) { return x; }\n"
                              "static_assert(part<int>(4) == 4);\n"
                              "int main() { return part<bool>(0); }\n";
@@ -1488,7 +1488,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_check_source_identity) {
 
 // Generic coverage comes from actual substitutions, including a method's owner.
 // Merely having a borrowed parameter is not evidence about a generic argument.
-GTI_UNIT_TEST_OWN_CHECK(region_check_generic_arguments) {
+GTI_UNIT_TEST(region_check_generic_arguments) {
   const std::string source = R"GTI(
 struct View<lifetime a> { int&<a> value; };
 class Box<T> { public: Box() = default; int use() { return 0; } };

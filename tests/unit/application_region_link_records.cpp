@@ -48,7 +48,7 @@ struct Scratch {
 };
 } // namespace
 
-GTI_UNIT_TEST_OWN_CHECK(application_region_link_records) {
+GTI_UNIT_TEST(application_region_link_records) {
   Scratch scratch;
   const auto path = scratch.path / "main.gti";
   const auto recordPath = scratch.path / "application.record";

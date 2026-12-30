@@ -12,7 +12,7 @@
 #include <iostream>
 #include <iterator>
 
-GTI_UNIT_TEST_OWN_CHECK(native_caller_store_admission) {
+GTI_UNIT_TEST(native_caller_store_admission) {
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool condition, const char *message) {

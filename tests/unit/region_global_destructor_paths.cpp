@@ -7,7 +7,7 @@
 
 #include <iostream>
 
-GTI_UNIT_TEST_OWN_CHECK(region_global_destructor_path_widening) {
+GTI_UNIT_TEST(region_global_destructor_path_widening) {
   using namespace lang;
   using namespace lang::regions;
   bool found = false, wrong = false;

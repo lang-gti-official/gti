@@ -15,7 +15,7 @@
 #include <iterator>
 #include <set>
 
-GTI_UNIT_TEST_OWN_CHECK(region_global_call_slot_mapping) {
+GTI_UNIT_TEST(region_global_call_slot_mapping) {
   using namespace lang;
   using namespace lang::regions;
   std::vector<CallSlots> calls;
@@ -148,7 +148,7 @@ int main() { int first = 1; int second = 2;
 
 // Failure-side cleanup remains in the invocation graph when a scalar detector
 // itself has no ambient memory effect.
-GTI_UNIT_TEST_OWN_CHECK(region_global_failure_cleanup_invocation) {
+GTI_UNIT_TEST(region_global_failure_cleanup_invocation) {
   using namespace lang;
   using namespace lang::regions;
   bool normalDrop = false;
@@ -217,7 +217,7 @@ int main() { return convert(1); }
 // no code of the program, so it reaches no global. This tests the invocation
 // collector only; the operand-free synthetic instructions are not admitted as
 // verified MIR.
-GTI_UNIT_TEST_OWN_CHECK(region_global_holder_operations) {
+GTI_UNIT_TEST(region_global_holder_operations) {
   using namespace lang;
   using namespace lang::regions;
   int failures = 0;
@@ -260,7 +260,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_global_holder_operations) {
 // the constructor of a new element and every destructor of an ended one. A
 // borrow runs none, and what is behind a raw pointer is for unsafe code to
 // answer.
-GTI_UNIT_TEST_OWN_CHECK(region_global_operation_code) {
+GTI_UNIT_TEST(region_global_operation_code) {
   using namespace lang;
   using namespace lang::regions;
   bool destroyed = false, plainDestroyed = false, constructed = false;
@@ -363,7 +363,7 @@ int main() {
 // Real native conversion formation, with identity/coverage mutations.
 // Test keys deliberately stand in for independently validated driver inputs;
 // production must never construct persistent keys from these ordinals.
-GTI_UNIT_TEST_OWN_CHECK(region_global_mir_conversion_inventory) {
+GTI_UNIT_TEST(region_global_mir_conversion_inventory) {
   using namespace lang;
   using namespace lang::regions;
   int failures = 0;
@@ -510,7 +510,7 @@ int main() { Hook first = make(); Hook second = callback;
   return failures + !inspected + !result.canGenerateCode() + !result.mirValid;
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_global_mir_conversion_inventory_empty) {
+GTI_UNIT_TEST(region_global_mir_conversion_inventory_empty) {
   using namespace lang;
   using namespace lang::regions;
   bool inspected = false, empty = false, refusesMissing = false;
@@ -594,7 +594,7 @@ int checkConversionFixture(const std::string &source, bool concurrent,
 }
 } // namespace
 
-GTI_UNIT_TEST_OWN_CHECK(region_global_real_pointer_conversion_inventory) {
+GTI_UNIT_TEST(region_global_real_pointer_conversion_inventory) {
   return checkConversionFixture(
       R"(
 import std.functional;
@@ -660,7 +660,7 @@ int main() {
       });
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_global_real_thread_conversion_inventory) {
+GTI_UNIT_TEST(region_global_real_thread_conversion_inventory) {
   return checkConversionFixture(
       R"(
 import std.thread;
@@ -724,7 +724,7 @@ int main() {
       });
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_global_real_scoped_conversion_inventory) {
+GTI_UNIT_TEST(region_global_real_scoped_conversion_inventory) {
   return checkConversionFixture(
       R"(
 import std.thread;
@@ -804,7 +804,7 @@ int main() { if (!std::parallel_invoke(worker, worker)) return 1; return 0; }
 
 // Proves that an ambient read is checked after the same call's activation,
 // and that parking keeps the new exclusive loan live through the read.
-GTI_UNIT_TEST_OWN_CHECK(region_global_activation_invocation_point) {
+GTI_UNIT_TEST(region_global_activation_invocation_point) {
   using namespace lang;
   using namespace lang::regions;
   bool inspected = false, earlier = false, conflict = false, verified = false;
@@ -898,7 +898,7 @@ int main() { return goodLocalReceiver() + goodNestedRead() + goodSharedReceiver(
 
 // The helper derives caller conditions from real MIR but cannot discharge a
 // linked family, even when no caller loan is live.
-GTI_UNIT_TEST_OWN_CHECK(region_global_symbolic_caller_obligations) {
+GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
   using namespace lang;
   using namespace lang::regions;
   int failures = 0;
@@ -1106,7 +1106,7 @@ int main() { return 0; }
 
 // An ambient borrower imposes a condition on all its callers, including
 // callers without loans and mutually recursive call paths.
-GTI_UNIT_TEST_OWN_CHECK(region_global_callback_comparison) {
+GTI_UNIT_TEST(region_global_callback_comparison) {
   using namespace lang;
   using namespace lang::regions;
   int failures = 0;

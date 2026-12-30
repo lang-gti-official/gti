@@ -584,24 +584,16 @@ int main() { return 0; }
 
 } // namespace
 
-GTI_UNIT_TEST_OWN_CHECK(region_suggestion_is_right_1) {
-  return judgeSuggestions(0);
-}
-GTI_UNIT_TEST_OWN_CHECK(region_suggestion_is_right_2) {
-  return judgeSuggestions(1);
-}
-GTI_UNIT_TEST_OWN_CHECK(region_suggestion_is_right_3) {
-  return judgeSuggestions(2);
-}
-GTI_UNIT_TEST_OWN_CHECK(region_suggestion_is_right_4) {
-  return judgeSuggestions(3);
-}
+GTI_UNIT_TEST(region_suggestion_is_right_1) { return judgeSuggestions(0); }
+GTI_UNIT_TEST(region_suggestion_is_right_2) { return judgeSuggestions(1); }
+GTI_UNIT_TEST(region_suggestion_is_right_3) { return judgeSuggestions(2); }
+GTI_UNIT_TEST(region_suggestion_is_right_4) { return judgeSuggestions(3); }
 
 // No signature can make the consumed object last for what is returned. With a
 // destructor that uses the borrow, no lifetime is missing at all. Today's
 // check refuses these programs and leaves no complete MIR, so only what the
 // new check says about them counts here.
-GTI_UNIT_TEST_OWN_CHECK(region_suggestion_for_a_consumed_object) {
+GTI_UNIT_TEST(region_suggestion_for_a_consumed_object) {
   const std::string owns = box + "class Holder {\n  Box box;\npublic:\n"
                                  "  Holder(int v) : box(Box(v)) {}\n"
                                  "  int& take() && { return this.box.value; }\n"
@@ -634,7 +626,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_suggestion_for_a_consumed_object) {
 
 // An unjudged callee can explain the first store. Its relation must not be
 // offered as a repair for the independent error that survives in the caller.
-GTI_UNIT_TEST_OWN_CHECK(region_suggestion_uncertain_relation) {
+GTI_UNIT_TEST(region_suggestion_uncertain_relation) {
   const std::string source = R"(
 class View<lifetime a> { public: int&<a> value; View(int&<a> v) : value(v) {} };
 class Slot<lifetime a> { public: mut View<a> value; Slot(View<a> v) : value(v) {} };

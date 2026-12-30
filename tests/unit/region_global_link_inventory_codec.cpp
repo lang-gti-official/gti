@@ -257,7 +257,7 @@ GTI_UNIT_TEST(region_global_link_records) {
 }
 
 // Build the inventory from checked bodies, independently of public exports.
-GTI_UNIT_TEST_OWN_CHECK(region_global_link_record_producer) {
+GTI_UNIT_TEST(region_global_link_record_producer) {
   using namespace lang;
   FrontendOptions options;
   std::optional<RegionCheckReport> checked;
@@ -305,7 +305,7 @@ int main() { return helper(2); }
 }
 
 // Two conversions to one private function retain both site identities.
-GTI_UNIT_TEST_OWN_CHECK(region_global_link_real_conversions) {
+GTI_UNIT_TEST(region_global_link_real_conversions) {
   using namespace lang;
   FrontendOptions options;
   std::optional<RegionCheckReport> checked;

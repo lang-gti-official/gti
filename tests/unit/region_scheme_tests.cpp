@@ -107,7 +107,7 @@ const SchemeOwner *ownerNamed(const std::vector<SchemeOwner> &owners,
 } // namespace
 
 // LC-1: every type that contains types has their slots.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_slots) {
+GTI_UNIT_TEST(region_scheme_slots) {
   return check(R"(
 struct Pair<T> { T a; T b; };
 struct Holder {
@@ -142,7 +142,7 @@ int main() { return 0; }
 
 // LC-2: a type parameter keeps no regions of its own, so each use of it stands
 // for the same ones; two parameters stay apart.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_type_parameter_link) {
+GTI_UNIT_TEST(region_scheme_type_parameter_link) {
   int failures = check(
       R"(
 class Box<T> {
@@ -203,7 +203,7 @@ int main() { return 0; }
 }
 
 // LC-4, each rule beside its nearest opposite. No std type is involved.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_variance) {
+GTI_UNIT_TEST(region_scheme_variance) {
   return check(
       R"(
 struct Value<T> { mut T v; };
@@ -249,7 +249,7 @@ int main() { return 0; }
 
 // A class that holds a container keeps its elements as a field would. Only the
 // owner of the storage is declared, so all of this follows from it.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_owned_storage) {
+GTI_UNIT_TEST(region_scheme_owned_storage) {
   return check(
       R"(
 import std.vector;
@@ -300,7 +300,7 @@ int main() { return 0; }
 
 // A class without storage puts no limit on what it names, so another use
 // decides. It does where the class itself may not change.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_empty_classes) {
+GTI_UNIT_TEST(region_scheme_empty_classes) {
   return check(
       R"(
 import std.functional;
@@ -374,7 +374,7 @@ int main() { return 0; }
 
 // Storage without a field: a virtual table, what the compiler keeps, and a type
 // that the compiler replaces by another one.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_storage_without_fields) {
+GTI_UNIT_TEST(region_scheme_storage_without_fields) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -439,7 +439,7 @@ GTI_UNIT_TEST(region_algebra_variance_join) {
 
 // A parameter that fields use in opposite directions allows no change, in
 // whatever order the fields come and however deep the uses are.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_joined_variance) {
+GTI_UNIT_TEST(region_scheme_joined_variance) {
   return check(
       R"(
 import std.functional;
@@ -488,7 +488,7 @@ int main() { return 0; }
 // caller's object exactly; one that only reads can take a longer-lived object.
 // The two parameters of `keep` have slots of their own, so a store between them
 // is a relation its callers see.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_pointer_parameters) {
+GTI_UNIT_TEST(region_scheme_pointer_parameters) {
   return check(
       R"(
 import std.functional;
@@ -522,7 +522,7 @@ int main() { return 0; }
        {"class ReturnsWritable", "types: T invariant not held"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_library_variance) {
+GTI_UNIT_TEST(region_scheme_library_variance) {
   return check(
       R"(
 import std.functional;
@@ -549,7 +549,7 @@ int main() { return 0; }
 
 // A signature describes a call. An object that keeps something with a signature
 // keeps none of the call's arguments or results, whatever holds the signature.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_signatures_keep_nothing) {
+GTI_UNIT_TEST(region_scheme_signatures_keep_nothing) {
   int failures = check(
       R"(
 struct Keep<F> { const F* callable = nullptr; };
@@ -584,7 +584,7 @@ int main() { return 0; }
 
 // A recursive occurrence shares the declaration's unwritten slots whatever its
 // type arguments, so growing arguments end after one step.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_recursion) {
+GTI_UNIT_TEST(region_scheme_recursion) {
   return check(
       R"(
 struct Two<T> { T a; T b; };
@@ -629,7 +629,7 @@ int main() { return 0; }
 
 // Classes that hold each other share their unwritten slots. A callable's
 // parameter holds nothing: a class named there has lifetimes of the call.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_callback_recursion) {
+GTI_UNIT_TEST(region_scheme_callback_recursion) {
   return check(
       R"(
 import std.functional;
@@ -784,7 +784,7 @@ int main() { return 0; }
        {"class Counts", "field counted: mut Counted<'2>&<'1>"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_aliases) {
+GTI_UNIT_TEST(region_scheme_aliases) {
   return check(
       R"(
 struct Loan<lifetime a> { int&<a> r; Loan(int&<a> r) : r(r) {} };
@@ -816,7 +816,7 @@ int main() { return 0; }
         "field d: Defaulted<string_view<'1>, Pair<string_view<'1>>>"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_elision_and_bounds) {
+GTI_UNIT_TEST(region_scheme_elision_and_bounds) {
   return check(
       R"(
 import std.vector;
@@ -859,7 +859,7 @@ int main() { return 0; }
        {"function View::pick", "call: (string_view<'2>) -> string_view<'2>"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_callables) {
+GTI_UNIT_TEST(region_scheme_callables) {
   return check(
       R"(
 import std.functional;
@@ -891,7 +891,7 @@ int main() {
 // What must borrow nothing says so in its scheme: the declared parameter of a
 // task group, a thread's task and a task's frame that leaves its type and comes
 // back.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_unborrowed_parameters) {
+GTI_UNIT_TEST(region_scheme_unborrowed_parameters) {
   std::size_t group = 0;
   std::size_t threads = 0;
   std::size_t released = 0;
@@ -956,7 +956,7 @@ GTI_UNIT_TEST_OWN_CHECK(region_scheme_unborrowed_parameters) {
 // Arguments can select a definition with slots of its own. One region among
 // them fills such a slot. With several, no answer would be the same for every
 // use of the type, so there is none.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_specializations) {
+GTI_UNIT_TEST(region_scheme_specializations) {
   const std::string source = R"(
 struct Two<T, U> { T a; U b; };
 struct Slot<T, U> { U value; };
@@ -1047,7 +1047,7 @@ int main() { return 0; }
 // later `get` reads. The field's own slot can hold either argument's borrow.
 // The front end rejects every program that makes such a type (GTI-S2017), so
 // this case, which applies the scheme by hand, is the only cover of the rule.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_specialization_with_two_suppliers) {
+GTI_UNIT_TEST(region_scheme_specialization_with_two_suppliers) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -1100,7 +1100,7 @@ int main() { return 0; }
 
 // Binding names regions; it does not check a value. Where the two types say
 // different things about one place, the caller is told.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_binding_reports_disagreements) {
+GTI_UNIT_TEST(region_scheme_binding_reports_disagreements) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -1155,7 +1155,7 @@ int main() { return 0; }
 }
 
 // A call gets the signature's regions and what it requires of them together.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_signature_calls) {
+GTI_UNIT_TEST(region_scheme_signature_calls) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -1217,7 +1217,7 @@ int main() { return 0; }
 }
 
 // A lambda that only an instance checks still says which captures it borrows.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_instance_lambdas) {
+GTI_UNIT_TEST(region_scheme_instance_lambdas) {
   int failures = 0;
   std::size_t borrowing = 0;
   std::size_t copying = 0;
@@ -1274,7 +1274,7 @@ int main() {
   return failures;
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_destructors) {
+GTI_UNIT_TEST(region_scheme_destructors) {
   return check(
       R"(
 class Watch {
@@ -1298,7 +1298,7 @@ int main() { return 0; }
 // LC-8: whether a destructor runs, and whether it promises not to use what the
 // object borrows. Destroying an object is a use of its borrows only if the
 // first holds without the second.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_destructor_facts) {
+GTI_UNIT_TEST(region_scheme_destructor_facts) {
   const std::map<std::string, SchemeDestructor> expected{
       {"Watch", {.written = true, .unobserved = false}},
       {"Quiet", {.written = false, .unobserved = false}},
@@ -1335,7 +1335,7 @@ int main() { return 0; }
 
 // A scheme is a fact about the declaration: asking twice, or in another order,
 // gives the same answer.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_queries_are_stable) {
+GTI_UNIT_TEST(region_scheme_queries_are_stable) {
   const std::string source = R"(
 struct A<T> { const B<T>* b = nullptr; T v; };
 struct B<T> { const A<T>* a = nullptr; int& r; B(int& r) : r(r) {} };
@@ -1366,7 +1366,7 @@ int main() { return 0; }
 
 // The cases below use types whose lifetimes differ in kind and order, so that
 // exchanging two of them, or making up a new one, changes a line.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_functions) {
+GTI_UNIT_TEST(region_choice_functions) {
   return check(
       R"(
 struct Named<lifetime a, lifetime b> {
@@ -1405,7 +1405,7 @@ int main() { return 0; }
        {"function later", "outlives: 'a: '3, 'b: '3"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_choice_members) {
+GTI_UNIT_TEST(region_choice_members) {
   return check(
       R"(
 class Named<lifetime a, lifetime b> {
@@ -1454,7 +1454,7 @@ int main() { return 0; }
 
 // A constructor's object is an input: an unwritten parameter lifetime is its
 // own, and only a generated constructor takes the object's.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_constructors) {
+GTI_UNIT_TEST(region_choice_constructors) {
   return check(
       R"(
 struct Two { int& number; std::string_view text; };
@@ -1491,7 +1491,7 @@ int main() { return 0; }
        {"constructor Two", "receiver: Two<'1, '2>"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_choice_types) {
+GTI_UNIT_TEST(region_choice_types) {
   return check(
       R"(
 struct Named<lifetime a, lifetime b> {
@@ -1544,7 +1544,7 @@ int main() { return 0; }
        {"class Fixed", "field part: Part<int32_t&<'1>, string_view<'2>, '3>"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_choice_callables) {
+GTI_UNIT_TEST(region_choice_callables) {
   return check(
       R"(
 import std.functional;
@@ -1568,7 +1568,7 @@ int main() {
        {"lambda at line 10", "capture number: int32_t&<'2>"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_choice_captures) {
+GTI_UNIT_TEST(region_choice_captures) {
   return check(
       R"(
 import std.async;
@@ -1595,7 +1595,7 @@ int main() {
                             "'this.4, '2: '1"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_choice_variables) {
+GTI_UNIT_TEST(region_choice_variables) {
   return check(
       R"(
 struct Pair<T, U> { T first; U second; };
@@ -1608,7 +1608,7 @@ int main() { return 0; }
 
 // A specialized signature's explicit result belongs to the enclosing object.
 // Only an ordinary, unwritten nullary result is implicitly static.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_specialized_result) {
+GTI_UNIT_TEST(region_choice_specialized_result) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -1714,7 +1714,7 @@ int main() { return 0; }
 
 // An outer class can tie a callable's nominal result to its own lifetime,
 // including through another specialization.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_nested_specialized_result) {
+GTI_UNIT_TEST(region_choice_nested_specialized_result) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -1760,7 +1760,7 @@ int main(){return 0;}
 }
 
 // Applying a scheme moves each lifetime to the place it names and nowhere else.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_application) {
+GTI_UNIT_TEST(region_choice_application) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -1842,7 +1842,7 @@ int main() { return 0; }
 // everything the computed type turns out to borrow. Every mention of the field
 // has to say that one: what `set` stores through one mention, `get` reads
 // through another.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_computed_types) {
+GTI_UNIT_TEST(region_choice_computed_types) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -1898,7 +1898,7 @@ int main() { return 0; }
 
 // A checker that only inspects MIR gets the schemes of generic lambdas too,
 // also when an ordinary build has analyzed the same library before it.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_lambdas_for_mir) {
+GTI_UNIT_TEST(region_scheme_lambdas_for_mir) {
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()
@@ -1944,7 +1944,7 @@ int main() { return keep(2); }
 
 // Lifetimes written on types that declare none, on exact specializations and
 // on a recursive type.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_written_places) {
+GTI_UNIT_TEST(region_choice_written_places) {
   return check(
       R"(
 struct Bare {
@@ -1982,7 +1982,7 @@ int main() { return 0; }
 
 // `std::string_view<b>` is an alias that declares no lifetime. The one written
 // on it has to reach the text in every position.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_text_views) {
+GTI_UNIT_TEST(region_choice_text_views) {
   return check(
       R"(
 struct Pair<T, U> { T first; U second; };
@@ -2023,7 +2023,7 @@ int main() { return 0; }
 // An unwritten result of a method borrows the receiver, whatever its body
 // returns. To return a parameter's borrow the method writes its lifetime, and
 // then the receiver is not involved.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_written_method_results) {
+GTI_UNIT_TEST(region_choice_written_method_results) {
   return check(
       R"(
 import std.string;
@@ -2054,7 +2054,7 @@ int main() { return 0; }
 
 // The class's own name in a method's result means this object's lifetimes, as
 // `Self` does in Rust. With a written lifetime, `_` included, it does not.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_own_class_results) {
+GTI_UNIT_TEST(region_scheme_own_class_results) {
   return check(
       R"(
 import std.functional;
@@ -2146,7 +2146,7 @@ int main() { return 0; }
 
 // Without an object the name keeps the ordinary reading, and each occurrence
 // has its own lifetime. That includes a conformance block's functions.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_own_class_without_object) {
+GTI_UNIT_TEST(region_scheme_own_class_without_object) {
   const std::string source = R"(
 struct Pair<A, B> { A first; B second; };
 class Base {
@@ -2201,7 +2201,7 @@ int main() { return 0; }
 
 // In a derived class's method the bare name of a base means this object's base
 // part. An override then promises what the text it repeats promised.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_base_class_results) {
+GTI_UNIT_TEST(region_scheme_base_class_results) {
   return check(
       R"(
 import std.functional;
@@ -2298,7 +2298,7 @@ int main() { return 0; }
 // A lifetime behind a raw pointer supplies an unwritten result only if nothing
 // else does. The pointer itself has none, and a type parameter behind it is no
 // lifetime.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_pointer_inputs) {
+GTI_UNIT_TEST(region_scheme_pointer_inputs) {
   return check(
       R"(
 import std.functional;
@@ -2343,7 +2343,7 @@ int main() { return 0; }
 
 // A member alias means its class's lifetimes, whatever has the same name where
 // it is used.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_member_aliases) {
+GTI_UNIT_TEST(region_choice_member_aliases) {
   return check(
       R"(
 struct Loan<lifetime a> { int&<a> r; Loan(int&<a> r) : r(r) {} };
@@ -2384,7 +2384,7 @@ int main() { return 0; }
 // An associated type family gives each argument's lifetimes to the place the
 // conformance puts that argument in, written directly or once an instance
 // selects the conformance.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_associated_types) {
+GTI_UNIT_TEST(region_choice_associated_types) {
   const std::string source = R"(
 concept storage<P> { typename pair<Left, Right>; };
 struct Loan<lifetime a> { int&<a> r; Loan(int&<a> r) : r(r) {} };
@@ -2428,7 +2428,7 @@ int main() { return 0; }
 }
 
 // Where a lifetime comes from more than one place, or is a bound between two.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_sources_and_bounds) {
+GTI_UNIT_TEST(region_choice_sources_and_bounds) {
   return check(
       R"(
 import std.async;
@@ -2462,7 +2462,7 @@ int main() { return 0; }
        {"function pick", "outlives: '1: '2, T: '2, T: '1"}});
 }
 
-GTI_UNIT_TEST_OWN_CHECK(region_choice_application_order) {
+GTI_UNIT_TEST(region_choice_application_order) {
   int failures = 0;
   failures += !analyze(
       R"(
@@ -2524,7 +2524,7 @@ int main() { return 0; }
 
 // An owner that a program writes over raw storage shows its element's borrows
 // as a library container does, also where the element is no type parameter.
-GTI_UNIT_TEST_OWN_CHECK(region_choice_raw_storage_owners) {
+GTI_UNIT_TEST(region_choice_raw_storage_owners) {
   return check(
       R"(
 import std.memory;
@@ -2566,7 +2566,7 @@ int main() { return 0; }
 
 // LC-3: what a body writes about lifetimes. A name is its declaration's
 // lifetime, and nothing is said where nothing is written.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_written_in_bodies) {
+GTI_UNIT_TEST(region_scheme_written_in_bodies) {
   // Each body's answers: `local name: type` and `name(...): type | arguments |
   // lifetimes`. An unwritten slot is a number.
   std::map<std::string, std::string> found;
@@ -2828,7 +2828,7 @@ int main() {
 
 // Signature-only parameter occurrences propagate through aliases, bases and
 // nested holders; an opaque polymorphic parameter is not positive evidence.
-GTI_UNIT_TEST_OWN_CHECK(region_scheme_signature_occurrences) {
+GTI_UNIT_TEST(region_scheme_signature_occurrences) {
   std::map<std::string, std::pair<bool, bool>> found;
   int failures = 0;
   failures += !analyze(
