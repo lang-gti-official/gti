@@ -134,14 +134,18 @@ std::size_t functionOperationDischarges(
 }
 
 void testClosedCallMutableInputInvalidation() {
+  // What a native function does stays unknown, though the program is complete.
   const std::string source = R"(
+extern "C" {
+  void opaque();
+  void keep_address(int32_t* address);
+}
 mut int32_t shared = 0;
 void set_max(mut int32_t& value) { value = 2147483647; }
 void forward_set(mut int32_t& value) { set_max(value); }
 void set_global() { shared = 2147483647; }
 void observe(int32_t& value) { int32_t copy = value; }
-void opaque();
-void expose(mut int32_t& value);
+void expose(mut int32_t& value) { unsafe { keep_address(&value); } }
 int32_t exact_leaf() { return 7; }
 int32_t exact_nested() { return exact_leaf(); }
 
@@ -2699,9 +2703,9 @@ int32_t main() {
 void testUncapturedLocalsSurviveUnknownEffects() {
   // An unknown call, a synchronizing call or another allocation can only
   // reach storage whose identity reached it. Locals that no earlier
-  // instruction exposed keep their facts; an address passed to native or
-  // bodyless code, an aggregate holding a borrow, a constructor registering
-  // its own field, or a capture on an earlier loop iteration keeps the check.
+  // instruction exposed keep their facts; an address passed to native code, an
+  // aggregate holding a borrow, a constructor registering its own field, or a
+  // capture on an earlier loop iteration keeps the check.
   const std::string locals = R"(extern "C" {
   void analysis_barrier();
   void stash(int32_t* address);
@@ -2741,13 +2745,14 @@ class View {
   mut int32_t& value;
 public:
   View(mut int32_t& source) : value(source) {}
+  void keep() mut { unsafe { stash(&this.value); } }
 };
 
-void keep_view(View& view);
+void keep_view(mut View& view) { view.keep(); }
 
 int32_t aggregate_captured() {
   mut int32_t value = 0;
-  View view{value};
+  mut View view{value};
   keep_view(view);
   analysis_barrier();
   return value + int32_t(1);
@@ -2806,7 +2811,7 @@ int32_t main() {
   const std::string containerHeader = R"(import std.memory;
 extern "C" {
   void analysis_barrier();
-
+  void keep_address(double* address);
 }
 
 class samples<std::storage_element T> {
@@ -2830,7 +2835,9 @@ public:
   }
 };
 
-void keep_samples(samples<double>& values);
+void keep_samples(mut samples<double>& values) {
+  unsafe { keep_address(&values.at(uint64_t(0))); }
+}
 
 int32_t main() {
   mut samples<double> first = samples<double>(uint64_t(16));
@@ -2883,7 +2890,7 @@ int32_t main() {
 
   // Building a second container calls the opaque process allocator, and an
   // unknown call separates the loops; neither can reach the first container.
-  // Passing it by reference to a bodyless function first exposes it.
+  // Handing the address of an element to native code first exposes it.
   for (const bool exposed : {false, true}) {
     std::string source = containerHeader;
     if (exposed) {
