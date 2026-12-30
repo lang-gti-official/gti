@@ -696,7 +696,7 @@ def successes(root: Path) -> dict[str, str]:
     if lifetime_checker():
         # A borrow of a mutable global stays in its function there, so these
         # programs use the global by name. rejection_cases has the borrow.
-        for name in ('basic-references', 'references', 'enum-references'):
+        for name in ('basic-references', 'references'):
             text = cases[name]
             kept = [line for line in text.splitlines()
                     if '& root() { return global; }' not in line]
