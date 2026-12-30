@@ -65,7 +65,11 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   require(parsed.semanticValid);
   graph = parsed.sourceGraph;
   const auto fresh = inputs(target);
-  require(!fresh.empty());
+  // The lifetime checker judges every body again and drops the cache. Without
+  // fingerprints there are no inputs, so no kept producer can match.
+  const bool judgedAgain =
+      options.borrowCheck.require || options.borrowCheck.enforce;
+  require(fresh.empty() == judgedAgain);
   const auto dependency = graph.sourceUnitForPath(
       (root / "tests/project/verified_macro_unit/library.gti").string());
   require(dependency != 0);

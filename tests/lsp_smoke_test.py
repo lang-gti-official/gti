@@ -7823,29 +7823,33 @@ def test_global_borrow_return_diagnostics(executable, root):
             and message["params"]["uri"] == uri
             and message["params"].get("version") == 2
         )["params"]
-        # RFC 0004: the persistent-storage effect check reports the second
-        # exclusive access to the global through Get().
-        conflicts = [
-            diagnostic
-            for diagnostic in publication["diagnostics"]
-            if diagnostic.get("code") == "GTI-S2045"
-            and "persistent storage through an overlapping path"
-            in diagnostic.get("message", "")
-        ]
-        assert len(conflicts) == 1, publication
-        assert len(publication["diagnostics"]) == 1, publication
-        conflict = conflicts[0]
-        second_call = invalid_source.rindex("Application::Get()") + len(
-            "Application::Get("
-        )
-        assert conflict["range"]["start"] == lsp_position(
-            invalid_source, second_call
-        ), conflict
-        assert conflict["data"]["phase"] == "semantics", conflict
-        messages = [item["message"] for item in conflict["relatedInformation"]]
-        assert "The protected borrow originates here." in messages, conflict
-        assert any("conflicting transitive storage access" in message
-                   for message in messages), conflict
+        if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+            # The unsafe block answers for what the pointer lends, as in Rust.
+            assert publication["diagnostics"] == [], publication
+        else:
+            # RFC 0004: the persistent-storage effect check reports the second
+            # exclusive access to the global through Get().
+            conflicts = [
+                diagnostic
+                for diagnostic in publication["diagnostics"]
+                if diagnostic.get("code") == "GTI-S2045"
+                and "persistent storage through an overlapping path"
+                in diagnostic.get("message", "")
+            ]
+            assert len(conflicts) == 1, publication
+            assert len(publication["diagnostics"]) == 1, publication
+            conflict = conflicts[0]
+            second_call = invalid_source.rindex("Application::Get()") + len(
+                "Application::Get("
+            )
+            assert conflict["range"]["start"] == lsp_position(
+                invalid_source, second_call
+            ), conflict
+            assert conflict["data"]["phase"] == "semantics", conflict
+            messages = [item["message"] for item in conflict["relatedInformation"]]
+            assert "The protected borrow originates here." in messages, conflict
+            assert any("conflicting transitive storage access" in message
+                       for message in messages), conflict
 
         session.send(
             {
