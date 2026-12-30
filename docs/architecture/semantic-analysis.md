@@ -1514,7 +1514,11 @@ meet; every other worker shares its creator's. Only an owner changes a state.
 - A request that still has a need, valid or not, is repeated by the frontend
   with those bodies required, before and after concrete discovery, under the
   late-demand round bound. The trusted-body parity tests assert that the
-  example corpus, with and without a preamble, needs no such round.
+  example corpus, with and without a preamble, needs no such round. The new
+  lifetime check refuses a constant whose code cannot be lowered. If a body
+  was missing then, the refusal names it and the request is repeated in the
+  same way before the refusal is reported. A repeat has to require a body that
+  was not required before. Without one the refusal is the error.
 - `FrontendOptions::deferConstexprBodies = false` keeps constexpr definitions
   eager; it exists so tests can compare both on one binary.
 
@@ -2724,7 +2728,9 @@ and executable builds through `driver::FrontendReuse`: a resumed analysis
 reports the diagnostics a fresh one does, and MIR that differs only by a
 consistent renaming of the identities registered above the prefix.
 `gti-test --isolate` compares the runner's verdicts with fresh `gti`
-processes. Include-fix trials of such a compilation run without the cache.
+processes. `--preamble never` and `--preamble always` run every in-process
+test without and with an adopted preamble, and both have to agree.
+Include-fix trials of such a compilation run without the cache.
 
 An inferred local whose initializer failed in a deferred body retains its
 symbol and the identity of its declaring function for editor queries. While

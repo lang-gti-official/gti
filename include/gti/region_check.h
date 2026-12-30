@@ -447,7 +447,7 @@ formatLinkedBodies(const FrontendResult &built,
 // Part of the keys of a build that this check judges. Raise it with
 // every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "23-constants-that-name-a-callable";
+    "24-an-address-is-a-read";
 
 // With a report asked for, says that a build stopped before this target.
 void printUnreachedTarget(const BorrowCheckOptions &options,

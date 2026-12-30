@@ -4755,6 +4755,153 @@ int main() {
                {}, {}, true) != 0;
 }
 
+// The address of a place is a read of it, wherever the place is. For one behind
+// a raw pointer, it is a read of the pointer.
+GTI_UNIT_TEST(region_check_addresses) {
+  return check("addresses", R"(
+struct Pair { mut int32_t left = 1; mut int32_t right = 2; Pair() = default; };
+mut int32_t counter = 1;
+mut Pair both{};
+
+bool local() {
+  mut int32_t x = 1;
+  mut int32_t& lent = x;
+  bool same = &x == &x;
+  lent = 2;
+  return same;
+}
+void global() {
+  mut int32_t& lent = counter;
+  int32_t* at = &counter;
+  lent = 2;
+}
+void global_field() {
+  mut int32_t& lent = both.left;
+  int32_t* at = &both.left;
+  lent = 2;
+}
+void field() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.left;
+  lent = 2;
+}
+void whole_of_a_field() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  Pair* at = &p;
+  lent = 2;
+}
+void element(int32_t i) {
+  mut int32_t cells[3] = {1, 2, 3};
+  mut int32_t& lent = cells[0];
+  int32_t* at = &cells[i];
+  lent = 2;
+}
+class Holder {
+  mut int32_t own = 1;
+public:
+  Holder() {}
+  void member() mut {
+    mut int32_t& lent = this.own;
+    int32_t* at = &this.own;
+    lent = 2;
+  }
+};
+void behind_a_reference(mut Pair& p) {
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.left;
+  lent = 2;
+}
+void captured() {
+  mut int32_t x = 1;
+  mut auto run = [mut &x]() -> void {
+    mut int32_t& lent = x;
+    int32_t* at = &x;
+    lent = 2;
+  };
+  run();
+}
+void pointer_itself() {
+  mut Pair p{};
+  mut Pair* to = &p;
+  mut Pair*& lent = to;
+  unsafe {
+    int32_t* at = &to->left;
+  }
+  lent = nullptr;
+}
+void looks() {
+  mut int32_t x = 1;
+  int32_t& lent = x;
+  int32_t* at = &x;
+  int32_t seen = lent;
+}
+void beside() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.right;
+  lent = 2;
+}
+int main() { return 0; }
+)",
+               {{"local", rejected, "a read"},
+                {"global", rejected, "global storage"},
+                {"global_field", rejected, "global storage"},
+                {"field", rejected, "a read"},
+                {"whole_of_a_field", rejected, "a read"},
+                {"element", rejected, "a read"},
+                {"Holder::member", rejected, "a read"},
+                {"behind_a_reference", rejected, "a read"},
+                {"closure 1", rejected, "a read"},
+                {"pointer_itself", rejected, "a read"},
+                {"looks", accepted},
+                {"beside", accepted}}) != 0;
+}
+
+// An instruction that names a place without a rule for it is an error, not
+// something that borrows nothing.
+GTI_UNIT_TEST(region_check_places_without_a_rule) {
+  const std::string source = R"(
+int make() {
+  mut int before = 4;
+  int seen = before;
+  return seen;
+}
+int main() { return make(); }
+)";
+  int failures = check("places as written", source, {{"make", accepted}});
+  std::size_t changed = 0;
+  const auto edit = [&](bool destination) -> Edit {
+    return [&, destination](const HirProgram &hir, MirProgram &mir) {
+      for (MirBlock &block : bodyOf(hir, mir, "make").blocks)
+        for (MirInstruction &one : block.instructions)
+          if (!one.tombstone && one.kind == MirInstructionKind::Load &&
+              !one.operands.empty() && one.operands.front().place != 0) {
+            if (destination)
+              one.destination = one.operands.front().place;
+            else
+              one.kind = MirInstructionKind::AllocateObject;
+            ++changed;
+            return;
+          }
+    };
+  };
+  failures +=
+      check("a destination of a read", source,
+            {{"make", unsupported, "with a destination that is not filled"}},
+            edit(true));
+  failures +=
+      check("an operand of an allocation", source,
+            {{"make", unsupported, "with a place that nothing accesses"}},
+            edit(false));
+  if (changed != 2) {
+    std::cerr << changed << " instructions changed\n";
+    ++failures;
+  }
+  return failures;
+}
+
 // A call through a function pointer gets and gives what its signature says, as
 // if nothing were written in it. What the function needs beyond that is lost at
 // such a call, so the pointer to it is not judged where it is made.
