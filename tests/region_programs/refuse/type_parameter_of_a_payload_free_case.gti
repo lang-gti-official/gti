@@ -1,0 +1,13 @@
+// No value of `T` is needed for the case, but its type says it.
+//! GTI-S2045
+//! native
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+struct Two<lifetime a, lifetime b> { int&<a> one; int&<b> two; Two(int&<a> one, int&<b> two) : one(one), two(two) {} };
+class Box<T> { public: T item; Box(T item) : item(item) {} };
+enum class Maybe<T> { none, some(T item) };
+T same<T>(T item) { return item; }
+int use<T>(T& item) { return 1; }
+void tag<X>() {}
+enum class Slot<T> { none, some(T item) };
+void always<T>(T item) { auto none = Slot<T<static>>::none; }
+int main() { int x = 1; always(View<_>(x)); return 0; }

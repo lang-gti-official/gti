@@ -328,8 +328,7 @@ brk('body: a constructor call has no type', '            if (isType(*path)) {', 
 brk('body: an alias without arguments writes nothing', '              if (writes || impl.resolveTypeAliasPath(*path, space)) {', '              if (writes || (!BROKEN && impl.resolveTypeAliasPath(*path, space))) {')
 brk('body: the type before `::` is not told', '    if (name.ownerType())\n      type = *name.ownerType();', '    if (name.ownerType() && !BROKEN)\n      type = *name.ownerType();')
 brk('body: a type argument is not told', '              result.arguments.push_back(describe(argument, frame));\n          if (lifetimes', '              if (!BROKEN) result.arguments.push_back(describe(argument, frame));\n          if (lifetimes')
-brk('body: a bound on a type parameter is lost', '  if (!bounds.empty())\n    throw', '  if (!BROKEN && !bounds.empty())\n    throw')
-
+brk('body: a bound on a type parameter is lost','  read(frame);\n','  read(frame);\n  if (BROKEN) bounds.clear();\n')
 brk('signature: a stored callable mention is lost', '(signature && variance != RegionVariance::Unused)', '(!BROKEN && signature && variance != RegionVariance::Unused)')
 
 

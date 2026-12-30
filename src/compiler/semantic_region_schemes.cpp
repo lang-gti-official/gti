@@ -417,9 +417,9 @@ public:
                         bool openResults = false);
   const RegionScheme &lambdaScheme(const SemanticType &type);
   std::vector<SchemeOwner> intrinsics(IntrinsicKind kind);
-  RegionTypes writtenLocalType(const SchemeOwner &body,
-                               const VariableDecl &local,
-                               const RegionSource &fresh);
+  WrittenLocal writtenLocalType(const SchemeOwner &body,
+                                const VariableDecl &local,
+                                const RegionSource &fresh);
   WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
                                 const RegionSource &fresh);
 
@@ -555,6 +555,7 @@ private:
 
   // What a body writes. `read` gets the frame its types are read in.
   void inBody(const SchemeOwner &body, const RegionSource &fresh,
+              std::vector<SchemeOutlives> &bounds,
               const std::function<void(Frame &)> &read);
   static const bool &namesBound(Frame &frame);
   static bool writesNothing(const std::vector<const RegionType *> &types,
@@ -3947,6 +3948,7 @@ bool SemanticVisitor::Impl::RegionSchemes::dependsOnInstance(
 
 void SemanticVisitor::Impl::RegionSchemes::inBody(
     const SchemeOwner &body, const RegionSource &fresh,
+    std::vector<SchemeOutlives> &bounds,
     const std::function<void(Frame &)> &read) {
   const FunctionInfo *function = nullptr;
   ClassId owner = 0;
@@ -3990,7 +3992,6 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
   if (function == nullptr && owner == 0)
     throw Incomplete{"the place of a type in the body is unknown"};
 
-  std::vector<SchemeOutlives> bounds;
   Frame frame;
   frame.declared = &bounds;
   frame.elide = fresh;
@@ -4036,8 +4037,6 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
                                         : impl.classInfo(owner).namespaceScope,
                     owner, {parameters});
   read(frame);
-  if (!bounds.empty())
-    throw Incomplete{"a lifetime in the body bounds a type parameter"};
 }
 
 // Whether what `frame` reads from now on has a callable's signature that names
@@ -4081,22 +4080,23 @@ bool SemanticVisitor::Impl::RegionSchemes::writesNothing(
 
 auto SemanticVisitor::Impl::RegionSchemes::writtenLocalType(
     const SchemeOwner &body, const VariableDecl &local,
-    const RegionSource &fresh) -> RegionTypes {
+    const RegionSource &fresh) -> WrittenLocal {
   // The initializer decides the type; a written lifetime would be lost.
   if (local.type().name.last().kind == TokenKind::AUTO &&
       !writesLifetimes(local.type()))
     return {};
-  RegionTypes result;
+  WrittenLocal result;
   const auto *before = std::exchange(current, nullptr);
   std::unordered_set<SchemeRegion> issued;
   try {
     inBody(
-        body, [&] { return *issued.insert(fresh()).first; },
+        body, [&] { return *issued.insert(fresh()).first; }, result.bounds,
         [&](Frame &frame) {
           const bool &binds = namesBound(frame);
           RegionType type = describe(local.type(), frame);
-          if (binds || !writesNothing({&type}, {}, issued))
-            result.types.push_back(std::move(type));
+          if (binds || !result.bounds.empty() ||
+              !writesNothing({&type}, {}, issued))
+            result.type = std::move(type);
         });
   } catch (const Incomplete &incomplete) {
     result = {.incomplete = incomplete.reason};
@@ -4145,7 +4145,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
   std::unordered_set<SchemeRegion> issued;
   try {
     inBody(
-        body, [&] { return *issued.insert(fresh()).first; },
+        body, [&] { return *issued.insert(fresh()).first; }, result.bounds,
         [&](Frame &frame) {
           const bool &binds = namesBound(frame);
           const std::vector<std::string> &space = impl.currentNamespace;
@@ -4194,7 +4194,8 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             types.push_back(&*result.type);
           for (const RegionType &argument : result.arguments)
             types.push_back(&argument);
-          if (binds || !writesNothing(types, result.lifetimes, issued))
+          if (binds || !result.bounds.empty() ||
+              !writesNothing(types, result.lifetimes, issued))
             return;
           result.inherits =
               behind && result.type &&
@@ -4220,7 +4221,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
 auto SemanticVisitor::Impl::writtenLocalType(const SchemeOwner &body,
                                              const VariableDecl &local,
                                              const RegionSource &fresh)
-    -> RegionTypes {
+    -> WrittenLocal {
   return regionSchemeBuilder().writtenLocalType(body, local, fresh);
 }
 

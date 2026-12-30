@@ -52,7 +52,7 @@ public:
   const lang::RegionScheme &lambdaScheme(const lang::SemanticType &) override {
     return empty;
   }
-  lang::RegionTypes writtenLocalType(const lang::SchemeOwner &,
+  lang::WrittenLocal writtenLocalType(const lang::SchemeOwner &,
                                      const lang::VariableDecl &,
                                      const lang::RegionSource &) override {
     return {};

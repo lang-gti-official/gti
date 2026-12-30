@@ -417,6 +417,10 @@ public:
   // own lifetimes have numbers beyond the signature's.
   [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
                                              const RegionType &type);
+  // What written bounds ask of that instance: one lifetime outlives another.
+  [[nodiscard]] std::vector<std::pair<Region, Region>>
+  writtenBounds(const SignatureShape &body,
+                const std::vector<SchemeOutlives> &bounds);
 
   [[nodiscard]] Typed argument(const Typed &value, std::size_t index);
   [[nodiscard]] Typed referent(const Typed &reference) {
