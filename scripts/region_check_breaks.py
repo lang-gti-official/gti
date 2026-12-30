@@ -427,6 +427,17 @@ brk('a body of a constant that was not judged is not noticed', STAGED,
     '    if (!body || hasCode(mir, address, *body))', '    if (!BROKEN && (!body || hasCode(mir, address, *body)))')
 brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
     '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
+brk('a stored macro program answers for the lifetime check', CONSTEXPR,
+    '  return nativeConstants() ? nullptr : macroProofAccess();',
+    # The record of evaluated constants turns the lookup off as well, today.
+    '  if (BROKEN && requestSession.stagedConstants)\n    requestSession.stagedConstants->instances = nullptr;\n'
+    '  return nativeConstants() && !BROKEN ? nullptr : macroProofAccess();')
+brk('the lifetime check has a store of verified programs', 'src/compiler/semantic_analyzer.cpp',
+    '  proceduralVerificationCache = nativeConstants() ? nullptr', '  proceduralVerificationCache = !BROKEN && nativeConstants() ? nullptr',
+    unnoticed='a second line: Frontend gives an enforcing analysis no such cache')
+brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_macro.cpp',
+    '        nativeConstants() ? nullptr\n        : adoptedPreamble', '        !BROKEN && nativeConstants() ? nullptr\n        : adoptedPreamble',
+    unnoticed='a second line: Frontend gives an enforcing analysis no such cache')
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
 brk('a constant that only names an open type is refused', BODY,
@@ -1085,7 +1096,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\(\s*(region_(?:programs|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

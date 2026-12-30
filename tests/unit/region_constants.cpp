@@ -1,5 +1,7 @@
 // What a constant or a macro runs is judged before it runs (RFC 0021).
 #include "../../src/compiler/staged_region_check.h"
+#include "../../src/compiler/verified_macro_unit.h"
+#include "../../src/lsp/staged_macro_store.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
@@ -8,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <random>
 #include <string>
 #include <string_view>
@@ -248,4 +251,145 @@ GTI_UNIT_TEST(region_check_staged_acceptance) {
                                 {standard / "prelude.gti"}, {}, {standard});
   std::filesystem::remove_all(directory);
   return failures + check(ran, "the program was not judged", result);
+}
+
+// The earlier checker accepts what these programs run. The programs it judged,
+// their proofs and their results must not answer for the lifetime check, and
+// the other way round. An editor keeps both kinds of analysis in one process.
+GTI_UNIT_TEST_OWN_ENGINE(region_constants_from_no_store) {
+  static std::map<std::string, std::string, std::less<>> proofs;
+  static std::size_t reads = 0, writes = 0, hits = 0;
+  static const MacroProofAccess host{
+      [] { return true; },
+      [](std::string_view key, std::string_view) {
+        ++reads;
+        const auto found = proofs.find(key);
+        hits += found != proofs.end();
+        return found == proofs.end() ? std::string{} : found->second;
+      },
+      [](std::string_view key, std::string_view, std::string_view bytes,
+         MacroProofAccess::Reach) {
+        ++writes;
+        proofs.insert_or_assign(std::string(key), std::string(bytes));
+      },
+      [] { return MacroProofAccess::Reach::Shared; }};
+  installProceduralExecutor(
+      [](std::shared_ptr<const VerifiedMacroUnit> unit,
+         MirProceduralRequest &request, size_t steps, size_t depth,
+         std::uint64_t, bool *) {
+        bool nativeLayout = false;
+        return unit->evaluate(request, steps, depth, nativeLayout);
+      },
+      &host);
+
+  const auto standard = std::filesystem::path(__FILE__)
+                            .parent_path()
+                            .parent_path()
+                            .parent_path() /
+                        "stdlib";
+  const auto directory =
+      std::filesystem::temp_directory_path() /
+      ("gti-region-stores-" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directory(directory);
+  const auto macro = [](const std::string &body, const std::string &call) {
+    return std::string("export module library;\nimport std.macro;\n"
+                       "import std.syntax;\nimport std.vector;\n") +
+           common + body +
+           "export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) "
+           "{\n  if (" +
+           call +
+           " != 5) { return std::syntax::fail(std::syntax::location(t, 1u64, "
+           "2u64), \"bad value\"); }\n"
+           "  return std::syntax::parse(std::syntax::slice(t, 1u64, 2u64));\n"
+           "}\n";
+  };
+  // What an editor keeps between analyses. Its own table of macro proofs is
+  // tested with the real state in frontend_cache_tests.
+  struct EditorState {
+    std::shared_ptr<FrontendCache> cache = std::make_shared<FrontendCache>();
+    std::shared_ptr<InstanceAnalysisCache> instances =
+        std::make_shared<InstanceAnalysisCache>();
+    std::shared_ptr<MirVerificationCache> facts =
+        std::make_shared<MirVerificationCache>();
+    std::shared_ptr<SemanticPreambleCache> preambles =
+        std::make_shared<SemanticPreambleCache>();
+    EditorState() {
+      facts->setStagedMacroStore(std::make_shared<lsp::EditorMacroStore>());
+    }
+  };
+  int failures = 0;
+  // Without editor state the earlier check's proof has the very key that an
+  // analysis without stores asks for.
+  for (const bool editor : {false, true}) {
+    const auto run = [&](EditorState &state, bool native) {
+      FrontendOptions options;
+      options.borrowCheck = {};
+      options.borrowCheck.enforce = native;
+      options.stopAfter = FrontendPhase::Semantics;
+      if (editor) {
+        options.cache = state.cache;
+        options.instanceCache = state.instances;
+        options.mirVerificationCache = state.facts;
+        options.preambleCache = state.preambles;
+      }
+      reads = writes = hits = 0;
+      return Frontend(options).analyze(directory / "main.gti", std::nullopt,
+                                       {standard / "prelude.gti"}, {},
+                                       {standard});
+    };
+    const auto expect = [&](bool ok, const char *what,
+                            const FrontendResult &result) {
+      if (!ok)
+        std::cerr << (editor ? "editor: " : "plain: ") << reads << " reads, "
+                  << writes << " writes, " << hits << " hits: ";
+      failures += check(ok, what, result);
+    };
+    for (const bool constant : {false, true}) {
+      const auto write = [&](const std::string &body, const std::string &call) {
+        std::ofstream(directory / "library.gti") << macro(body, call);
+        std::ofstream(directory / "main.gti")
+            << (constant ? "import std.vector;" + std::string(common) + body +
+                               "static_assert(" + call +
+                               " == 5);\nint main() { return 0; }\n"
+                         : "import \"library.gti\";\n"
+                           "int main() { return pick!({7}) - 7; }\n");
+      };
+      // Filled by the earlier check, then read by the lifetime check.
+      write(wrongBody, "wrong()");
+      proofs.clear();
+      EditorState filled;
+      const auto off = run(filled, false);
+      expect(off.semanticValid, "the earlier check refused it", off);
+      expect(constant || writes != 0, "the store was not filled", off);
+      const auto again = run(filled, false);
+      expect(again.semanticValid && (constant || editor || hits != 0),
+             "the store was not used", again);
+      const auto on = run(filled, true);
+      expect(!on.semanticValid && reports(on, reason) && !reads && !writes,
+             "a stored program answered for the lifetime check", on);
+      const auto after = run(filled, false);
+      expect(after.semanticValid, "the lifetime check spoiled a store", after);
+
+      // Filled by the lifetime check, which leaves nothing.
+      proofs.clear();
+      EditorState fresh;
+      const auto first = run(fresh, true);
+      expect(!first.semanticValid && reports(first, reason) && !reads &&
+                 !writes,
+             "the lifetime check accepted it", first);
+      const auto second = run(fresh, false);
+      expect(second.semanticValid && !hits,
+             "the refusal answered for the earlier check", second);
+      write(rightBody, "right()");
+      proofs.clear();
+      const auto right = run(fresh, true);
+      expect(right.semanticValid && !reads && !writes && proofs.empty(),
+             "the lifetime check filled a store", right);
+      const auto last = run(fresh, false);
+      expect(last.semanticValid && !hits,
+             "the earlier check used what the other one accepted", last);
+    }
+  }
+  std::filesystem::remove_all(directory);
+  return failures;
 }

@@ -1,0 +1,8 @@
+constexpr int probe() {
+  int a = 1;
+  mut std::vector<View<_>> views{};
+  mut Pair<_> pair{a};
+  keep(views, pair);
+  pair.count = 5;
+  return views[0u64].value;
+}
