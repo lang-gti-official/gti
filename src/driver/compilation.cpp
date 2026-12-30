@@ -291,15 +291,21 @@ FrontendResult
 analyze(const CompilationRequest &request, CompilationInputs inputs,
         ProgressObserver *progress, bool artifact, bool reachedCodeOnly = false,
         std::shared_ptr<const CheckedPackageEntries> application = {}) {
+  // Only an analysis that may lack definitions is repeated. It needs the same
+  // inputs, because an interface of a compiled library is in no file.
+  std::optional<CompilationInputs> again;
+  if (artifact && request.borrowCheck().needsProof() &&
+      !request.requiresFunctionDefinitions() && !request.requiresEntryPoint() &&
+      !request.applicationBodies())
+    again = inputs;
   auto result = analyzeOnce(request, std::move(inputs), progress, artifact,
                             reachedCodeOnly, std::move(application));
   if (!request.borrowCheck().needsProof() || result.cancelled ||
       result.canGenerateCode() || hasErrorDiagnostics(result.diagnostics))
     return result;
-  if (!request.requiresFunctionDefinitions()) {
-    const auto closed = request.withDefinitionClosure();
+  if (again) {
     auto explained =
-        analyzeOnce(closed, driver::loadCompilationInputs(closed, progress),
+        analyzeOnce(request.withDefinitionClosure(), std::move(*again),
                     progress, artifact, reachedCodeOnly, {});
     if (explained.cancelled || hasErrorDiagnostics(explained.diagnostics))
       return explained;
