@@ -1,0 +1,10 @@
+import shelf;
+int main() {
+  int one = 1;
+  mut Shelf shelf{one};
+  {
+    int local = 1;
+    shelf.add(local);
+  }
+  return shelf.first() - 1;
+}

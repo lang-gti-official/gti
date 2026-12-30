@@ -1,15 +1,16 @@
-// A method of another package keeps its argument, and its signature does not
-// say so. Today's checker refuses the method after its MIR is complete, so the
-// RFC 0021 check judges it and tells its callers which relation it needs. The
-// build stops there, and the client is then not judged instead of accepted.
+// A method of another package keeps its argument. The RFC 0021 check tells its
+// callers which relation it needs, so a client whose value lives long enough
+// builds, and one whose value ends first is refused.
 env GTI_REGION_CHECK=all
 $ cd app
-$ gti build client
-? 65
-stderr: error[GTI-S2045]
+$ gti run client
 stderr: region-check body Shelf::add
 stderr: callers must provide
 !stderr: ]: rejected
 !stderr: ]: unsupported
-!stderr: region-check body main
-stderr: region-check NOT JUDGED: the build stopped before target client
+stderr: region-check body main
+!stderr: NOT JUDGED
+$ cp ended.gti src/main.gti
+$ gti build client
+? 65
+stderr: error[GTI-S2017]
