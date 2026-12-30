@@ -37,6 +37,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 
 namespace lang {
 namespace {
@@ -3802,7 +3803,8 @@ independentlyStaticTextBinding(const MirProgram &program, const MirBody &body,
 // loan must hold every place they and their authorities name.
 [[nodiscard]] MirVerificationResult
 verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
-                   std::size_t owner, MirCarrierAnalysis &carrierAnalysis) {
+                   std::size_t owner, MirCarrierAnalysis &carrierAnalysis,
+                   bool loans) {
   std::unordered_map<HirBindingId, std::vector<MirLoanId>> bindingLoans;
   for (const MirLoan &loan : body.loans)
     for (const HirBindingId carrier : loan.carriers)
@@ -3836,8 +3838,9 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
   };
   // The loan of the call whose task is awaited where it starts, if what that
   // call borrows holds no borrows of its own that could end before the result
-  // does.
-  const auto startLoan = [&](MirValueId taken) -> std::optional<MirLoanId> {
+  // does. Otherwise, why it cannot be told.
+  const auto startLoan =
+      [&](MirValueId taken) -> std::variant<MirLoanId, MirAwaitedBorrow> {
     const MirInstruction *move = linearDefinition(body, taken);
     const MirPlace *task = move != nullptr &&
                                    move->kind == MirInstructionKind::Move &&
@@ -3849,9 +3852,12 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
                 task->projections.empty()
             ? linearDefinition(body, task->value)
             : nullptr;
-    if (start == nullptr || start->kind != MirInstructionKind::Call ||
-        !start->loan)
-      return std::nullopt;
+    if (start == nullptr || start->kind != MirInstructionKind::Call)
+      return MirAwaitedBorrow::Task;
+    // Awaiting lends the task itself, and that loan has to name the one of its
+    // call. verifyCarrierShellDependencies has refused a call without one.
+    if (!start->loan)
+      return MirAwaitedBorrow::Task;
     for (const Held &place : held({*start->loan})) {
       const CanonicalPlace origin =
           canonicalBorrowOrigin(body, place.source, bindingLoans, true);
@@ -3863,11 +3869,12 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
       if (type != nullptr && type->kind == SemanticType::Reference &&
           type->arguments.size() == 1)
         type = &type->arguments.front();
-      if (type == nullptr || lendableTaskResult(program, *type) ||
-          mir_detail::textReach(program, *type) != mir_detail::TextReach::None)
-        return std::nullopt;
+      if (type == nullptr || lendableTaskResult(program, *type))
+        return MirAwaitedBorrow::Object;
+      if (mir_detail::textReach(program, *type) != mir_detail::TextReach::None)
+        return MirAwaitedBorrow::Text;
     }
-    return start->loan;
+    return *start->loan;
   };
   std::optional<MirCarrierFlow> carried;
   for (const MirBlock &block : body.blocks) {
@@ -3903,21 +3910,38 @@ verifyMirTaskTakes(const MirProgram &program, const MirBody &body,
           return invalid("owned task result carries a loan");
         continue;
       }
+      // The native judgment gives the result the lifetimes of the task's type.
+      if (!loans)
+        continue;
       if (!carried)
         carried = carrierAnalysis.flow(body);
       const auto read = carried->reads.find(instruction.id);
       const bool known = read != carried->reads.end() && read->second;
-      const std::optional<MirLoanId> started =
-          known ? std::nullopt : startLoan(instruction.operands.front().value);
-      if (!known && !started) {
-        MirVerificationResult rejected =
-            invalid("task result's borrows are unknown");
-        rejected.errors.back().borrow = {
-            .kind = MirBorrowRejectionKind::AwaitedBorrow};
-        return rejected;
+      std::vector<MirLoanId> lent;
+      if (known) {
+        lent = *read->second;
+      } else {
+        const auto started = startLoan(instruction.operands.front().value);
+        if (const auto *unknown = std::get_if<MirAwaitedBorrow>(&started)) {
+          MirVerificationResult rejected = invalid([&] {
+            switch (*unknown) {
+            case MirAwaitedBorrow::Task:
+              return "task result of a task that was not started here";
+            case MirAwaitedBorrow::Object:
+              return "task result of an object that holds borrows";
+            case MirAwaitedBorrow::Text:
+              return "task result of an object that holds text";
+            }
+            return "task result's borrows are unknown";
+          }());
+          rejected.errors.back().borrow = {
+              .kind = MirBorrowRejectionKind::AwaitedBorrow,
+              .awaited = *unknown};
+          return rejected;
+        }
+        lent = {std::get<MirLoanId>(started)};
       }
-      const std::vector<Held> expected =
-          held(known ? *read->second : std::vector<MirLoanId>{*started});
+      const std::vector<Held> expected = held(lent);
       if (expected.empty())
         continue;
       if (!instruction.loan)
@@ -3978,7 +4002,8 @@ projectedMirType(const MirProgram &program, SemanticType current,
       return shells;
     }
   }
-  if (auto takes = verifyMirTaskTakes(program, body, owner, carrierAnalysis);
+  if (auto takes =
+          verifyMirTaskTakes(program, body, owner, carrierAnalysis, loans);
       !takes.valid())
     return takes;
   std::optional<MirCarrierFlow> carriedValues;

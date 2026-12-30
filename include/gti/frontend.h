@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/application_functions.h"
+#include "gti/borrow_check_options.h"
 #include "gti/compile_limits.h"
 #include "gti/configuration_flags.h"
 #include "gti/diagnostic.h"
@@ -117,17 +118,13 @@ struct FrontendOptions {
   // only the inspection needs are lowered apart, and no key of a cache that
   // outlives the process knows about it.
   bool inspectionOnly = true;
-  // Qualification is additive. A full compilation must also have a complete
-  // RFC 0021 judgment before it can produce an artifact. A reporting hook
-  // cannot supply that judgment or suppress a diagnostic.
-  bool requireRegions = false;
+  // Which checker decides about borrows. A client may ask for more than the
+  // environment does; `Frontend` only settles what one choice implies.
+  BorrowCheckOptions borrowCheck = BorrowCheckOptions::fromEnvironment();
   // Retain a fresh final executable judgment for future native admission.
   // Diagnostic-only clients leave this off. Observer callbacks make proof
   // issuance unavailable; they still run. It never disables legacy rules.
   bool retainNativeProof = false;
-  // Opt-in execution qualification for the native caller-store rule. A
-  // complete privately retained native proof is mandatory; default is off.
-  bool nativeBorrowCheck = false;
   // Owned diagnostic output of native checking; no callback receives the
   // semantic provider, and this observation never grants authority.
   struct RegionObservationOptions {
@@ -137,7 +134,7 @@ struct FrontendOptions {
   } regionObservation;
 
   [[nodiscard]] bool needsRegionFacts() const {
-    return requireRegions || inspectMir;
+    return borrowCheck.needsProof() || inspectMir;
   }
   // For the same inspection only: an error for which this is true does not end
   // the analysis and is not in its result, which therefore says nothing about

@@ -664,6 +664,121 @@ def consumed(method: str, destructor: str, stored: str, receiver: str) -> Route:
         holders=ONE, twin=f"consumed.{method}_none_{stored}_{receiver}" if wrong else "")
 
 
+def initialized_base(name: str, functions: tuple[str, str], good: tuple[str, str], wrong: tuple[str, str]) -> tuple[Route, Route]:
+    """An object whose constructor hands something to its base, used right and wrong. `n` is the result."""
+    def route(ending: str, steps: tuple[str, str], never: bool) -> Route:
+        return variant(name + ending, T(*functions), NONE, T(*steps), Pair("n", "n"), None, repeatable=False, inner=True,
+                       never=never, owners=("int",), holders=ONE, imports=("std.utility", "std.vector"),
+                       twin=f"base_initializer.{name}" if never else "")
+    return route("", good, False), route("_wrong", wrong, True)
+
+
+def base_of(kind: tuple[str, str], base: tuple[str, str] = ("", ""), derived: tuple[str, str] = ("", ""),
+            levels: int = 1) -> tuple[str, str]:
+    """Classes that hand one borrow down to `Base`, with more members for the base and the last one."""
+    gti = (f"class Base<lifetime a> {{\npublic:\n  {kind[0]} kept;\n  Base({kind[0]} kept) : kept(kept) {{}}\n{base[0]}}};\n")
+    rust = (f"struct Base<'a> {{ kept: {kind[1]} }}\n"
+            f"impl<'a> Base<'a> {{ fn new(kept: {kind[1]}) -> Self {{ Base {{ kept }} }} }}\n{base[1]}")
+    below = "Base"
+    for level in range(levels):
+        name, last = f"Level{level}" if level + 1 < levels else "Derived", level + 1 == levels
+        gti += (f"class {name}<lifetime a> : public {below}<a> {{\npublic:\n  {name}({kind[0]} kept) : {below}<a>(kept) {{}}\n"
+                f"{derived[0] if last else ''}}};\n")
+        rust += (f"struct {name}<'a> {{ base: {below}<'a> }}\nimpl<'a> {name}<'a> {{\n"
+                 f"  fn new(kept: {kind[1]}) -> Self {{ {name} {{ base: {below}::new(kept) }} }}\n{derived[1] if last else ''}}}\n")
+        below = name
+    return gti.rstrip(), rust.rstrip()
+
+
+LIST_KIND = ("mut std::vector<int>&<a>", "&'a mut Vec<i32>")
+A_LIST = ("mut std::vector<int> list{};\n  list.push_back(1);\n  ", "let mut list = vec![1];\n  ")
+
+
+def on_list(gti: str, rust: str) -> tuple[str, str]:
+    return A_LIST[0] + gti, A_LIST[1] + rust
+
+
+SEEN = ("struct Seen<lifetime a> {\n  int&<a> to;\n  Seen(int&<a> to) : to(to) {}\n};\n", "struct Seen<'a> { to: &'a i32 }\n")
+
+BASE_INITIALIZERS = tuple(route for pair in (
+    initialized_base("list", base_of(LIST_KIND),
+                on_list("{ mut Derived<_> d{list}; d.kept.push_back(2); }\n  int n = list[1u64];",
+                        "{ let d = Derived::new(&mut list); d.base.kept.push(2); }\n  let n = list[1];"),
+                on_list("mut Derived<_> d{list};\n  int n = list[0u64];\n  d.kept.push_back(2);",
+                        "let d = Derived::new(&mut list);\n  let n = list[0];\n  d.base.kept.push(2);")),
+    initialized_base("three_levels", base_of(LIST_KIND, levels=3),
+                on_list("{ mut Derived<_> d{list}; d.kept.push_back(2); }\n  int n = list[1u64];",
+                        "{ let d = Derived::new(&mut list); d.base.base.base.kept.push(2); }\n  let n = list[1];"),
+                on_list("mut Derived<_> d{list};\n  int n = list[0u64];\n  d.kept.push_back(2);",
+                        "let d = Derived::new(&mut list);\n  let n = list[0];\n  d.base.base.base.kept.push(2);")),
+    initialized_base("destructor", base_of(LIST_KIND, ("  ~Base() { this.kept.push_back(2); }\n",
+                                            "impl<'a> Drop for Base<'a> { fn drop(&mut self) { self.kept.push(2); } }\n"), levels=2),
+                on_list("{ Derived<_> d{list}; }\n  int n = list[1u64];",
+                        "{ let d = Derived::new(&mut list); }\n  let n = list[1];"),
+                on_list("Derived<_> d{list};\n  int n = list[0u64];",
+                        "let d = Derived::new(&mut list);\n  let n = list[0];")),
+    initialized_base("virtual_destructor", base_of(
+        LIST_KIND, ("  virtual int go() { return 1; }\n  ~Base() { this.kept.push_back(2); }\n",
+               "impl<'a> Go for Base<'a> { fn go(&self) -> i32 { 1 } }\n"
+               "impl<'a> Drop for Base<'a> { fn drop(&mut self) { self.kept.push(2); } }\ntrait Go { fn go(&self) -> i32; }\n"),
+        ("  int go() override { return 2; }\n", "  fn go(&self) -> i32 { 2 }\n"), levels=2),
+                on_list("mut int n = 0;\n  { Derived<_> d{list}; n = d.go(); }\n  n = n + list[1u64];",
+                        "let mut n = 0;\n  { let d = Derived::new(&mut list); n = d.go(); }\n  n = n + list[1];"),
+                on_list("Derived<_> d{list};\n  int n = list[0u64] + d.go();",
+                        "let d = Derived::new(&mut list);\n  let n = list[0] + d.go();")),
+    initialized_base("generic", (
+        SEEN[0] + "class Base<T> {\npublic:\n  mut T kept;\n  Base(T kept) : kept(std::move(kept)) {}\n};\n"
+        "class Derived<lifetime a> : public Base<std::vector<Seen<a>>> {\npublic:\n"
+        "  Derived(std::vector<Seen<a>> all) : Base<std::vector<Seen<a>>>(std::move(all)) {}\n};",
+        SEEN[1] + "struct Base<T> { kept: T }\nimpl<T> Base<T> { fn new(kept: T) -> Self { Base { kept } } }\n"
+        "struct Derived<'a> { base: Base<Vec<Seen<'a>>> }\n"
+        "impl<'a> Derived<'a> { fn new(all: Vec<Seen<'a>>) -> Self { Derived { base: Base::new(all) } } }"),
+                ("int x = 1;\n  mut Derived<_> d{std::vector<Seen<_>>()};\n  d.kept.push_back(Seen<_>(x));\n"
+                 "  int n = d.kept[0u64].to;",
+                 "let x = 1;\n  let mut d = Derived::new(Vec::new());\n  d.base.kept.push(Seen { to: &x });\n"
+                 "  let n = *d.base.kept[0].to;"),
+                ("mut Derived<_> d{std::vector<Seen<_>>()};\n  { int x = 1; d.kept.push_back(Seen<_>(x)); }\n"
+                 "  int n = d.kept[0u64].to;",
+                 "let mut d = Derived::new(Vec::new());\n  { let x = 1; d.base.kept.push(Seen { to: &x }); }\n"
+                 "  let n = *d.base.kept[0].to;")),
+    initialized_base("parameter", (
+        "class Base<lifetime a> {\npublic:\n  int&<a> kept;\n  Base(int&<a> kept) : kept(kept) {}\n};\n"
+        "class Derived<lifetime a> : public Base<a> {\npublic:\n  Derived(int&<a> x) : Base<a>(x) {}\n};",
+        "struct Base<'a> { kept: &'a i32 }\nimpl<'a> Base<'a> { fn new(kept: &'a i32) -> Self { Base { kept } } }\n"
+        "struct Derived<'a> { base: Base<'a> }\n"
+        "impl<'a> Derived<'a> { fn new(x: &'a i32) -> Self { Derived { base: Base::new(x) } } }"),
+                ("int x = 1;\n  Derived<_> d{x};\n  int n = d.kept;",
+                 "let x = 1;\n  let d = Derived::new(&x);\n  let n = *d.base.kept;"),
+                ("mut int x = 1;\n  Derived<_> d{x};\n  x = 2;\n  int n = d.kept;",
+                 "let mut x = 1;\n  let d = Derived::new(&x);\n  x = 2;\n  let n = *d.base.kept;")),
+    initialized_base("two_lifetimes", (
+        "class Base<lifetime a, lifetime b> {\npublic:\n  int&<a> x;\n  int&<b> y;\n"
+        "  Base(int&<a> x, int&<b> y) : x(x), y(y) {}\n};\n"
+        "class Derived<lifetime a, lifetime b> : public Base<b, a> {\npublic:\n"
+        "  Derived(int&<a> p, int&<b> q) : Base<b, a>(q, p) {}\n};\n"
+        "int&<a> first<lifetime a, lifetime b>(Derived<a, b>& d) { return d.y; }",
+        "struct Base<'a, 'b> { x: &'a i32, y: &'b i32 }\n"
+        "impl<'a, 'b> Base<'a, 'b> { fn new(x: &'a i32, y: &'b i32) -> Self { Base { x, y } } }\n"
+        "struct Derived<'a, 'b> { base: Base<'b, 'a> }\n"
+        "impl<'a, 'b> Derived<'a, 'b> {\n  fn new(p: &'a i32, q: &'b i32) -> Self { Derived { base: Base::new(q, p) } }\n}\n"
+        "fn first<'a, 'b>(d: &Derived<'a, 'b>) -> &'a i32 { d.base.y }"),
+                ("int x = 1;\n  mut int y = 2;\n  Derived<_, _> d{x, y};\n  int& r = first(d);\n  y = 3;\n  int n = r;",
+                 "let x = 1;\n  let mut y = 2;\n  let d = Derived::new(&x, &y);\n  let r = first(&d);\n  y = 3;\n  let n = *r;"),
+                ("mut int x = 1;\n  int y = 2;\n  Derived<_, _> d{x, y};\n  int& r = first(d);\n  x = 3;\n  int n = r;",
+                 "let mut x = 1;\n  let y = 2;\n  let d = Derived::new(&x, &y);\n  let r = first(&d);\n  x = 3;\n  let n = *r;")),
+    initialized_base("own_field", (
+        "class Base<lifetime a> {\npublic:\n  int&<a> kept;\n  Base(int&<a> kept) : kept(kept) {}\n};\n"
+        "class Derived<lifetime a> : public Base<a> {\npublic:\n  mut int own;\n  Derived(int&<a> x) : Base<a>(x), own(5) {}\n};",
+        "struct Base<'a> { kept: &'a i32 }\nimpl<'a> Base<'a> { fn new(kept: &'a i32) -> Self { Base { kept } } }\n"
+        "struct Derived<'a> { base: Base<'a>, own: i32 }\n"
+        "impl<'a> Derived<'a> { fn new(x: &'a i32) -> Self { Derived { base: Base::new(x), own: 5 } } }"),
+                ("int x = 1;\n  mut Derived<_> d{x};\n  d.own = 6;\n  int n = d.kept + d.own;",
+                 "let x = 1;\n  let mut d = Derived::new(&x);\n  d.own = 6;\n  let n = *d.base.kept + d.own;"),
+                ("int x = 1;\n  mut Derived<_> d{x};\n  int& r = d.own;\n  d.own = 6;\n  int n = d.kept + r;",
+                 "let x = 1;\n  let mut d = Derived::new(&x);\n  let r = &d.own;\n  d.own = 6;\n  let n = *d.base.kept + *r;")),
+) for route in pair)
+
+
 INHERITANCE = Group(
     "A base class is a field of the derived struct, and a base reference is a reference to "
     "that field. An interface is a trait, a call through it a call on `dyn Trait`. A written "
@@ -706,6 +821,7 @@ INHERITANCE = Group(
         Shape("override_returns", (
             picks_through("receiver", "this.own", "self.own"),
             picks_through("parameter", "hint", "hint", never=True, unrelated=True))),
+        Shape("base_initializer", BASE_INITIALIZERS, approximate="a base class is a field in Rust"),
         PROMISES,
     ))
 

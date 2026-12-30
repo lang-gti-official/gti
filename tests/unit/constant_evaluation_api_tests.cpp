@@ -23,7 +23,6 @@
 #include "gti/mir_lowering.h"
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
-#include "gti/region_check.h"
 #include "gti/semantic_analyzer.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
@@ -2304,7 +2303,7 @@ GTI_UNIT_TEST(procedural_body_workers) {
     // Only the earlier checker has a session that counts its workers.
     expect(result.canGenerateCode() && metrics.proceduralExecutions == 1 &&
                metrics.stagedMirVerificationWorkers ==
-                   (lang::nativeBorrowCheckRequested() ? 0 : jobs),
+                   (options.borrowCheck.enforce ? 0 : jobs),
            "a macro uses its request's body workers and executes once");
   }
   return failures == 0 ? 0 : 1;

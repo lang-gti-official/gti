@@ -70,7 +70,7 @@ int main(){int x=1;int y=2;mut std::vector<View<_>> a{};mut std::vector<View<_>>
   const auto nativelyRejected = [&](std::string_view name, std::string globals,
                                     std::string tail) {
     FrontendOptions native = options;
-    native.nativeBorrowCheck = true;
+    native.borrowCheck.enforce = true;
     native.regionObservation.enabled = true;
     const auto judged =
         analyzeWith(native, std::move(globals), std::move(tail));
@@ -159,7 +159,7 @@ int used=local[0u64].value;
                    .valid(),
           "provisional direct-local conflict escaped mandatory authority");
   FrontendOptions localOptions;
-  localOptions.nativeBorrowCheck = true;
+  localOptions.borrowCheck.enforce = true;
   localOptions.regionObservation.enabled = true;
   auto nativeLocal = Frontend(localOptions).analyze("local.gti", localConflict);
   require(!nativeLocal.canGenerateCode() && !nativeLocal.nativeRegionProof() &&
@@ -286,7 +286,7 @@ int main() {
   };
   for (const bool enforcing : {false, true}) {
     FrontendOptions options;
-    options.nativeBorrowCheck = enforcing;
+    options.borrowCheck.enforce |= enforcing;
     const auto source = Frontend(options).analyze(
         "execution.gti", text, {library / "prelude.gti"}, {}, {library});
     for (const auto &d : source.diagnostics)

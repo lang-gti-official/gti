@@ -1,0 +1,29 @@
+// A constructor two bases up changes a global.
+//! main: a called body's access to global storage
+import std.vector;
+
+mut std::vector<int> all{};
+class Base {
+public:
+  Base() {
+    all.push_back(1);
+  }
+};
+
+class Derived : public Base {
+public:
+  int n = 0;
+  Derived(int n) : n(n) {}
+};
+
+class Last : public Derived {
+public:
+  Last() : Derived(1) {}
+};
+
+int main() {
+  all.push_back(0);
+  int& k = all[0u64];
+  Last d{};
+  return k;
+}

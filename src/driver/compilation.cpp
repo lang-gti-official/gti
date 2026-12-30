@@ -58,7 +58,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
       .requireEntryPoint = request.requiresEntryPoint(),
       .requireFunctionDefinitions = request.requiresFunctionDefinitions(),
       .progress = progress};
-  options.retainNativeProof = artifact && regionCheckRequired();
+  options.borrowCheck = request.borrowCheck();
+  options.retainNativeProof = artifact && options.borrowCheck.needsProof();
   options.recordWrittenUses = inputs.recordWrittenUses;
   options.rawPointerAudit = request.rawPointerAudit();
   options.reportLibraryAuditFindings = request.rawPointerAuditLibraryFindings();
@@ -79,7 +80,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   options.lowerLibraryReachableOnly = artifact;
   options.retainApplicationBodies = artifact && request.applicationBodies();
   options.lowerExecutableRootsOnly = reachedCodeOnly;
-  const bool sourceBodies = !artifact || regionCheckRequired() ||
+  const bool sourceBodies = !artifact || request.borrowCheck().needsProof() ||
                             request.program().testSuite ||
                             options.rawPointerAudit != RawPointerAuditMode::Off;
   // Imported package tables have source IDs scoped to this graph. Detach
@@ -173,9 +174,10 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     });
   // What a package or an earlier build defines is judged above, with everything
   // else. Here its rows stand in for it.
-  const bool recordsPart = artifact && !judgesBuild &&
-                           regionRecordMode() != RegionRecordMode::Disabled &&
-                           buildCheck.attach(options);
+  const bool recordsPart =
+      artifact && !judgesBuild &&
+      request.borrowCheck().records() != RegionRecordMode::Disabled &&
+      buildCheck.attach(options);
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -198,7 +200,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   // Test artifacts clear imported receipts before installing the proof for
   // this edit. A complete application-body request or audit still uses source.
-  if (application && !regionCheckRequired() && !request.applicationBodies() &&
+  if (application && !request.borrowCheck().needsProof() &&
+      !request.applicationBodies() &&
       request.rawPointerAudit() == RawPointerAuditMode::Off)
     inputs.sourceGraph.attachApplicationEntries(std::move(application));
   // If a previous complete verification required package sources, try
@@ -995,7 +998,7 @@ compileToSelectedBackend(const CompilationRequest &request,
   if (records) {
     // The region check judges every body from its source, so nothing is taken
     // from the records and such an analysis could not match them.
-    if (!regionCheckRequired() && records->load(inputs)) {
+    if (!request.borrowCheck().needsProof() && records->load(inputs)) {
       if (auto result =
               detail::compileEdited(compile, inputs, progress, *records))
         return std::move(*result);

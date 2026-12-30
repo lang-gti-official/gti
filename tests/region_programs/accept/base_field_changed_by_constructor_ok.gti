@@ -1,0 +1,24 @@
+// The constructor uses what it just gave to its base.
+import std.vector;
+
+class Base<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Base(mut std::vector<int>&<a> values) : values(values) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived(mut std::vector<int>&<a> n) : Base<a>(n) {
+    this.values.push_back(3);
+  }
+};
+
+int main() {
+  mut std::vector<int> n{};
+  n.push_back(1);
+  {
+    mut Derived<_> d{n};
+  }
+  return n[1u64] - 3;
+}

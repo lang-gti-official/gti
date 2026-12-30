@@ -87,7 +87,7 @@ FrontendResult analyze(const std::string &main, const std::string &library = {},
     std::ofstream(directory / "library.gti") << library;
   std::ofstream(directory / "main.gti") << main;
   FrontendOptions options;
-  options.nativeBorrowCheck = true;
+  options.borrowCheck.enforce = true;
   options.stopAfter = stop;
   auto result =
       Frontend(options).analyze(directory / "main.gti", std::nullopt,
@@ -189,7 +189,7 @@ GTI_UNIT_TEST(region_check_staged_acceptance) {
   int failures = 0;
   bool ran = false;
   FrontendOptions options;
-  options.nativeBorrowCheck = true;
+  options.borrowCheck.enforce = true;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     const RegionCheckReport whole = checkRegions(hir, mir, schemes);

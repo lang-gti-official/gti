@@ -1,0 +1,38 @@
+// A base destructor reads text that is still there.
+import std.string;
+import std.string_view;
+
+mut int seen = 0;
+class Base<lifetime a> {
+public:
+  std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+  virtual int go() {
+    return 0;
+  }
+  ~Base() {
+    seen = this.v.size() > 0u64 ? 1 : 2;
+  }
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived(std::string_view<a> v) : Base<a>(v) {}
+  int go() override {
+    return 1;
+  }
+};
+
+class Third<lifetime a> : public Derived<a> {
+public:
+  Third(std::string_view<a> v) : Derived<a>(v) {}
+};
+
+int main() {
+  mut std::string t{"a text that is long enough to live on the heap"};
+  {
+    Third<_> d{t.view()};
+  }
+  t.push_back('x');
+  return seen - 1;
+}

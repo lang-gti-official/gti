@@ -1,0 +1,23 @@
+// A list of them, whose own type is worked out from its use.
+import std.utility;
+import std.vector;
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+class Made<R()> {
+public:
+  mut R one;
+  Made(R one) : one(std::move(one)) {}
+  R& last() { return this.one; }
+};
+
+int main() {
+  mut int one = 1;
+  mut std::vector<Made<V<_>()>> all{};
+  all.push_back(Made<V<_>()>(V(one)));
+  int result = all[0u64].last().n;
+  one = 2;
+  return result - 1;
+}

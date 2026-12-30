@@ -33,16 +33,25 @@ the call does not name needs a new row here.
 
 | The caller cannot see | Lifetimes: who answers | Globals: who answers |
 | --- | --- | --- |
-| Which override runs | The needs of every override are asked of callers of the base method. What the base's signature cannot express is an error at the override | Every override in the program |
+| Which override runs | The needs of every override are asked of callers of the base method (`dispatchNeeds`). What the base's signature cannot express is an error at the override (`checkOverrides`) | Every override in the program |
 | What the override or a destructor needs of its object | The type, see below | Every destructor of a derived class; `[[destroys_only(T)]]` narrows it |
-| Which function a pointer names | The conversion: the function has to fit the pointer's signature with nothing left over | Every function converted to that pointer type |
-| What an erased callable holds | A class with a virtual method inside, so the rows above | The same |
-| What an erased object holds | Whoever erases it: its callables must take any lifetime | The same |
-| What C does with a callback | The callback has to fit its C signature for `static` or any lifetimes | After a callback was given to C, every C call counts as calling it. An `unsafe` block vouches for the C call inside it |
-| A body outside this compilation | All that its signature could leave out is asked | The call is not accepted |
+| Which destructor the end of an owner runs | The type, see below | The destructor of the owned type and of every class derived from it (`destructors`) |
+| Which function a pointer names | The conversion (`convertFunction`, `convertClosure`): the function has to fit the pointer's signature with nothing left over | Every function converted to that pointer type (`pointees`) |
+| What an erased callable holds | A class with a virtual method inside, so the rows above. No callable class is known by name | The same |
+| What an erased object holds | Whoever erases it: its callables must take any lifetime (`eraseCallables`) | The same |
+| Whether an object is restored to the type it was erased from | The `unsafe` block around `restore_ref`, as for a wrong pointer cast | The same |
+| What C does with a callback | The callback has to fit its C signature for `static` or any lifetimes | After a callback was given to C, every C call counts as calling it (`callsBack`). An `unsafe` block vouches for the C call inside it |
+| A body outside this compilation | All that its signature could leave out is asked (`everyNeed`), unless its library was judged too and vouches for it | The call is not accepted, unless the library vouches for it |
 | A generic body without an instance | Nobody. It is not judged | Nobody |
 | A function that a constant calls but that cannot run during compilation | Nobody has to. Evaluation ends at the call | The same |
 | What a new thread runs | The start of the thread: everything it holds must be `static`, unless a scope waits for it | The concurrent profile has no mutable globals |
+| Which destructors the end of a thread runs | Its `thread_local` objects can hold only `static` borrows. One that uses another that is already gone stops with GTI-R0013 at run time, as in Rust | The concurrent profile has no mutable globals. With one thread nothing else is alive then |
+| Which async body a `run` or an executor resumes | The type of the task: it has what the frame holds, so whoever has the task keeps it borrowed | A call that resumes tasks counts as calling them. A borrow of a mutable global across an `await` is refused, since any other task can run there |
+| Which initializers ran before `main` | They are one body, `module`, in the order in which they run. A global can keep only `static` borrows | The same body |
+
+The answers about a type hold because the callables and borrows of an object
+show in its type. A raw pointer does not show them, so an `unsafe` block answers
+for what is reached through one.
 
 ### What a type needs
 
@@ -144,12 +153,29 @@ time, and nothing new should depend on them.
 | Part | Goes when |
 | --- | --- |
 | The old lifetime rules GTI-S2017, GTI-S2045 and GTI-S2127 in semantic analysis, and `delegateBorrowRejections`, which drops their errors in favour of this checker | The new checker is the default and the comparison period is over |
-| The loan checks in `mir.cpp` that `nativeBorrowCheck` leaves out | The same |
+| The loan checks in `mir.cpp` that an enforcing build leaves out | The same |
 | Loan facts in MIR that only the old checker reads | The same |
-| Three loan facts of MIR that this checker still reads (`storedField`, `entry`, `twoPhase`, listed in `body.h`) | Lowering says the same on the instruction itself: which field a constructor fills, which borrow a parameter has on entry, and which call waits for its arguments |
-| `nativeBorrowCheckRequested`, the marker that a program still needs its proof, and the separate cache keys | The new checker is the only one |
-| `past-refusals`, `beside-errors` and `second` of `GTI_REGION_CHECK` | The same |
+| `MirLoan::storedField`, the one note on a loan that this checker takes over (see `body.h`) | Lowering names the field on the instruction that fills it |
+| `BorrowCheckOptions`, which says what the checker decides in this compilation, the marker that a program still needs its proof, and the separate cache keys | The new checker is the only one |
+| `past-refusals`, `beside-errors`, `callbacks` and `second` of `GTI_REGION_CHECK` | The same |
 | The link comparison in `region_check_linked.cpp` and its records | They either replace the check of the whole program or are removed. Today they admit nothing |
+
+### Proof and comparison code outside the checker
+
+| Code | What it does | Stays |
+| --- | --- | --- |
+| `NativeRegionProof` and its issue in `frontend.cpp` | Ties an accepted report to the exact MIR it judged. Nothing else can make one | Yes. Its marker, `requiresNativeBorrowProof`, is then always set, so the marker goes |
+| `optimizer.cpp` | Refuses marked MIR without its proof, or with that of another program, and hands the proof on | Yes, without the branch for MIR that has none |
+| `lowered_program_builder.cpp`, `lowered_program_verifier.cpp`, `mir_optimization_verifier.cpp` | Replay what the optimizer claims from the judged source | Yes, without that branch |
+| `mir.cpp`, `mir_program_verifier.cpp` | Leave out the loan checks of the old checker for marked MIR | No: the loan checks go, and with them the choice |
+| `verified_macro_unit.cpp`, `mir_constant_evaluator.cpp` | Say what compile-time execution does with marked MIR | The rule stays, the choice goes |
+| `driver/compiled_scalar_library.cpp`: `relationPositions` and the checker's name and rules version in a bundle's configuration | A library says which of its functions relate nothing, and which check it passed | Yes. Only the names of the modes go |
+| `driver/build.cpp`, `driver/build_script.cpp`, `driver/checked_library.cpp`: the entries `region-check.*` of the cache keys | Keep the results of the two checkers apart | `regionRulesVersion` stays in the keys, the modes go |
+| `driver/compilation.cpp`: `BuildRegionCheck` and `printRegionCheck` | Report the check beside a build that the old checker decides | `all` stays for compiler developers. The words for comparing go |
+| `region_check_linked.cpp`, `region_link_records.h`, and what carries their rows: `application_records.cpp`, `compiled_module_archive.cpp`, `compiled_scalar_library.cpp` (`RegionSelectedNativeUnit`, `matchStagedRegionObjects`), `driver/compilation.cpp` (`bindApplicationRegionLinkSelection`) and `driver/build.cpp` | Compare the rows of the linked objects with the check of the whole program (`records`) | Only if they replace that check. Otherwise all of it goes |
+| `scripts/region_check_breaks.py`, `region_place_rules_agree`, the programs in `tests/region_programs` | Show that each rule and each recheck is needed | Yes |
+| `scripts/debug/rust_borrow_*.py` | Compare GTI with rustc | Yes. The columns for the old checker go |
+| `scripts/debug/borrow_gate.py`, `borrow_replay.py`, `borrow_old_errors.py` and `GTI_REGION_PROOF` | Decide whether the new checker can become the default | No, they go after the switch |
 
 GTI-S2046, GTI-S2060 and GTI-S2084 are not lifetime rules of the old checker.
 They decide what a generic callable may return and what a thread may use, and

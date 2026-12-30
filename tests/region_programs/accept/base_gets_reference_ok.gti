@@ -1,0 +1,19 @@
+// A reference goes to the base.
+import std.string;
+
+class Base<lifetime a> {
+public:
+  std::string&<a> s;
+  Base(std::string&<a> s) : s(s) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived(std::string&<a> s) : Base<a>(s) {}
+};
+
+int main() {
+  std::string t{"a text that is long enough to live on the heap"};
+  Derived<_> d{t};
+  return d.s.size() > 0u64 ? 0 : 1;
+}

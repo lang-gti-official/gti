@@ -1,0 +1,25 @@
+// A base that changes two lists.
+import std.vector;
+
+class Base<lifetime a> {
+public:
+  mut std::vector<int>&<a> x;
+  mut std::vector<int>&<a> y;
+  Base(mut std::vector<int>&<a> x, mut std::vector<int>&<a> y) : x(x), y(y) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived(mut std::vector<int>&<a> n, mut std::vector<int>&<a> m)
+      : Base<a>(n, m) {}
+};
+
+int main() {
+  mut std::vector<int> n{};
+  n.push_back(1);
+  mut std::vector<int> m{};
+  mut Derived<_> d{n, m};
+  int& k = d.x[0u64];
+  d.y.push_back(2);
+  return k - 1;
+}

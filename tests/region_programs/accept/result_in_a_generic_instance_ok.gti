@@ -1,0 +1,28 @@
+// The type of the instance no longer says which lifetime `V<_>()` had. It is that
+// of what was put in, not `static`.
+import std.utility;
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+class Made<R()> {
+public:
+  mut R one;
+  Made(R one) : one(std::move(one)) {}
+  R& last() { return this.one; }
+};
+class Box<T> {
+public:
+  T item;
+  Box(T item) : item(std::move(item)) {}
+  T& get() { return this.item; }
+};
+
+int main() {
+  mut int one = 1;
+  Box<Made<V<_>()>> box{Made<V<_>()>(V(one))};
+  int result = box.get().last().n;
+  one = 2;
+  return result - 1;
+}

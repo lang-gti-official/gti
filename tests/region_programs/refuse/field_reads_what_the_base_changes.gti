@@ -1,0 +1,23 @@
+// The base has the list for itself when the next field is made.
+//! Derived::constructor: a borrow
+import std.vector;
+
+class Base<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Base(mut std::vector<int>&<a> values) : values(values) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  int first;
+  Derived(mut std::vector<int>&<a> n) : Base<a>(n), first(n[0u64]) {}
+};
+
+int main() {
+  mut std::vector<int> n{};
+  n.push_back(1);
+  mut Derived<_> d{n};
+  d.values.push_back(2);
+  return d.first - 1;
+}
