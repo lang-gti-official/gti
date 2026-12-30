@@ -127,6 +127,12 @@ void SemanticVisitor::setConstantInstanceRecording(bool record) {
 
 void SemanticVisitor::setNativeBorrowCheck(bool native) {
   impl->nativeBorrowCheck = native;
+  impl->setProceduralVerificationCache(impl->proceduralVerificationCache);
+}
+
+void SemanticVisitor::Impl::setProceduralVerificationCache(
+    std::shared_ptr<MirVerificationCache> cache) {
+  proceduralVerificationCache = nativeConstants() ? nullptr : std::move(cache);
 }
 
 const HirConstantInstances *SemanticVisitor::constantInstances() const {
@@ -144,7 +150,7 @@ void SemanticVisitor::setMacroUnitObserver(MacroUnitObserver observer) {
 void SemanticVisitor::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache, unsigned bodyJobs) {
   impl->proceduralBodyJobs = bodyJobs;
-  impl->proceduralVerificationCache = std::move(cache);
+  impl->setProceduralVerificationCache(std::move(cache));
 }
 
 void SemanticVisitor::setDeclarationsOnly(bool enabled) {
@@ -394,6 +400,7 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   auto worker = unevaluatedExpressionWorker(&input.model);
   worker->sourceGraph = &input.graph;
   worker->sources = &input.sources;
+  configureEditedBodyProofs(*worker);
   worker->suggestEnumSwitchCases = suggestEnumSwitchCases && !lookup;
   worker->analyzedProgram = &input.program;
   worker->cancellation = cancellation;

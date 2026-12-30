@@ -43,7 +43,8 @@ public:
   [[nodiscard]] MirConstantEvaluation
   evaluate(MirBodyAddress root, std::span<const ConstantValue> arguments,
            MirConstantLimits limits,
-           const std::optional<ConstantValue> &receiver) const;
+           const std::optional<ConstantValue> &receiver,
+           std::size_t *callHeadroom = nullptr) const;
 
 private:
   friend class VerifiedMacroUnit;

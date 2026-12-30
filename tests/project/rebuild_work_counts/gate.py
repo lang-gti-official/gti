@@ -46,7 +46,16 @@ reports = PATTERN.findall(build.stderr)
 if len(reports) != 1:
     sys.exit(f"expected one work report, found {len(reports)}")
 bodies, instances, hir, mir, passes, checked, llvm = map(int, reports[0])
+parts = dict(re.findall(r"^gti: work: (macro|constant|application) (.*)$",
+                        build.stderr, re.M))
+assert parts.keys() == {"macro", "constant", "application"}, build.stderr
 work = dict(zip(BOUNDS, (bodies, instances, hir, mir, passes, checked, llvm)))
+counts = {key: {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
+          for key, line in parts.items()}
+for field, total in zip(("analysed", "generic", "hir", "mir", "passes", "checked"),
+                        (bodies, instances, hir, mir, passes, checked)):
+    assert sum(row[field] for row in counts.values()) == total, (field, counts)
+assert counts["macro"]["prepared"] == counts["macro"]["images"] == 0, counts
 if bodies == 0 or llvm == 0:
     sys.exit(f"the edit was not rebuilt: {work}")
 precompiled = "precompiled standard-library functions" in build.stderr

@@ -166,6 +166,8 @@ private:
   const SemanticModel::LentFunction *previous = nullptr;
 };
 
+struct MacroProofAccess;
+
 class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {
@@ -417,6 +419,12 @@ public:
            (requestSession.stagedConstants &&
             requestSession.stagedConstants->nativeBorrowCheck);
   }
+  // What outlives this analysis: stores of finished macro programs, of their
+  // proofs and of their results, in memory or on disk. Another checker may have
+  // judged what they hold, and no row says which. So with the lifetime check
+  // an analysis neither reads nor fills one.
+  [[nodiscard]] const MacroProofAccess *storedMacroProofs() const;
+  void setProceduralVerificationCache(std::shared_ptr<MirVerificationCache>);
   [[nodiscard]] std::vector<GenericBody> genericBodies() const {
     std::vector<GenericBody> found;
     for (const SourceUnit &unit : sourceGraph->sourceUnits())
@@ -2403,6 +2411,21 @@ private:
   struct ConstexprWorkBudget {
     std::size_t steps = 0;
     std::size_t stagingDepth = 0;
+    // Additional enclosing calls and staging frames which every operation
+    // so far would also have admitted. Each child intersects its allowance
+    // into the parent, including deferred or replayed constant evaluations.
+    struct Headroom {
+      std::size_t calls = 0, stages = 0;
+      void restrictTo(Headroom other) {
+        calls = std::min(calls, other.calls);
+        stages = std::min(stages, other.stages);
+      }
+      Headroom above(std::size_t depth, std::size_t nesting) const {
+        return {calls - std::min(calls, depth),
+                stages - std::min(stages, nesting)};
+      }
+    };
+    Headroom headroom;
     // The staged evaluations currently being lowered, outermost first, by
     // target declaration (see stagedNestingLimit); also names a cycle.
     std::vector<const void *> stagingChain;
@@ -2479,6 +2502,9 @@ private:
       // The enclosing staging plus call depth the evaluation succeeded at; a
       // shallower or equal depth leaves every nested limit at least as wide.
       std::size_t depth = 0;
+      // Supplemental evidence for a macro that replays this constant while
+      // preparing. Does not affect eligibility of an ordinary result.
+      ConstexprWorkBudget::Headroom ceilings;
       std::vector<Diagnostic> warnings;
       bool nativeObjectLayout = false;
       // Of the closure it executed, for a closure that replays it.
@@ -2492,8 +2518,21 @@ private:
       std::set<std::shared_ptr<const StagedEffects>> merged;
     };
     std::vector<Preparation> preparing;
+    // A nested program already resident in the build that saved the
+    // producer may be introduced by the producer in this request.
+    std::map<std::string, std::size_t> introducedPrograms;
+    bool introduced(const StagedEffects::Program &row) const {
+      auto it = introducedPrograms.find(row.key);
+      return it != introducedPrograms.end() && it->second >= row.depth;
+    }
     void noteEffects(const std::shared_ptr<const StagedEffects> &nested,
                      bool resident) {
+      if (nested && !resident)
+        for (const auto &row : nested->programs)
+          if (!row.key.empty() && !row.macro && row.prepared) {
+            auto &depth = introducedPrograms[row.key];
+            depth = std::max(depth, row.depth);
+          }
       if (!nested && !preparing.empty())
         preparing.back().effects->complete = false;
       if (nested && !preparing.empty() &&
@@ -2527,14 +2566,13 @@ private:
       unsigned uses = 1;
     };
     std::unordered_multimap<std::size_t, ClosureEntry> closures;
-    // Request-local locators only. No closure, MIR or syntax survives eviction.
-    struct EvictedProof {
-      Key key;
-      std::size_t depth;
-      std::string query;
-      std::string producer;
+    // All staging workers of this request share verified macro programs.
+    // A new frontend/snapshot has to authenticate and validate them again.
+    struct ProducerSlot {
+      std::weak_ptr<const Closure> pending;
+      std::shared_ptr<const Closure> published;
     };
-    std::vector<EvictedProof> evictedProofs;
+    std::map<std::string, ProducerSlot> producers;
     std::size_t closureBytes = 0;
     double evictionAge = 0;
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
@@ -2665,10 +2703,8 @@ private:
       const std::optional<ConstantValue> &receiver,
       std::vector<FunctionId> completed,
       std::vector<ConstructorId> constructors);
+  void configureEditedBodyProofs(Impl &worker) const;
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
-  // Whether an error already reported lies in a declaration the unit uses: one
-  // of its functions, its classes and their fields, or its constants.
-  [[nodiscard]] bool errorReportedIn(const VerifiedMacroUnit &unit) const;
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;
 
@@ -9569,7 +9605,9 @@ private:
       const std::uint64_t startRevision = context->revision();
       BodyContext::AttemptNeeds needs{
           .resolving = resolving,
-          .canReschedule = resolving && round + 1 < bodyDemandRoundLimit};
+          .reschedulable = resolving && round + 1 < bodyDemandRoundLimit
+                               ? &deferredBodyIndex
+                               : nullptr};
       auto result = [&] {
         const BodyAttemptScope scope(*context, needs);
         return attempt();

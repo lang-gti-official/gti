@@ -77,8 +77,14 @@ macro call is judged by itself, and then it runs:
 - `StagedMirProgram::lowerNative` lowers it and has `StagedRegionCheck` judge
   exactly that MIR. Without an accepted check there is no `StagedMirProgram`,
   so the object is the proof. The evaluator runs MIR that needs a proof only
-  out of such an object, or out of a `VerifiedMacroUnit` made from one. Stored
-  constants and stored macro proofs come from the old checker and are not used.
+  out of such an object, or out of a `VerifiedMacroUnit` made from one.
+- Nothing stored is used, and nothing is stored. Stores of macro programs,
+  their proofs and their expansions, in memory, on disk, in a package or in an
+  editor, do not say which checker judged their content. An analysis that
+  enforces has none of them (`setProceduralVerificationCache`,
+  `storedMacroProofs`, and `cache` in `semantic_macro.cpp`). Only the compiled
+  image of a macro that was judged in this run, and the results of that image,
+  are kept: their key has the identity of that program, which names the check.
 - The schemes come from the running analysis. They are made anew for each
   check, because later declarations can still change them.
 - The expression of a constant has no caller. Its value has to be `static`, and

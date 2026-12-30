@@ -46,6 +46,9 @@ struct MirProceduralEvaluation {
   // The native host gave up on the request for a reason of its own, such as a
   // crashed worker or a reply that fails its checks. Not a result either.
   bool hostFailed = false;
+  // How much less depth this successful execution would also fit. No
+  // evidence (including a failed execution) grants no additional room.
+  std::size_t callHeadroom = 0;
 };
 
 } // namespace lang

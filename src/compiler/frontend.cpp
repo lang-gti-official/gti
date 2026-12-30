@@ -2349,6 +2349,9 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
   if (state->ran)
     return nullptr;
   state->ran = true;
+  // Background preambles can run outside the requesting frontend.
+  const WorkContextScope workContext(
+      {.request = workMetrics ? &workMetrics->programWork : nullptr});
   const auto buildStart = std::chrono::steady_clock::now();
   const auto build = [&](Program prefix) {
     SemanticVisitor builder(state->target, &state->sourceGraph,
@@ -2700,6 +2703,14 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       const auto *bodySource = result.sources.find(unit->path.string());
       if ((macroStore || proofInputs) && bodySource)
         unit->stagedMacroSourceKey = std::move(kept[at].sourceKey);
+      const auto definitionTokens =
+          (macroStore || proofInputs) && bodySource && unit->tokens &&
+                  unit->hashDirectiveFree && !unit->compiledTemplate &&
+                  unit->stagedMacroCallsKnownAbsent &&
+                  std::ranges::count(*unit->tokens, TokenKind::HASH_MACRO,
+                                     &Token::kind) > 1
+              ? unit->tokens
+              : nullptr;
       if (!cached) {
         bodyKey = std::move(kept[at].bodyKey);
         if ((cached = std::move(kept[at].parsed))) {
@@ -2823,6 +2834,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                .lifetimeNames = unit->lifetimeNames});
         }
       }
+      if (definitionTokens && unit->stagedMacroCallsKnownAbsent)
+        mir_detail::stagedMacroDefinitions(*unit, *bodySource,
+                                           *definitionTokens, unitDeclarations);
       unit->declarationCount = unitDeclarations.size();
       unit->exportedDeclarations.clear();
       unit->exportedNamespaces.clear();
@@ -2902,6 +2916,9 @@ FrontendResult
 Frontend::checkParsed(const std::filesystem::path &entryPath,
                       FrontendResult result,
                       const DiagnosticCheckpoint &observer) const {
+  const WorkContextScope workContext(
+      {.request =
+           options.workMetrics ? &options.workMetrics->programWork : nullptr});
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&
