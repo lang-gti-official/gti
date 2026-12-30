@@ -956,6 +956,29 @@ GTI_UNIT_TEST(region_suggestion_is_left_out_of_the_message) {
         "  to.text = text;\n"
         "}\n" +
             start},
+       {"a lifetime that the author chose for the result",
+        "struct Own<lifetime a> { int&<a> other; int n; "
+        "Own(int&<a> o) : other(o), n(1) {}\n"
+        "  int&<a> number() { return this.n; }\n"
+        "};\n" +
+            start},
+       {"a constructor, which has more rules",
+        "struct View<lifetime a> { int&<a> value; "
+        "View(int&<a> v) : value(v) {} };\n"
+        "struct Keeper<lifetime a> { mut View<a> item;\n"
+        "  Keeper(int&<a> x, int& other) : item(View<a>(x)) "
+        "{ this.item = View<a>(other); }\n"
+        "};\n" +
+            start},
+       {"another relation that only the old type of the result proves",
+        "import std.string_view;\n"
+        "struct Box { mut std::string_view text = \"\"; Box() = default; };\n"
+        "class Cur<lifetime o> { mut Box&<o> box;\n"
+        "public:\n"
+        "  Cur(mut Box&<o> b) : box(b) {}\n"
+        "  mut std::string_view&<o> slot() mut { return this.box.text; }\n"
+        "};\n" +
+            start},
        {"a caller that the new signature would refuse",
         "import std.string;\n"
         "struct Slot<lifetime a> { mut std::string_view<a> text; "

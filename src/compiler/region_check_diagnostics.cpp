@@ -670,8 +670,9 @@ bool suggestDeclarations(const RegionBodyReport &body,
                          const SourceManager &sources,
                          const std::set<std::string> &foreign,
                          Diagnostic &diagnostic) {
-  if (!body.suggestion || !body.suggestion->accepted ||
-      !body.suggestion->callees.empty())
+  // More rules than those of the check bind what a constructor stores.
+  if (body.address.kind == MirBodyKind::Constructor || !body.suggestion ||
+      !body.suggestion->accepted || !body.suggestion->callees.empty())
     return false;
   const auto &declarations = body.suggestion->declarations;
   if (std::ranges::any_of(declarations, [&](const auto &declaration) {
@@ -682,6 +683,15 @@ bool suggestDeclarations(const RegionBodyReport &body,
   if (!written || !written->uses.empty() || written->heads.empty() ||
       written->heads.size() != declarations.size())
     return false;
+  // To replace a lifetime that the author chose, or to leave one open, changes
+  // what the declaration promises.
+  for (const auto &edit : written->edits) {
+    const std::string *const text = sources.find(edit.source);
+    const std::size_t length = edit.end - edit.start;
+    if (!text || edit.replacement.find('_') != std::string::npos ||
+        (length != 0 && text->compare(edit.start, length, "_") != 0))
+      return false;
+  }
   const std::size_t others = written->heads.size() - 1;
   for (std::size_t i = 1; i <= others; ++i)
     diagnostic.related.push_back(

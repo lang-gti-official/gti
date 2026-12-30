@@ -2144,6 +2144,30 @@ private:
     [[nodiscard]] std::size_t errors() const { return wrong.size() + missing; }
   };
 
+  // The type of a result proves how its lifetimes relate. With another name in
+  // `changed`, that no longer holds for the lifetimes that it named before.
+  static void forgetResultBounds(
+      GeneratedBody &generated,
+      const std::map<std::size_t, std::set<SuggestionEnd>> &changed) {
+    std::map<Region, std::set<std::size_t>> before;
+    for (const Relation &known : generated.problem.known)
+      if (const auto slot = generated.resultSlots.find(known.second);
+          slot != generated.resultSlots.end())
+        before[known.first].insert(slot->second);
+    std::erase_if(generated.problem.known, [&](const Relation &known) {
+      const auto longer = before.find(known.first);
+      const auto shorter = before.find(known.second);
+      if (longer == before.end() || shorter == before.end())
+        return false;
+      return std::ranges::any_of(longer->second, [&](std::size_t one) {
+        return std::ranges::any_of(shorter->second, [&](std::size_t other) {
+          return one != other &&
+                 (changed.contains(one) || changed.contains(other));
+        });
+      });
+    });
+  }
+
   Judged judge(const Key &key, const Trial &trial) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
     GeneratedBody generated =
@@ -2153,7 +2177,8 @@ private:
         corrected(*findMirBody(program, address), generated, trial.results);
     // The body's own result.
     std::set<Region> open;
-    if (const auto own = trial.results.find(key); own != trial.results.end())
+    if (const auto own = trial.results.find(key); own != trial.results.end()) {
+      forgetResultBounds(generated, own->second);
       for (const auto &[copy, slot] : generated.resultSlots)
         if (const auto ends = own->second.find(slot);
             ends != own->second.end()) {
@@ -2176,6 +2201,7 @@ private:
                     {SuggestionEnd::Kind::Position, position}))
               same(region);
         }
+    }
     const Solution solution = solve(generated.problem);
     Judged result;
     result.covered = generated.unsupported.empty();
@@ -2386,8 +2412,9 @@ private:
       if (!met.insert(one).second)
         continue;
       const auto report = reports.find(one);
+      // A rejected caller already shows its own errors.
       if (one == key || (report != reports.end() &&
-                         report->second.verdict == RegionVerdict::Accepted)) {
+                         report->second.verdict != RegionVerdict::Rejected)) {
         const Judged judged = judge(one, trial);
         if (!judged.covered || !judged.settled || judged.errors() != 0)
           return false;
