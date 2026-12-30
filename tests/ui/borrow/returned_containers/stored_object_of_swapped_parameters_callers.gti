@@ -1,5 +1,7 @@
-// With unwritten lifetimes in the local row the function itself is accepted.
-// Its callers keep both parameters borrowed, whichever field holds them.
+// A local row whose lifetimes are not written still says which field holds which
+// parameter. `swapped_untold` puts each one into the field of the other, which
+// its signature does not allow (rustc: "lifetime may not live long enough").
+// Its callers keep both parameters borrowed all the same.
 //@ check-fail
 import std.utility;
 import std.vector;
@@ -14,7 +16,8 @@ void swapped_untold<lifetime a, lifetime b>(
     mut std::vector<std::vector<Two<a, b>>>& out, int&<a> x, int&<b> y) {
   mut std::vector<Two<_, _>> row{};
   row.push_back(Two<_, _>(y, x));
-  out.push_back(std::move(row));
+  out.push_back(std::move(row));  //~ ERROR GTI-S2127 This stores 'y' in 'out'
+  //~^ ERROR GTI-S2127 This stores 'x' in 'out'
 }
 
 int swapped_right_changed() {
