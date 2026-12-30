@@ -1,5 +1,7 @@
 #include "gti/driver/compilation.h"
 
+#include "../compiler/diagnostic_registry.h"
+
 #include "gti/background_release.h"
 
 #include "application_records.h"
@@ -44,9 +46,9 @@ namespace {
 // `artifact` is set when the result is compiled. `check` reports every
 // declaration's diagnostics, so it lowers library declarations completely.
 FrontendResult
-analyze(const CompilationRequest &request, CompilationInputs inputs,
-        ProgressObserver *progress, bool artifact, bool reachedCodeOnly = false,
-        std::shared_ptr<const CheckedPackageEntries> application = {}) {
+analyzeOnce(const CompilationRequest &request, CompilationInputs inputs,
+            ProgressObserver *progress, bool artifact, bool reachedCodeOnly,
+            std::shared_ptr<const CheckedPackageEntries> application) {
   // Compilation and `check` consume diagnostics, semantics, and symbols; only
   // editor position queries read the occurrence table, so it is not built on
   // this path.
@@ -279,6 +281,32 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   }
   if (judged && artifact && result.canGenerateCode())
     std::cerr << formatLinkedBodies(result, *judged);
+  return result;
+}
+
+// A program that reaches a function without a body has no borrow proof. The
+// frontend reports no error then, because an editor shows such a program as
+// valid. A command that fails for this reason has to name the function.
+FrontendResult
+analyze(const CompilationRequest &request, CompilationInputs inputs,
+        ProgressObserver *progress, bool artifact, bool reachedCodeOnly = false,
+        std::shared_ptr<const CheckedPackageEntries> application = {}) {
+  auto result = analyzeOnce(request, std::move(inputs), progress, artifact,
+                            reachedCodeOnly, std::move(application));
+  if (!request.borrowCheck().needsProof() || result.cancelled ||
+      result.canGenerateCode() || hasErrorDiagnostics(result.diagnostics))
+    return result;
+  if (!request.requiresFunctionDefinitions()) {
+    const auto closed = request.withDefinitionClosure();
+    auto explained =
+        analyzeOnce(closed, driver::loadCompilationInputs(closed, progress),
+                    progress, artifact, reachedCodeOnly, {});
+    if (explained.cancelled || hasErrorDiagnostics(explained.diagnostics))
+      return explained;
+  }
+  result.diagnostics.push_back(makeDiagnostic(
+      DiagnosticId::RegionProofIncomplete,
+      SourceSpan{request.entry().string(), 0, 0, 1}, {"the complete program"}));
   return result;
 }
 
