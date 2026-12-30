@@ -265,16 +265,26 @@ int refusedCopies() {
     check(name, copied, forge);
     check(name + "-element", elements, forge);
   }
-  check("copy-returned-twice", elements,
-        [](MirBody &body, const Copied &found) {
-          for (auto &block : body.blocks)
-            if (block.terminator.returnLoan && block.terminator.value &&
-                block.terminator.returnLoan != found.note->loan) {
-              block.terminator.returnLoan = found.note->loan;
-              return true;
-            }
-          return false;
-        });
+  // The last return is right, and the first one has no borrow of its own, so
+  // only the second return with one loan shows the mistake.
+  check("copy-returned-twice", elements, [](MirBody &body, const Copied &) {
+    MirBlock *earlier = nullptr;
+    for (auto &block : body.blocks) {
+      if (!block.terminator.returnLoan || !block.terminator.value)
+        continue;
+      if (!earlier) {
+        earlier = &block;
+        continue;
+      }
+      for (auto &instruction : earlier->instructions)
+        if (instruction.kind == MirInstructionKind::Borrow &&
+            instruction.loan == earlier->terminator.returnLoan)
+          instruction.tombstone = true;
+      earlier->terminator.returnLoan = block.terminator.returnLoan;
+      return true;
+    }
+    return false;
+  });
   return failures;
 }
 

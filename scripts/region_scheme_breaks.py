@@ -29,18 +29,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCER = "src/compiler/semantic_region_schemes.cpp"
 INTRINSICS = "src/compiler/region_intrinsic_flow.cpp"
-SELECT = """#include <cstdlib>
-[[maybe_unused]] static int regionBreak() {
+# Without a selected break, each one says once that a case reached its line.
+SELECT = """#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+[[maybe_unused]] static bool regionBreak(int number) {
   static const int selected = [] {
     const char *value = std::getenv("GTI_REGION_BREAK");
-    return value ? std::atoi(value) : 0;
+    return value ? std::atoi(value) : -1;
   }();
-  return selected;
+  static std::atomic<bool> seen[4096];
+  if (selected == 0 && !seen[number].load(std::memory_order_relaxed) &&
+      !seen[number].exchange(true))
+    std::fprintf(stderr, "\\ngti-region-break %d\\n", number);
+  return selected == number;
 }
 """
+REACHED = re.compile(rb"^gti-region-break (\d+)$", re.M)
 CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:algebra|scheme|choice|intrinsic)_\w+)\)")
 
+FILES = ["region_*.cpp"]  # of tests/unit
+
 breaks = []  # (name, file, anchor, replacement)
+reached = set()  # numbers of the breaks whose line some case runs
 source = PRODUCER
 
 
@@ -350,7 +361,7 @@ def broken_sources():
         if anchor not in text:
             sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
         texts[path] = text.replace(
-            anchor, replacement.replace("BROKEN", f"(regionBreak() == {number})"), 1)
+            anchor, replacement.replace("BROKEN", f"regionBreak({number})"), 1)
     return {path: SELECT + text for path, text in texts.items()}
 
 
@@ -405,6 +416,8 @@ def fails(binary, case, number, timeout=30):
                                 capture_output=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise RuntimeError(f"break {number}, {case}: {error}") from error
+    if not number:
+        reached.update(map(int, REACHED.findall(result.stderr or b"")))
     status = result.returncode
     marker = result.stdout.splitlines()[-1:]  # empty when the runner never started
     if status == 0 and marker == [f"PASS {case}".encode()]:
@@ -432,6 +445,25 @@ NOTHING_YET = "nothing yet: "
 COVERAGE = set()
 
 
+def unit_cases():
+    """The cases of FILES. A pattern without one would only look like a test."""
+    cases = []
+    for pattern in FILES:
+        found = [case for path in (ROOT / "tests/unit").glob(pattern) for case in CASE.findall(path.read_text())]
+        if not found:
+            sys.exit(f"error: tests/unit/{pattern} has no case that CASE names")
+        cases += found
+    return sorted(cases)
+
+
+def result_of(number, caught):
+    if caught:
+        return " ".join(caught)
+    if number not in reached:
+        return f"NO TEST RUNS IT: no case in tests/unit/{{{','.join(FILES)}}} reaches this line of {breaks[number - 1][1]}"
+    return "NOT CAUGHT, but cases reach it"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", type=Path, help="configured build tree")
@@ -449,21 +481,21 @@ def main():
         return 0
     if options.build is None:
         parser.error("--build is required")
-    cases = sorted(case for path in (ROOT / "tests/unit").glob("region_*.cpp")
-                   for case in CASE.findall(path.read_text()))
-    if not cases:
-        sys.exit("error: found no region unit cases")
+    cases = unit_cases()
     with tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
         binary = build(options.build.resolve(), options.build_jobs, Path(scratch))
         if failing := caught_by(binary, cases, 0):
             sys.exit("error: cases fail without a break: " + " ".join(failing))
         numbers = options.only or range(1, len(breaks) + 1)
+        silent = [number for number in range(1, len(breaks) + 1) if number not in reached]
+        print(f"{len(silent)} of {len(breaks)} breaks are at lines that no case reaches: "
+              + (" ".join(map(str, silent)) or "none"), flush=True)
         missed = unnoticed = 0
         with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
             for number, caught in zip(numbers, pool.map(lambda n: caught_by(binary, cases, n), numbers)):
                 missed += not caught
                 unnoticed += bool(caught) and caught[0].startswith(NOTHING_YET)
-                print(f"{number}\t{breaks[number - 1][0]}\t{' '.join(caught) or 'NOT CAUGHT'}", flush=True)
+                print(f"{number}\t{breaks[number - 1][0]}\t{result_of(number, caught)}", flush=True)
         # The tests read the library and their programs from the tree.
         if failing := caught_by(binary, cases, 0):
             sys.exit("error: these results count for nothing, for the tree changed: " + " ".join(failing))

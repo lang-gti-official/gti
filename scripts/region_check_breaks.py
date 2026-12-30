@@ -924,7 +924,7 @@ def broken_sources():
         text = texts.get(path) or (ROOT / path).read_text()
         if anchor not in text:
             sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
-        texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"(regionBreak() == {number})"), 1)
+        texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"regionBreak({number})"), 1)
     # The copies include each other's headers and never the originals, so each
     # header of the checker is copied, and each source that includes one.
     for path in sorted((ROOT / "src/compiler/regions").iterdir()):
@@ -1158,6 +1158,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
+    shared.FILES = ["region_*.cpp", "mir_loan_records.cpp"]
     shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(mir_loan_records|region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by

@@ -77,6 +77,20 @@ class RegionBreakTest(unittest.TestCase):
                     self.assertRaisesRegex(SystemExit, "region_case"):
                 schemes.main()
 
+    def test_a_break_without_a_test_is_not_an_undetected_one(self):
+        result = subprocess.CompletedProcess([], 0, b"PASS region_case\n", b"note\ngti-region-break 1\n")
+        with mock.patch.object(schemes, "reached", set()), mock.patch.object(subprocess, "run", return_value=result):
+            self.assertRegex(schemes.result_of(1, []), "NO TEST RUNS IT")
+            schemes.caught_by("unit", ["region_case"], 0)
+            self.assertRegex(schemes.result_of(1, []), "^NOT CAUGHT")
+            self.assertRegex(schemes.result_of(2, []), "NO TEST RUNS IT")
+            self.assertEqual(schemes.result_of(2, ["region_case"]), "region_case")
+
+    def test_a_pattern_without_a_case_is_an_error(self):
+        with mock.patch.object(schemes, "FILES", ["region_*.cpp", "no_such_file.cpp"]), \
+                self.assertRaisesRegex(SystemExit, "no_such_file.cpp has no case"):
+            schemes.unit_cases()
+
 
 if __name__ == "__main__":
     unittest.main()
