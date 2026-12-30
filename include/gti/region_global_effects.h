@@ -35,6 +35,11 @@ struct RegionGlobalAccesses {
   // Native code may touch imported storage independently of GTI callbacks.
   bool readsForeign = false;
   bool writesForeign = false;
+  // Whether `readsAll` and `writesAll` only stand for code that another part
+  // of the program chooses, as a call through a base does in a library. The
+  // program that uses the library knows that code. Not encoded: a row from
+  // elsewhere claims the worst.
+  bool chosenElsewhere = false;
   bool operator==(const RegionGlobalAccesses &) const = default;
 };
 struct RegionGlobalObligation {

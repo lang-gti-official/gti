@@ -70,6 +70,13 @@ bool mayLackDefinitions(const FrontendOptions &options) {
          options.program.kind != ProgramKind::Library;
 }
 
+// Whether a GTI program can use what is analysed here. It is then judged again
+// as a part of that program. A library for C has no such program.
+bool programFollows(const FrontendOptions &options) {
+  return !options.requireEntryPoint && !options.program.testSuite &&
+         options.program.kind != ProgramKind::Library;
+}
+
 // What an analysis found, from its `first` diagnostic on.
 std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
                                       std::size_t first,
@@ -4304,7 +4311,8 @@ void Frontend::verifyLowering(
       const PhaseTimeScope timeScope("region-check-required");
       const bool digests = options.regionObservation.enabled &&
                            options.regionObservation.digests;
-      auto report = checkRegions(source, lowered.program, semantics, digests);
+      auto report = checkRegions(source, lowered.program, semantics, digests,
+                                 programFollows(options));
       settleRegionBodies(source, lowered.program, semantics, report, digests);
       const char *proof = std::getenv("GTI_REGION_PROOF");
       regionErrors = regionCheckDiagnostics(
@@ -4672,7 +4680,8 @@ void Frontend::retainNativeRegionProof(
     return;
   }
   auto report = checkRegionsWithConstantCoverage(result.hir, result.mir,
-                                                 semantic, constantCoverage);
+                                                 semantic, constantCoverage,
+                                                 programFollows(options));
   settleRegionBodies(result.hir, result.mir, semantic, report);
   auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
                                        result.sources, entryPath.string());

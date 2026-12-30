@@ -62,8 +62,7 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
       }
       const auto *body = findMirBody(mir, {MirBodyKind::Function, function.id});
       mir_detail::MirInvocationQueries queries(mir);
-      const auto invocations =
-          bodyGlobalInvocations(*body, hir, mir, types, queries);
+      const auto invocations = bodyGlobalInvocations(*body, hir, mir, queries);
       regionCount = generated.problem.regions.size();
       const auto solution = solve(generated.problem);
       verified = !verifySolution(generated.problem, solution);
@@ -190,7 +189,7 @@ GTI_UNIT_TEST(region_global_failure_cleanup_invocation) {
         row.accesses.writes.push_back(written);
     }
     TypeTable types(observed, schemes);
-    const auto rows = programGlobalEffects(hir, observed, types, local);
+    const auto rows = programGlobalEffects(hir, observed, local);
     if (const auto found = rows.find({MirBodyKind::Function, target});
         found != rows.end())
       retained = found->second.known &&
@@ -246,7 +245,7 @@ GTI_UNIT_TEST(region_global_holder_operations) {
       block.instructions.push_back(std::move(call));
       body.blocks.push_back(std::move(block));
       mir_detail::MirInvocationQueries queries(mir);
-      const auto rows = bodyGlobalInvocations(body, hir, mir, types, queries);
+      const auto rows = bodyGlobalInvocations(body, hir, mir, queries);
       if (!rows.empty())
         ++failures;
     }
@@ -279,7 +278,7 @@ GTI_UNIT_TEST(region_global_operation_code) {
         own.emplace(MirBodyKind::Destructor, one.id);
     const auto visit = [&](const MirBody &body) {
       mir_detail::MirInvocationQueries queries(mir);
-      const auto rows = bodyGlobalInvocations(body, hir, mir, types, queries);
+      const auto rows = bodyGlobalInvocations(body, hir, mir, queries);
       for (const auto &block : body.blocks)
         for (const auto &instruction : block.instructions) {
           const auto row = std::ranges::find(rows, instruction.id,
@@ -936,7 +935,7 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
                            bodyGlobalEffects(generated, solution, types, hir));
         continue;
       }
-      const auto direct = bodyGlobalCallEffects(*body, hir, mir, types, {});
+      const auto direct = bodyGlobalCallEffects(*body, hir, mir, {});
       if (direct.size() != 1) {
         ++failures;
         continue;
@@ -962,8 +961,7 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
         ++failures;
         continue;
       }
-      const auto calls =
-          bodyGlobalCallEffects(*body, hir, mir, types, transitive);
+      const auto calls = bodyGlobalCallEffects(*body, hir, mir, transitive);
       // These strings are fixture-only identity evidence, never a production
       // stable-site construction algorithm.
       std::map<MirInstructionId, std::string> sites;
@@ -1018,7 +1016,17 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
             });
       failures += regionGlobalObligationsSatisfied(*row, nullptr, nullptr);
       auto ordinary = generated;
-      failures += constrainGlobalBody(ordinary, solved, calls, types, hir);
+      // C can run whatever another part of the program gave it. That is a
+      // conflict for what is lent then, and nothing to anything else.
+      const bool constrained =
+          constrainGlobalBody(ordinary, solved, calls, types, hir);
+      const auto judged = solve(ordinary.problem);
+      if (!constrained || verifySolution(ordinary.problem, judged) ||
+          judged.conflicts.empty() == (live || name == "dormant")) {
+        std::cerr << name << ": " << judged.conflicts.size()
+                  << " conflicts with what C can run\n";
+        ++failures;
+      }
       failures += bodyGlobalCallbackObligations(generated, solved, calls, types,
                                                 hir, *body, mir, transitive, {})
                       .has_value();

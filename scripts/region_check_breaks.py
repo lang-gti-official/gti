@@ -743,7 +743,7 @@ brk('callbacks: erase the borrower identity', CHECKED,
 brk('callbacks: confuse two source units', CHECKED,
     'const auto prefix = field(unit) +',
     'const auto prefix = (BROKEN ? std::string() : field(unit)) +')
-brk('callbacks: omit recursive propagation', CHECKED, 'return programGlobalEffects(hir, program, types, local, &closedCalls);', 'return BROKEN ? local : programGlobalEffects(hir, program, types, local, &closedCalls);')
+brk('callbacks: omit recursive propagation', CHECKED, 'return programGlobalEffects(hir, program, local, &closedCalls);', 'return BROKEN ? local : programGlobalEffects(hir, program, local, &closedCalls);')
 brk('callbacks: drop conditions for an outer borrower', CHECKED,
     'row.obligations.insert(row.obligations.end(), extra->obligations.begin(),',
     'if (!BROKEN) row.obligations.insert(row.obligations.end(), extra->obligations.begin(),')
@@ -981,17 +981,26 @@ brk('a relayed task holds every input', 'src/compiler/semantic_region_schemes.cp
 brk('a callable that a base hides may end before the base', BODY,
     '      joinCallables(at, region, hidden, SlotKind::Value, what);\n', '      { if (!BROKEN) joinCallables(at, region, hidden, SlotKind::Value, what); }\n')
 brk('every body is also for callables of any lifetime', CHECK,
-    '      any = generated.unsupported.empty()', '      any = BROKEN || generated.unsupported.empty()')
+    '    if (any == had)\n      return false;\n', '    if (BROKEN && had)\n      return false;\n    if (BROKEN && signature != signatures.end() && signature->second && signature->second->passesCallables)\n      any = true;\n    if (any == had)\n      return false;\n')
 brk('a need that is new for such callables is no reason', CHECK,
-    '                  return longer != known.end() && shorter != known.end() &&\n', '                  return BROKEN || longer != known.end() && shorter != known.end() &&\n')
+    '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n')
 brk('a call may mix callables of one and of any lifetime', BODY,
-    '      for (const CallableGroup &group : groups)\n        if (', '      for (const CallableGroup &group : groups)\n        if (!BROKEN && ')
+    '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n')
 brk('a virtual method may give out a callable of its object as one for any lifetime', BODY,
     '        (signature.result && bound(*signature.result)))\n', '        (!BROKEN && signature.result && bound(*signature.result)))\n')
 brk('a virtual method may write a callable of its object as one for any lifetime', BODY,
     '        std::ranges::any_of(signature.parameters, bound) ||\n', '        (!BROKEN && std::ranges::any_of(signature.parameters, bound)) ||\n')
 brk('a direct call does not ask what the virtual method needs of its object', BODY,
     '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n')
+brk('code of another part of the program changes no global of a library', GLOBALS,
+    '      if (any || effects.accesses.chosenElsewhere)\n', '      if (!BROKEN && (any || effects.accesses.chosenElsewhere))\n')
+brk('a conflict is left to a program that never follows', CHECK,
+    '      if (programFollows && access.what == codeChosenElsewhere) {\n', '      if ((BROKEN || programFollows) && access.what == codeChosenElsewhere) {\n')
+brk('every conflict of a library is left to the program', CHECK,
+    '        ++report.leftToProgram;\n        continue;\n      }\n', '        ++report.leftToProgram;\n        continue;\n      }\n      if (BROKEN && programFollows)\n        continue;\n')
+brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
+    '  into.chosenElsewhere = !certain(into) && !certain(from) &&\n', '  into.chosenElsewhere = (BROKEN || (!certain(into) && !certain(from))) &&\n')
+
 
 order = []
 

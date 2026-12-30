@@ -127,9 +127,11 @@ class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes, bool digests,
-               const NativeConstantCoverage *constantCoverage = nullptr)
+               const NativeConstantCoverage *constantCoverage = nullptr,
+               bool programFollows = false)
       : hir(hir), program(program), schemes(schemes), digests(digests),
-        constantCoverage(constantCoverage), types(program, schemes, digests),
+        constantCoverage(constantCoverage), programFollows(programFollows),
+        types(program, schemes, digests),
         writtenTypes(schemes.declarations(), hir, program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -185,7 +187,7 @@ public:
                 revisit({MirBodyKind::Function, base.method});
       }
       auto refreshed =
-          programGlobalEffects(hir, program, types, localGlobals, &closedCalls);
+          programGlobalEffects(hir, program, localGlobals, &closedCalls);
       if (refreshed == globalRows)
         break;
       globalRows = std::move(refreshed);
@@ -245,6 +247,7 @@ private:
   RegionSchemeProvider &schemes;
   const bool digests;
   const NativeConstantCoverage *constantCoverage;
+  const bool programFollows;
   TypeTable types;
   InferredTable inferred;
   // Adds to what callers of `key` provide. Overrides add to their bases, so
@@ -544,8 +547,8 @@ private:
 
   // Each row of global effects has those of its own body and of all it calls.
   void confirmGlobalRows() {
-    for (const Key &key : unsettledGlobalEffects(
-             hir, program, types, localGlobals, globalRows, &closedCalls))
+    for (const Key &key : unsettledGlobalEffects(hir, program, localGlobals,
+                                                 globalRows, &closedCalls))
       if (reports.contains(key))
         failed(key, "global effects that leave out a call");
   }
@@ -1371,8 +1374,8 @@ private:
           if (!instruction.tombstone)
             sites.emplace(instruction.id,
                           prefix + std::to_string(sites.size()));
-      const auto calls = bodyGlobalCallEffects(*body, hir, program, types,
-                                               globalRows, &closedCalls);
+      const auto calls =
+          bodyGlobalCallEffects(*body, hir, program, globalRows, &closedCalls);
       const auto extra = bodyGlobalCallbackObligations(
           generated, solution, calls, types, hir, *body, program, globalRows,
           sites, &closedCalls);
@@ -1388,7 +1391,7 @@ private:
     // Invocation families already reached their fixed point in globalRows.
     // Adding obligations cannot create new invocations. Propagate through
     // every caller, including recursive components with no ambient loans.
-    return programGlobalEffects(hir, program, types, local, &closedCalls);
+    return programGlobalEffects(hir, program, local, &closedCalls);
   }
 
   void check(const Key &key, RegionBodyReport &report) {
@@ -1401,6 +1404,7 @@ private:
       report.instructions = body.instructionCount();
     }
     report.errors.clear();
+    report.leftToProgram = 0;
     diagnosticProblems.erase(key);
     uncertainEdits.erase(key);
 
@@ -1459,8 +1463,8 @@ private:
         });
     if (ambientBorrow) {
       globalCandidates.insert(key);
-      const auto calls = bodyGlobalCallEffects(body, hir, program, types,
-                                               globalRows, &closedCalls);
+      const auto calls =
+          bodyGlobalCallEffects(body, hir, program, globalRows, &closedCalls);
       if (localGlobals[key].known && !report.verification &&
           constrainGlobalBody(generated, solution, calls, types, hir)) {
         report.unsupported.erase(std::string(globalGuard));
@@ -1482,6 +1486,10 @@ private:
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
+      if (programFollows && access.what == codeChosenElsewhere) {
+        ++report.leftToProgram;
+        continue;
+      }
       const auto thread =
           problem.accesses[conflict.access].kind == AccessKind::EndBody ||
                   access.what == "the end of its storage"
@@ -2991,21 +2999,22 @@ private:
 } // namespace
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
-                               RegionSchemeProvider &schemes, bool digests) {
+                               RegionSchemeProvider &schemes, bool digests,
+                               bool programFollows) {
   const auto start = Clock::now();
-  RegionCheckReport report = ProgramCheck(hir, mir, schemes, digests).run();
+  RegionCheckReport report =
+      ProgramCheck(hir, mir, schemes, digests, nullptr, programFollows).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
 }
 
-RegionCheckReport
-checkRegionsWithConstantCoverage(const HirProgram &hir, const MirProgram &mir,
-                                 RegionSchemeProvider &schemes,
-                                 const NativeConstantCoverage *coverage) {
+RegionCheckReport checkRegionsWithConstantCoverage(
+    const HirProgram &hir, const MirProgram &mir, RegionSchemeProvider &schemes,
+    const NativeConstantCoverage *coverage, bool programFollows) {
   const auto start = Clock::now();
   RegionCheckReport report =
-      ProgramCheck(hir, mir, schemes, false, coverage).run();
+      ProgramCheck(hir, mir, schemes, false, coverage, programFollows).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;

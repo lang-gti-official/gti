@@ -506,7 +506,7 @@ std::optional<RegionGlobalEffects> bodyGlobalCallbackObligations(
       if (!instruction.tombstone &&
           !instructionIds.insert(instruction.id).second)
         return std::nullopt;
-  const auto replayed = bodyGlobalCallEffects(mirBody, hir, mirProgram, types,
+  const auto replayed = bodyGlobalCallEffects(mirBody, hir, mirProgram,
                                               calleeEffects, closedCalls);
   if (replayed != calls)
     return std::nullopt;
@@ -695,9 +695,11 @@ bool constrainGlobalBody(
   for (const auto &[instruction, effects] : calls) {
     const auto point = body.instructionPoints.find(instruction);
     if (point == body.instructionPoints.end() || !effects.known ||
-        !effects.outputs.empty() || !effects.obligations.empty() ||
-        effects.invokesNativeCallbacks || effects.invokesFunctionPointers)
+        !effects.outputs.empty() || !effects.obligations.empty())
       return false;
+    // Another compilation can have given out any function for such a call.
+    const bool any =
+        effects.invokesNativeCallbacks || effects.invokesFunctionPointers;
     const auto add = [&](const RegionGlobalPlace &place, AccessKind kind) {
       added.push_back({point->second, addPlace(place), kind, std::nullopt,
                        instruction,
@@ -714,12 +716,16 @@ bool constrainGlobalBody(
         continue;
       const bool foreign = borrow.declaration.foreignStorage;
       const RegionGlobalPlace root{borrow.origin.place.storage, {}};
-      if (effects.accesses.readsAll ||
+      const bool certain = !effects.accesses.chosenElsewhere;
+      if ((certain && effects.accesses.readsAll) ||
           (foreign && effects.accesses.readsForeign))
         add(root, AccessKind::Read);
-      if (effects.accesses.writesAll ||
+      if ((certain && effects.accesses.writesAll) ||
           (foreign && effects.accesses.writesForeign))
         add(root, AccessKind::Write);
+      if (any || effects.accesses.chosenElsewhere)
+        added.push_back({point->second, addPlace(root), AccessKind::Write,
+                         std::nullopt, instruction, codeChosenElsewhere});
     }
   }
   for (const Point at : body.suspensions)
@@ -806,52 +812,17 @@ bool emptyGlobalBody(const HirProgram &hir, const MirProgram &program,
 
 void mergeAccesses(RegionGlobalAccesses &into,
                    const RegionGlobalAccesses &from) {
+  const auto certain = [](const RegionGlobalAccesses &one) {
+    return (one.readsAll || one.writesAll) && !one.chosenElsewhere;
+  };
+  into.chosenElsewhere = !certain(into) && !certain(from) &&
+                         (into.chosenElsewhere || from.chosenElsewhere);
   into.readsAll |= from.readsAll;
   into.writesAll |= from.writesAll;
   into.readsForeign |= from.readsForeign;
   into.writesForeign |= from.writesForeign;
   into.reads.insert(into.reads.end(), from.reads.begin(), from.reads.end());
   into.writes.insert(into.writes.end(), from.writes.begin(), from.writes.end());
-}
-
-// Read/write-all bounds what a call accesses, but does not say where a
-// borrowed result or a lifetime written through an input comes from.
-bool unknownGlobalAcquisition(const SemanticType &result,
-                              const std::vector<SemanticType> &parameters,
-                              const MirFunctionInstance *function,
-                              const MirProgram &program, TypeTable &types) {
-  bool incomplete = false;
-  types.setReport([&](std::string) { incomplete = true; });
-  bool borrowed = types.slots(result) != 0;
-  const auto writable = [&](const SemanticType &type) {
-    const auto &layout = types.layout(type);
-    return std::ranges::any_of(layout.variance, [](RegionVariance variance) {
-      return variance != RegionVariance::Covariant;
-    });
-  };
-  for (const auto &parameter : parameters)
-    borrowed |= writable(parameter);
-  if (function && function->owner && !function->staticMember) {
-    if (const auto *owner = program.findClassInstance(*function->owner)) {
-      // Read-only shells can still contain shared-writable storage. Preserve
-      // its invariant/contravariant inner slots when composing the reference.
-      const auto access =
-          function->receiverMutability == ReceiverMutability::ReadOnly
-              ? AccessMode::ReadOnly
-              : AccessMode::Mutable;
-      borrowed |= writable(SemanticType::referenceTo(owner->type, access));
-    } else
-      incomplete = true;
-  }
-  types.setReport({});
-  return borrowed || incomplete;
-}
-
-bool unknownGlobalAcquisition(const MirFunctionInstance *function,
-                              const MirProgram &program, TypeTable &types) {
-  return !function || unknownGlobalAcquisition(function->returnType,
-                                               function->parameterTypes,
-                                               function, program, types);
 }
 
 bool foreignDeclaration(const MirFunctionInstance &target,
@@ -1128,11 +1099,9 @@ ClosedCalls::overrides(const MirFunctionInstance &method) const {
   return {found.begin(), found.end()};
 }
 
-static std::vector<GlobalInvocation>
-collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
-                         const MirProgram &program, TypeTable *types,
-                         mir_detail::MirInvocationQueries &queries,
-                         const ClosedCalls *calls) {
+std::vector<GlobalInvocation> bodyGlobalInvocations(
+    const MirBody &body, const HirProgram &hir, const MirProgram &program,
+    mir_detail::MirInvocationQueries &queries, const ClosedCalls *calls) {
   const bool closed = calls && calls->closed();
   std::vector<GlobalInvocation> result;
   for (const MirBlock &block : body.blocks) {
@@ -1144,6 +1113,13 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
       GlobalInvocation node{.instruction = instruction.id};
       const auto all = [&] {
         node.direct.accesses.readsAll = node.direct.accesses.writesAll = true;
+        node.direct.accesses.chosenElsewhere = false;
+      };
+      // Code that a part of the program chooses which is not here.
+      const auto chosenElsewhere = [&] {
+        RegionGlobalAccesses any{.readsAll = true, .writesAll = true};
+        any.chosenElsewhere = !closed;
+        mergeAccesses(node.direct.accesses, any);
       };
       const auto destroy = [&](const MirDropType &type) {
         if (!mirDropHasPolymorphicCleanup(type))
@@ -1152,7 +1128,7 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
         if (run)
           node.invokes.insert(node.invokes.end(), run->begin(), run->end());
         else
-          all();
+          chosenElsewhere();
       };
       // Conversions are not calls. The owning MIR invocation query knows
       // construction, reached TLS initializers and exact cleanup schedules.
@@ -1202,10 +1178,10 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           node.direct.accesses.readsForeign = true;
           node.direct.accesses.writesForeign = true;
         } else if (instruction.dispatch != CallDispatch::Static) {
-          all();
+          // It may touch every global, but lends none that can change: no body
+          // may lend one for longer than it runs (LC-8).
+          chosenElsewhere();
           boundary = false;
-          if (!types || unknownGlobalAcquisition(callee, program, *types))
-            node.direct.known = false;
         } else if (callee && callee->linkage == LanguageLinkage::C &&
                    callee->definitionKind == MirDefinitionKind::Declaration &&
                    !instruction.nativeCalleeType &&
@@ -1215,9 +1191,7 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
                    instruction.intrinsic == IntrinsicKind::None &&
                    node.invokes.size() == 1 &&
                    node.invokes.front() ==
-                       CalleeKey{MirBodyKind::Function, callee->id} &&
-                   types &&
-                   !unknownGlobalAcquisition(callee, program, *types)) {
+                       CalleeKey{MirBodyKind::Function, callee->id}) {
           // There is no GTI body at this edge. Foreign storage is directly
           // accessible, and any callback handed out earlier can run now.
           // The linked family remains required even for a no-argument call.
@@ -1226,23 +1200,15 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
           node.direct.accesses.readsForeign = true;
           node.direct.accesses.writesForeign = true;
           node.direct.invokesNativeCallbacks = true;
-        } else if (instruction.nativeCalleeType && types &&
-                   !unknownGlobalAcquisition(instruction.info.type,
-                                             instruction.parameterTypes,
-                                             nullptr, program, *types)) {
-          // Another compilation can choose any function for this pointer.
-          all();
-          boundary = false;
-          node.invokes.clear();
-        } else if (instruction.nativeCalleeType ||
-                   instruction.nativeCallbackAdapter ||
+        } else if (foreign ||
                    (callee && callee->linkage == LanguageLinkage::C) ||
                    instruction.intrinsic ==
                        IntrinsicKind::FunctionPointerInvoke) {
-          // Requires the complete linked conversion family, even when a
-          // native function's lifetime contract is closed. Local MIR cannot
-          // certify an empty callback family for a separate compilation.
-          node.direct.known = false;
+          // Another compilation can choose any function for this pointer, or
+          // for what C calls back. Again it lends no global that can change.
+          chosenElsewhere();
+          boundary = false;
+          node.invokes.clear();
         } else if (instruction.intrinsic != IntrinsicKind::None ||
                    instruction.synchronization.kind !=
                        SynchronizationOperationKind::None) {
@@ -1357,30 +1323,13 @@ collectGlobalInvocations(const MirBody &body, const HirProgram &hir,
   return result;
 }
 
-std::vector<GlobalInvocation>
-bodyGlobalInvocations(const MirBody &body, const HirProgram &hir,
-                      const MirProgram &program, TypeTable &types,
-                      mir_detail::MirInvocationQueries &queries,
-                      const ClosedCalls *calls) {
-  return collectGlobalInvocations(body, hir, program, &types, queries, calls);
-}
-std::vector<GlobalInvocation>
-bodyClosedGlobalInvocations(const MirBody &body, const HirProgram &hir,
-                            const MirProgram &program,
-                            mir_detail::MirInvocationQueries &queries) {
-  return collectGlobalInvocations(body, hir, program, nullptr, queries,
-                                  nullptr);
-}
-
-std::map<MirInstructionId, RegionGlobalEffects>
-bodyGlobalCallEffects(const MirBody &body, const HirProgram &hir,
-                      const MirProgram &program, TypeTable &types,
-                      const GlobalEffectsTable &effects,
-                      const ClosedCalls *calls) {
+std::map<MirInstructionId, RegionGlobalEffects> bodyGlobalCallEffects(
+    const MirBody &body, const HirProgram &hir, const MirProgram &program,
+    const GlobalEffectsTable &effects, const ClosedCalls *calls) {
   mir_detail::MirInvocationQueries queries(program);
   std::map<MirInstructionId, RegionGlobalEffects> result;
   for (const auto &invocation :
-       bodyGlobalInvocations(body, hir, program, types, queries, calls)) {
+       bodyGlobalInvocations(body, hir, program, queries, calls)) {
     auto row = invocation.direct;
     for (const auto &callee : invocation.invokes) {
       const auto found = effects.find(callee);
@@ -1399,7 +1348,6 @@ bodyGlobalCallEffects(const MirBody &body, const HirProgram &hir,
 
 GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
                                         const MirProgram &program,
-                                        TypeTable &types,
                                         const GlobalEffectsTable &local,
                                         const ClosedCalls *calls) {
   struct Node {
@@ -1421,7 +1369,7 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
     if (!node.direct.known)
       continue;
     for (const auto &invocation :
-         bodyGlobalInvocations(*body, hir, program, types, queries, calls)) {
+         bodyGlobalInvocations(*body, hir, program, queries, calls)) {
       mergeInvokedEffects(node.direct, invocation.direct);
       node.invokes.insert(invocation.invokes.begin(), invocation.invokes.end());
     }
@@ -1464,7 +1412,6 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
 
 std::vector<CalleeKey> unsettledGlobalEffects(const HirProgram &hir,
                                               const MirProgram &program,
-                                              TypeTable &types,
                                               const GlobalEffectsTable &local,
                                               const GlobalEffectsTable &rows,
                                               const ClosedCalls *calls) {
@@ -1502,7 +1449,7 @@ std::vector<CalleeKey> unsettledGlobalEffects(const HirProgram &hir,
                         ? emptyGlobalBody(hir, program, address, *body)
                         : has(row, own->second);
     for (const auto &invocation :
-         bodyGlobalInvocations(*body, hir, program, types, queries, calls)) {
+         bodyGlobalInvocations(*body, hir, program, queries, calls)) {
       complete =
           complete && has(row, invocation.direct) &&
           std::ranges::all_of(invocation.invokes, [&](const CalleeKey &callee) {

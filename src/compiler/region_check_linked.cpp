@@ -768,7 +768,7 @@ hostedStartupRegionComparison(const FrontendResult &built) {
       built.hir, persistentInstanceIdentities(built.semantics, built.hir));
   mir_detail::MirInvocationQueries queries(built.mir);
   const auto invocations =
-      regions::bodyClosedGlobalInvocations(body, built.hir, built.mir, queries);
+      regions::bodyGlobalInvocations(body, built.hir, built.mir, queries);
   // Check the actual invocation edges against the independently verified
   // plan. An omitted entry (or constructor) is not evidence of no effects.
   std::map<MirInstructionId, std::set<regions::CalleeKey>> calls;

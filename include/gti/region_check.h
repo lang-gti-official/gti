@@ -180,6 +180,8 @@ struct RegionBodyReport {
   std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
+  // Conflicts with code that only the program that uses this library knows.
+  std::size_t leftToProgram = 0;
   // Set when the independent verifier refuses the solver's answer.
   std::optional<std::string> verification;
   // Relations callers must satisfy (LC-7), between positions in the
@@ -269,8 +271,14 @@ struct RegionCheckObservation {
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
                                              const MirProgram &mir,
                                              RegionSchemeProvider &schemes,
-                                             bool digests = false);
+                                             bool digests = false,
+                                             bool programFollows = false);
 
+// With `programFollows`, this is a library that GTI programs use. A program is
+// judged with all bodies of its libraries, and knows the code that a callback,
+// a virtual call or a destructor runs. A conflict with nothing but such code is
+// then left to it, and counted in `leftToProgram`.
+//
 // A declaration location shared by the diagnostic and comparison paths.
 [[nodiscard]] std::optional<SourceSpan>
 regionDeclaration(const HirProgram &hir, MirBodyAddress address);
@@ -441,7 +449,7 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 [[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "18-inherited-fields-and-union-members";
+    "19-relayed-tasks-and-hidden-callables";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);

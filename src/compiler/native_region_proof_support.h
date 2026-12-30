@@ -32,8 +32,7 @@ private:
 
 // Public checkRegions remains strict. Only final private issuance supplies
 // coverage obtained from its own successfully checked wider graph.
-[[nodiscard]] RegionCheckReport
-checkRegionsWithConstantCoverage(const HirProgram &hir, const MirProgram &mir,
-                                 RegionSchemeProvider &schemes,
-                                 const NativeConstantCoverage *coverage);
+[[nodiscard]] RegionCheckReport checkRegionsWithConstantCoverage(
+    const HirProgram &hir, const MirProgram &mir, RegionSchemeProvider &schemes,
+    const NativeConstantCoverage *coverage, bool programFollows = false);
 } // namespace lang
