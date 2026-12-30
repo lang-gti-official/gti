@@ -10597,10 +10597,23 @@ auto SemanticVisitor::Impl::loanPlace(const Expr *expression)
   return {};
 }
 
-auto SemanticVisitor::Impl::loanPlacesOverlap(const SemanticLoanPlace &left,
-                                              const SemanticLoanPlace &right)
+auto SemanticVisitor::Impl::isUnionMember(SymbolId field) const -> bool {
+  return std::any_of(
+      classes.begin(), classes.end(), [&](const ClassInfo &owner) {
+        return owner.kind == ClassKind::Union &&
+               std::any_of(owner.members.begin(), owner.members.end(),
+                           [&](const auto &member) {
+                             return symbolForDeclaration(
+                                        member.second.symbol.declaration) ==
+                                    field;
+                           });
+      });
+}
+
+auto SemanticVisitor::Impl::loanPlacesOverlap(
+    const SemanticLoanPlace &left, const SemanticLoanPlace &right) const
     -> bool {
-  return placesMayOverlap(left, right);
+  return placesMayOverlap(left, right, unionMemberQuery());
 }
 
 auto SemanticVisitor::Impl::accessDependency(const SemanticPlace &place) const

@@ -1,0 +1,35 @@
+// A value written through one member cannot remove the bounds check of another.
+//@ run-fail
+//@ opt: O3
+//@ reason: calls carry known member values between methods
+//@ exit-code: 70
+//@ stderr-contains: runtime error[GTI-R0007]
+[[c_abi]] struct Pair {
+  mut int first;
+  mut int second;
+};
+union Pairs {
+  mut Pair left;
+  mut Pair right;
+};
+class Cell {
+public:
+  mut Pairs pairs{};
+  Cell() {}
+  void set_left() mut {
+    unsafe { this.pairs.left.second = 1; }
+  }
+  void set_right() mut {
+    unsafe { this.pairs.right.second = 77; }
+  }
+  int left() {
+    unsafe { return this.pairs.left.second; }
+  }
+};
+int main() {
+  int values[4] = {1, 2, 3, 4};
+  mut Cell cell{};
+  cell.set_left();
+  cell.set_right();
+  return values[cell.left()];
+}
