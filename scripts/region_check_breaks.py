@@ -71,8 +71,11 @@ brk('who has an object is not judged again when its class needs more', CHECK,
 
 # --- the other rules about the whole program, each with a pass that rechecks it
 brk('global effects reach only the direct caller', 'src/compiler/regions/globals.cpp',
-    '        result[key] = std::move(next);\n        changed = true;\n',
-    '        result[key] = std::move(next);\n        changed = !BROKEN;\n')
+    '        append(group.writes, groups[other].writes);\n',
+    '        if (!BROKEN) append(group.writes, groups[other].writes);\n')
+brk('a body that lends a global may be called in a circle', 'src/compiler/regions/globals.cpp',
+    '    group.known &= !(circle && group.lends);\n',
+    '    group.known &= BROKEN || !(circle && group.lends);\n')
 brk('who calls a doubted body is not doubted further', CHECK,
     '          if (seen.insert(caller).second)\n            doubted.push_back(caller);',
     '          if (seen.insert(caller).second && !BROKEN)\n            doubted.push_back(caller);')

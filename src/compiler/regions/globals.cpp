@@ -1346,15 +1346,250 @@ std::map<MirInstructionId, RegionGlobalEffects> bodyGlobalCallEffects(
   return result;
 }
 
-GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
-                                        const MirProgram &program,
-                                        const GlobalEffectsTable &local,
-                                        const ClosedCalls *calls) {
+namespace {
+// What bodies touch when they and all that they run have run. Bodies that
+// reach each other touch the same, so each such group is looked at once.
+class EffectsClosure {
+public:
   struct Node {
     RegionGlobalEffects direct;
     std::set<CalleeKey> invokes;
   };
-  std::map<CalleeKey, Node> nodes;
+
+  explicit EffectsClosure(std::map<CalleeKey, Node> &nodes) {
+    for (auto &[key, node] : nodes) {
+      if (node.direct.known)
+        try {
+          node.direct = canonicalRegionGlobalEffects(std::move(node.direct));
+        } catch (const std::invalid_argument &) {
+          node.direct = {};
+        }
+      positions.emplace(key, bodies.size());
+      bodies.push_back({.node = &node});
+    }
+    for (Body &body : bodies) {
+      body.known = body.node->direct.known;
+      for (const CalleeKey &callee : body.node->invokes) {
+        const auto found = positions.find(callee);
+        if (found == positions.end())
+          body.known = false;
+        else
+          body.runs.push_back(found->second);
+      }
+      if (!body.known)
+        body.runs.clear();
+    }
+    number(places, [](const RegionGlobalEffects &row, const auto &add) {
+      for (const auto *set : {&row.accesses.reads, &row.accesses.writes})
+        for (const auto &place : *set)
+          add(place);
+    });
+    number(obligations, [](const RegionGlobalEffects &row, const auto &add) {
+      for (const auto &obligation : row.obligations)
+        add(obligation);
+    });
+  }
+
+  GlobalEffectsTable run() {
+    for (std::size_t body = 0; body < bodies.size(); ++body)
+      if (!bodies[body].index)
+        visit(body);
+    std::vector<std::vector<std::size_t>> members(groups.size());
+    for (std::size_t body = 0; body < bodies.size(); ++body)
+      members[bodies[body].group].push_back(body);
+    std::vector<RegionGlobalEffects> rows(bodies.size());
+    for (std::size_t group = 0; group < groups.size(); ++group) {
+      if (!groups[group].known)
+        continue;
+      const RegionGlobalEffects shared = rowOf(groups[group]);
+      for (const std::size_t body : members[group]) {
+        rows[body] = shared;
+        rows[body].outputs = bodies[body].node->direct.outputs;
+      }
+    }
+    GlobalEffectsTable result;
+    for (const auto &[key, body] : positions)
+      result.emplace_hint(result.end(), key, std::move(rows[body]));
+    return result;
+  }
+
+private:
+  struct Body {
+    const Node *node;
+    bool known = false;
+    std::vector<std::size_t> runs;
+    // Tarjan's numbers. Zero is a body that was not visited.
+    std::size_t index = 0;
+    std::size_t low = 0;
+    bool open = false;
+    std::size_t group = 0;
+  };
+  struct Group {
+    bool known = true;
+    // Whether a member lends a global. No caller can name what it gets.
+    bool lends = false;
+    RegionGlobalEffects flags{.known = true};
+    std::vector<std::size_t> reads, writes, obligations;
+  };
+
+  // Numbers each fact once, in the order that a row lists them.
+  template <typename Fact, typename Each>
+  void number(std::vector<const Fact *> &facts, const Each &each) {
+    for (const Body &body : bodies)
+      each(body.node->direct,
+           [&](const Fact &fact) { facts.push_back(&fact); });
+    std::ranges::sort(facts, {},
+                      [](const Fact *fact) -> const Fact & { return *fact; });
+    const auto same = std::ranges::unique(
+        facts, [](const Fact *a, const Fact *b) { return *a == *b; });
+    facts.erase(same.begin(), same.end());
+  }
+
+  template <typename Fact>
+  static std::size_t numberOf(const std::vector<const Fact *> &facts,
+                              const Fact &fact) {
+    return static_cast<std::size_t>(
+        std::ranges::lower_bound(
+            facts, fact, {},
+            [](const Fact *one) -> const Fact & { return *one; }) -
+        facts.begin());
+  }
+
+  // Tarjan's algorithm closes each group after all that it runs. A path
+  // through a program can be long, so this keeps its own stack.
+  void visit(std::size_t first) {
+    std::vector<std::pair<std::size_t, std::size_t>> path{{first, 0}};
+    enter(first);
+    while (!path.empty()) {
+      auto &[body, next] = path.back();
+      if (next < bodies[body].runs.size()) {
+        const std::size_t callee = bodies[body].runs[next++];
+        if (!bodies[callee].index) {
+          enter(callee);
+          path.emplace_back(callee, 0);
+        } else if (bodies[callee].open) {
+          bodies[body].low = std::min(bodies[body].low, bodies[callee].index);
+        }
+        continue;
+      }
+      const std::size_t done = body;
+      path.pop_back();
+      if (!path.empty())
+        bodies[path.back().first].low =
+            std::min(bodies[path.back().first].low, bodies[done].low);
+      if (bodies[done].low == bodies[done].index)
+        close(done);
+    }
+  }
+  void enter(std::size_t body) {
+    bodies[body].index = bodies[body].low = ++visited;
+    bodies[body].open = true;
+    stack.push_back(body);
+  }
+
+  void close(std::size_t root) {
+    const std::size_t number = groups.size();
+    std::vector<std::size_t> members;
+    do {
+      members.push_back(stack.back());
+      stack.pop_back();
+      bodies[members.back()].open = false;
+      bodies[members.back()].group = number;
+    } while (members.back() != root);
+
+    const std::set<std::size_t> inside(members.begin(), members.end());
+    Group group;
+    std::set<std::size_t> others;
+    bool circle = false;
+    for (const std::size_t member : members) {
+      const Body &body = bodies[member];
+      const RegionGlobalEffects &direct = body.node->direct;
+      group.known &= body.known;
+      group.lends |= !direct.outputs.empty();
+      addFlags(group.flags, direct);
+      for (const std::size_t callee : body.runs)
+        if (inside.contains(callee))
+          circle = true;
+        else
+          others.insert(bodies[callee].group);
+      for (const auto &place : direct.accesses.reads)
+        group.reads.push_back(numberOf(places, place));
+      for (const auto &place : direct.accesses.writes)
+        group.writes.push_back(numberOf(places, place));
+      for (const auto &obligation : direct.obligations)
+        group.obligations.push_back(numberOf(obligations, obligation));
+    }
+    for (const std::size_t other : others)
+      group.known &= groups[other].known && !groups[other].lends;
+    group.known &= !(circle && group.lends);
+    if (group.known)
+      for (const std::size_t other : others) {
+        addFlags(group.flags, groups[other].flags);
+        append(group.reads, groups[other].reads);
+        append(group.writes, groups[other].writes);
+        append(group.obligations, groups[other].obligations);
+      }
+    once(group.reads, places.size());
+    once(group.writes, places.size());
+    once(group.obligations, obligations.size());
+    groups.push_back(std::move(group));
+  }
+
+  static void addFlags(RegionGlobalEffects &into,
+                       const RegionGlobalEffects &from) {
+    RegionGlobalAccesses flags;
+    flags.readsAll = from.accesses.readsAll;
+    flags.writesAll = from.accesses.writesAll;
+    flags.readsForeign = from.accesses.readsForeign;
+    flags.writesForeign = from.accesses.writesForeign;
+    flags.chosenElsewhere = from.accesses.chosenElsewhere;
+    mergeAccesses(into.accesses, flags);
+    into.invokesNativeCallbacks |= from.invokesNativeCallbacks;
+    into.invokesFunctionPointers |= from.invokesFunctionPointers;
+  }
+  static void append(std::vector<std::size_t> &into,
+                     const std::vector<std::size_t> &from) {
+    into.insert(into.end(), from.begin(), from.end());
+  }
+  // Sorted, and without repeats. Large groups repeat most facts often.
+  static void once(std::vector<std::size_t> &facts, std::size_t count) {
+    std::vector<bool> seen(count);
+    std::erase_if(facts, [&](const std::size_t fact) {
+      const bool again = seen[fact];
+      seen[fact] = true;
+      return again;
+    });
+    std::ranges::sort(facts);
+  }
+
+  RegionGlobalEffects rowOf(const Group &group) const {
+    RegionGlobalEffects row = group.flags;
+    const auto list = [](const auto &numbers, const auto &facts, auto &into) {
+      into.reserve(numbers.size());
+      for (const std::size_t fact : numbers)
+        into.push_back(*facts[fact]);
+    };
+    list(group.reads, places, row.accesses.reads);
+    list(group.writes, places, row.accesses.writes);
+    list(group.obligations, obligations, row.obligations);
+    return row;
+  }
+
+  std::map<CalleeKey, std::size_t> positions;
+  std::vector<Body> bodies;
+  std::vector<const RegionGlobalPlace *> places;
+  std::vector<const RegionGlobalObligation *> obligations;
+  std::vector<Group> groups;
+  std::vector<std::size_t> stack;
+  std::size_t visited = 0;
+};
+} // namespace
+
+GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
+                                        const MirProgram &program,
+                                        const GlobalEffectsTable &local,
+                                        const ClosedCalls *calls) {
+  std::map<CalleeKey, EffectsClosure::Node> nodes;
   mir_detail::MirInvocationQueries queries(program);
   for (const auto address : enumerateMirBodyAddresses(program)) {
     const MirBody *body = findMirBody(program, address);
@@ -1376,38 +1611,7 @@ GlobalEffectsTable programGlobalEffects(const HirProgram &hir,
     if (!node.direct.known)
       node.direct = {};
   }
-  GlobalEffectsTable result;
-  for (const auto &[key, node] : nodes)
-    result[key] = node.direct;
-  bool changed;
-  do {
-    changed = false;
-    for (const auto &[key, node] : nodes) {
-      RegionGlobalEffects next = node.direct;
-      if (next.known)
-        for (const auto &callee : node.invokes) {
-          const auto found = result.find(callee);
-          if (found == result.end() || !found->second.known ||
-              !found->second.outputs.empty()) {
-            next = {};
-            break;
-          }
-          mergeInvokedEffects(next, found->second);
-        }
-      if (next.known) {
-        try {
-          next = canonicalRegionGlobalEffects(next);
-        } catch (const std::invalid_argument &) {
-          next = {};
-        }
-      }
-      if (result.at(key) != next) {
-        result[key] = std::move(next);
-        changed = true;
-      }
-    }
-  } while (changed);
-  return result;
+  return EffectsClosure(nodes).run();
 }
 
 std::vector<CalleeKey> unsettledGlobalEffects(const HirProgram &hir,
@@ -1418,42 +1622,97 @@ std::vector<CalleeKey> unsettledGlobalEffects(const HirProgram &hir,
   std::vector<CalleeKey> result;
   mir_detail::MirInvocationQueries queries(program);
   const RegionGlobalEffects unknown;
-  const auto rowOf = [&](const CalleeKey &key) -> const RegionGlobalEffects & {
-    const auto found = rows.find(key);
-    return found == rows.end() ? unknown : found->second;
+  // An effect is in a row if adding it changes nothing. Rows are sorted.
+  const auto lists = [](const auto &all, const auto &some) {
+    return std::ranges::all_of(some, [&](const auto &fact) {
+      return std::ranges::binary_search(all, fact);
+    });
   };
-  // An effect is in a row if adding it changes nothing.
-  const auto has = [](const RegionGlobalEffects &row,
-                      const RegionGlobalEffects &effect) {
-    RegionGlobalEffects both = row;
-    mergeInvokedEffects(both, effect);
-    if (!both.known)
+  const auto has = [&](const RegionGlobalEffects &row,
+                       const RegionGlobalEffects &effect) {
+    if (!effect.known || !effect.outputs.empty() ||
+        effect.invokesNativeCallbacks > row.invokesNativeCallbacks ||
+        effect.invokesFunctionPointers > row.invokesFunctionPointers)
       return false;
+    const auto flags = [](const RegionGlobalAccesses &from) {
+      RegionGlobalAccesses only;
+      only.readsAll = from.readsAll;
+      only.writesAll = from.writesAll;
+      only.readsForeign = from.readsForeign;
+      only.writesForeign = from.writesForeign;
+      only.chosenElsewhere = from.chosenElsewhere;
+      return only;
+    };
+    RegionGlobalAccesses both = flags(row.accesses);
+    mergeAccesses(both, flags(effect.accesses));
+    return both == flags(row.accesses) &&
+           lists(row.accesses.reads, effect.accesses.reads) &&
+           lists(row.accesses.writes, effect.accesses.writes) &&
+           lists(row.obligations, effect.obligations);
+  };
+  const auto canonical = [](const RegionGlobalEffects &row) {
     try {
-      return canonicalRegionGlobalEffects(both) == row;
+      return canonicalRegionGlobalEffects(row) == row;
     } catch (const std::invalid_argument &) {
       return false;
     }
+  };
+  // Many bodies have the same row, so whether one has the other is asked once.
+  std::vector<const RegionGlobalEffects *> distinct{&unknown};
+  std::vector<bool> sound{false};
+  std::map<std::tuple<std::size_t, std::size_t, std::size_t, std::string_view>,
+           std::vector<std::size_t>>
+      alike;
+  std::map<CalleeKey, std::size_t> numbers;
+  for (const auto &[key, row] : rows) {
+    const auto &reads = row.accesses.reads;
+    const auto &writes = row.accesses.writes;
+    auto &candidates =
+        alike[{reads.size(), writes.size(), row.obligations.size(),
+               writes.empty() ? std::string_view() : writes.back().storage}];
+    const auto same = std::ranges::find_if(
+        candidates, [&](std::size_t one) { return *distinct[one] == row; });
+    if (same != candidates.end()) {
+      numbers.emplace(key, *same);
+      continue;
+    }
+    numbers.emplace(key, distinct.size());
+    candidates.push_back(distinct.size());
+    distinct.push_back(&row);
+    sound.push_back(canonical(row));
+  }
+  const auto numberOf = [&](const CalleeKey &key) {
+    const auto found = numbers.find(key);
+    return found == numbers.end() ? std::size_t{0} : found->second;
+  };
+  std::map<std::pair<std::size_t, std::size_t>, bool> answers;
+  const auto hasRow = [&](std::size_t row, std::size_t callee) {
+    const auto [found, added] = answers.try_emplace({row, callee}, false);
+    if (added)
+      found->second = has(*distinct[row], *distinct[callee]);
+    return found->second;
   };
   for (const auto address : enumerateMirBodyAddresses(program)) {
     const MirBody *body = findMirBody(program, address);
     if (!body || address.kind == MirBodyKind::HostedStartup)
       continue;
     const CalleeKey key{address.kind, address.owner};
-    const RegionGlobalEffects &row = rowOf(key);
+    const std::size_t number = numberOf(key);
+    const RegionGlobalEffects &row = *distinct[number];
     // A row that says nothing is refused by whoever reads it.
     if (!row.known)
       continue;
     const auto own = local.find(key);
-    bool complete = own == local.end()
-                        ? emptyGlobalBody(hir, program, address, *body)
-                        : has(row, own->second);
+    bool complete =
+        sound[number] &&
+        (own == local.end() ? emptyGlobalBody(hir, program, address, *body)
+                            : has(row, own->second));
     for (const auto &invocation :
          bodyGlobalInvocations(*body, hir, program, queries, calls)) {
       complete =
           complete && has(row, invocation.direct) &&
           std::ranges::all_of(invocation.invokes, [&](const CalleeKey &callee) {
-            return has(row, rowOf(callee));
+            return hasRow(number, numberOf(callee));
           });
       if (!complete)
         break;
