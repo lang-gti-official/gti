@@ -1,3 +1,5 @@
 // Staged MIR preserves payload reference suppliers and mutable and consuming
 // receivers across edits. Older archives are refused and recomputed.
+// Only the earlier checker saves compiled constexpr code in this format.
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 run.py "$GTI"

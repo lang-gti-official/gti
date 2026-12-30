@@ -1,4 +1,6 @@
 // The caller's environment, linker variables and traces alike, is no part of
 // a native macro library: images and keys are the same whatever it says, and
 // either process of a pair reuses what the other saved.
+// Only the earlier checker takes a native macro library that an earlier build saved.
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 check.py "$GTI"

@@ -1,6 +1,10 @@
 // A package's compiled functions tell their callers which borrows a result holds. The application accepts and rejects the same borrows as it would with the package's source.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 stderr: checked package instances before body lowering
+// The new checker reuses nothing, but gives the same results.
+env GTI_NATIVE_BORROW_CHECK=1
 $ cp expired.gti src/main.gti
 $ gti build
 ? 65
