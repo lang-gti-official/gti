@@ -1,0 +1,28 @@
+// The repaired form of refuse/accessor_leaves_the_session_lifetime_out.gti.
+class Store {
+  mut int value = 0;
+public:
+  Store() {}
+  void add(int amount) mut { this.value += amount; }
+};
+class Session<lifetime a> {
+  mut Store&<a> store;
+public:
+  Session(mut Store&<a> store) : store(store) {}
+  void bump() mut { this.store.add(1); }
+};
+class App<lifetime a> {
+  mut Session<a> current;
+public:
+  App(Session<a> session) : current(std::move(session)) {}
+  mut Session<a>&<this> session() mut { return this.current; }
+};
+int main() {
+  mut Store store{};
+  {
+    mut App app{Session(store)};
+    app.session().bump();
+  }
+  store.add(1);
+  return 0;
+}
