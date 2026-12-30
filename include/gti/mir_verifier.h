@@ -74,6 +74,18 @@ enum class MirBorrowRejectionKind {
   PayloadUnresolvedBorrows,
 };
 
+// AwaitedBorrow: where following the result's borrows ends.
+enum class MirAwaitedBorrow {
+  // The await takes a task that no call right before it started, such as one
+  // out of a container.
+  Task,
+  // The task borrows an object that holds borrows of its own; the result may
+  // be one of those.
+  Object,
+  // The same for an object that holds text.
+  Text,
+};
+
 // The exact caller-store rule that rejected retained text or references. This
 // is a witness of an unmet obligation, never permission to suppress the
 // rejection. Persistent/captured writes diagnosed by another rule have no such
@@ -99,6 +111,7 @@ struct MirBorrowRejection {
   // Conflict: the access is a destructor's, which may write what an exclusive
   // reference in its object reaches.
   bool cleanupWrite = false;
+  MirAwaitedBorrow awaited = MirAwaitedBorrow::Task;
   // The function returns a value that depends on the loan.
   bool returned = false;
   MirLoanId loan = 0;

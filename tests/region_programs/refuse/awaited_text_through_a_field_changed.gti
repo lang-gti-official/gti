@@ -1,0 +1,28 @@
+// The awaited text has the lifetime of the string, not of the two objects.
+//! GTI-S2017
+//! native
+import std.async;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Text<lifetime a> {
+public:
+  std::string_view<a> t;
+  Text(std::string_view<a> t) : t(t) {}
+  async std::string_view<a> get() { return this.t; }
+};
+class Holder<lifetime a, lifetime b> {
+public:
+  Text<a>&<b> text;
+  Holder(Text<a>&<b> text) : text(text) {}
+};
+async int all() {
+  mut std::string s{"abc"};
+  Text<_> text{s.view()};
+  Holder<_, _> holder{text};
+  std::string_view v = await holder.text.get();
+  s.push_back('x');
+  return v.size() == 3u64 ? 0 : 1;
+}
+int main() { return std::async::run(all()); }

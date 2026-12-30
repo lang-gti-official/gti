@@ -1441,9 +1441,23 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
               }
             }
       if (span && error.borrow.kind == MirBorrowRejectionKind::AwaitedBorrow) {
-        add(*span,
-            "Cannot tell what this awaited result borrows. Give the task "
-            "locals or parameters to borrow, or return an owned value.");
+        add(*span, [&]() -> std::string {
+          switch (error.borrow.awaited) {
+          case MirAwaitedBorrow::Task:
+            return "Cannot tell what this awaited result borrows, because its "
+                   "task was not started here. Await the call that starts it, "
+                   "or return an owned value.";
+          case MirAwaitedBorrow::Object:
+            return "This awaited result may be a borrow that an object given "
+                   "to its task holds, and its owner cannot be told. Give the "
+                   "task that borrow itself, or return an owned value.";
+          case MirAwaitedBorrow::Text:
+            return "This awaited result may be text of an object given to its "
+                   "task, and its owner cannot be told. Give the task the text "
+                   "itself, or return an owned value.";
+          }
+          return "Cannot tell what this awaited result borrows.";
+        }());
         continue;
       }
       // A rejection of a whole override names the function.
