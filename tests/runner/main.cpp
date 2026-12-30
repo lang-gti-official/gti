@@ -10,6 +10,8 @@
 #include "snapshot.h"
 #include "test_file.h"
 
+#include "gti/region_check.h"
+
 #include <poll.h>
 #include <signal.h>
 #include <sys/resource.h>
@@ -645,6 +647,11 @@ std::string jsonString(const std::string &text) {
 int main(int argc, char **argv) {
   if (auto status = lang::driver::worker::configure(argc, argv))
     return *status;
+  // Tests of single files are compiled in this process.
+  if (const auto wrong = lang::settleRegionCheckSetting()) {
+    std::cerr << "gti-test: " << *wrong << '\n';
+    return 2;
+  }
   if (argc > 1 && std::string_view(argv[1]) == "--llvm-admission-evidence") {
     if (argc < 5) {
       std::cerr << "usage: gti-test --llvm-admission-evidence SOURCE "

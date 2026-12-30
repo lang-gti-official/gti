@@ -585,6 +585,11 @@ def reporting_self_test(runner):
            and "RESULT ok" in out,
            "a run over its CPU budget fails, listing the slowest tests", out)
 
+    code, out = run(runner, FIXTURES / "pass", "--list",
+                    env={"GTI_NATIVE_BORROW_CHECK": "on"})
+    expect(code == 2 and "unknown value 'on' of GTI_NATIVE_BORROW_CHECK" in out,
+           "an unknown borrow checker is a usage error", out)
+
     code, out = run(runner, "tests/ui/a\nb")
     expect(code == 2 and "holds a line break" in out and "Traceback" not in out,
            "an argument with a line break is a usage error", out)
