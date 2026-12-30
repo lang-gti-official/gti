@@ -157,6 +157,7 @@ public:
   // constant or a macro runs, before it runs. Set before check() and before a
   // preamble is built or adopted.
   void setNativeBorrowCheck(bool native);
+  [[nodiscard]] bool nativeBorrowCheck() const;
   [[nodiscard]] const HirConstantInstances *constantInstances() const override;
   [[nodiscard]] std::vector<GenericBody> genericBodies() const override;
   using MacroUnitObserver =

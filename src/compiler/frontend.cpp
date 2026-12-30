@@ -5001,6 +5001,10 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
     input.verify =
         [&](const SemanticModel &model, SemanticInstanceProvider &provider,
             FunctionId root) -> std::optional<std::vector<Diagnostic>> {
+      // verifyEditedBody asks the earlier borrow checker. Where RFC 0021's
+      // check decides, only the full analysis can answer.
+      if (context->nativeBorrowCheck())
+        return std::nullopt;
       auto result = verifyEditedBody(model, provider, root, *changed,
                                      input.graph, sources, unit->path, cancel);
       if (borrowProof)
