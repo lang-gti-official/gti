@@ -1,0 +1,51 @@
+// A union member borrowed through an object conflicts with a method that writes another.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+struct Holder {
+  mut Number number{};
+  mut int tag = 0;
+  Holder() = default;
+  int& whole() {
+    unsafe { return this.number.whole; }
+  }
+  mut int& change_whole() mut {
+    unsafe { return this.number.whole; }
+  }
+  void set_bits() mut {
+    unsafe { this.number.bits = 2u32; }
+  }
+};
+int field_then_method() {
+  mut Holder holder{};
+  unsafe {
+    int& whole = holder.number.whole;
+    holder.set_bits(); //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int getter_then_field() {
+  mut Holder holder{};
+  int& whole = holder.whole();
+  unsafe {
+    holder.number.bits = 2u32; //~ ERROR GTI-S2017
+  }
+  return whole;
+}
+int getter_then_method() {
+  mut Holder holder{};
+  int& whole = holder.whole();
+  holder.set_bits(); //~ ERROR GTI-S2017
+  return whole;
+}
+int mutable_getter_then_field() {
+  mut Holder holder{};
+  mut int& whole = holder.change_whole();
+  unsafe {
+    holder.number.bits = 2u32; //~ ERROR GTI-S2017
+  }
+  whole = 3;
+  return whole;
+}

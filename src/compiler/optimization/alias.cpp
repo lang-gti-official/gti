@@ -259,14 +259,7 @@ MirAliasRelation mirPlaceRelation(const MirProgram &program,
   if (left.key && right.key) {
     const PlaceRelationResult relation =
         placeRelation(*left.key, *right.key, [&](SymbolId field) {
-          return std::ranges::any_of(
-              program.classInstances(), [&](const MirClassInstance &owner) {
-                return owner.kind == ClassKind::Union &&
-                       std::ranges::any_of(owner.declaredFields,
-                                           [&](const auto &member) {
-                                             return member.symbol == field;
-                                           });
-              });
+          return program.unionMembers().contains(field);
         });
     if (!relation.compatibleDomain) {
       return MirAliasRelation::MayAlias;
@@ -294,7 +287,7 @@ analyzeMirPlaceAliasEscape(const MirProgram &program, MirBodyAddress address) {
     return result;
   }
   result.placeCount = body->places.size();
-  result.unionMembers = mirUnionMembers(program);
+  result.unionMembers = program.unionMembers();
   result.relations.resize(result.placeCount * result.placeCount,
                           MirAliasRelation::MayAlias);
   result.escapes.resize(result.placeCount);

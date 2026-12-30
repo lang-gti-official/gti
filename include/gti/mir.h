@@ -2475,6 +2475,12 @@ public:
     return classes;
   }
 
+  // The members of every union. The members of one union are the same memory,
+  // so two paths that part at such a field still overlap.
+  [[nodiscard]] const std::unordered_set<SymbolId> &unionMembers() const {
+    return unionMembers_;
+  }
+
   [[nodiscard]] std::vector<MirClassInstance>::const_iterator
   findClassByType(const SemanticType &type) const {
     return classesByType_.find(classes, type);
@@ -2631,6 +2637,9 @@ private:
   std::vector<MirIntegralEnum> integralEnums_;
   std::vector<MirClassInstance> classes;
   ClassTypeIndex classesByType_;
+  // Derived from `classes` by collectUnionMembers, wherever that list changes.
+  std::unordered_set<SymbolId> unionMembers_;
+  void collectUnionMembers();
   // Only authenticated bodyless declarations may carry this contract.
   std::unordered_set<HirFunctionInstanceId> noAmbientStorageImports_;
   // Unlike a scalar facade, this is an ordinary GTI definition checked in
@@ -2669,11 +2678,6 @@ struct MirConstantAddress {
   const SemanticType *referent = nullptr;
   bool erased = false;
 };
-
-// The fields of every union in the program. The members of one union are the
-// same memory, so two paths that part at such a field still overlap.
-[[nodiscard]] std::unordered_set<SymbolId>
-mirUnionMembers(const MirProgram &program);
 
 [[nodiscard]] const MirPlace *findMirConstantStorage(const MirProgram &program,
                                                      SymbolId symbol);

@@ -4319,14 +4319,9 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
   std::set<std::tuple<MirBlockId, MirInstructionId, MirPlaceRootKind,
                       std::size_t, std::optional<std::size_t>, MirLoanId>>
       reportedCallerStores;
-  // Standalone body verification has no class inventory. Lowering and
-  // whole-program verification do, and they decide every loan conflict.
-  std::optional<std::unordered_set<SymbolId>> unionMembers;
+  // Without a program nothing says that a field is not a union member.
   const UnionMemberQuery unionMember = [&](SymbolId field) {
-    if (!unionMembers)
-      unionMembers = program != nullptr ? mirUnionMembers(*program)
-                                        : std::unordered_set<SymbolId>{};
-    return unionMembers->contains(field);
+    return program == nullptr || program->unionMembers().contains(field);
   };
   const auto placesOverlap = [&](const MirCanonicalPlace &left,
                                  const MirCanonicalPlace &right) {
@@ -11912,13 +11907,12 @@ MirVerificationResult verifyMirPersistentStorageLoanFlow(
   return result;
 }
 
-std::unordered_set<SymbolId> mirUnionMembers(const MirProgram &program) {
-  std::unordered_set<SymbolId> members;
-  for (const MirClassInstance &instance : program.classInstances())
+void MirProgram::collectUnionMembers() {
+  unionMembers_.clear();
+  for (const MirClassInstance &instance : classes)
     if (instance.kind == ClassKind::Union)
       for (const MirClassFieldInfo &member : instance.declaredFields)
-        members.insert(member.symbol);
-  return members;
+        unionMembers_.insert(member.symbol);
 }
 
 bool mirCanonicalPlaceContains(const MirBody &body, MirPlaceId parent,
@@ -12218,8 +12212,9 @@ void mir_detail::MirDebugRepairUndo::restore(MirBody &body) const {
 }
 
 std::optional<MirScalarPromotionRewrite>
-rewriteMirScalarPlace(MirBody &body, MirPlaceId placeId) {
-  if (!verifyMirBody(body).valid()) {
+rewriteMirScalarPlace(MirBody &body, MirPlaceId placeId,
+                      const MirProgram *program) {
+  if (!verifyMirBody(body, 0, nullptr, program).valid()) {
     return std::nullopt;
   }
   const MirPlace *sourcePlace = body.findPlace(placeId);
@@ -12524,7 +12519,7 @@ rewriteMirScalarPlace(MirBody &body, MirPlaceId placeId) {
     return std::nullopt;
   }
   rebuildMirReachability(candidate);
-  if (!verifyMirBody(candidate).valid()) {
+  if (!verifyMirBody(candidate, 0, nullptr, program).valid()) {
     return std::nullopt;
   }
   body = std::move(candidate);
@@ -12640,7 +12635,7 @@ mir_detail::rewriteVerifiedMirDeadInstruction(MirProgram &program,
       *body, *body, {.removedInstructions = std::span(&instructionId, 1)});
   if (rebuildMirValueUses(*body)) {
     rebuildMirReachability(*body);
-    if (verifyMirBody(*body, address.owner).valid()) {
+    if (verifyMirBody(*body, address.owner, nullptr, &program).valid()) {
       return rewrite;
     }
   }
@@ -12652,8 +12647,9 @@ mir_detail::rewriteVerifiedMirDeadInstruction(MirProgram &program,
 }
 
 std::optional<MirUnreachableBlockRewrite>
-rewriteMirUnreachableBlock(MirBody &body, MirBlockId blockId) {
-  if (!verifyMirBody(body).valid()) {
+rewriteMirUnreachableBlock(MirBody &body, MirBlockId blockId,
+                           const MirProgram *program) {
+  if (!verifyMirBody(body, 0, nullptr, program).valid()) {
     return std::nullopt;
   }
   const MirBlock *source = body.findBlock(blockId);
@@ -12709,7 +12705,7 @@ rewriteMirUnreachableBlock(MirBody &body, MirBlockId blockId) {
     return std::nullopt;
   }
   rebuildMirReachability(candidate);
-  if (!verifyMirBody(candidate).valid()) {
+  if (!verifyMirBody(candidate, 0, nullptr, program).valid()) {
     return std::nullopt;
   }
   body = std::move(candidate);
