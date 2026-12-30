@@ -86,19 +86,54 @@ macro call is judged by itself, and then it runs:
   `storedMacroProofs`, and `cache` in `semantic_macro.cpp`). Only the compiled
   image of a macro that was judged in this run, and the results of that image,
   are kept: their key has the identity of that program, which names the check.
+  So each run of the compiler that enforces lowers, judges and expands every
+  macro it needs again, because no store could prove who judged its content.
+  Such builds are slower, which is accepted until the stores say it.
 - The schemes come from the running analysis. They are made anew for each
   check, because later declarations can still change them.
 - The expression of a constant has no caller. Its value has to be `static`, and
   a lifetime that the code around it names means `static` in it.
 - In a generic body a constant can be needed before `T` is known, as in
   `is_class<Cell<T>>()`. A body that only names such a type is judged without
-  it. One that has a place or a value of it is not accepted.
-- A runtime function that a constant does not reach is lowered as a signature.
-  There is no such form for a constructor without `constexpr`, so a body that
-  names one, even on a path that is not taken, is refused.
+  it. One that has a place or a value of it is not accepted. The same holds for
+  a closure that a concept asks about before its body is analysed, as in
+  `std::count_if(range, [](int& v) -> bool { ... })`.
+- A runtime function or constructor that a constant does not reach is lowered
+  as a signature, and evaluation stops where one is reached. The check relies on
+  that (`recordStops`): nothing after such a call runs, so the callee needs
+  nothing of the constant. Rust refuses the call in a `const fn` also where it
+  is not reached. There is no such form for a lambda, so a body that has
+  one is refused.
+- A constant has no objects of an interface, a union or a class that is
+  polymorphic or has a base, and a body that uses one is refused, also on a path
+  that is not taken. Such a class can still own a static member that the
+  constant uses. It is then lowered by name, without fields (`constantNamedClasses`
+  in `hir_lowering.cpp`). An enum that the constant only asks about is lowered
+  without its payloads (`constantNamedEnums`), because one can be such a class.
 - The evaluator can also interpret a body from its source, for constructs that
   staging does not lower. It does so only for a body that was judged. Otherwise
   the constant is refused.
+
+A constant that the check refuses or cannot judge is an error, whoever asked for
+it. Concepts, requirements and the choice of an overload take a failed
+evaluation for a "no", and they may drop its message. If they did that here, a
+valid program would silently take another branch. So `noteConstantRefusal` keeps
+each such failure for the request, and `settleConstantRefusals` reports it if no
+other error did. Three details matter:
+
+- A reason of the language is still a "no", with the same answer from both
+  checkers: the value is false, the operation does not exist, the evaluation
+  fails or reaches a limit while it runs, or the body is not `constexpr`. A
+  limit that is met while the code is prepared is no such reason: the constant
+  might not take that path.
+- An answer that was found with a refused constant is not kept for a later
+  question, a worker or an editor (`bodyNeedSerial`).
+- A constant that only makes something more exact may be missing without an
+  error (`ConstexprInterpreter::dispensable`). This is so for the constant index
+  of an array: without its value it can be any element, and the program checks
+  it when it runs. It is also so for a concept that is asked about an open type
+  of a generic body. No proof means there that the answer is not known yet, and
+  each concrete type asks again.
 
 The check of the whole program judges these bodies again. That is a second line
 of defence and no replacement: it comes after the constant was used.

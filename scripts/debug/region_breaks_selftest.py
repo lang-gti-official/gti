@@ -86,6 +86,14 @@ class RegionBreakTest(unittest.TestCase):
             self.assertRegex(schemes.result_of(2, []), "NO TEST RUNS IT")
             self.assertEqual(schemes.result_of(2, ["region_case"]), "region_case")
 
+    def test_a_break_is_only_in_its_own_run(self):
+        for module in (checker, schemes):
+            name, path, anchor, _ = module.breaks[0]
+            broken = [(name, path, anchor, "false")]
+            with self.subTest(module=module.__name__), mock.patch.object(module, "breaks", broken), \
+                    self.assertRaisesRegex(SystemExit, "in all the others"):
+                module.broken_sources()
+
     def test_a_pattern_without_a_case_is_an_error(self):
         with mock.patch.object(schemes, "FILES", ["region_*.cpp", "no_such_file.cpp"]), \
                 self.assertRaisesRegex(SystemExit, "no_such_file.cpp has no case"):

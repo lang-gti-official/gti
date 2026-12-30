@@ -353,6 +353,13 @@ brk('fresh type: ignore the enclosing specialization and elide its result',
 brk('a signature leaves its result open','return frame.openResults ? frame.elide() : staticSchemeRegion;','return frame.openResults || BROKEN ? frame.elide() : staticSchemeRegion;')
 
 
+def selected(number, name, replacement):
+    """The replacement, for the break with this number only."""
+    if "BROKEN" not in replacement:
+        sys.exit(f"error: break {number} ({name}) would be in all the others too")
+    return replacement.replace("BROKEN", f"regionBreak({number})")
+
+
 def broken_sources():
     """The text of each source with every break in it."""
     texts = {}
@@ -360,8 +367,7 @@ def broken_sources():
         text = texts.get(path) or (ROOT / path).read_text()
         if anchor not in text:
             sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
-        texts[path] = text.replace(
-            anchor, replacement.replace("BROKEN", f"regionBreak({number})"), 1)
+        texts[path] = text.replace(anchor, selected(number, name, replacement), 1)
     return {path: SELECT + text for path, text in texts.items()}
 
 

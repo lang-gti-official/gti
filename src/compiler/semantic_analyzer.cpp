@@ -204,6 +204,11 @@ const std::vector<SemanticDiagnostic> &SemanticVisitor::errors() const {
   return impl->errors();
 }
 
+std::vector<Diagnostic>
+SemanticVisitor::constantRefusals(std::span<const Diagnostic> reported) const {
+  return impl->constantRefusals(reported);
+}
+
 SemanticType SemanticVisitor::expressionType() const {
   return impl->expressionType();
 }
@@ -450,6 +455,7 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   } catch (const Impl::ErrorLimitReached &) {
     return std::nullopt;
   }
+  worker->settleConstantRefusals();
   if (lookup) {
     auto answer = worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
     if (!requiredLocal)

@@ -370,6 +370,7 @@ auto SemanticVisitor::Impl::check(const Program &program) -> bool {
   // concrete requests that follow stage against the completed model.
   stagedWorker = {};
   lateDemandReady = trustedBodies == TrustedBodyAnalysis::Reachable;
+  settleConstantRefusals();
   settleOmittedRefusals();
   return !hadError();
 }
@@ -568,6 +569,7 @@ auto SemanticVisitor::Impl::check(const Expr &expr) -> bool {
   analyze(expr);
   endScope();
   semanticModel.finalizeOccurrences();
+  settleConstantRefusals();
   settleOmittedRefusals();
   return !hadError();
 }
@@ -17163,12 +17165,14 @@ auto SemanticVisitor::Impl::describeLimitExhaustion(
 
 auto SemanticVisitor::Impl::evaluateConstexprExpression(
     const Expr &source, ConstexprInterpreter &context) -> ConstexprEvaluation {
+  const ConstantSiteScope site(*this, source);
   const bool outermost = context.expressionRoot == nullptr;
   if (outermost)
     context.expressionRoot = &source;
   ConstexprEvaluation result = evaluateConstexprNode(source, context);
   if (outermost) {
     context.expressionRoot = nullptr;
+    const auto refused = std::exchange(context.refused, {});
     if (std::exchange(context.expressionNeedsMir, false) && !result) {
       // Intermediate borrowed carriers may exist only within one verified
       // execution. Staging the consumer together with its producer keeps
@@ -17180,6 +17184,9 @@ auto SemanticVisitor::Impl::evaluateConstexprExpression(
                                             context)
                          : std::move(*staged);
     }
+    if (!result)
+      for (const auto &one : refused)
+        noteConstantRefusal(one);
   }
   if (result.failure == ConstantEvaluationFailure::ResourceLimit)
     describeLimitExhaustion(result, context);

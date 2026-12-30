@@ -1791,16 +1791,143 @@ auto SemanticVisitor::Impl::executeStagedConstexpr(
                                       receiver, callSite, context,
                                       expressionRoot);
   });
+  if (!nativeConstants())
+    return result;
+  bool refused = result && context.lifetimeRefused;
   // Without a result the caller may interpret the body from its source. The
   // lifetime check has to accept the body first, as for any other execution.
-  if (!result && nativeConstants() && !context.stagedProgramAccepted)
-    return context.stagingRejection
-               ? std::move(*context.stagingRejection)
-               : constexprFailure(
-                     callSite, ConstantEvaluationFailure::UnsupportedExpression,
-                     "The code that this constant runs could not be lowered, "
-                     "so its lifetimes were not checked.");
+  if (!result && !context.stagedProgramAccepted) {
+    result =
+        context.stagingRejection
+            ? std::move(*context.stagingRejection)
+            : constexprFailure(
+                  callSite, ConstantEvaluationFailure::UnsupportedExpression,
+                  "The code that this constant runs could not be lowered, "
+                  "so its lifetimes were not checked.");
+    // So is a limit that was met before anything ran. The constant might not
+    // take that path.
+    refused = true;
+  }
+  if (refused && !context.dispensable) {
+    ConstexprInterpreter::Refused refusal{.location = result->location,
+                                          .detail = result->detail,
+                                          .errors =
+                                              std::move(context.lifetimeErrors),
+                                          .callSite = callSite};
+    if (context.expressionRoot)
+      context.refused.push_back(std::move(refusal));
+    else
+      noteConstantRefusal(refusal);
+  }
   return result;
+}
+
+auto SemanticVisitor::Impl::noteConstantRefusal(
+    const ConstexprInterpreter::Refused &refused) -> void {
+  const auto results = requestSession.stagedConstants;
+  if (!results)
+    throw std::logic_error("a refused constant without a request");
+  const auto sameLine = [](const SourceSpan &left, const SourceSpan &right) {
+    return left.source == right.source && left.line == right.line;
+  };
+  const auto record = [&](Diagnostic diagnostic, std::string reason,
+                          bool proven, bool library) {
+    // Where the user's code asks for the constant.
+    for (const auto *site = results->site; site; site = site->outer) {
+      const Token asks = expressionToken(*site->expression);
+      const SourceSpan place = diagnostic.primary;
+      if (asks.lexeme.empty() || isCompilerTrustedRequester(asks) ||
+          sameLine(tokenSpan(asks), place))
+        continue;
+      if (library) {
+        diagnostic.primary = tokenSpan(asks);
+        diagnostic.related.push_back(
+            {place, "The constant is in this library code."});
+      } else {
+        diagnostic.related.push_back(
+            {tokenSpan(asks), "The constant is needed here."});
+      }
+      break;
+    }
+    ++results->refusalSerial;
+    auto keep = [results, refusal = StagedConstantResults::Refusal{
+                              .diagnostic = std::move(diagnostic),
+                              .reason = std::move(reason),
+                              .proven = proven}] {
+      if (std::ranges::find(results->refusals, refusal) ==
+          results->refusals.end())
+        results->refusals.push_back(refusal);
+    };
+    if (requestSession.bodyContext)
+      requestSession.bodyContext->keep(std::move(keep));
+    else
+      keep();
+  };
+  const Token &where =
+      refused.location.lexeme.empty() ? refused.callSite : refused.location;
+  if (refused.errors.empty()) {
+    auto diagnostic =
+        makeDiagnostic(DiagnosticId::RegionProofIncomplete, tokenSpan(where),
+                       {"the code that a constant runs"});
+    if (!refused.detail.empty())
+      diagnostic.message += " " + refused.detail;
+    std::string reason =
+        refused.detail.empty() ? diagnostic.message : refused.detail;
+    record(std::move(diagnostic), std::move(reason), false,
+           isCompilerTrustedRequester(where));
+  }
+  for (const Diagnostic &error : refused.errors)
+    if (error.severity == DiagnosticSeverity::Error) {
+      Token at = where;
+      at.source = error.primary.source;
+      at.position = error.primary.start;
+      record(error, error.message, true, isCompilerTrustedRequester(at));
+    }
+}
+
+bool SemanticVisitor::Impl::StagedConstantResults::Refusal::reportedBy(
+    std::span<const Diagnostic> errors) const {
+  const auto says = [&](const Diagnostic &error) {
+    if (proven)
+      return error.code == diagnostic.code && error.message == reason;
+    const auto has = [&](const std::string &text) {
+      return text.find(reason) != std::string::npos;
+    };
+    return has(error.message) || std::ranges::any_of(error.hints, has) ||
+           std::ranges::any_of(error.related, has, &RelatedDiagnostic::message);
+  };
+  const auto near = [&](const SourceSpan &span) {
+    const auto same = [&](const SourceSpan &place) {
+      return place.source == span.source && place.line == span.line;
+    };
+    return same(diagnostic.primary) ||
+           std::ranges::any_of(diagnostic.related, same,
+                               &RelatedDiagnostic::span);
+  };
+  return std::ranges::any_of(errors, [&](const Diagnostic &error) {
+    return error.severity == DiagnosticSeverity::Error && says(error) &&
+           (near(error.primary) ||
+            std::ranges::any_of(error.related, near, &RelatedDiagnostic::span));
+  });
+}
+
+auto SemanticVisitor::Impl::constantRefusals(
+    std::span<const Diagnostic> reported, std::size_t first) const
+    -> std::vector<Diagnostic> {
+  std::vector<Diagnostic> open;
+  if (!requestSession.stagedConstants)
+    return open;
+  const auto &refusals = requestSession.stagedConstants->refusals;
+  for (std::size_t index = first; index < refusals.size(); ++index)
+    if (!refusals[index].reportedBy(reported) &&
+        !refusals[index].reportedBy(open))
+      open.push_back(refusals[index].diagnostic);
+  return open;
+}
+
+auto SemanticVisitor::Impl::settleConstantRefusals() -> void {
+  for (Diagnostic &refusal : constantRefusals(diagnostics))
+    diagnostics.push_back(std::move(refusal));
 }
 
 auto SemanticVisitor::Impl::executeStagedConstexprOnce(
@@ -1814,6 +1941,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   // A repeated attempt, or a later call through this context, states its own.
   context.stagingRejection.reset();
   context.stagedProgramAccepted = false;
+  context.lifetimeRefused = false;
+  context.lifetimeErrors.clear();
   if (sourceGraph == nullptr || sources == nullptr) {
     return std::nullopt;
   }
@@ -2855,7 +2984,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     provider.needPrimaryBody = [this](const FunctionDecl &body) {
       noteBodyNeed(&body);
     };
-    HirLowerer lowerer(target);
+    HirLowerer lowerer(
+        target, HirLoweringScope{.constantSignatures =
+                                     nativeConstants() && !context.procedural});
     auto hir = [&] {
       const PhaseTimeScope lowerScope("constexpr-staged-hir");
       const StagedModelReading reading(lendingModel, lentEntry);
@@ -2900,10 +3031,23 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             "The concrete constexpr instance failed semantic analysis.");
       }
       if (hir.constantRejection)
-        context.stagingRejection =
-            constexprFailure(hir.constantRejection->location,
-                             ConstantEvaluationFailure::UnsupportedExpression,
-                             std::move(hir.constantRejection->reason));
+        context.stagingRejection = constexprFailure(
+            hir.constantRejection->location,
+            hir.constantRejection->type
+                ? ConstantEvaluationFailure::UnsupportedType
+                : ConstantEvaluationFailure::UnsupportedExpression,
+            std::move(hir.constantRejection->reason));
+      // The source interpreter reached this limit. No source runs before the
+      // lifetime check has accepted it, so its message is given here.
+      if (nativeConstants() && hir.endlessDefault) {
+        recordLimitExhaustion(context, &CompileLimits::constexprDepth);
+        context.stagingRejection = constexprFailure(
+            *hir.endlessDefault, ConstantEvaluationFailure::ResourceLimit,
+            // As describeLimitExhaustion says it.
+            "The constexpr call depth exceeded the request's limit of " +
+                std::to_string(compileLimits.constexprDepth) +
+                " nested calls.");
+      }
       return std::nullopt;
     }
     if (stagedConstants->instances) {
@@ -3131,9 +3275,11 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             "A published constexpr borrow must refer to immutable constexpr "
             "program storage.");
       };
+      context.lifetimeRefused = resultEscapes || !regionErrors.empty();
       if (resultEscapes)
         return escapes();
       if (!regionErrors.empty()) {
+        context.lifetimeErrors = regionErrors;
         diagnostics.insert(diagnostics.end(), regionErrors.begin(),
                            regionErrors.end());
         return constexprFailure(
@@ -3640,9 +3786,20 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
               return statementLocated(next->terminator.hirStatement);
           return std::nullopt;
         }
+        std::optional<Token> before;
         for (const auto &instruction : block->instructions) {
+          auto token = located(instruction.hirValue);
+          // A call that the source doesn't write, such as the question that
+          // `?` asks, is where the operand before it is. The source
+          // interpreter names that place as well.
           if (instruction.id == instructionId)
-            return located(instruction.hirValue);
+            return token || !nativeConstants() ||
+                           result.failure !=
+                               ConstantEvaluationFailure::RuntimeOnlyCall
+                       ? token
+                       : before;
+          if (token)
+            before = std::move(token);
         }
       }
     }
@@ -3694,13 +3851,25 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // runtime-only call.
     if (target != nullptr && target->constexprFunction)
       noteBodyNeed(target->bodyDeclaration());
+    std::string called = target != nullptr ? target->qualifiedName : "";
+    // A conformance has no name in the source, so only the member's is shown.
+    if (const auto scope = called.find("__gti_conformance_");
+        nativeConstants() && scope != std::string::npos)
+      if (const auto member = called.find("::", scope);
+          member != std::string::npos)
+        called.erase(scope, member + 2 - scope);
     const std::string name =
-        target != nullptr ? "'" + target->qualifiedName + "'" : "The callee";
+        target != nullptr ? "'" + called + "'" : "The callee";
     result.detail =
         target != nullptr && target->constexprFunction
             ? "The constexpr definition of " + name +
                   " must be available before this constant-evaluated call."
             : name + " is not constexpr.";
+    if (const auto *made =
+            mirProgram.findConstructorInstance(result.runtimeConstructor))
+      if (const auto *owner = mirProgram.findClassInstance(made->owner))
+        result.detail = "The selected constructor of '" +
+                        typeSpelling(owner->type) + "' is not constexpr.";
   }
   // Library internals are not the user's to fix: a failure executed inside a
   // compiler-trusted unit is reported at the evaluation site that required

@@ -1,19 +1,39 @@
 // Editing, creating or deleting one asset invalidates its own expansion and preserves an independent one.
+// What a later build reuses is the subject. A build that enforces the lifetime
+// check reuses none of it, so the earlier checker makes these builds. The other
+// one makes the same program after each edit.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 ? 13
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 13
+env GTI_NATIVE_BORROW_CHECK=0
 $ sh -c "printf 2 > first.txt"
 $ gti run --verbose
 ? 23
 stderr: reused 1 dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 23
+env GTI_NATIVE_BORROW_CHECK=0
 $ sh -c "printf 4 > second.txt"
 $ gti run --verbose
 ? 24
 stderr: reused 1 dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 24
+env GTI_NATIVE_BORROW_CHECK=0
 $ rm first.txt
 $ gti run --verbose
 ? 14
 stderr: reused 1 dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 14
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --no-cache
 ? 14
 $ python3 -c "from pathlib import Path; (row,) = Path('build/gti/cache/verified-expansions-v1').glob('*.expansions'); data = bytearray(row.read_bytes()); data[-1] ^= 1; row.write_bytes(data)"
@@ -21,3 +41,7 @@ $ sh -c "printf 5 > second.txt"
 $ gti run --verbose
 ? 15
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 15
+env GTI_NATIVE_BORROW_CHECK=0

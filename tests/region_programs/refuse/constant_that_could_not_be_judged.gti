@@ -1,10 +1,13 @@
-// Staging has no form for a constructor that can't run during compilation. The
-// constant is then not judged, so it isn't interpreted from its source either.
+// Staging has no form for a class with a base. The constant is then not judged,
+// so it isn't interpreted from its source either.
 //! so its lifetimes were not checked
 //! native
-struct Big {
+struct Base {
   int n;
-  Big(int n) : n(n) {}
+  Base(int n) : n(n) {}
+};
+struct Big : public Base {
+  Big(int n) : Base(n) {}
 };
 constexpr int go(bool now) {
   mut int q = 1;

@@ -1702,6 +1702,7 @@ auto SemanticVisitor::Impl::reportCallArgumentMismatch(
     } else if (isInteger(parameter) &&
                isContextualIntegerArithmetic(expression.get())) {
       auto context = makeConstexprInterpreter();
+      context.dispensable = true; // It only serves a hint.
       context.requireMir = true;
       context.recordValues = false;
       const auto evaluated = evaluateConstexprExpression(expression, context);

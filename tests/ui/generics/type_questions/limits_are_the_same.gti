@@ -1,0 +1,37 @@
+// The last call depth and the last nesting of constants that are in the limits, and the first that are not.
+//@ run-pass
+import std.io;
+
+constexpr int32_t down(int32_t n) {
+  if (n == 0) {
+    return 0;
+  }
+  return down(n - 1);
+}
+constexpr int32_t nested<uint64_t N>() {
+  if constexpr (N == 0) {
+    return 0;
+  } else {
+    return nested<N - 1>();
+  }
+}
+constexpr bool down_510<T>() { return down(510) == 0; }
+constexpr bool down_511<T>() { return down(511) == 0; }
+constexpr bool nested_62<T>() { return nested<62>() == 0; }
+constexpr bool nested_63<T>() { return nested<63>() == 0; }
+concept depth_in<T> = down_510<T>();
+concept depth_out<T> = down_511<T>();
+concept nesting_in<T> = nested_62<T>();
+concept nesting_out<T> = nested_63<T>();
+
+void ask<T>(T value) {
+  if constexpr (depth_in<T>) { std::println("depth 510"); }
+  if constexpr (depth_out<T>) { std::println("depth 511"); }
+  if constexpr (nesting_in<T>) { std::println("nesting 62"); }
+  if constexpr (nesting_out<T>) { std::println("nesting 63"); }
+}
+
+int32_t main() {
+  ask(5);
+  return 0;
+}

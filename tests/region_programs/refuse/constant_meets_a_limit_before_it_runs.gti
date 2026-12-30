@@ -1,0 +1,19 @@
+// The path with no end is not taken. A limit that is met before the constant runs is no "no".
+//! call depth exceeded
+//! native
+struct Node {
+  int value;
+  int next = visit({.value = 1});
+};
+constexpr int visit(Node node) { return 0; }
+consteval int maybe(bool go) {
+  if (go) {
+    Node local = {.value = 1};
+    return local.value;
+  }
+  return 7;
+}
+consteval bool ask<T>() { return maybe(false) == 7; }
+concept C<T> = ask<T>();
+int pick<T>(T v) { if constexpr (C<T>) { return 1; } else { return 2; } }
+int main() { return pick(5); }

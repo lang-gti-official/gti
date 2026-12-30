@@ -1,0 +1,48 @@
+// Evaluation also ends where an object is made by a constructor that is not
+// constexpr. What it does to a global is no danger to a borrow of that global,
+// and nothing that follows it runs.
+//! native
+mut int made = 0;
+struct Big {
+  mut int n;
+  Big(int& n) : n(n) { made++; }
+  int twice() { return this.n * 2; }
+};
+struct Ends {
+  mut int n;
+  Ends(int n) : n(n) {}
+  ~Ends() { this.n = 0; }
+};
+constexpr int direct(bool now, int x) {
+  if (now) {
+    return x;
+  }
+  int before = made;
+  return Big(x).twice() + before;
+}
+constexpr int named(bool now) {
+  if (now) {
+    return 3;
+  }
+  Ends end = Ends(4);
+  Big big = Big(end.n);
+  return big.twice();
+}
+// The check of the whole program has the body and finds no change.
+struct Plain {
+  int n;
+  Plain(int& n) : n(n) {}
+};
+constexpr int borrowed(bool now, int x) {
+  if (now) {
+    return x;
+  }
+  int& before = made;
+  Plain plain = Plain(x);
+  return plain.n + before;
+}
+static_assert(borrowed(true, 3) == 3);
+static_assert(direct(true, 3) == 3);
+static_assert(named(true) == 3);
+
+int main() { return borrowed(false, 3) - 3 + direct(false, 3) + named(false) - 14; }

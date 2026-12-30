@@ -1,4 +1,8 @@
-"""Compare fresh, loaded and replayed stops at block terminators."""
+"""Compare fresh, loaded and replayed stops at block terminators.
+
+Saved proofs are the subject, and a build that enforces the lifetime check has
+none. So the earlier checker makes these builds, and each stop is compared with
+that of an enforcing build as well."""
 import os
 from pathlib import Path
 import pwd
@@ -13,7 +17,8 @@ home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
 roots = [home / f".gti-macro-{kind}-v1" / namespace
          for kind in ("expansions", "producers", "libraries")]
 assert all(not root.exists() for root in roots)
-common = dict(os.environ, GTI_TRACE_MACRO_UNITS="1", GTI_MACRO_CACHE_NAMESPACE=namespace)
+common = dict(os.environ, GTI_TRACE_MACRO_UNITS="1", GTI_MACRO_CACHE_NAMESPACE=namespace,
+              GTI_NATIVE_BORROW_CHECK="0")
 for name in ("GTI_MACRO_DISABLE_REPLAY", "GTI_MACRO_DISABLE_CACHE"):
     common.pop(name, None)
 # The interpreter's locations, as procedural_terminator_location pins them:
@@ -51,6 +56,8 @@ try:
                                        ("hit", "hit", aot), ("hit", "replay", aot)):
             actual = run(limit, [proof], [reuse], **settings)
             assert actual == expected, (limit, proof, reuse, expected, actual)
+        checked = run(limit, ["bypass"], None, GTI_NATIVE_BORROW_CHECK="1", **aot)
+        assert checked == expected, (limit, "enforcing", expected, checked)
     # A line added above the caller keeps the proof, one above the macro makes
     # another. Either way the saved stop is reported where the code is now.
     loaded = dict(GTI_MACRO_ENGINE="aot", GTI_MACRO_DISABLE_REPLAY="1")
@@ -60,6 +67,7 @@ try:
         expected = run(20, [], [], GTI_MACRO_ENGINE="interpreter")
         first = run(20, [proof], None, **loaded)
         assert first == run(20, ["hit"], ["hit"], **loaded) == expected, (name, first, expected)
+        assert run(20, ["bypass"], None, GTI_NATIVE_BORROW_CHECK="1", **loaded) == expected, name
     assert "library.gti:17:14: note: Evaluation stopped here." in "\n".join(expected[1])
     # A changed earlier sibling moves both helper and macro tokens. A
     # loaded stop must name the current line and column for each one.

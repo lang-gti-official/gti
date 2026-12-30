@@ -1,0 +1,19 @@
+// The same for a lifetime that the body of a constant writes on `T`.
+//! GTI-S2127
+//! native
+struct View<lifetime a> {
+  int&<a> number;
+  constexpr View(int&<a> number) : number(number) {}
+};
+constexpr int read<T, lifetime a, lifetime b>(T<a> item, int&<b> number) {
+  T<b> longer = item;
+  return number;
+}
+constexpr int go() {
+  int x = 1;
+  int y = 2;
+  return read(View<_>(x), y);
+}
+static_assert(go() == 2);
+
+int main() { return 0; }

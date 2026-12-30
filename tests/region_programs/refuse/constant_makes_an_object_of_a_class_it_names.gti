@@ -1,0 +1,24 @@
+// A static method gives a constant the name of its class, not an object of it.
+//! uses class 'Square', so its lifetimes were not checked
+//! native
+struct Shape {
+  int n;
+  Shape(int n) : n(n) {}
+};
+struct Square : public Shape {
+  Square(int n) : Shape(n) {}
+  static constexpr int sides() { return 4; }
+};
+constexpr int go(bool now) {
+  mut int q = Square::sides();
+  int& r = q;
+  if (now) {
+    q = 2;
+    return r;
+  }
+  Square square = Square(4);
+  return square.n;
+}
+static_assert(go(true) == 2);
+
+int main() { return 0; }

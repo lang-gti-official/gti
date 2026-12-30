@@ -56,10 +56,13 @@ public:
             const HirBody *source, const BodyWrites &writes)
       : hir(hir), program(program), types(types), address(address), body(body),
         inferred(inferred), lending(lending), source(source), writes(writes) {
-    types.setReport([this, open = isOpen() || namesOpen()](std::string reason) {
-      if (!open || reason != openType)
-        unsupported(reason);
-    });
+    const bool names = onlyNames();
+    types.setReport(
+        [this, names, open = names || isOpen()](std::string reason) {
+          if (!(open && reason == openType) &&
+              !(names && reason == undefinedClosure))
+            unsupported(reason);
+        });
     output.problem.regions.push_back({.universal = true});
   }
   ~Generator() { types.setReport({}); }
@@ -2420,27 +2423,29 @@ private:
   }
 
   // A constant in a generic body can be needed before `T` is known, as in
-  // `is_class<Cell<T>>()`. Such a call only names the type. A body that has no
-  // place and no value of an open type can neither hold nor lend anything of
-  // one, so what the type would hold is no question here.
-  [[nodiscard]] bool namesOpen() const {
-    return types.staged && !holdsOpen(body.returnType) &&
+  // `is_class<Cell<T>>()`. And a concept can be asked about a closure of a body
+  // that is still being analysed. Such a call only names the type. A body that
+  // has no place and no value of one can neither hold nor lend anything of it,
+  // so what the type would hold is no question here.
+  [[nodiscard]] bool onlyNames() const {
+    return types.staged && !holdsUnknown(body.returnType) &&
            std::ranges::none_of(body.places,
                                 [this](const MirPlace &place) {
-                                  return holdsOpen(place.type);
+                                  return holdsUnknown(place.type);
                                 }) &&
            std::ranges::none_of(body.values, [this](const MirValue &value) {
-             return holdsOpen(value.info.type);
+             return holdsUnknown(value.info.type);
            });
   }
 
   // Reflection's own values only describe the types that they name.
-  [[nodiscard]] bool holdsOpen(const SemanticType &type) const {
+  [[nodiscard]] bool holdsUnknown(const SemanticType &type) const {
     return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||
+           (type.kind == Kind::Lambda && !program.findLambdaForType(type)) ||
            (!types.describes(type) &&
             std::ranges::any_of(type.arguments,
                                 [this](const SemanticType &argument) {
-                                  return holdsOpen(argument);
+                                  return holdsUnknown(argument);
                                 }));
   }
 

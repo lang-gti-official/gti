@@ -1,4 +1,8 @@
-"""Check proof hits, separate from invocation replay and native image hits."""
+"""Check proof hits, separate from invocation replay and native image hits.
+
+Saved producers are the subject, and a build that enforces the lifetime check
+has none. So the earlier checker makes these builds, and an enforcing build of
+each edited project, in a folder of its own, has to have the same result."""
 from collections import Counter
 import os
 from pathlib import Path
@@ -12,7 +16,7 @@ import tempfile
 
 namespace = secrets.token_hex(32)
 env = dict(os.environ, GTI_TRACE_MACRO_UNITS="1", GTI_MACRO_DISABLE_REPLAY="1",
-           GTI_MACRO_CACHE_NAMESPACE=namespace)
+           GTI_MACRO_CACHE_NAMESPACE=namespace, GTI_NATIVE_BORROW_CHECK="0")
 scale = max(1, float(os.environ.get("GTI_TEST_TIME_SCALE", "1")))
 
 
@@ -21,6 +25,28 @@ def replace(name, old, new):
     text = path.read_text()
     assert text.count(old) == 1, (name, old)
     path.write_text(text.replace(old, new))
+
+
+def enforced(label, result):
+    """An enforcing build of the project as it is now, after those of the
+    earlier edits."""
+    copy = Path("enforced")
+    copy.mkdir(exist_ok=True)
+    for path in copy.iterdir():
+        if path.suffix in (".gti", ".toml", ".txt") and not Path(path.name).exists():
+            path.unlink()
+    for path in Path().iterdir():
+        if path.suffix in (".gti", ".toml", ".txt"):
+            shutil.copy2(path, copy)
+    if Path("lib").exists():
+        shutil.copytree("lib", copy / "lib", dirs_exist_ok=True, ignore=shutil.ignore_patterns("build"))
+    process = subprocess.run([sys.argv[1], "run", "app", "-v", "--offline",
+                              "--color=never", "--progress=never"], cwd=copy,
+                             env=dict(env, GTI_NATIVE_BORROW_CHECK="1"),
+                             text=True, capture_output=True, timeout=60 * scale)
+    log = process.stderr + process.stdout
+    assert process.returncode == result, (label, "enforcing", process.returncode, log[-3000:])
+    assert not re.search(r"^macro-proof .* state=hit ", log, re.M), (label, log[-3000:])
 
 
 def run(label, result, *expected, compare=False, active=None):
@@ -41,6 +67,7 @@ def run(label, result, *expected, compare=False, active=None):
     if active is None:
         active = {"choose", "keep"}
     assert {name for _, name in calls} == active | set(expected), (label, calls)
+    enforced(label, result)
 
 
 def check_locations():

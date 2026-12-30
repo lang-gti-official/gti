@@ -24,7 +24,9 @@ def compile(kind="free", **settings):
     output = Path("result").resolve()
     output.unlink(missing_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO")}
-    env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1", GTI_MACRO_CACHE_NAMESPACE=names[kind], **settings)
+    env.update(GTI_MACRO_ENGINE="aot", GTI_TRACE_MACRO_UNITS="1", GTI_MACRO_CACHE_NAMESPACE=names[kind],
+               # A build that enforces the lifetime check saves no proof.
+               **{"GTI_NATIVE_BORROW_CHECK": "0", **settings})
     result = subprocess.run([sys.argv[1], "main.gti", "-o", output, "--progress=never"], capture_output=True, text=True, timeout=120, env=env)
     return result, output
 
@@ -76,6 +78,11 @@ try:
     assert not records("free")
     assert {status for status, *_ in expected} == {0, 65}, expected
     assert len({value for *_, value in expected}) >= 5, expected
+    # An enforcing build says and makes the same, and leaves no proof.
+    assert [outcome(GTI_NATIVE_BORROW_CHECK="1")[0] for _ in edits()] == expected
+    assert not any(path.parent == roots["free"][0] for path in records("free")), records("free")
+    for root in roots["free"]:
+        shutil.rmtree(root, ignore_errors=True)
     assert [outcome()[0] for _ in edits()] == expected
     # Room for the largest record alone: each publication evicts the last.
     limit = max(map(size, records("free")))

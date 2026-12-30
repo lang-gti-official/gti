@@ -713,6 +713,13 @@ private:
             .detail = std::move(detail)};
   }
 
+  MirConstantEvaluation stopAt(const Frame &frame,
+                               const MirConstructorInstance &callee) const {
+    auto failed = fail(frame, ConstantEvaluationFailure::RuntimeOnlyCall);
+    failed.runtimeConstructor = callee.id;
+    return failed;
+  }
+
   // Locating an operand charges the path it follows through loans and
   // references. A resource limit reached there, such as the step limit,
   // reports as itself wherever the operation reports `otherwise` for an
@@ -3138,6 +3145,8 @@ private:
           program.findConstructorInstance(*instruction.constructorTarget);
       if (!callee || callee->parameterTypes.size() != arguments.size())
         return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+      if (procedural::runtimeOnly(*callee))
+        return stopAt(frame, *callee);
       std::vector<std::optional<Location>> origins(arguments.size());
       for (std::size_t index = 0; index < arguments.size(); ++index) {
         const auto &type = callee->parameterTypes[index];
@@ -3556,6 +3565,8 @@ private:
           if (!callee ||
               callee->parameterTypes.size() + inputStart != arguments.size())
             return fail(frame, ConstantEvaluationFailure::InvalidOperands);
+          if (procedural::runtimeOnly(*callee))
+            return stopAt(frame, *callee);
           std::vector<ConstantValue> inputs(arguments.begin() + inputStart,
                                             arguments.end());
           std::vector<std::optional<Location>> origins(inputs.size());

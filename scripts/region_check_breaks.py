@@ -436,7 +436,15 @@ brk('a verdict of a constant is not read', STAGED,
 brk('a body of a constant that was not judged is not noticed', STAGED,
     '    if (!body || hasCode(mir, address, *body))', '    if (!BROKEN && (!body || hasCode(mir, address, *body)))')
 brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
-    '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
+    'if (!result && !context.stagedProgramAccepted) {', 'if (!BROKEN && !result && !context.stagedProgramAccepted) {')
+brk('a constant that was not judged answers no', CONSTEXPR,
+    'if (refused && !context.dispensable) {', 'if (!BROKEN && refused && !context.dispensable) {')
+brk('a constant that was not judged is dropped with the question', CONSTEXPR,
+    'requestSession.bodyContext->keep(std::move(keep));', '(BROKEN ? void() : requestSession.bodyContext->keep(std::move(keep)));')
+brk('a limit that is met before a constant runs answers no', CONSTEXPR,
+    '    refused = true;', '    refused = !BROKEN || result->failure != ConstantEvaluationFailure::ResourceLimit;')
+brk('a refused constant counts as reported', CONSTEXPR,
+    '    if (!refusals[index].reportedBy(reported) &&', '    if (!BROKEN && !refusals[index].reportedBy(reported) &&')
 brk('a stored macro program answers for the lifetime check', CONSTEXPR,
     '  return nativeConstants() ? nullptr : macroProofAccess();',
     # The record of evaluated constants turns the lookup off as well, today.
@@ -451,13 +459,27 @@ brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
 brk('a constant that only names an open type is refused', BODY,
-    'return types.staged && !holdsOpen(', 'return types.staged && !BROKEN && !holdsOpen(')
+    'return types.staged && !holdsUnknown(', 'return types.staged && !BROKEN && !holdsUnknown(')
+brk('a constant that only names a closure is refused', BODY,
+    '!(names && reason == undefinedClosure)', '!(names && !BROKEN && reason == undefinedClosure)')
+brk('a constant that leads to a closure it only names is accepted', BODY,
+    '(type.kind == Kind::Lambda && !program', '(type.kind == Kind::Lambda && !BROKEN && !program')
 brk('a constant that holds an open type is accepted', BODY,
-    '    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes', '    if (BROKEN)\n      return false;\n    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes',
+    'return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (type.kind == Kind::Lambda', 'return (!BROKEN && (type.kind == Kind::Unknown || type.kind == Kind::TypeParameter)) ||\n           (type.kind == Kind::Lambda',
     unnoticed='no evaluation starts with a value of an open type')
 brk('a constant may not reach a runtime call', STAGED,
-    '    if (signature)\n', '    if (signature && !BROKEN)\n')
+    '    // Without a signature the check refuses the call itself.\n    if (signature)\n',
+    '    // Without a signature the check refuses the call itself.\n    if (signature && !BROKEN)\n')
+brk('a constant may not reach a runtime constructor', STAGED,
+    '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature)\n',
+    '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature && !BROKEN)\n')
+brk('a constant can use a value of an enum that it only names', 'src/compiler/hir_lowering.cpp',
+    'if (!objects || constantNamedEnums.erase(position + 1) == 0)', 'if (BROKEN || !objects || constantNamedEnums.erase(position + 1) == 0)')
+brk('a constant can use an object of a class that it only names', 'src/compiler/hir_lowering.cpp',
+    '      if (objects && constantNamedClasses.contains(*existing)) {\n', '      if (!BROKEN && objects && constantNamedClasses.contains(*existing)) {\n')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
+    '  return row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(', '  return !BROKEN && row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(')
+brk('a runtime constructor in a constant can change any global', 'src/compiler/regions/globals.cpp',
     '  return row && row->determined;\n}\n\nClosedCalls::ClosedCalls', '  return !BROKEN && row && row->determined;\n}\n\nClosedCalls::ClosedCalls')
 brk('a constant does not know the lifetimes of the function around it', SCHEMES,
     '    if (impl.currentFunctionDeclaration)\n      name(', '    if (impl.currentFunctionDeclaration && !BROKEN)\n      name(')
@@ -838,7 +860,7 @@ brk('a `thread_local` keeps what its initializer borrows', BODY, '      declared
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
     'an unknown lifetime asks as much of a value as `static` does')
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
-brk('an open class is used', BODY, 'if (!open || reason != openType)', 'if (!open)',
+brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))',
     'a class without a concrete use has no objects')
 brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);',
@@ -932,7 +954,7 @@ def broken_sources():
         text = texts.get(path) or (ROOT / path).read_text()
         if anchor not in text:
             sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
-        texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"regionBreak({number})"), 1)
+        texts[path] = text.replace(anchor, shared.selected(number, name, replacement), 1)
     # The copies include each other's headers and never the originals, so each
     # header of the checker is copied, and each source that includes one.
     for path in sorted((ROOT / "src/compiler/regions").iterdir()):

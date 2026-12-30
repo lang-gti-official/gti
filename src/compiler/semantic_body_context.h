@@ -228,6 +228,8 @@ public:
     std::vector<std::function<void()>> writes;
     // Bodies a reader requested without needing them (see noteRequested).
     std::vector<const FunctionDecl *> requested;
+    // What the attempt has to say if it stands, clean or not (see keep).
+    std::vector<std::function<void()>> kept;
   };
   // A closed attempt that stands (clean, or kept with its needs passed on)
   // carries its requests to the enclosing attempt or the request; a
@@ -238,6 +240,17 @@ public:
       noteRequested(*body);
     for (const FunctionDecl *body : attempt.requested)
       noteRequested(*body);
+    for (const auto &record : attempt.kept)
+      keep(record);
+  }
+  // A record that must not get lost while its attempt stands. Unlike a cache
+  // write (see write) it is also made if a body was missing. Only an attempt
+  // that is repeated drops it, and the repeat makes it again.
+  void keep(std::function<void()> record) {
+    if (openAttempts.empty())
+      record();
+    else
+      openAttempts.back()->kept.push_back(std::move(record));
   }
   // A write to a cache that outlives the current attempt: journaled in the
   // innermost open attempt, or performed now when none is open.

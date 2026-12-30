@@ -1,0 +1,266 @@
+// What every concept and type query of the library says about an enumeration whose
+// payload is a polymorphic object, in a generic body and, where the answer is yes,
+// in a call. Both lifetime checks have to give the same answers.
+//@ run-pass
+import std.algorithm;
+import std.async;
+import std.format;
+import std.functional;
+import std.io;
+import std.iterator;
+import std.memory;
+import std.meta;
+import std.string;
+import std.vector;
+import std.resource_vector;
+import std.utility;
+bool taker(int32_t& v) { return v > 0; }
+using Taker = std::function_ptr<bool(int32_t&)>;
+class Base { public: int32_t at = 1; Base() {} virtual int32_t area() { return this.at; } }; class Child : public Base { public: Child() {} int32_t area() override { return 2; } }; enum class Kind { None, One(Child value) };
+bool in_body_0<T>(T& value) { if constexpr (std::move_constructible<T>) { return true; } else { return false; } }
+bool in_call_0<T>(T& value) requires std::move_constructible<T> { return true; }
+bool in_body_1<T>(T& value) { if constexpr (std::movable<T>) { return true; } else { return false; } }
+bool in_call_1<T>(T& value) requires std::movable<T> { return true; }
+bool in_body_2<T>(T& value) { if constexpr (std::relocatable<T>) { return true; } else { return false; } }
+bool in_call_2<T>(T& value) requires std::relocatable<T> { return true; }
+bool in_body_3<T>(T& value) { if constexpr (std::bitwise_relocatable<T>) { return true; } else { return false; } }
+bool in_body_4<T>(T& value) { if constexpr (std::transferable<T>) { return true; } else { return false; } }
+bool in_call_4<T>(T& value) requires std::transferable<T> { return true; }
+bool in_body_5<T>(T& value) { if constexpr (std::shareable<T>) { return true; } else { return false; } }
+bool in_call_5<T>(T& value) requires std::shareable<T> { return true; }
+bool in_body_6<T>(T& value) { if constexpr (std::copy_constructible<T>) { return true; } else { return false; } }
+bool in_call_6<T>(T& value) requires std::copy_constructible<T> { return true; }
+bool in_body_7<T>(T& value) { if constexpr (std::copyable<T>) { return true; } else { return false; } }
+bool in_call_7<T>(T& value) requires std::copyable<T> { return true; }
+bool in_body_8<T>(T& value) { if constexpr (std::default_initializable<T>) { return true; } else { return false; } }
+bool in_body_9<T>(T& value) { if constexpr (std::equality_comparable<T>) { return true; } else { return false; } }
+bool in_body_10<T>(T& value) { if constexpr (std::totally_ordered<T>) { return true; } else { return false; } }
+bool in_body_11<T>(T& value) { if constexpr (std::ordered<T>) { return true; } else { return false; } }
+bool in_body_12<T>(T& value) { if constexpr (std::numeric<T>) { return true; } else { return false; } }
+bool in_body_13<T>(T& value) { if constexpr (std::signed_numeric<T>) { return true; } else { return false; } }
+bool in_body_14<T>(T& value) { if constexpr (std::integral<T>) { return true; } else { return false; } }
+bool in_body_15<T>(T& value) { if constexpr (std::integral_enum<T>) { return true; } else { return false; } }
+bool in_body_16<T>(T& value) { if constexpr (std::signed_integral<T>) { return true; } else { return false; } }
+bool in_body_17<T>(T& value) { if constexpr (std::unsigned_integral<T>) { return true; } else { return false; } }
+bool in_body_18<T>(T& value) { if constexpr (std::floating_point<T>) { return true; } else { return false; } }
+bool in_body_19<T>(T& value) { if constexpr (std::tryable<T>) { return true; } else { return false; } }
+bool in_body_20<T>(T& value) { if constexpr (std::cloneable<T>) { return true; } else { return false; } }
+bool in_call_20<T>(T& value) requires std::cloneable<T> { return true; }
+bool in_body_21<T>(T& value) { if constexpr (std::member_cloneable<T>) { return true; } else { return false; } }
+bool in_body_22<T>(T& value) { if constexpr (std::once_action<T>) { return true; } else { return false; } }
+bool in_body_23<T>(T& value) { if constexpr (std::hashing<T>) { return true; } else { return false; } }
+bool in_body_24<T>(T& value) { if constexpr (std::hashable<T>) { return true; } else { return false; } }
+bool in_body_25<T>(T& value) { if constexpr (std::meta::reflectable<T>) { return true; } else { return false; } }
+bool in_body_26<T>(T& value) { if constexpr (std::input_iterator<T>) { return true; } else { return false; } }
+bool in_body_27<T>(T& value) { if constexpr (std::forward_iterator<T>) { return true; } else { return false; } }
+bool in_body_28<T>(T& value) { if constexpr (std::output_iterator<T>) { return true; } else { return false; } }
+bool in_body_29<T>(T& value) { if constexpr (std::bidirectional_iterator<T>) { return true; } else { return false; } }
+bool in_body_30<T>(T& value) { if constexpr (std::random_access_iterator<T>) { return true; } else { return false; } }
+bool in_body_31<T>(T& value) { if constexpr (std::bidirectional_cursor<T>) { return true; } else { return false; } }
+bool in_body_32<T>(T& value) { if constexpr (std::random_access_cursor<T>) { return true; } else { return false; } }
+bool in_body_33<T>(T& value) { if constexpr (std::input_range<T>) { return true; } else { return false; } }
+bool in_body_34<T>(T& value) { if constexpr (std::sized_range<T>) { return true; } else { return false; } }
+bool in_body_35<T>(T& value) { if constexpr (std::io::reader<T>) { return true; } else { return false; } }
+bool in_body_36<T>(T& value) { if constexpr (std::io::writer<T>) { return true; } else { return false; } }
+bool in_body_37<T>(T& value) { if constexpr (std::io::buffered_source<T>) { return true; } else { return false; } }
+bool in_body_38<T>(T& value) { if constexpr (std::vector_element<T>) { return true; } else { return false; } }
+bool in_call_38<T>(T& value) requires std::vector_element<T> { return true; }
+bool in_body_39<T>(T& value) { if constexpr (std::resource_vector_element<T>) { return true; } else { return false; } }
+bool in_call_39<T>(T& value) requires std::resource_vector_element<T> { return true; }
+bool in_body_40<T>(T& value) { if constexpr (std::awaitable<T>) { return true; } else { return false; } }
+bool in_body_41<T>(T& value) { if constexpr (std::layout_queryable<T>) { return true; } else { return false; } }
+bool in_call_41<T>(T& value) requires std::layout_queryable<T> { return true; }
+bool in_body_42<T>(T& value) { if constexpr (std::storage_element<T>) { return true; } else { return false; } }
+bool in_call_42<T>(T& value) requires std::storage_element<T> { return true; }
+bool in_body_43<T>(T& value) { if constexpr (std::formattable<T>) { return true; } else { return false; } }
+bool in_body_44<T>(T& value) { if constexpr (std::formatting<T>) { return true; } else { return false; } }
+bool in_body_45<T>(T& value) { if constexpr (std::read_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_46<T>(T& value) { if constexpr (std::mut_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_47<T>(T& value) { if constexpr (std::once_callable<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_48<T>(T& value) { if constexpr (std::read_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_49<T>(T& value) { if constexpr (std::mut_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_50<T>(T& value) { if constexpr (std::once_binary_callable<T, int32_t, int32_t, bool>) { return true; } else { return false; } }
+bool in_body_51<T>(T& value) { if constexpr (std::predicate<T, int32_t>) { return true; } else { return false; } }
+bool in_body_52<T>(T& value) { if constexpr (std::binary_predicate<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_53<T>(T& value) { if constexpr (std::operation<T, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_54<T>(T& value) { if constexpr (std::binary_operation<T, int32_t, int32_t, int32_t>) { return true; } else { return false; } }
+bool in_body_55<T>(T& value) { if constexpr (std::comparator<T, int32_t>) { return true; } else { return false; } }
+bool in_body_56<T>(T& value) { if constexpr (std::indirect_predicate<T, std::vector<int32_t>::iterator>) { return true; } else { return false; } }
+bool in_body_57<T>(T& value) { if constexpr (std::range_predicate<T, std::vector<int32_t>>) { return true; } else { return false; } }
+bool in_body_58<T>(T& value) { if constexpr (std::range_operation<T, std::vector<int32_t>, int32_t>) { return true; } else { return false; } }
+bool in_body_59<T>(T& value) { if constexpr (std::range_predicate<Taker, T>) { return true; } else { return false; } }
+bool in_body_60<T>(T& value) { if constexpr (std::range_of<T, int32_t>) { return true; } else { return false; } }
+bool in_body_61<T>(T& value) { if constexpr (std::mutable_range_of<T, int32_t>) { return true; } else { return false; } }
+bool in_body_62<T>(T& value) { if constexpr (std::from<T, int32_t>) { return true; } else { return false; } }
+bool in_body_63<T>(T& value) { if constexpr (std::from<int32_t, T>) { return true; } else { return false; } }
+bool in_body_64<T>(T& value) { if constexpr (std::sentinel_for<T, T>) { return true; } else { return false; } }
+bool in_body_65<T>(T& value) { if constexpr (std::sized_sentinel_for<T, T>) { return true; } else { return false; } }
+bool in_body_66<T>(T& value) { if constexpr (std::dereferences_to<T, int32_t>) { return true; } else { return false; } }
+bool in_body_67<T>(T& value) { if constexpr (std::writes_to<T, int32_t>) { return true; } else { return false; } }
+bool in_body_68<T>(T& value) { if constexpr (std::addable<T>) { return true; } else { return false; } }
+bool in_body_69<T>(T& value) { if constexpr (std::subtractable<T>) { return true; } else { return false; } }
+bool in_body_70<T>(T& value) { if constexpr (std::negatable<T>) { return true; } else { return false; } }
+bool in_body_71<T>(T& value) { if constexpr (std::scalable_by<T, int32_t>) { return true; } else { return false; } }
+bool in_body_72<T>(T& value) { if constexpr (std::vector_space<T, int32_t>) { return true; } else { return false; } }
+bool in_body_73<T>(T& value) { if constexpr (std::enum_underlying<T, int32_t>) { return true; } else { return false; } }
+bool in_body_74<T>(T& value) { if constexpr (std::meta::is_struct<T>()) { return true; } else { return false; } }
+bool in_body_75<T>(T& value) { if constexpr (std::meta::is_class<T>()) { return true; } else { return false; } }
+bool in_body_76<T>(T& value) { if constexpr (std::meta::is_enum<T>()) { return true; } else { return false; } }
+bool in_body_77<T>(T& value) { if constexpr (std::meta::is_integral<T>()) { return true; } else { return false; } }
+bool in_body_78<T>(T& value) { if constexpr (std::meta::is_floating_point<T>()) { return true; } else { return false; } }
+bool in_body_79<T>(T& value) { if constexpr (std::meta::is_bool<T>()) { return true; } else { return false; } }
+bool in_body_80<T>(T& value) { if constexpr (std::meta::is_array<T>()) { return true; } else { return false; } }
+bool in_body_81<T>(T& value) { if constexpr (std::meta::is_raw_pointer<T>()) { return true; } else { return false; } }
+bool in_body_82<T>(T& value) { if constexpr (std::meta::is_text<T>()) { return true; } else { return false; } }
+bool in_body_83<T>(T& value) { if constexpr (std::meta::is_payload_enum<T>()) { return true; } else { return false; } }
+bool in_body_84<T>(T& value) { if constexpr (std::meta::is_generic_instance<T>()) { return true; } else { return false; } }
+bool in_body_85<T>(T& value) { if constexpr (std::meta::is_reflectable<T>()) { return true; } else { return false; } }
+bool in_body_86<T>(T& value) { if constexpr (std::meta::is_signed_integral<T>()) { return true; } else { return false; } }
+bool in_body_87<T>(T& value) { if constexpr (std::meta::is_copy_constructible<T>()) { return true; } else { return false; } }
+bool in_body_88<T>(T& value) { if constexpr (std::meta::is_move_constructible<T>()) { return true; } else { return false; } }
+bool in_body_89<T>(T& value) { if constexpr (std::meta::is_copyable<T>()) { return true; } else { return false; } }
+bool in_body_90<T>(T& value) { if constexpr (std::meta::is_movable<T>()) { return true; } else { return false; } }
+bool in_body_91<T>(T& value) { if constexpr (std::meta::is_relocatable<T>()) { return true; } else { return false; } }
+bool in_body_92<T>(T& value) { if constexpr (std::meta::is_bitwise_relocatable<T>()) { return true; } else { return false; } }
+bool in_body_93<T>(T& value) { if constexpr (std::meta::is_transferable<T>()) { return true; } else { return false; } }
+bool in_body_94<T>(T& value) { if constexpr (std::meta::is_shareable<T>()) { return true; } else { return false; } }
+bool in_body_95<T>(T& value) { if constexpr (std::meta::is_default_initializable<T>()) { return true; } else { return false; } }
+bool in_body_96<T>(T& value) { if constexpr (std::meta::is_integral_enum<T>()) { return true; } else { return false; } }
+bool in_body_97<T>(T& value) { if constexpr (std::meta::is_unsigned_integral<T>()) { return true; } else { return false; } }
+bool in_body_98<T>(T& value) { if constexpr (std::meta::is_numeric<T>()) { return true; } else { return false; } }
+bool in_body_99<T>(T& value) { if constexpr (std::meta::is_signed_numeric<T>()) { return true; } else { return false; } }
+bool in_body_100<T>(T& value) { if constexpr (std::meta::has_object_layout<T>()) { return true; } else { return false; } }
+bool in_body_101<T>(T& value) { if constexpr (std::meta::is_borrow_free<T>()) { return true; } else { return false; } }
+bool in_body_102<T>(T& value) { if constexpr (std::meta::has_active_cleanup<T>()) { return true; } else { return false; } }
+bool in_body_103<T>(T& value) { if constexpr (std::meta::is_polymorphic<T>()) { return true; } else { return false; } }
+bool in_body_104<T>(T& value) { if constexpr (std::meta::may_hold_borrow<T>()) { return true; } else { return false; } }
+bool in_body_105<T>(T& value) { if constexpr (std::meta::is_same<T, int32_t>()) { return true; } else { return false; } }
+bool in_body_106<T>(T& value) { if constexpr (std::meta::is_public_base_of<T, T>()) { return true; } else { return false; } }
+bool in_body_107<T>(T& value) { if constexpr (std::meta::is_enum_underlying<T, int32_t>()) { return true; } else { return false; } }
+bool in_body_108<T>(T& value) { if constexpr (std::meta::name_of<T>().size() > 0) { return true; } else { return false; } }
+int main() {
+  Kind value = Kind::One(Child());
+  std::println("std::move_constructible<T> {}", in_body_0(value));
+  std::println("  requires {}", in_call_0(value));
+  std::println("std::movable<T> {}", in_body_1(value));
+  std::println("  requires {}", in_call_1(value));
+  std::println("std::relocatable<T> {}", in_body_2(value));
+  std::println("  requires {}", in_call_2(value));
+  std::println("std::bitwise_relocatable<T> {}", in_body_3(value));
+  std::println("std::transferable<T> {}", in_body_4(value));
+  std::println("  requires {}", in_call_4(value));
+  std::println("std::shareable<T> {}", in_body_5(value));
+  std::println("  requires {}", in_call_5(value));
+  std::println("std::copy_constructible<T> {}", in_body_6(value));
+  std::println("  requires {}", in_call_6(value));
+  std::println("std::copyable<T> {}", in_body_7(value));
+  std::println("  requires {}", in_call_7(value));
+  std::println("std::default_initializable<T> {}", in_body_8(value));
+  std::println("std::equality_comparable<T> {}", in_body_9(value));
+  std::println("std::totally_ordered<T> {}", in_body_10(value));
+  std::println("std::ordered<T> {}", in_body_11(value));
+  std::println("std::numeric<T> {}", in_body_12(value));
+  std::println("std::signed_numeric<T> {}", in_body_13(value));
+  std::println("std::integral<T> {}", in_body_14(value));
+  std::println("std::integral_enum<T> {}", in_body_15(value));
+  std::println("std::signed_integral<T> {}", in_body_16(value));
+  std::println("std::unsigned_integral<T> {}", in_body_17(value));
+  std::println("std::floating_point<T> {}", in_body_18(value));
+  std::println("std::tryable<T> {}", in_body_19(value));
+  std::println("std::cloneable<T> {}", in_body_20(value));
+  std::println("  requires {}", in_call_20(value));
+  std::println("std::member_cloneable<T> {}", in_body_21(value));
+  std::println("std::once_action<T> {}", in_body_22(value));
+  std::println("std::hashing<T> {}", in_body_23(value));
+  std::println("std::hashable<T> {}", in_body_24(value));
+  std::println("std::meta::reflectable<T> {}", in_body_25(value));
+  std::println("std::input_iterator<T> {}", in_body_26(value));
+  std::println("std::forward_iterator<T> {}", in_body_27(value));
+  std::println("std::output_iterator<T> {}", in_body_28(value));
+  std::println("std::bidirectional_iterator<T> {}", in_body_29(value));
+  std::println("std::random_access_iterator<T> {}", in_body_30(value));
+  std::println("std::bidirectional_cursor<T> {}", in_body_31(value));
+  std::println("std::random_access_cursor<T> {}", in_body_32(value));
+  std::println("std::input_range<T> {}", in_body_33(value));
+  std::println("std::sized_range<T> {}", in_body_34(value));
+  std::println("std::io::reader<T> {}", in_body_35(value));
+  std::println("std::io::writer<T> {}", in_body_36(value));
+  std::println("std::io::buffered_source<T> {}", in_body_37(value));
+  std::println("std::vector_element<T> {}", in_body_38(value));
+  std::println("  requires {}", in_call_38(value));
+  std::println("std::resource_vector_element<T> {}", in_body_39(value));
+  std::println("  requires {}", in_call_39(value));
+  std::println("std::awaitable<T> {}", in_body_40(value));
+  std::println("std::layout_queryable<T> {}", in_body_41(value));
+  std::println("  requires {}", in_call_41(value));
+  std::println("std::storage_element<T> {}", in_body_42(value));
+  std::println("  requires {}", in_call_42(value));
+  std::println("std::formattable<T> {}", in_body_43(value));
+  std::println("std::formatting<T> {}", in_body_44(value));
+  std::println("std::read_callable<T, int32_t, int32_t> {}", in_body_45(value));
+  std::println("std::mut_callable<T, int32_t, int32_t> {}", in_body_46(value));
+  std::println("std::once_callable<T, int32_t, int32_t> {}", in_body_47(value));
+  std::println("std::read_binary_callable<T, int32_t, int32_t, bool> {}", in_body_48(value));
+  std::println("std::mut_binary_callable<T, int32_t, int32_t, bool> {}", in_body_49(value));
+  std::println("std::once_binary_callable<T, int32_t, int32_t, bool> {}", in_body_50(value));
+  std::println("std::predicate<T, int32_t> {}", in_body_51(value));
+  std::println("std::binary_predicate<T, int32_t, int32_t> {}", in_body_52(value));
+  std::println("std::operation<T, int32_t, int32_t> {}", in_body_53(value));
+  std::println("std::binary_operation<T, int32_t, int32_t, int32_t> {}", in_body_54(value));
+  std::println("std::comparator<T, int32_t> {}", in_body_55(value));
+  std::println("std::indirect_predicate<T, std::vector<int32_t>::iterator> {}", in_body_56(value));
+  std::println("std::range_predicate<T, std::vector<int32_t>> {}", in_body_57(value));
+  std::println("std::range_operation<T, std::vector<int32_t>, int32_t> {}", in_body_58(value));
+  std::println("std::range_predicate<Taker, T> {}", in_body_59(value));
+  std::println("std::range_of<T, int32_t> {}", in_body_60(value));
+  std::println("std::mutable_range_of<T, int32_t> {}", in_body_61(value));
+  std::println("std::from<T, int32_t> {}", in_body_62(value));
+  std::println("std::from<int32_t, T> {}", in_body_63(value));
+  std::println("std::sentinel_for<T, T> {}", in_body_64(value));
+  std::println("std::sized_sentinel_for<T, T> {}", in_body_65(value));
+  std::println("std::dereferences_to<T, int32_t> {}", in_body_66(value));
+  std::println("std::writes_to<T, int32_t> {}", in_body_67(value));
+  std::println("std::addable<T> {}", in_body_68(value));
+  std::println("std::subtractable<T> {}", in_body_69(value));
+  std::println("std::negatable<T> {}", in_body_70(value));
+  std::println("std::scalable_by<T, int32_t> {}", in_body_71(value));
+  std::println("std::vector_space<T, int32_t> {}", in_body_72(value));
+  std::println("std::enum_underlying<T, int32_t> {}", in_body_73(value));
+  std::println("std::meta::is_struct<T>() {}", in_body_74(value));
+  std::println("std::meta::is_class<T>() {}", in_body_75(value));
+  std::println("std::meta::is_enum<T>() {}", in_body_76(value));
+  std::println("std::meta::is_integral<T>() {}", in_body_77(value));
+  std::println("std::meta::is_floating_point<T>() {}", in_body_78(value));
+  std::println("std::meta::is_bool<T>() {}", in_body_79(value));
+  std::println("std::meta::is_array<T>() {}", in_body_80(value));
+  std::println("std::meta::is_raw_pointer<T>() {}", in_body_81(value));
+  std::println("std::meta::is_text<T>() {}", in_body_82(value));
+  std::println("std::meta::is_payload_enum<T>() {}", in_body_83(value));
+  std::println("std::meta::is_generic_instance<T>() {}", in_body_84(value));
+  std::println("std::meta::is_reflectable<T>() {}", in_body_85(value));
+  std::println("std::meta::is_signed_integral<T>() {}", in_body_86(value));
+  std::println("std::meta::is_copy_constructible<T>() {}", in_body_87(value));
+  std::println("std::meta::is_move_constructible<T>() {}", in_body_88(value));
+  std::println("std::meta::is_copyable<T>() {}", in_body_89(value));
+  std::println("std::meta::is_movable<T>() {}", in_body_90(value));
+  std::println("std::meta::is_relocatable<T>() {}", in_body_91(value));
+  std::println("std::meta::is_bitwise_relocatable<T>() {}", in_body_92(value));
+  std::println("std::meta::is_transferable<T>() {}", in_body_93(value));
+  std::println("std::meta::is_shareable<T>() {}", in_body_94(value));
+  std::println("std::meta::is_default_initializable<T>() {}", in_body_95(value));
+  std::println("std::meta::is_integral_enum<T>() {}", in_body_96(value));
+  std::println("std::meta::is_unsigned_integral<T>() {}", in_body_97(value));
+  std::println("std::meta::is_numeric<T>() {}", in_body_98(value));
+  std::println("std::meta::is_signed_numeric<T>() {}", in_body_99(value));
+  std::println("std::meta::has_object_layout<T>() {}", in_body_100(value));
+  std::println("std::meta::is_borrow_free<T>() {}", in_body_101(value));
+  std::println("std::meta::has_active_cleanup<T>() {}", in_body_102(value));
+  std::println("std::meta::is_polymorphic<T>() {}", in_body_103(value));
+  std::println("std::meta::may_hold_borrow<T>() {}", in_body_104(value));
+  std::println("std::meta::is_same<T, int32_t>() {}", in_body_105(value));
+  std::println("std::meta::is_public_base_of<T, T>() {}", in_body_106(value));
+  std::println("std::meta::is_enum_underlying<T, int32_t>() {}", in_body_107(value));
+  std::println("std::meta::name_of<T>().size() > 0 {}", in_body_108(value));
+  return 0;
+}
+
