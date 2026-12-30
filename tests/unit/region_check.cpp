@@ -630,6 +630,54 @@ int alternative(const HirProgram &hir, MirProgram &mir, std::string_view name) {
   return edits;
 }
 
+// Two fields of a struct are apart, two members of a union are not. A field
+// that the object's class does not have is no place at all.
+GTI_UNIT_TEST(region_check_forged_union_members) {
+  const std::string source = R"(
+union Number { mut int whole; mut uint32_t bits; };
+struct Pair { mut int whole = 0; mut uint32_t bits = 0u32; Pair() = default; };
+struct Low { mut int first = 0; Low() = default; };
+struct High : public Low { mut int second = 0; High() = default; };
+int keep(mut Pair& pair) { int& whole = pair.whole; pair.bits = 2u32; return whole; }
+int inherited(mut High& high) { int& first = high.first; high.second = 2; return first; }
+int main() { Number number{}; mut Pair pair{}; mut High high{}; return keep(pair) + inherited(high); }
+)";
+  std::size_t replaced = 0;
+  const Edit members = [&](const HirProgram &hir, MirProgram &mir) {
+    const auto fields = [&](std::string_view name) {
+      for (const auto &owner : hir.classInstances())
+        if (owner.source && owner.source->name().lexeme == name)
+          return mir.findClassByType(owner.type)->declaredFields;
+      throw std::runtime_error("the fixture lost a type");
+    };
+    const auto to = fields("Number");
+    for (const auto &[body, from] :
+         {std::pair{"keep", fields("Pair")}, {"inherited", fields("High")}})
+      for (MirPlace &place : bodyOf(hir, mir, body).places)
+        for (auto &part : place.projections)
+          if (part.kind == MirProjectionKind::Field &&
+              part.field == from.back().symbol) {
+            part.field = to.back().symbol;
+            ++replaced;
+          }
+  };
+  int edits = 0;
+  const int failures =
+      check("fields of a struct", source,
+            {{"keep", accepted}, {"inherited", accepted}}) +
+      check("the struct as a union", source,
+            {{"keep", rejected}, {"inherited", accepted}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              edits = alternative(hir, mir, "Pair");
+            }) +
+      check(
+          "members of another type", source,
+          {{"keep", unsupported, "a field that its class does not have"},
+           {"inherited", unsupported, "a field that its class does not have"}},
+          members);
+  return failures + (edits != 1) + (replaced < 2);
+}
+
 GTI_UNIT_TEST(region_check_alternative_receiver) {
   const std::string source = R"(
 class Item { public: mut int value = 0; Item() = default;

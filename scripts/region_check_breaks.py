@@ -86,8 +86,8 @@ brk('a body whose errors are withdrawn is accepted', CHECK,
     '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = BROKEN ? RegionVerdict::Accepted : RegionVerdict::Unsupported;\n    if (BROKEN)\n      return;')
 
 brk('an inherited field is no part of the base', BODY,
-    '    if (owner == program.classInstances().end() || owner->bases.empty())\n      return true;\n',
-    '    if (BROKEN || owner == program.classInstances().end() || owner->bases.empty())\n      return true;\n')
+    '    if (owner == program.classInstances().end())\n      return true;\n',
+    '    if (BROKEN || owner == program.classInstances().end())\n      return true;\n')
 
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
@@ -136,9 +136,6 @@ brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i),
 
 brk('a cleanup with a destructor that the lifetimes miss goes unnoticed', TYPES,
     '  if (found->second && !destroys(dropped.type))', '  if (!BROKEN && found->second && !destroys(dropped.type))')
-brk('a slot that is read at the end of no part goes unnoticed', TYPES,
-    '        if (result[i] && !destroyed[i]) {', '        if (!BROKEN && result[i] && !destroyed[i]) {',
-    unnoticed='no type has one: what a destructor may read comes from the same parts')
 brk('what is owned through a raw pointer is not destroyed', TYPES, '        scheme->destructor.written && destroysUnseen(value, met, 0)) {',
     '        !BROKEN && scheme->destructor.written && destroysUnseen(value, met, 0)) {')
 brk('an owner through raw pointers in another one destroys nothing', TYPES, '    return scheme->destructor.written && destroysUnseen(value, met, depth);',
@@ -398,6 +395,8 @@ brk('a field borrows at the first address of its parameter', BODY,
 brk('an operand without an access goes unnoticed', BODY,
     '    if (usesPlace(operand) && !passedOn &&', '    if (!BROKEN && usesPlace(operand) && !passedOn &&',
     unnoticed='every kind of operand has a rule; this is for a kind that comes later')
+brk('a field that its class does not have goes unnoticed', BODY, '            !throughBases(at.typed.type, step.field, at.place.projections))', '            !throughBases(at.typed.type, step.field, at.place.projections) && !BROKEN)')
+brk('two members of a forged union are apart', BODY, '                            owner->unionLayout.has_value();', '                            !BROKEN && owner->unionLayout.has_value();')
 brk('a skipped place goes unnoticed', BODY, '    if (named && !used &&\n', '    if (!BROKEN && named && !used &&\n')
 brk('a destination that nothing fills goes unnoticed', BODY, '    if (instruction.destination && !filled &&\n', '    if (!BROKEN && instruction.destination && !filled &&\n')
 brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
@@ -935,7 +934,7 @@ brk('undecided: what is stored in one place is not shared', BODY, '          !sh
 brk('undecided: a borrow is not in use', BODY, '    for (const auto &loan : output.problem.loans)\n      use(loan.region);', '    if (!BROKEN) for (const auto &loan : output.problem.loans)\n      use(loan.region);')
 brk('undecided: what a callee needs is not in use', BODY, '    for (const Region region : needed)\n      use(region);', '    if (!BROKEN) for (const Region region : needed)\n      use(region);')
 brk('undecided: `static` is not in use', BODY, '    for (const Region region : staticInto)\n      use(region);', '    if (!BROKEN) for (const Region region : staticInto)\n      use(region);')
-brk('undecided: related lifetimes are apart', BODY, '      group[groupOf(first)] = groupOf(second);\n', '      if (!BROKEN) group[groupOf(first)] = groupOf(second);\n')
+brk('undecided: related lifetimes are apart', BODY, '        group[groupOf(region)] = groupOf(other);\n', '        if (!BROKEN) group[groupOf(region)] = groupOf(other);\n')
 brk('undecided: a stored lifetime is the parameter\'s own borrow', BODY, '    return places != 0 && places == borrows;', '    return BROKEN || (places != 0 && places == borrows);')
 brk('generic closures: any two have the same captures', TYPES, '  return first && second && first->captureSymbols == second->captureSymbols &&', '  if (BROKEN) return true;\n  return first && second && first->captureSymbols == second->captureSymbols &&')
 brk('a callable\'s shared lifetime is split in a type that must keep it', TYPES, '                    shortens(parameter.erased))))', '                    (BROKEN || shortens(parameter.erased)))))')
