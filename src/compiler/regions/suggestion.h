@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -88,5 +89,10 @@ struct SuggestionTarget {
 suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
                  const std::vector<SuggestionTarget> &targets,
                  const std::vector<SuggestionReliance> &reliances);
+
+// Where an expression is written, from its first token to its last. The parser
+// notes this for a whole expression, not for a part of one. Nothing for what
+// is not written in one piece, such as what a macro puts together.
+[[nodiscard]] std::optional<SourceSpan> writtenPlace(const Expr &expression);
 
 } // namespace lang::regions

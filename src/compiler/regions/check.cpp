@@ -1244,8 +1244,7 @@ private:
       };
       if (auto value =
               of(source->values, one.hirValue, [](const Expr &expression) {
-                const auto &origin = expression.writtenOrigin();
-                return origin ? std::optional(*origin) : std::nullopt;
+                return writtenPlace(expression);
               }))
         return value;
       return of(source->statements, one.hirStatement,
@@ -1269,6 +1268,45 @@ private:
           if (auto before = written(block.instructions[j]))
             return before;
         return sourceBeside(body, block.id, written);
+      }
+    return std::nullopt;
+  }
+
+  // The `await` whose waiting ends the block at a point.
+  std::optional<SourceSpan> waitingAt(const Key &key, const MirBody &body,
+                                      const GeneratedBody &generated,
+                                      Point at) const {
+    const HirBody *const source = writtenBody(key);
+    const auto &blocks = generated.problem.blocks;
+    for (std::size_t b = 0; source && b < blocks.size(); ++b) {
+      if (at < blocks[b].first || blocks[b].last < at)
+        continue;
+      const MirBlock *const block = body.findBlock(generated.blocks[b]);
+      const HirValue *const value =
+          block ? source->findValue(block->terminator.hirValue) : nullptr;
+      if (value && value->source)
+        if (auto place = writtenPlace(*value->source))
+          return place;
+      return sourceAt(key, body, generated, b, at);
+    }
+    return std::nullopt;
+  }
+
+  // The variable that an instruction destroys, where it is declared.
+  std::optional<SourceSpan> destroyedAt(const Key &key, const MirBody &body,
+                                        MirInstructionId id) const {
+    const HirBody *const source = writtenBody(key);
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.id != id || one.kind != MirInstructionKind::Drop ||
+            !one.destination || !source)
+          continue;
+        const MirPlace *const place = body.findPlace(*one.destination);
+        if (place && place->root == MirPlaceRootKind::Binding)
+          for (const HirBinding &binding : source->bindings)
+            if (binding.id == place->binding && binding.variable &&
+                !binding.variable->name().generated)
+              return tokenSpan(binding.variable->name());
       }
     return std::nullopt;
   }
@@ -1521,6 +1559,14 @@ private:
       // A compiler-made operand is written where its operation is; what a
       // scope's end destroys has no place, so the borrow stands for it.
       const AccessKind kind = problem.accesses[conflict.access].kind;
+      // An object whose destructor runs is told by its declaration.
+      if (!error.source && access.what.starts_with("a called body's access"))
+        error.source = destroyedAt(key, body, access.instruction);
+      // What runs while a task waits has the place of the waiting.
+      if (access.what.starts_with("what runs during"))
+        if (auto waits = waitingAt(key, body, generated,
+                                   problem.accesses[conflict.access].at))
+          error.source = std::move(waits);
       if (!error.source && kind != AccessKind::End &&
           kind != AccessKind::EndBody && access.what != "a destructor")
         error.source = sourceOf(key, access.instruction, true);
@@ -2367,8 +2413,16 @@ private:
     if (loan.place.root < generated.storages.size()) {
       const auto &storage = generated.storages[loan.place.root];
       error.temporary = storage.temporary;
-      if (loan.place.projections.empty())
+      // What a reference refers to goes by its name too.
+      const auto &steps = loan.place.projections;
+      if (steps.empty() ||
+          (steps.size() == 1 &&
+           (steps.front().kind == Projection::Kind::SharedReference ||
+            steps.front().kind == Projection::Kind::MutableReference)))
         error.borrowed = named(storage.binding);
+      // The compiler's own variable for a loop's range says nothing.
+      if (error.borrowed.starts_with("__gti"))
+        error.borrowed.clear();
     }
 
     // The first use of a mutable borrow is described by what made the borrow.
@@ -2512,7 +2566,8 @@ private:
            });
   }
 
-  // Follows control from `at` to the closest point that still needs `holder`.
+  // Follows control from `at` to the closest point that still needs `holder`,
+  // and to a destructor that does, which holds on to it whatever is used last.
   template <class Named>
   void findLaterUse(const Key &key, const MirBody &body,
                     const GeneratedBody &generated, Point at, Region holder,
@@ -2536,7 +2591,17 @@ private:
       return b;
     };
     std::vector<Point> work{at};
+    // The step of `work` that each one comes from.
+    std::vector<std::size_t> from{0};
     std::set<Point> met;
+    const auto again = [&](std::size_t step) {
+      const std::size_t use = blockAt(work[step]);
+      for (; step != 0; step = from[step])
+        if (loopHolds(problem, blockAt(work[from[step]]), blockAt(work[step]),
+                      {blockAt(at), use}))
+          return true;
+      return false;
+    };
     for (std::size_t next = 0; next < work.size(); ++next) {
       const std::size_t b = blockAt(work[next]);
       if (b == problem.blocks.size())
@@ -2547,14 +2612,21 @@ private:
           ended = true;
           break;
         }
-        if (variable ? has(variable->uses, p) : flows.contains(p)) {
+        if (!error.laterUse &&
+            (variable ? has(variable->uses, p) : flows.contains(p))) {
           error.laterUse = sourceAt(key, body, generated, b, p);
-          error.laterIteration = p < at && leadsTo(problem, b, blockAt(at));
+          error.laterIteration = again(next);
           for (std::size_t i = 0; i < problem.flows.size(); ++i)
             error.laterReturn |= problem.flows[i].at == p &&
                                  generated.flows[i].what == "a return";
-          if (error.laterUse)
-            return;
+          // An error at the use itself is about the variable that holds the
+          // borrow, wherever it stands in the statement.
+          if (error.laterUse && error.kind == "destroyed-while-borrowed" &&
+              !error.temporary && error.destroyer.empty())
+            for (const auto &storage : generated.storages)
+              if (storage.variable == index && index != noVariable)
+                error.laterUse =
+                    useOf(key, storage.binding, *std::move(error.laterUse));
         }
         if (variable && has(variable->drops, p) &&
             std::ranges::find(variable->observed, holder) !=
@@ -2570,24 +2642,69 @@ private:
         }
       }
       if (!ended)
-        for (const std::uint32_t after : problem.blocks[b].successors)
+        for (const std::uint32_t after : problem.blocks[b].successors) {
           work.push_back(problem.blocks[after].first);
+          from.push_back(next);
+        }
     }
   }
 
-  // Whether control can go from one block to another.
-  static bool leadsTo(const Problem &problem, std::size_t from,
-                      std::size_t to) {
-    std::vector<std::size_t> work{from};
-    std::set<std::size_t> met;
-    for (std::size_t next = 0; next < work.size(); ++next)
-      for (const std::uint32_t after : problem.blocks[work[next]].successors) {
-        if (after == to)
-          return true;
-        if (met.insert(after).second)
-          work.push_back(after);
-      }
-    return from == to;
+  // Where a statement first names a variable, or else the statement.
+  SourceSpan useOf(const Key &key, HirBindingId variable,
+                   SourceSpan statement) const {
+    const HirBody *const source = writtenBody(key);
+    const HirBinding *binding = nullptr;
+    for (const HirBinding &one : source->bindings)
+      if (variable && one.id == variable && one.info.symbol)
+        binding = &one;
+    std::optional<SourceSpan> first;
+    for (const HirValue &value : source->values) {
+      if (!binding || value.symbol != binding->info.symbol || !value.source ||
+          value.source->exprKind() != ExprKind::Variable)
+        continue;
+      const Token name = expressionAnchorToken(*value.source);
+      const SourceSpan place = tokenSpan(name);
+      if (!name.generated && place.source == statement.source &&
+          statement.start <= place.start && place.end <= statement.end &&
+          (!first || place.start < first->start))
+        first = place;
+    }
+    return first.value_or(std::move(statement));
+  }
+
+  // Whether the step from one block to another goes back to the start of a
+  // loop that has all of `members`. A use after such a step is one of a later
+  // iteration, wherever it stands in the source.
+  static bool loopHolds(const Problem &problem, std::size_t from,
+                        std::size_t to, const std::set<std::size_t> &members) {
+    // Every way from the entry to `from` has to pass `to`.
+    std::set<std::size_t> reached;
+    std::vector<std::size_t> work;
+    const auto visit = [&](std::size_t block) {
+      if (block != to && reached.insert(block).second)
+        work.push_back(block);
+    };
+    visit(problem.entry);
+    while (!work.empty()) {
+      const std::size_t block = work.back();
+      work.pop_back();
+      for (const std::uint32_t after : problem.blocks[block].successors)
+        visit(after);
+    }
+    if (reached.contains(from))
+      return false;
+    // What gets to `from` without `to` is in the loop.
+    reached = {to};
+    visit(from);
+    while (!work.empty()) {
+      const std::size_t block = work.back();
+      work.pop_back();
+      for (std::size_t before = 0; before < problem.blocks.size(); ++before)
+        if (std::ranges::find(problem.blocks[before].successors, block) !=
+            problem.blocks[before].successors.end())
+          visit(before);
+    }
+    return std::ranges::includes(reached, members);
   }
 
   // The statement that runs at a point.
@@ -2902,14 +3019,34 @@ private:
            !signature.input[position->second];
   }
 
-  // The parameter, or `this`, whose type has the lifetime at a position.
+  // Whether an expression in a part of a body names a parameter.
+  bool namedAt(const Key &key, const std::string &name,
+               const SourceSpan &place) const {
+    const HirBody *const source = writtenBody(key);
+    return source &&
+           std::ranges::any_of(source->values, [&](const HirValue &value) {
+             if (!value.source ||
+                 value.source->exprKind() != ExprKind::Variable)
+               return false;
+             const Token token = expressionAnchorToken(*value.source);
+             const SourceSpan span = tokenSpan(token);
+             return token.lexeme == name && span.source == place.source &&
+                    place.start <= span.start && span.end <= place.end;
+           });
+  }
+
+  // The parameter, or `this`, whose type has the lifetime at a position. If
+  // there are several, the first that is named at `place`, where the borrow
+  // comes from.
   std::string inputWith(const Key &key, const SignatureShape &signature,
-                        std::size_t position) const {
+                        std::size_t position,
+                        const std::optional<SourceSpan> &place = {}) const {
     const auto number = static_cast<Region>(position + 1);
     const auto in = [&](const Typed &typed) {
       return std::ranges::find(typed.regions, number) != typed.regions.end();
     };
-    if (signature.receiver && in(*signature.receiver))
+    const bool own = signature.receiver && in(*signature.receiver);
+    if (own && !place)
       return "this";
     const std::vector<Parameter> *parameters = nullptr;
     if (key.first == MirBodyKind::Function) {
@@ -2920,11 +3057,17 @@ private:
       if (const auto *constructor = hir.findConstructorInstance(key.second);
           constructor && constructor->source)
         parameters = &constructor->source->parameters();
+    std::string first = own ? "this" : "";
     if (parameters && parameters->size() == signature.parameters.size())
       for (std::size_t i = 0; i < parameters->size(); ++i)
-        if (in(signature.parameters[i]))
-          return std::string((*parameters)[i].name.lexeme);
-    return {};
+        if (in(signature.parameters[i])) {
+          const std::string name((*parameters)[i].name.lexeme);
+          if (!place || namedAt(key, name, *place))
+            return name;
+          if (first.empty())
+            first = name;
+        }
+    return first;
   }
 
   void relationError(const Key &key, const GeneratedBody &generated,
@@ -2964,11 +3107,14 @@ private:
     const auto *const function = key.first == MirBodyKind::Function
                                      ? hir.findFunctionInstance(key.second)
                                      : nullptr;
-    const auto input = [&](auto position) {
+    const auto input = [&](auto position,
+                           const std::optional<SourceSpan> &place = {}) {
       return position == generated.positionOf.end()
                  ? std::string{}
-                 : inputWith(key, *generated.signature, position->second);
+                 : inputWith(key, *generated.signature, position->second,
+                             place);
     };
+    std::string lender = input(longer, origin);
     report.errors.push_back(
         {.kind = missing.shorter == staticRegion ||
                          generated.staticResults.contains(missing.shorter)
@@ -2984,7 +3130,7 @@ private:
          .source = std::move(source),
          .borrow = std::move(origin),
          .path = explain(key, generated, missing.path),
-         .lender = input(longer),
+         .lender = std::move(lender),
          // A lifetime that a `return` names is the result's.
          .keeper = !missing.path.empty() &&
                            generated.flows[missing.path.back()].what ==

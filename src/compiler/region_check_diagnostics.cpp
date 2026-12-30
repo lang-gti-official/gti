@@ -3,7 +3,10 @@
 #include "gti/region_check.h"
 
 #include "diagnostic_registry.h"
+#include "mir_invocation_queries.h"
+#include "mir_text_contracts.h"
 #include "regions/body.h"
+#include "regions/suggestion.h"
 
 #include <algorithm>
 #include <map>
@@ -67,8 +70,9 @@ bool outlivesDestructor(const RegionCheckError &error) {
 // do not help, because calls go through the base.
 bool overrideKeeps(const RegionCheckError &error) {
   return error.overriding ||
-         (error.inOverride && error.kind == "relation-missing" &&
-          !error.lender.empty() && !error.keeper.empty());
+         (error.inOverride && !error.lender.empty() &&
+          (error.kind == "not-static" ||
+           (error.kind == "relation-missing" && !error.keeper.empty())));
 }
 
 // What a signature or a base method leaves out.
@@ -105,6 +109,8 @@ std::string relationMessage(const RegionCheckError &error) {
 std::string conflictMessage(const RegionCheckError &error) {
   using Access = RegionCheckError::Access;
   if (error.kind == "relation-missing")
+    return relationMessage(error);
+  if (error.kind == "not-static" && error.inOverride && overrideKeeps(error))
     return relationMessage(error);
   if (error.kind == "not-static")
     return "This use requires a borrow with static lifetime.";
@@ -192,6 +198,124 @@ SourceSpan conflictPlace(const RegionCheckError &error, SourceSpan site) {
   return error.source.value_or(std::move(site));
 }
 
+// The source of a body, if the program's author or a library wrote one.
+const HirBody *writtenBody(const HirProgram &hir, MirBodyAddress address) {
+  const auto of = [](const auto *instance) -> const HirBody * {
+    return instance ? &instance->body : nullptr;
+  };
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    return of(hir.findFunctionInstance(address.owner));
+  case MirBodyKind::Constructor:
+    return of(hir.findConstructorInstance(address.owner));
+  case MirBodyKind::Destructor:
+    return of(hir.findDestructorInstance(address.owner));
+  case MirBodyKind::Lambda:
+    return of(hir.findLambda(address.owner));
+  case MirBodyKind::Module:
+    return &hir.module();
+  case MirBodyKind::FieldInitializers:
+    if (address.owner && address.owner <= hir.classInstances().size())
+      return &hir.classInstances()[address.owner - 1].fieldInitializers;
+    break;
+  case MirBodyKind::StaticFieldInitializers:
+    if (address.owner && address.owner <= hir.classInstances().size())
+      return &hir.classInstances()[address.owner - 1].staticFieldInitializers;
+    break;
+  case MirBodyKind::ThreadLocalInitializer:
+    for (const auto &storage : hir.threadLocalStorage())
+      if (storage.symbol == address.owner)
+        return &storage.initializer;
+    break;
+  case MirBodyKind::HostedStartup:
+    break;
+  }
+  return nullptr;
+}
+
+const MirInstruction *findInstruction(const MirBody &body,
+                                      MirInstructionId id) {
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &one : block.instructions)
+      if (id != 0 && one.id == id)
+        return &one;
+  return nullptr;
+}
+
+// What an operation is done to: `x` of `x = 2` and `v` of `v.clear()`. Without
+// such a part, or if the source has another shape, the whole operation.
+SourceSpan operand(const RegionCheckError &error, const HirBody *source,
+                   const MirBody *code, SourceSpan whole) {
+  using Access = RegionCheckError::Access;
+  if (!source)
+    return whole;
+  // What a statement returns is all of it but the word.
+  for (const HirStatement &one : source->statements)
+    if (one.value && one.source &&
+        one.source->stmtKind() == StmtKind::ReturnStmt &&
+        one.source->extent() && *one.source->extent() == whole) {
+      const HirValue *value = source->findValue(*one.value);
+      while (value && !value->source && value->operands.size() == 1)
+        value = source->findValue(value->operands.front());
+      if (const auto place = value && value->source
+                                 ? regions::writtenPlace(*value->source)
+                                 : std::nullopt;
+          place && place->source == whole.source &&
+          whole.start <= place->start && place->end <= whole.end)
+        return *place;
+      return whole;
+    }
+  const auto assigns = [&](const HirValue &value) {
+    if (!value.source)
+      return false;
+    switch (value.source->exprKind()) {
+    case ExprKind::Assign:
+    case ExprKind::PlaceSet:
+    case ExprKind::Set:
+    case ExprKind::IndexSet:
+    case ExprKind::DereferenceSet:
+      return value.source->writtenOrigin() &&
+             *value.source->writtenOrigin() == whole;
+    default:
+      return false;
+    }
+  };
+  const auto assignment = std::ranges::find_if(source->values, assigns);
+  const HirValue *value =
+      assignment == source->values.end() ? nullptr : &*assignment;
+  const bool calls = error.access == Access::MutableCall ||
+                     error.access == Access::MoveOnlyReceiver ||
+                     error.access == Access::SharedBorrow ||
+                     error.access == Access::Read;
+  if (!value && code && calls && !ends(error) && !error.returned &&
+      whole == error.source) {
+    const MirInstruction *one = findInstruction(*code, error.instruction);
+    // A receiver may be borrowed in the call itself, after the arguments.
+    if (one && one->kind == MirInstructionKind::Call && one->receiver &&
+        one->receiver->kind == MirOperandKind::Value) {
+      const MirValueId receiver = one->receiver->value;
+      for (const MirBlock &block : code->blocks)
+        for (const MirInstruction &input : block.instructions)
+          if (input.kind == MirInstructionKind::CallInput && input.result &&
+              *input.result == receiver)
+            one = &input;
+    }
+    if (one && one->kind == MirInstructionKind::CallInput)
+      value = source->findValue(one->hirValue);
+  }
+  if (!value || !value->source)
+    return whole;
+  const Token name = writtenPlaceToken(*value->source);
+  if (name.kind != TokenKind::IDENTIFIER && name.kind != TokenKind::THIS)
+    return whole;
+  SourceSpan part = tokenSpan(name);
+  // What a macro writes has its place in the macro.
+  return part.source == whole.source && whole.start <= part.start &&
+                 part.end <= whole.end
+             ? part
+             : whole;
+}
+
 // Where the borrow was made, and of what.
 std::optional<RelatedDiagnostic> originNote(const RegionCheckError &error,
                                             const SourceSpan &primary) {
@@ -276,7 +400,10 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
              : "The borrowed value is used later here."});
   const std::string owner =
       error.borrowed.empty() ? "the owner" : "'" + error.borrowed + "'";
-  if (!error.holder.empty() && error.holder == error.borrowed)
+  if (error.temporary && ends(error))
+    diagnostic.hints.push_back("Store the temporary in a named local that "
+                               "outlives every use of the borrowed value.");
+  else if (!error.holder.empty() && error.holder == error.borrowed)
     diagnostic.hints.push_back("'" + error.holder +
                                "' keeps a borrow of itself, which its "
                                "destructor can still use.");
@@ -286,9 +413,6 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
         (ends(error) ? "Declare " + owner + " before '" + error.holder + "'."
                      : "End the scope of '" + error.holder + "' before using " +
                            owner + " again."));
-  else if (error.temporary && ends(error))
-    diagnostic.hints.push_back("Store the temporary in a named local that "
-                               "outlives every use of the borrowed value.");
   else if (error.access == RegionCheckError::Access::Callee)
     diagnostic.hints.push_back("End the borrow of persistent storage before "
                                "this call, or avoid accessing the same storage "
@@ -301,6 +425,252 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
         "Finish using the borrowed value before changing or moving its owner, "
         "or perform the owner operation before creating the borrow. Choose an "
         "order that preserves the intended effects.");
+}
+
+// Why an instruction without a call in the source runs code.
+std::optional<std::string> cleanupNote(const MirBody &code,
+                                       MirInstructionId id) {
+  for (const MirBlock &block : code.blocks)
+    for (const MirInstruction &one : block.instructions) {
+      if (one.id != id)
+        continue;
+      if (one.kind == MirInstructionKind::CleanupBeforeAssign)
+        return "Replacing this live object runs its previous value's cleanup.";
+      if (one.kind != MirInstructionKind::Drop)
+        return std::nullopt;
+      if (block.activeFailure != 0)
+        return "Earlier untransferred temporaries are cleaned if this "
+               "operation propagates a failure.";
+      const MirPlace *const place =
+          one.destination ? code.findPlace(*one.destination) : nullptr;
+      return place && place->root == MirPlaceRootKind::Binding
+                 ? "This automatic object's cleanup runs at scope exit."
+                 : "Remaining temporaries are cleaned at this full-expression "
+                   "boundary.";
+    }
+  return std::nullopt;
+}
+
+// Where the code that an instruction runs first uses the global storage that
+// is borrowed: a change, if only a change conflicts.
+std::optional<SourceSpan> globalAccess(const RegionCheckError &error,
+                                       const HirProgram &hir,
+                                       const MirProgram &mir,
+                                       const HirBody &source,
+                                       const MirBody &code) {
+  const auto written = [](const HirBody &body, HirValueId id) {
+    const HirValue *const value = id ? body.findValue(id) : nullptr;
+    return value && value->source ? regions::writtenPlace(*value->source)
+                                  : std::nullopt;
+  };
+  const auto symbol = [](const MirBody &body, MirPlaceId id) -> SymbolId {
+    const MirPlace *const place = id ? body.findPlace(id) : nullptr;
+    return place && place->root == MirPlaceRootKind::Symbol ? place->symbol : 0;
+  };
+  std::set<SymbolId> borrowed;
+  for (const MirBlock &block : code.blocks)
+    for (const MirInstruction &one : block.instructions) {
+      if (!error.borrow || written(source, one.hirValue) != error.borrow)
+        continue;
+      for (const MirOperand &operand : one.operands)
+        borrowed.insert(symbol(code, operand.place));
+      if (const MirLoan *loan = one.loan ? code.findLoan(*one.loan) : nullptr)
+        borrowed.insert(symbol(code, loan->source));
+    }
+  borrowed.erase(0);
+  const MirInstruction *const start = findInstruction(code, error.instruction);
+  if (borrowed.empty() || !start)
+    return std::nullopt;
+
+  const auto uses = [&](const MirBody &body, const MirInstruction &one) {
+    if (one.destination && borrowed.contains(symbol(body, *one.destination)))
+      return true;
+    const MirLoan *const loan = one.loan ? body.findLoan(*one.loan) : nullptr;
+    const bool exclusive =
+        one.kind == MirInstructionKind::Move ||
+        (one.kind == MirInstructionKind::CallInput &&
+         one.callInputKind == HirCallInputKind::MutableBorrow) ||
+        (loan && loan->access == AccessMode::Mutable);
+    if (!error.exclusiveBorrow && !exclusive)
+      return false;
+    return (loan && borrowed.contains(symbol(body, loan->source))) ||
+           std::ranges::any_of(one.operands, [&](const MirOperand &operand) {
+             return borrowed.contains(symbol(body, operand.place));
+           });
+  };
+  mir_detail::MirInvocationQueries queries(mir);
+  std::vector<MirBodyAddress> work = queries.targets(code, *start).addresses;
+  std::set<Key> met;
+  for (std::size_t next = 0; next < work.size(); ++next) {
+    const MirBodyAddress address = work[next];
+    const MirBody *const body = findMirBody(mir, address);
+    const HirBody *const text = writtenBody(hir, address);
+    if (!body || !text || !met.emplace(address.kind, address.owner).second)
+      continue;
+    for (const MirBlock &block : body->blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.tombstone)
+          continue;
+        if (uses(*body, one))
+          if (const auto place = written(*text, one.hirValue))
+            return place;
+        const auto calls = queries.targets(*body, one).addresses;
+        work.insert(work.end(), calls.begin(), calls.end());
+      }
+  }
+  return std::nullopt;
+}
+
+// What a called function does with the storage that an error is about.
+void explainCallee(const RegionCheckError &error, const HirProgram &hir,
+                   const MirProgram &mir, const HirBody *source,
+                   const MirBody *code, Diagnostic &diagnostic) {
+  if (!source || !code)
+    return;
+  std::vector<RelatedDiagnostic> notes;
+  if (error.access == RegionCheckError::Access::Callee) {
+    if (auto cleanup = cleanupNote(*code, error.instruction))
+      notes.push_back({diagnostic.primary, std::move(*cleanup)});
+    if (auto place = globalAccess(error, hir, mir, *source, *code))
+      notes.push_back(
+          {std::move(*place),
+           "The conflicting transitive storage access occurs here."});
+  }
+  if (error.kind == "lifetime-too-short" &&
+      error.demand == RegionCheckError::Demand::StaticCall &&
+      !error.path.empty()) {
+    const MirInstruction *const call =
+        findInstruction(*code, error.path.back().instruction);
+    const auto *const target =
+        call && call->functionTarget
+            ? hir.findFunctionInstance(*call->functionTarget)
+            : nullptr;
+    const auto *const lowered =
+        target ? mir.findFunctionInstance(target->id) : nullptr;
+    if (lowered && target->source)
+      notes.push_back(
+          {tokenSpan(target->source->name()),
+           std::ranges::any_of(lowered->parameterTypes,
+                               [&](const SemanticType &type) {
+                                 return mir_detail::mayHoldText(mir, type);
+                               })
+               ? "This function can retain text in static storage."
+               : "This function can keep the borrow in static storage."});
+  }
+  diagnostic.related.insert(diagnostic.related.begin(), notes.begin(),
+                            notes.end());
+}
+
+// Whether a written type names a lifetime, such as `static`.
+bool namesLifetime(const TypeRef &type) {
+  return type.referenceLifetime || !type.lifetimeArguments.empty() ||
+         (type.qualifiedOwner && namesLifetime(*type.qualifiedOwner)) ||
+         std::ranges::any_of(type.arguments, namesLifetime);
+}
+
+// Where a body turns a function or a closure into a callable, if only one such
+// place can be the one that is for one lifetime: the only one, or the only one
+// whose function names a lifetime. The library does it in a constructor.
+std::optional<SourceSpan> callableMade(const MirBody &code,
+                                       const HirBody &source,
+                                       const HirProgram &hir,
+                                       const MirProgram &mir) {
+  std::vector<SourceSpan> all;
+  std::vector<SourceSpan> naming;
+  const auto names = [](const std::vector<Parameter> &parameters) {
+    return std::ranges::any_of(parameters, [](const Parameter &one) {
+      return namesLifetime(one.type);
+    });
+  };
+  const auto converts = [](const MirInstruction &one) {
+    return !one.tombstone && (one.functionPointerFunctionTarget ||
+                              one.functionPointerLambdaTarget);
+  };
+  const auto conversion =
+      [&](const MirInstruction &one) -> const MirInstruction * {
+    if (one.tombstone || converts(one) || !one.constructorTarget)
+      return converts(one) ? &one : nullptr;
+    const MirBody *const made =
+        findMirBody(mir, {.kind = MirBodyKind::Constructor,
+                          .owner = *one.constructorTarget});
+    if (made)
+      for (const MirBlock &block : made->blocks)
+        for (const MirInstruction &inner : block.instructions)
+          if (converts(inner))
+            return &inner;
+    return nullptr;
+  };
+  for (const MirBlock &block : code.blocks)
+    for (const MirInstruction &one : block.instructions) {
+      const MirInstruction *const made = conversion(one);
+      if (!made)
+        continue;
+      const HirValue *const value = source.findValue(one.hirValue);
+      const auto place = value && value->source
+                             ? regions::writtenPlace(*value->source)
+                             : std::nullopt;
+      if (!place)
+        return std::nullopt;
+      if (std::ranges::find(all, *place) != all.end())
+        continue;
+      all.push_back(*place);
+      const auto *const function =
+          made->functionPointerFunctionTarget
+              ? hir.findFunctionInstance(*made->functionPointerFunctionTarget)
+              : nullptr;
+      const auto *const lambda =
+          made->functionPointerLambdaTarget
+              ? hir.findLambda(*made->functionPointerLambdaTarget)
+              : nullptr;
+      if ((function && function->source &&
+           names(function->source->parameters())) ||
+          (lambda && lambda->source && names(lambda->source->parameters())))
+        naming.push_back(*place);
+    }
+  if (all.size() == 1)
+    return all.front();
+  return naming.size() == 1 ? std::optional(naming.front()) : std::nullopt;
+}
+
+using Reports = std::map<Key, const RegionBodyReport *>;
+
+constexpr std::string_view callsUncovered =
+    "a call of a body that is not covered";
+
+// The functions that a body calls and that have no proof, which leaves this
+// body without one. One that lacks it for the same reason stands for those
+// that it calls.
+std::vector<const RegionBodyReport *> unprovenCallees(const MirBody &body,
+                                                      const MirProgram &mir,
+                                                      const Reports &reports) {
+  mir_detail::MirInvocationQueries queries(mir);
+  std::vector<const MirBody *> work{&body};
+  std::set<Key> met;
+  std::vector<const RegionBodyReport *> found;
+  for (std::size_t next = 0; next < work.size(); ++next)
+    for (const MirBlock &block : work[next]->blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.tombstone)
+          continue;
+        for (const MirBodyAddress &address :
+             queries.targets(*work[next], one).addresses) {
+          const Key key{address.kind, address.owner};
+          const auto report = reports.find(key);
+          if (report == reports.end() ||
+              report->second->verdict == RegionVerdict::Accepted ||
+              !met.insert(key).second)
+            continue;
+          const auto &reasons = report->second->unsupported;
+          const MirBody *const code = findMirBody(mir, address);
+          if (report->second->verdict == RegionVerdict::Unsupported && code &&
+              reasons.size() == 1 &&
+              reasons.contains(std::string(callsUncovered)))
+            work.push_back(code);
+          else
+            found.push_back(report->second);
+        }
+      }
+  return found;
 }
 
 // A missing body is never an empty function. Inspect the actual program as
@@ -452,6 +822,9 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
     return span && sources.find(span->source) ? sources.locate(*span).column
                                               : 0;
   };
+  Reports reports;
+  for (const auto &body : report.bodies)
+    reports.emplace(Key{body.address.kind, body.address.owner}, &body);
   for (const auto &body : report.bodies) {
     if (body.verdict == RegionVerdict::Accepted && body.row.determined &&
         body.errors.empty() && body.unsupported.empty())
@@ -470,14 +843,39 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
                          {body.name.empty() ? "this body" : body.name});
       if (!body.unsupported.empty()) {
         if (body.unsupported.contains(std::string(callableForOneLifetime))) {
+          const MirBody *const code = findMirBody(mir, body.address);
+          const HirBody *const source = writtenBody(hir, body.address);
+          if (!proofHints && code && source)
+            if (const auto place = callableMade(*code, *source, hir, mir))
+              diagnostic.primary = *place;
           diagnostic.hints.push_back(
               "A callable here takes borrows of one lifetime only, such as "
               "'static', but it can be called with shorter ones.");
           diagnostic.hints.push_back(
               "Use a function whose parameters name no lifetime.");
         } else {
-          diagnostic.hints.push_back("The checker could not resolve " +
-                                     body.unsupported.begin()->first + ".");
+          const std::string &reason = body.unsupported.begin()->first;
+          const MirBody *const code = !proofHints && reason == callsUncovered
+                                          ? findMirBody(mir, body.address)
+                                          : nullptr;
+          std::string callee;
+          if (code)
+            for (const auto *one : unprovenCallees(*code, mir, reports))
+              if (const auto place = regionDeclaration(hir, one->address);
+                  place && diagnostic.related.size() < 3) {
+                if (callee.empty())
+                  callee = one->name;
+                diagnostic.related.push_back(
+                    {*place, "'" + one->name +
+                                 "' has no proof of its own, so no call of it "
+                                 "can be proven."});
+              }
+          diagnostic.hints.push_back(
+              callee.empty() ? "The checker could not resolve " + reason + "."
+                             : "Repair '" + callee + "' first. " +
+                                   (body.name.empty() ? "This body"
+                                                      : "'" + body.name + "'") +
+                                   " may need no change.");
         }
       }
       if (proofHints && body.verdict == RegionVerdict::Unsupported)
@@ -496,6 +894,8 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
         operations;
     std::set<std::pair<std::string, std::size_t>> kept;
     const std::size_t before = result.size();
+    const HirBody *const source = writtenBody(hir, body.address);
+    const MirBody *const code = findMirBody(mir, body.address);
     for (const RegionCheckError &error : body.errors) {
       const auto primary = conflictPlace(error, site);
       const auto borrowLine = error.borrow ? error.borrow->line : 0;
@@ -508,9 +908,48 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
         continue;
       // The end of an owner is not another mistake when its borrow is already
       // reported: the owner was moved or changed, or the borrow gets out.
-      if (ends(error) &&
+      const auto toldElsewhere = [&](const RegionCheckError &ended) {
+        return std::ranges::any_of(
+            body.errors, [&](const RegionCheckError &other) {
+              return !ends(other) && other.borrow == ended.borrow;
+            });
+      };
+      if (ends(error) && toldElsewhere(error))
+        continue;
+      // A call borrows again what its argument borrowed. The argument is told.
+      const auto within = [](const SourceSpan &inner, const SourceSpan &outer) {
+        return inner != outer && inner.source == outer.source &&
+               outer.start <= inner.start && inner.end <= outer.end;
+      };
+      if (!proofHints && ends(error) && error.borrow &&
+          !error.borrowed.empty() &&
           std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
-            return !ends(other) && other.borrow == error.borrow;
+            return ends(other) && other.borrow &&
+                   within(*other.borrow, *error.borrow) &&
+                   other.borrowed == error.borrowed &&
+                   other.holder == error.holder &&
+                   other.laterUse == error.laterUse && !toldElsewhere(other);
+          }))
+        continue;
+      // Nor is the destructor that needs the borrow, when a use of it before
+      // that is reported as well.
+      if (!proofHints && ends(error) && !error.laterUse &&
+          error.source == error.borrow &&
+          std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
+            return ends(other) && other.laterUse &&
+                   other.borrow == error.borrow &&
+                   other.borrowed == error.borrowed;
+          }))
+        continue;
+      // An `await` that calls a function is told for all that it lets run.
+      if (!proofHints && error.access == RegionCheckError::Access::Callee &&
+          std::ranges::any_of(body.errors, [&](const RegionCheckError &other) {
+            return other.access == RegionCheckError::Access::Suspension &&
+                   other.borrow == error.borrow && other.source &&
+                   error.source &&
+                   other.source->source == error.source->source &&
+                   other.source->start <= error.source->start &&
+                   error.source->end <= other.source->end;
           }))
         continue;
       // A borrow that is kept too long is one mistake, however many paths lead
@@ -552,13 +991,19 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
           error.kind == "relation-missing" && !overrideKeeps(error)
               ? DiagnosticId::LifetimeRelationship
           : (error.kind == "lifetime-too-short" && !error.returned) ||
-                  error.kind == "not-static" ||
+                  (error.kind == "not-static" &&
+                   !(error.inOverride && overrideKeeps(error))) ||
                   (ends(error) && error.temporary) ||
-                  error.access == RegionCheckError::Access::Callee
+                  error.access == RegionCheckError::Access::Callee ||
+                  error.access == RegionCheckError::Access::Suspension
               ? DiagnosticId::RegionBorrowEscape
               : DiagnosticId::RegionBorrowConflict;
       auto diagnostic = makeDiagnostic(id, primary, {message});
       explainConflict(error, diagnostic);
+      explainCallee(error, hir, mir, source, code, diagnostic);
+      // Errors are told apart by the whole operation, and shown at its part.
+      if (!proofHints)
+        diagnostic.primary = operand(error, source, code, primary);
       if (proofHints)
         diagnostic.hints.push_back(
             identify() + " verdict=rejected kind=" + std::string(error.kind) +

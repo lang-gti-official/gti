@@ -600,6 +600,62 @@ suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
   }
 }
 
+std::optional<SourceSpan> writtenPlace(const Expr &expression) {
+  if (const auto &whole = expression.writtenOrigin())
+    return *whole;
+  const Token anchor = expressionAnchorToken(expression);
+  if (anchor.generated || anchor.lexeme.empty())
+    return std::nullopt;
+  SourceSpan place = tokenSpan(anchor);
+  bool together = !place.source.empty();
+  const auto add = [&](const std::optional<SourceSpan> &part) {
+    if (!part || part->source != place.source) {
+      together = false;
+      return;
+    }
+    if (part->start < place.start) {
+      place.start = part->start;
+      place.line = part->line;
+    }
+    place.end = std::max(place.end, part->end);
+  };
+  const auto operand = [&](const ExprPtr &one) {
+    add(one ? writtenPlace(*one) : std::nullopt);
+  };
+  if (const auto *call = exprAs<Call>(&expression)) {
+    operand(call->callee());
+  } else if (const auto *get = exprAs<Get>(&expression)) {
+    operand(get->object());
+  } else if (const auto *binary = exprAs<Binary>(&expression)) {
+    operand(binary->left());
+    operand(binary->right());
+  } else if (const auto *logical = exprAs<Logical>(&expression)) {
+    operand(logical->left());
+    operand(logical->right());
+  } else if (const auto *unary = exprAs<Unary>(&expression)) {
+    operand(unary->right());
+  } else if (const auto *postfix = exprAs<Postfix>(&expression)) {
+    operand(postfix->expression());
+  } else if (const auto *index = exprAs<Index>(&expression)) {
+    // The closing bracket is not kept. It follows the index.
+    operand(index->object());
+    operand(index->index());
+    ++place.end;
+  } else if (const auto *made = exprAs<DirectInitializer>(&expression)) {
+    if (!made->closingBrace().generated)
+      add(tokenSpan(made->closingBrace()));
+  } else if (const auto *name = exprAs<QualifiedName>(&expression)) {
+    add(tokenSpan(name->name().segments.front()));
+  } else if (const auto *cast = exprAs<Conversion>(&expression)) {
+    if (!cast->paren().generated)
+      add(tokenSpan(cast->paren()));
+  } else if (const auto *group = exprAs<Grouping>(&expression)) {
+    return group->expression() ? writtenPlace(*group->expression())
+                               : std::nullopt;
+  }
+  return together ? std::optional(place) : std::nullopt;
+}
+
 } // namespace lang::regions
 
 namespace lang {
