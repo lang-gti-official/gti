@@ -976,6 +976,13 @@ RegionLinkRecords regionLinkRecordsForUnit(const FrontendResult &built,
 }
 
 std::optional<std::string> settleRegionCheckSetting() {
+  if (const char *const native = std::getenv("GTI_NATIVE_BORROW_CHECK")) {
+    const std::string_view chosen = native;
+    if (chosen != "0" && chosen != "1")
+      return "unknown value '" + std::string(chosen) +
+             "' of GTI_NATIVE_BORROW_CHECK; use 1 for the lifetime check of "
+             "RFC 0021 or 0 for the earlier borrow checker";
+  }
   const char *const set = std::getenv("GTI_REGION_CHECK");
   if (!set)
     return std::nullopt;
