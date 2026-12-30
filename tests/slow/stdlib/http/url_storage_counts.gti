@@ -31,7 +31,7 @@ extern "C" {
 void snapshot() {
   mut uint64_t allocations = 0;
   mut uint64_t bytes = 0;
-  unsafe {  //~ WARN GTI-S2100
+  unsafe {
     adoption_count_end();
     allocations = adoption_allocations();
     bytes = adoption_bytes();
@@ -41,19 +41,19 @@ void snapshot() {
 }
 
 int measure(std::string_view source) {
-  unsafe { adoption_count_begin(); }  //~ WARN GTI-S2100
+  unsafe { adoption_count_begin(); }
   mut auto base = std::http::url::parse(source).expect("valid fixture URL");
   snapshot();
   if (base.view() != source || base.scheme() != "https" ||
       base.host() != "example.com") { return 1; }
-  unsafe { adoption_count_begin(); }  //~ WARN GTI-S2100
+  unsafe { adoption_count_begin(); }
   auto cloned = base.clone();
   snapshot();
   if (cloned.view() != base.view()) { return 2; }
-  unsafe { adoption_count_begin(); }  //~ WARN GTI-S2100
+  unsafe { adoption_count_begin(); }
   base.push_path_segment("api");
   snapshot();
-  unsafe { adoption_count_begin(); }  //~ WARN GTI-S2100
+  unsafe { adoption_count_begin(); }
   auto endpoint = base / "v1" / "users";
   snapshot();
   std::string rendered = base.string();

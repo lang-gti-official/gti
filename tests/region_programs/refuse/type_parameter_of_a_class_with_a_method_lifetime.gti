@@ -1,0 +1,12 @@
+// The object may hold something that ends before `a`.
+//! GTI-S2127
+//! native
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+struct Two<lifetime a, lifetime b> { int&<a> one; int&<b> two; Two(int&<a> one, int&<b> two) : one(one), two(two) {} };
+class Box<T> { public: T item; Box(T item) : item(item) {} };
+enum class Maybe<T> { none, some(T item) };
+T same<T>(T item) { return item; }
+int use<T>(T& item) { return 1; }
+void tag<X>() {}
+class Cell<T> { T item; public: Cell(T item) : item(item) {} int look<lifetime a>(int&<a> number) { T<a> copy = this.item; return use(copy); } };
+int main() { int x = 1; int y = 2; Cell<View<_>> cell = Cell<View<_>>(View<_>(x)); return cell.look(y) - 1; }

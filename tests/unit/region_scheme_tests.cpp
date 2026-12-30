@@ -2590,15 +2590,25 @@ GTI_UNIT_TEST(region_scheme_written_in_bodies) {
       const auto start = text.find("type: ") + 6;
       return text.substr(start, text.find('\n', start) - start);
     };
+    const auto boundsOf = [&](const std::vector<SchemeOutlives> &bounds) {
+      std::string text;
+      for (const SchemeOutlives &bound : bounds)
+        text += std::holds_alternative<GenericParameterId>(bound.longer)
+                    ? " with T: '" + names.regions[bound.shorter].name
+                    : " with another bound";
+      return text;
+    };
     for (const HirBinding &binding : body.bindings) {
       if (binding.variable == nullptr)
         continue;
-      const RegionTypes type =
+      const WrittenLocal local =
           semantics.writtenLocalType(owner, *binding.variable, reset());
-      found[prefix + "local " + binding.variable->name().lexeme] =
-          type.incomplete      ? "incomplete: " + *type.incomplete
-          : type.types.empty() ? "nothing"
-                               : spell(type.types.front());
+      std::string &told =
+          found[prefix + "local " + binding.variable->name().lexeme];
+      told = local.incomplete ? "incomplete: " + *local.incomplete
+             : !local.type    ? "nothing"
+                              : spell(*local.type);
+      told += boundsOf(local.bounds);
     }
     for (const HirValue &value : body.values) {
       if (value.source == nullptr)
@@ -2630,6 +2640,7 @@ GTI_UNIT_TEST(region_scheme_written_in_bodies) {
         text +=
             " '" + (region < names.regions.size() ? names.regions[region].name
                                                   : std::string("?"));
+      text += boundsOf(written.bounds);
       found[prefix + "call " + name] = text.empty() ? "nothing" : text;
     }
   };
@@ -2650,6 +2661,7 @@ public:
   Both(int&<a> x, int&<b> y) : x(x), y(y) {}
 };
 class Box<T> { public: T value; Box(T value) : value(value) {} };
+class Case<T> { public: T value; Case(T value) : value(value) {} };
 using Fixed = View<static>;
 using Plain = View;
 using Same<lifetime s> = Both<s, s>;
@@ -2690,8 +2702,10 @@ void unwritten<lifetime a>(View<a> x) {
 int longer<lifetime b>(int&<b> y) { return View<static>::read(y); }
 int shorter<lifetime b>(int&<b> y) { return View<_>::read(y); }
 void owned<T, lifetime a>(View<a> x, T value) {
-  Box<T> open = Box<T>(value);
+  Case<T> open = Case<T>(value);
   Box<T, a> bounded = Box<T>(value);
+  T<a> shorter = value;
+  auto inside = Box<T<a>>(value);
   [[discard]] View<a>::make(x.value);
 }
 enum class Slot<lifetime s> { none, some(View<s> view) };
@@ -2793,9 +2807,11 @@ int main() {
            {"unwritten local made", "Box<View<'a>>"},
            {"unwritten call Box", "Box<View<'a>>"},
            {"owned local open", "nothing"},
-           {"owned call Box", "nothing"},
-           {"owned local bounded",
-            "incomplete: a lifetime in the body bounds a type parameter"},
+           {"owned call Case", "nothing"},
+           {"owned call Box", "Box<T> with T: 'a"},
+           {"owned local bounded", "Box<T> with T: 'a"},
+           {"owned local shorter", "T with T: 'a"},
+           {"owned local inside", "nothing"},
            {"owned call make", "View<'a>"},
            {"longer call read", "View<'static>"},
            {"shorter call read", "nothing"},

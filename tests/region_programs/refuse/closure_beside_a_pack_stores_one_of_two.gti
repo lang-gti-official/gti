@@ -1,0 +1,16 @@
+// The third parameter's view goes into a list that only lives as long as `k`.
+//! a lifetime in the type of parameter 3 must outlive
+import std.vector;
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+void first<lifetime a, lifetime b>(mut std::vector<View<a>>& out, View<a> one, View<b> two) { out.push_back(one); }
+void add<lifetime k, Args...>(mut std::vector<View<k>>& out, int seed, Args... args) {
+  mut auto f = [seed, mut &out](Args... rest) -> int { first(out, rest...); return seed; };
+  [[discard]] f(args...);
+}
+int main() {
+  int x = 3;
+  int y = 4;
+  mut std::vector<View<_>> out{};
+  add(out, 1, View<_>(x), View<_>(y));
+  return out[0u64].number - 3;
+}

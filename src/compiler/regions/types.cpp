@@ -912,6 +912,35 @@ std::optional<Typed> TypeTable::written(const SignatureShape &body,
   return result;
 }
 
+std::vector<std::pair<Region, Region>>
+TypeTable::writtenBounds(const SignatureShape &body,
+                         const std::vector<SchemeOutlives> &bounds) {
+  std::vector<std::pair<Region, Region>> result;
+  const auto own = [&](SchemeRegion region) {
+    const auto known = body.substitution.regions.find(region);
+    return known == body.substitution.regions.end() ? region : known->second;
+  };
+  for (const SchemeOutlives &bound : bounds) {
+    std::vector<Region> longer;
+    if (const auto *region = std::get_if<SchemeRegion>(&bound.longer)) {
+      longer.push_back(own(*region));
+    } else {
+      const auto type = body.substitution.types.find(
+          std::get<GenericParameterId>(bound.longer));
+      if (type == body.substitution.types.end()) {
+        fail("a lifetime written for a type parameter without its type");
+        continue;
+      }
+      flatten(type->second, longer);
+    }
+    // Whatever a signature binds, the callable itself lives as long.
+    for (const Region one : longer)
+      if (one != boundRegion)
+        result.emplace_back(one, own(bound.shorter));
+  }
+  return result;
+}
+
 namespace {
 
 // A closure's own scheme has a parameter pack in one place, where the concrete

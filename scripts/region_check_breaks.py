@@ -476,9 +476,9 @@ brk('a call need not show what its callee needs of a type argument', BODY,
 brk("an object shows its own type arguments to its constructor's caller", TYPES,
     'if (shape.receiver && scheme.owner.kind != SchemeOwner::Kind::Constructor)', 'if (shape.receiver && (BROKEN || scheme.owner.kind != SchemeOwner::Kind::Constructor))')
 brk('what the signature of a variable says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
-    'if (binds || !writesNothing({&type}', 'if ((binds && !BROKEN) || !writesNothing({&type}')
+    'if (binds || !result.bounds.empty() ||\n              !writesNothing({&type}', 'if ((binds && !BROKEN) || !result.bounds.empty() ||\n              !writesNothing({&type}')
 brk('what a written signature says about its own lifetimes is lost', 'src/compiler/semantic_region_schemes.cpp',
-    'if (binds || !writesNothing(types', 'if ((binds && !BROKEN) || !writesNothing(types')
+    'if (binds || !result.bounds.empty() ||\n              !writesNothing(types', 'if ((binds && !BROKEN) || !result.bounds.empty() ||\n              !writesNothing(types')
 brk("a row says nothing about its signature's numbering", TYPES,
     "  part(signature.unwritten, 'u');", "  if (BROKEN)\n    return \"1 of a signature with three positions\";\n  part(signature.unwritten, 'u');")
 brk('the constraints of a body depend on numbers of the whole program', CHECKED,
@@ -1030,9 +1030,32 @@ brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
 
 brk('a stored reference of a selected object is the object', LOWERING,
     '                    !nativeVerification || producer == *statement.value\n', '                    BROKEN || !nativeVerification || producer == *statement.value\n')
+brk('a lifetime on the type parameter of a local asks nothing', BODY,
+    '      requireBounds(at, local->second.bounds);\n', '      if (!BROKEN) requireBounds(at, local->second.bounds);\n')
+brk('a lifetime on a type parameter in a written type asks nothing', BODY,
+    '    requireBounds(at, written->second.bounds);\n', '    if (!BROKEN) requireBounds(at, written->second.bounds);\n')
+brk('a lifetime on a type parameter in a call asks nothing', BODY,
+    '    requireBounds(at, all.bounds);\n', '    if (!BROKEN) requireBounds(at, all.bounds);\n')
+brk('a lifetime on a type parameter is what its type outlives', BODY,
+    '      flow(at, own[0], own[1], "a written lifetime");\n', '      flow(at, own[BROKEN], own[!BROKEN], "a written lifetime");\n')
+brk('a lifetime on a type parameter concerns only the first of its type', TYPES,
+    '      flatten(type->second, longer);\n', '      flatten(type->second, longer);\n      if (BROKEN && longer.size() > 1) longer.resize(1);\n')
+brk('a lifetime on a type parameter is forgotten where nothing shows it', BODY,
+    '           (!boundedLocals.contains(binding.id) &&\n', '           (!BROKEN && !boundedLocals.contains(binding.id) &&\n',
+    unnoticed='a local needs an initializer, so one that has a storage also begins')
 
 brk('a body that calls itself keeps the numbers of its other signature', CHECK,
     '    if (own == inferred.end() || own->second.empty())\n', '    if (BROKEN || own == inferred.end() || own->second.empty())\n')
+
+brk('a virtual method that calls itself keeps the numbers of its other signature', CHECK,
+    '        known ? generateInOtherShape(key, *known) : GeneratedBody{};\n',
+    """        known && BROKEN ? generateBody(hir, program, types, {.kind = key.first, .owner = key.second}, inferred, lending,
+                                       sourceBody(key), writesOf(key))
+        : known ? generateInOtherShape(key, *known) : GeneratedBody{};\n""")
+
+brk('a compiled body that asks something may have written its lifetimes or not', BODY,
+    '        if (!needs && row->pairs.empty() && !row->lends) {\n', '        if (!needs && (BROKEN || row->pairs.empty()) && !row->lends) {\n',
+    unnoticed='only a package has a row with needs, and its signature comes from the same source, so the first comparison fits')
 
 
 order = []

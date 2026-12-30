@@ -14,17 +14,17 @@ stderr: region-check record: accepted unchanged (
 $ python3 edit.py "  {}" "  Indirect<V<_>> other{};"
 $ gti build --verbose
 stderr: compiled every function, because the dynamic call targets could not be proved unchanged
-stderr: region-check record: unsupported unchanged (
+stderr: region-check record: rejected unchanged (
 stderr: region-check record: unsupported main (
 !stderr: region-check record: accepted main (
 $ python3 edit.py "other{};" "other{}; {}"
 $ gti build --verbose
-stderr: region-check record: unsupported unchanged (
+stderr: region-check record: rejected unchanged (
 stderr: region-check record: unsupported main (
 !stderr: region-check record: accepted main (
 $ python3 edit.py "Indirect<V<_>> other{}; {}" "{} {}"
 $ gti build --verbose
 stderr: region-check record: accepted unchanged (
 stderr: region-check record: accepted main (
-!stderr: region-check record: unsupported unchanged (
+!stderr: region-check record: rejected unchanged (
 !stderr: region-check record: unsupported main (

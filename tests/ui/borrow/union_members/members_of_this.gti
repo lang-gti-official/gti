@@ -1,0 +1,25 @@
+// A method cannot write one member of its union while it borrows another.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+class Holder {
+public:
+  mut Number number{};
+  Holder() = default;
+  int change() mut {
+    unsafe {
+      int& whole = this.number.whole;
+      this.number.bits = 2u32; //~ ERROR GTI-S2017
+      return whole;
+    }
+  }
+};
+int changed(mut Number& number) {
+  unsafe {
+    int& whole = number.whole;
+    number.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}

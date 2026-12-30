@@ -360,9 +360,9 @@ public:
   RegionTypes instanceRegionType(const SemanticType &type,
                                  const RegionSource &fresh);
   const RegionScheme &lambdaScheme(const SemanticType &type);
-  RegionTypes writtenLocalType(const SchemeOwner &body,
-                               const VariableDecl &local,
-                               const RegionSource &fresh);
+  WrittenLocal writtenLocalType(const SchemeOwner &body,
+                                const VariableDecl &local,
+                                const RegionSource &fresh);
   WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
                                 const RegionSource &fresh);
   std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
@@ -4085,8 +4085,12 @@ private:
   [[nodiscard]] std::vector<SemanticLoanPlace>
   loanPlaces(const ExprPtr &expression, bool transient = false);
 
-  [[nodiscard]] static bool loanPlacesOverlap(const SemanticLoanPlace &left,
-                                              const SemanticLoanPlace &right);
+  [[nodiscard]] bool isUnionMember(SymbolId field) const;
+  [[nodiscard]] UnionMemberQuery unionMemberQuery() const {
+    return [this](SymbolId field) { return isUnionMember(field); };
+  }
+  [[nodiscard]] bool loanPlacesOverlap(const SemanticLoanPlace &left,
+                                       const SemanticLoanPlace &right) const;
 
   [[nodiscard]] BindingDependencyRef
   accessDependency(const SemanticPlace &place) const;

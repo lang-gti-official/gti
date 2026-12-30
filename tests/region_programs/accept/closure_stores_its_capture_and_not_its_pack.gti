@@ -1,0 +1,16 @@
+// The list holds the captured view, so the number of the passed one may change.
+import std.vector;
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+void keep<lifetime a>(mut std::vector<View<a>>& out, View<a> view) { out.push_back(view); }
+void add<lifetime k, lifetime h, Args...>(mut std::vector<View<k>>& out, View<k> held, Args... args) {
+  mut auto f = [held, mut &out](Args... rest) -> int { keep(out, held); return 1; };
+  [[discard]] f(args...);
+}
+int main() {
+  mut int captured = 3;
+  mut int passed = 4;
+  mut std::vector<View<_>> out{};
+  add(out, View<_>(captured), View<_>(passed));
+  passed = 9;
+  return out[0u64].number - 3;
+}

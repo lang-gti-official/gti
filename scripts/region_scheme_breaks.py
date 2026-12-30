@@ -235,6 +235,13 @@ brk("apply: a type argument's lifetimes static",'''    RegionType result = found
 ''')
 brk('apply: pack elements reversed','lane.types.insert_or_assign(id, pack->arguments[index]);','lane.types.insert_or_assign(id, pack->arguments[BROKEN ? count - 1 - index : index]);')
 brk('apply: repeated lifetimes shared by the elements','    for (const SchemeRegion region : repeated)\n      lane','    if (!BROKEN) for (const SchemeRegion region : repeated)\n      lane')
+brk('closure pack: takes a capture as well','            .subspan(next, actual.arguments.size() - after.size() - next);','            .subspan(next, actual.arguments.size() - after.size() - next + (BROKEN && !after.empty()));')
+brk('closure pack: its first element goes to what follows','    next += taken.size();\n','    next += BROKEN && !taken.empty() ? taken.size() - 1 : taken.size();\n')
+brk('closure pack: another closure matches','      (open.erased.lambdaId != actual.erased.lambdaId ||','      ((!BROKEN && open.erased.lambdaId != actual.erased.lambdaId) ||')
+brk('closure pack: a capture passes for a parameter','       open.erased.lambdaCaptureCount != actual.erased.lambdaCaptureCount ||','       (!BROKEN && open.erased.lambdaCaptureCount != actual.erased.lambdaCaptureCount) ||')
+brk('closure pack: a type without all its arguments matches','       actual.arguments.size() != actual.erased.arguments.size()))','       (!BROKEN && actual.arguments.size() != actual.erased.arguments.size())))')
+brk('closure pack: a second one is passed over','        std::ranges::any_of(after, &RegionType::packExpansion))','        (!BROKEN && std::ranges::any_of(after, &RegionType::packExpansion)))')
+brk('closure pack: one of a capture is bound','(closure ? after.size() < open.erased.lambdaCaptureCount','(closure ? !BROKEN && after.size() < open.erased.lambdaCaptureCount')
 brk('selected specialization: slot is static','region = held.regions.front();','region = BROKEN ? staticSchemeRegion : held.regions.front();')
 brk('selected specialization: ambiguity not reported','} else if (!held.regions.empty() || !held.parameters.empty()) {','} else if (BROKEN) {\n      region = held.regions.empty() ? staticSchemeRegion : held.regions.front();\n    } else if (!held.regions.empty() || !held.parameters.empty()) {')
 brk('computed type: slots static','frame.elide = [&] { return computed.regions.front(); };','frame.elide = [&] { return BROKEN ? staticSchemeRegion : computed.regions.front(); };')
@@ -321,8 +328,7 @@ brk('body: a constructor call has no type', '            if (isType(*path)) {', 
 brk('body: an alias without arguments writes nothing', '              if (writes || impl.resolveTypeAliasPath(*path, space)) {', '              if (writes || (!BROKEN && impl.resolveTypeAliasPath(*path, space))) {')
 brk('body: the type before `::` is not told', '    if (name.ownerType())\n      type = *name.ownerType();', '    if (name.ownerType() && !BROKEN)\n      type = *name.ownerType();')
 brk('body: a type argument is not told', '              result.arguments.push_back(describe(argument, frame));\n          if (lifetimes', '              if (!BROKEN) result.arguments.push_back(describe(argument, frame));\n          if (lifetimes')
-brk('body: a bound on a type parameter is lost', '  if (!bounds.empty())\n    throw', '  if (!BROKEN && !bounds.empty())\n    throw')
-
+brk('body: a bound on a type parameter is lost','  read(frame);\n','  read(frame);\n  if (BROKEN) bounds.clear();\n')
 brk('signature: a stored callable mention is lost', '(signature && variance != RegionVariance::Unused)', '(!BROKEN && signature && variance != RegionVariance::Unused)')
 
 

@@ -2664,6 +2664,11 @@ struct MirConstantAddress {
   bool erased = false;
 };
 
+// The fields of every union in the program. The members of one union are the
+// same memory, so two paths that part at such a field still overlap.
+[[nodiscard]] std::unordered_set<SymbolId>
+mirUnionMembers(const MirProgram &program);
+
 [[nodiscard]] const MirPlace *findMirConstantStorage(const MirProgram &program,
                                                      SymbolId symbol);
 [[nodiscard]] std::optional<MirConstantAddress>

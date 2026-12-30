@@ -6380,6 +6380,98 @@ TASK_BORROWS = Group(
     (Shape("task_borrow", task_borrows()),))
 
 
+# A closure whose parameters are a pack holds `held` beside it. `$` is what its body puts into the list.
+PACK_VIEW = ("struct Seen<lifetime a> { int&<a> n; Seen(int&<a> n) : n(n) {} };\n",
+             "#[derive(Clone, Copy)]\nstruct Seen<'a> { n: &'a i32 }\n")
+PACK_CAPTURES = {"value": ("[held, mut &out]", "move "), "reference": ("[&held, mut &out]", ""),
+                 "moved": ("[held = std::move(held), mut &out]", "move ")}
+PACKS = {  # the arguments, the parameters in Rust, and those of the function that stores the passed view
+    "empty": ("", "", "", ""), "one": ("Seen<_>(y)", "Seen { n: &y }", "p: Seen<$>", "Seen<$> p"),
+    "three": ("1, Seen<_>(y), 2", "1, Seen { n: &y }, 2", "i: i32, p: Seen<$>, j: i32", "int i, Seen<$> p, int j")}
+
+
+def closure_packs() -> tuple[Route, ...]:
+    routes = []
+    for (capture, (gti_held, rust_held)), (pack, (values, rust_values, rust_lanes, lanes)), stored in product(
+            PACK_CAPTURES.items(), PACKS.items(), ("held", "passed")):
+        if pack == "empty" and stored == "passed":
+            continue
+        names = ", ".join(part.split(":")[0] for part in rust_lanes.split(", ") if part)
+        own, other = ("k", "h") if stored == "held" else ("h", "k")
+        for side, changed in (("wrong", "x" if stored == "held" else "y"), ("right", "y" if stored == "held" else "x")):
+            gti = (PACK_VIEW[0] + (f"void put<lifetime a>(mut std::vector<Seen<a>>& out, {lanes.replace('$', 'a')}) {{ out.push_back(p); }}\n"
+                                   if stored == "passed" else "") +
+                   f"void add<lifetime k, lifetime h, Args...>(mut std::vector<Seen<k>>& out, Seen<{own}> start, "
+                   f"Args{'<k>' if stored == 'passed' else ''}... args) {{ mut Seen<{own}> held = start; "
+                   f"mut auto f = {gti_held}(Args... rest) -> int {{ {'out.push_back(held)' if stored == 'held' else 'put(out, rest...)'}; "
+                   "return held.n; }; [[discard]] f(args...); }\n"
+                   f"int go() {{ mut int x = 1; mut int y = 2; mut std::vector<Seen<_>> out{{}}; "
+                   f"add(out, Seen<_>(x){', ' if values else ''}{values}); {changed} = 5; return out[0u64].n; }}\n")
+            more = rust_lanes.replace("$", f"'{other}")
+            pushed = "held" if stored == "held" else "p"
+            ignored = f"let _ = ({names},); " if names else ""
+            rust = (PACK_VIEW[1] + f"fn add<'k, 'h>(out: &mut Vec<Seen<'k>>, start: Seen<'{own}>{', ' if more else ''}{more}) {{ "
+                    f"let held = start; let mut f = {rust_held}|{more}| -> i32 {{ {ignored}out.push({pushed}); *held.n }}; f({names}); }}\n"
+                    f"fn go() -> i32 {{ let mut x = 1; let mut y = 2; let mut out = Vec::new(); "
+                    f"add(&mut out, Seen {{ n: &x }}{', ' if values else ''}{rust_values}); {changed} = 5; *out[0].n + x - x + y - y }}\n")
+            name = f"{capture}_{pack}_{stored}"
+            routes.append(declared(f"{name}_{side}", (gti, rust), ("int n = 1;", "let n = 1;"), ("int m = go();", "let m = go();"),
+                                   side == "wrong", f"{name}_right" if side == "wrong" else "", "closure_pack"))
+    return tuple(routes)
+
+
+# `T<a>` in a body asks that all of `T` outlives `a`. In Rust, a call of `needs` asks the same.
+BOUND_USES = {
+    "local": ("T<$> copy = item;", "let copy: T = item; needs::<'$, T>();"),
+    "reference": ("T<$>& copy = item;", "let copy: &T = &item; needs::<'$, T>();"),
+    "argument": ("T copy = same<T<$>>(item);", "let copy: T = item; needs::<'$, T>();"),
+    "constructed": ("auto copy = Case<T<$>>(item);", "let copy = Box::new(item); needs::<'$, T>();")}
+BOUND_TYPES = {  # `#` is the owner that ends first or not, `x` always ends
+    "view": ("Seen<_>(#)", "Seen { n: &# }"), "first": ("Two<_, _>(#, x)", "Two { a: &#, b: &x }"),
+    "second": ("Two<_, _>(x, #)", "Two { a: &x, b: &# }"), "nested": ("Case<Seen<_>>(Seen<_>(#))", "Box::new(Seen { n: &# })")}
+BOUND_CLASSES = (
+    PACK_VIEW[0] + "struct Two<lifetime a, lifetime b> { int&<a> a; int&<b> b; Two(int&<a> a, int&<b> b) : a(a), b(b) {} };\n"
+    "class Case<T> { public: T item; Case(T item) : item(item) {} };\nT same<T>(T item) { return item; }\n"
+    "int use<T>(T& item) { return 1; }\nint always = 1;\n",
+    PACK_VIEW[1] + "#[derive(Clone, Copy)]\nstruct Two<'a, 'b> { a: &'a i32, b: &'b i32 }\n"
+    "fn needs<'a, T: 'a>() {}\nfn count<T>(_: &T) -> i32 { 1 }\nstatic ALWAYS: i32 = 1;\n")
+
+
+def parameter_bounds() -> tuple[Route, ...]:
+    routes = []
+
+    def add(name: str, wrong: tuple[str, str], right: tuple[str, str]) -> None:
+        for side, texts in (("wrong", wrong), ("right", right)):
+            routes.append(declared(f"{name}_{side}", tuple(a + b for a, b in zip(BOUND_CLASSES, texts)), ("int n = 1;", "let n = 1;"),
+                                   ("int m = go();", "let m = go();"), side == "wrong", f"{name}_right" if side == "wrong" else "", "parameter_bound"))
+
+    for (use, (gti, rust)), (kind, (made, rust_made)) in product(BOUND_USES.items(), BOUND_TYPES.items()):
+        # The static bound belongs to the signature in Rust. `x` is static in both, and only `#` differs.
+        add(f"{use}_{kind}_static", *(
+            (f"int test<T>(T item) {{ {gti.replace('$', 'static')} return use(copy); }}\n"
+             f"int go() {{ int local = 1; return test({re.sub(r'\bx\b', 'always', made).replace('#', owner)}); }}\n",
+             f"fn test<T: 'static>(item: T) -> i32 {{ {rust.replace('$', 'static')} count(&copy) }}\n"
+             f"fn go() -> i32 {{ let local = 1; let _ = &local; test({re.sub(r'\bx\b', 'ALWAYS', rust_made).replace('#', rust_owner)}) }}\n")
+            for owner, rust_owner in (("local", "local"), ("always", "ALWAYS"))))
+        # Two written lifetimes on one `T`: right only if the signature relates them.
+        add(f"{use}_{kind}_other", *(
+            (f"int test<T, lifetime a, lifetime b>(T<a> item, int&<b> shown){' requires outlives<a, b>' if related else ''} "
+             f"{{ T<a> kept = item; {gti.replace('$', 'b')} return use(copy) + use(kept); }}\n"
+             f"int go() {{ int x = 1; int y = 2; return test({made.replace('#', 'y')}, x); }}\n",
+             f"fn test<'a{': $b' if related else ''}, 'b, T: 'a + Copy>(item: T, _: &'b i32) -> i32 ".replace("$", "'") +
+             f"{{ let kept: T = item; needs::<'a, T>(); {rust.replace('$', 'b')} count(&copy) + count(&kept) }}\n"
+             f"fn go() -> i32 {{ let x = 1; let y = 2; test({rust_made.replace('Box::new(', '(').replace('#', 'y')}, &x) }}\n")
+            for related in (False, True)))
+    return tuple(routes)
+
+
+CLOSURE_PACKS = Group(
+    "Rust has no parameter pack, so its closure takes as many parameters.", (Shape("closure_pack", closure_packs()),))
+PARAMETER_BOUNDS = Group(
+    "GTI checks a bound that a body writes on `T` where `T` is known. Rust wants `T: 'static` in the signature, "
+    "and refuses `T: 'b` in the body unless the signature shows it.", (Shape("parameter_bound", parameter_bounds()),))
+
+
 OPERATORS = Group(
     "A declared operator is a method, and its operands are the receiver and the argument. The other "
     "calls that GTI writes without a call are plain calls in Rust.",
@@ -7855,7 +7947,9 @@ GROUPS: dict[str, Group] = {
     "kept task": Group(
         "A task that is kept borrows what its call borrowed until `await`. A Rust future does the same, although it starts later and a "
         "dropped one ends. `std::async::cancel` only asks, so in Rust it returns the same future. In a comparison only the borrows count.",
-        (Shape("kept_task", kept_tasks(), approximate="a Rust future starts later and may be dropped"),))}
+        (Shape("kept_task", kept_tasks(), approximate="a Rust future starts later and may be dropped"),)),
+    "closure pack": CLOSURE_PACKS,
+    "parameter bound": PARAMETER_BOUNDS}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
     "from_receiver": 3, "consumed": 3, "late_reader": 8, "late_reader.nested": 12, "late_reader.result_kept": 4,

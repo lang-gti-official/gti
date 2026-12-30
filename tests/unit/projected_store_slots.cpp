@@ -86,9 +86,9 @@ struct ChangedScheme final : RegionSchemeProvider {
   const RegionScheme &lambdaScheme(const SemanticType &type) override {
     return base.lambdaScheme(type);
   }
-  RegionTypes writtenLocalType(const SchemeOwner &owner,
-                               const VariableDecl &local,
-                               const RegionSource &fresh) override {
+  WrittenLocal writtenLocalType(const SchemeOwner &owner,
+                                const VariableDecl &local,
+                                const RegionSource &fresh) override {
     return base.writtenLocalType(owner, local, fresh);
   }
   WrittenRegions writtenRegions(const SchemeOwner &owner, const Expr &expr,

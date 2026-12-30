@@ -1156,6 +1156,17 @@ void scalarReturnPlaceContracts() {
       if (hir.source && hir.source->name().lexeme == "source")
         id = hir.id;
     require(id != 0, "place-return test has its exact function identity");
+    {
+      auto lowered = LoweredProgramBuilder().build(
+          frontend.program, frontend.semantics, frontend.hir, frontend.mir,
+          frontend.mir, {}, TargetInfo::host(), {},
+          frontend.nativeRegionProof());
+      std::vector<LoweredProgramIssue> issues;
+      require(lowered.valid() &&
+                  verifiedLoweredProgram(std::move(*lowered.program), issues)
+                      .has_value(),
+              "the unedited place return crosses sealing with its own proof");
+    }
     for (const auto carrier : {MirOperandKind::Copy, MirOperandKind::Move}) {
       // A field may have additional independent move/ownership restrictions.
       // Its matching copy proves selected projection typing without changing
@@ -1233,9 +1244,16 @@ void scalarReturnPlaceContracts() {
             lowered.valid() &&
             verifiedLoweredProgram(std::move(*lowered.program), issues)
                 .has_value();
-        require(sealed == matching,
-                "matching place returns cross sealing and mismatched claims "
-                "reject before publication");
+        // A borrow proof belongs to the exact program it was made for. With
+        // one, an edited program is refused even where its claim is right.
+        if (frontend.nativeRegionProof() != nullptr)
+          require(program != frontend.mir && !sealed,
+                  "a program edited after its borrow proof cannot cross "
+                  "sealing with that proof");
+        else
+          require(sealed == matching,
+                  "matching place returns cross sealing and mismatched claims "
+                  "reject before publication");
       }
     }
   }

@@ -1,0 +1,43 @@
+// A mutable borrow of one union member excludes every other member.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+int beside_shared() {
+  mut Number number{};
+  unsafe {
+    int& whole = number.whole;
+    mut uint32_t& bits = number.bits; //~ ERROR GTI-S2017
+    bits = 3u32;
+    return whole;
+  }
+}
+int beside_mutable() {
+  mut Number number{};
+  unsafe {
+    mut int& whole = number.whole;
+    mut uint32_t& bits = number.bits; //~ ERROR GTI-S2017
+    whole = 3;
+    bits = 4u32;
+    return whole;
+  }
+}
+int shared_beside_mutable() {
+  mut Number number{};
+  unsafe {
+    mut int& whole = number.whole;
+    uint32_t& bits = number.bits; //~ ERROR GTI-S2017
+    whole = 3;
+    return whole + int(bits);
+  }
+}
+int read_beside_mutable() {
+  mut Number number{};
+  unsafe {
+    mut int& whole = number.whole;
+    uint32_t bits = number.bits; //~ ERROR GTI-S2017
+    whole = 3;
+    return whole + int(bits);
+  }
+}

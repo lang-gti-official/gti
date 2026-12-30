@@ -65,10 +65,10 @@ int exercise(int count, int shape, bool descending) {
   comparisons = uint64_t(0);
   int drops_before = comparator_drops;
   Ordering ordering{descending};
-  unsafe { adoption_count_begin(); }  //~ WARN GTI-S2100
+  unsafe { adoption_count_begin(); }
   std::sort(values, std::move(ordering));
   mut uint64_t allocations = uint64_t(0);
-  unsafe {  //~ WARN GTI-S2100
+  unsafe {
     adoption_count_end();
     allocations = adoption_allocations();
   }

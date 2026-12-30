@@ -1,0 +1,25 @@
+// The members of a union in global storage are one memory.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+mut Number number{};
+int assigned() {
+  unsafe {
+    int& whole = number.whole;
+    number.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+struct Settings {
+  static mut Number number{};
+  Settings() = default;
+};
+int static_member() {
+  unsafe {
+    int& whole = Settings::number.whole;
+    Settings::number.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}

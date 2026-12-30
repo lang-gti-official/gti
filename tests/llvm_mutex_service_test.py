@@ -111,13 +111,35 @@ def main():
 
     if args.public_gti:
         rejections = {
-            "relock": ("std::mutex<int32_t> value{1}; "
-                       "auto first = value.lock(); auto second = value.lock();", "GTI-S2017"),
             "move-locked-owner": ("std::mutex<int32_t> value{1}; auto guard = value.lock(); "
                                   "std::mutex<int32_t> moved = std::move(value);", "GTI-S2017"),
             "temporary-guard-escape": ("std::mutex<int32_t> value{1}; "
                                        "int32_t& escaped = value.lock().get();", "GTI-S2017"),
+            "lend-locked-owner": ("mut std::mutex<int32_t> value{1}; auto guard = value.lock(); "
+                                  "mut std::mutex<int32_t>& lent = value;", "GTI-S2017"),
+            "move-lent-guard": ("std::mutex<int32_t> value{1}; mut auto guard = value.lock(); "
+                                "mut int32_t& lent = guard.get(); "
+                                "auto moved = std::move(guard); lent = 2;", "GTI-S2017"),
+            "two-loans-of-one-guard": ("std::mutex<int32_t> value{1}; "
+                                       "mut auto guard = value.lock(); "
+                                       "mut int32_t& first = guard.get(); "
+                                       "mut int32_t& second = guard.get(); "
+                                       "first = 2; second = 3;", "GTI-S2017"),
         }
+        relock = ("std::mutex<int32_t> value{1}; "
+                  "auto first = value.lock(); auto second = value.lock();")
+        # lock() takes a shared receiver, so the lifetime checker accepts a
+        # second lock, as Rust does. The runtime's mutex has to block there, so
+        # the value is never given out twice. The earlier checker refuses it.
+        if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+            source = output / "accept-relock.gti"
+            source.write_text("import std.mutex;\nint main() { " + relock +
+                              " return 0; }\n", encoding="utf-8")
+            run("accept-relock", [args.public_gti.resolve(), "--backend", "llvm",
+                "--execution-profile", "concurrent", source, "-o",
+                output / "accepted-relock"])
+        else:
+            rejections["relock"] = (relock, "GTI-S2017")
         for name, (body, diagnostic) in rejections.items():
             source = output / f"reject-{name}.gti"
             source.write_text("import std.mutex;\nint main() { " + body +
