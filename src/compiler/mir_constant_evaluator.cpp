@@ -4874,6 +4874,7 @@ StagedMirProgram::lowerNative(const StagedMirInput &input) {
   MirLowerer lowerer;
   lowerer.nativeVerification = &native;
   lowerer.recordScopeEnds = true;
+  lowerer.stages = true;
   if (input.reuse)
     lowerer.functionJobs = input.reuse->bodyJobs;
   auto result = lowerer.lowerForDiagnostics(input.hir, input.metadata);

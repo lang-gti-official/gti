@@ -2402,6 +2402,11 @@ public:
   [[nodiscard]] bool requiresNativeBorrowProof() const {
     return nativeBorrowProofRequired_;
   }
+  // Lowered for a constant or a macro. Such a program has only the signature of
+  // a function that can't run during compilation. It's never code to emit.
+  [[nodiscard]] bool isStagedForNativeCheck() const {
+    return stagedForNativeCheck_;
+  }
   // The bodies of an invalid program where lowering gave up on a part of the
   // source and went on. They lack that part, so no analysis of one of them can
   // show that it is safe.
@@ -2606,6 +2611,7 @@ private:
   std::uint64_t semanticSnapshot_ = 0;
   bool valid_ = true;
   bool nativeBorrowProofRequired_ = false;
+  bool stagedForNativeCheck_ = false;
   std::vector<MirBodyAddress> incompleteBodies_;
   SourceDebugProfile sourceDebugProfile_ = SourceDebugProfile::None;
   TargetInfo target_ = TargetInfo::host();

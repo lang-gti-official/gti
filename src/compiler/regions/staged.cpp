@@ -1,12 +1,15 @@
 #include "../staged_region_check.h"
 
+#include "../diagnostic_registry.h"
 #include "../procedural_mir_queries.h"
+#include "body.h"
 #include "globals.h"
 #include "gti/region_check.h"
 #include "gti/region_relations.h"
 #include "types.h"
 
 #include <algorithm>
+#include <optional>
 #include <ranges>
 #include <set>
 
@@ -52,15 +55,76 @@ void recordStops(MirProgram &mir, RegionSchemeProvider &schemes) {
   }
 }
 
+// A body that has something to judge. A signature has none: a call of it needs
+// a record, or its caller is refused.
+bool hasCode(const MirProgram &mir, MirBodyAddress address,
+             const MirBody &body) {
+  if (address.kind == MirBodyKind::Constructor)
+    if (const auto *const one = mir.findConstructorInstance(address.owner);
+        one && one->definitionKind == MirDefinitionKind::Source &&
+        std::ranges::any_of(one->initializers, regions::needsInstruction))
+      return true;
+  return std::ranges::any_of(body.blocks, [](const MirBlock &block) {
+    return !block.instructions.empty() || block.terminator.value.has_value();
+  });
+}
+
+// The first body that keeps the program from being accepted, if any. It asks
+// the program which bodies there are, and not the report.
+std::optional<MirBodyAddress> unproven(const RegionCheckReport &report,
+                                       const MirProgram &mir) {
+  std::set<std::pair<MirBodyKind, std::size_t>> accepted;
+  for (const RegionBodyReport &body : report.bodies) {
+    if (body.verdict != RegionVerdict::Accepted || !body.row.determined ||
+        !body.errors.empty() || !body.unsupported.empty() ||
+        body.verification || body.missingConstant)
+      return body.address;
+    accepted.emplace(body.address.kind, body.address.owner);
+  }
+  if (!mir.incompleteBodies().empty())
+    return mir.incompleteBodies().front();
+  for (const MirBodyAddress address : enumerateMirBodyAddresses(mir)) {
+    if (accepted.contains({address.kind, address.owner}))
+      continue;
+    const MirBody *const body = findMirBody(mir, address);
+    if (!body || hasCode(mir, address, *body))
+      return address;
+  }
+  return std::nullopt;
+}
+
 } // namespace
 
 bool StagedRegionCheck::accepts(const HirProgram &hir, MirProgram &mir) {
   recordStops(mir, schemes);
   RegionCheckReport report = regions::checkStaged(hir, mir, schemes);
   settleRegionBodies(hir, mir, schemes, report);
-  errors_ = regionCheckDiagnostics(report, hir, mir, sources, compilation);
+  return decide(report,
+                regionCheckDiagnostics(report, hir, mir, sources, compilation),
+                hir, mir);
+}
+
+bool StagedRegionCheck::decide(const RegionCheckReport &report,
+                               std::vector<Diagnostic> messages,
+                               const HirProgram &hir, const MirProgram &mir) {
+  errors_ = std::move(messages);
+  const std::optional<MirBodyAddress> open = unproven(report, mir);
+  if (open && errors_.empty()) {
+    const auto name = report.names.find({open->kind, open->owner});
+    const bool named =
+        name != report.names.end() && !name->second.declaration.empty();
+    errors_.push_back(
+        makeDiagnostic(DiagnosticId::RegionProofIncomplete,
+                       regionDeclaration(hir, *open)
+                           .value_or(SourceSpan{compilation, 0, 0, 1}),
+                       {named ? name->second.declaration : "this body"}));
+  }
   resultEscapes_ =
-      !errors_.empty() && expression != 0 &&
+      open && expression != 0 &&
+      std::ranges::any_of(report.bodies,
+                          [](const RegionBodyReport &body) {
+                            return body.verdict != RegionVerdict::Accepted;
+                          }) &&
       std::ranges::all_of(report.bodies, [&](const RegionBodyReport &body) {
         if (body.verdict == RegionVerdict::Accepted)
           return true;
@@ -75,7 +139,7 @@ bool StagedRegionCheck::accepts(const HirProgram &hir, MirProgram &mir) {
                  return error.kind == "not-static";
                });
       });
-  return errors_.empty();
+  return !open && errors_.empty();
 }
 
 } // namespace lang

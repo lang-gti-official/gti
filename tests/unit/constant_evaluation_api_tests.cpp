@@ -23,6 +23,7 @@
 #include "gti/mir_lowering.h"
 #include "gti/mir_printer.h"
 #include "gti/mir_verifier.h"
+#include "gti/region_check.h"
 #include "gti/semantic_analyzer.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
@@ -2269,9 +2270,6 @@ GTI_UNIT_TEST(staged_expansion_sources) {
 }
 
 GTI_UNIT_TEST(procedural_body_workers) {
-  gti_unit::useEarlierBorrowCheck(
-      "the evaluation of constants, which comes before the native proof");
-
   std::string library = "export module parallel_macro;\nimport std.syntax;\n";
   std::string calls;
   for (int i = 0; i < 24; ++i) {
@@ -2303,8 +2301,10 @@ GTI_UNIT_TEST(procedural_body_workers) {
         {standardLibraryRoot()});
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.code << " " << diagnostic.message << '\n';
+    // Only the earlier checker has a session that counts its workers.
     expect(result.canGenerateCode() && metrics.proceduralExecutions == 1 &&
-               metrics.stagedMirVerificationWorkers == jobs,
+               metrics.stagedMirVerificationWorkers ==
+                   (lang::nativeBorrowCheckRequested() ? 0 : jobs),
            "a macro uses its request's body workers and executes once");
   }
   return failures == 0 ? 0 : 1;
@@ -2487,7 +2487,7 @@ int main() { return read(0, 0) - 42; }
 
 GTI_UNIT_TEST(constant_evaluation_api) {
   gti_unit::useEarlierBorrowCheck(
-      "the evaluation of constants, which comes before the native proof");
+      "MIR that no staged program holds, which the native check never runs");
 
   testBinaryFloatApi();
   testStagedIntrinsicContracts();

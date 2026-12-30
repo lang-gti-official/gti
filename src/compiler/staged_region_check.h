@@ -10,6 +10,7 @@
 namespace lang {
 
 class HirProgram;
+struct RegionCheckReport;
 class MirProgram;
 class SemanticVisitor;
 class SourceManager;
@@ -41,6 +42,11 @@ private:
       : schemes(schemes), sources(sources), compilation(std::move(compilation)),
         expression(expression) {}
   [[nodiscard]] bool accepts(const HirProgram &hir, MirProgram &mir);
+  // Decides by the verdicts and by the bodies that the program has, not by
+  // whether there is a message. `messages` only say why.
+  [[nodiscard]] bool decide(const RegionCheckReport &report,
+                            std::vector<Diagnostic> messages,
+                            const HirProgram &hir, const MirProgram &mir);
 
   RegionSchemeProvider &schemes;
   const SourceManager &sources;

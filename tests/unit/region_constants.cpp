@@ -1,5 +1,7 @@
 // What a constant or a macro runs is judged before it runs (RFC 0021).
+#include "../../src/compiler/staged_region_check.h"
 #include "gti/frontend.h"
+#include "gti/region_check.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -9,6 +11,25 @@
 #include <random>
 #include <string>
 #include <string_view>
+
+namespace lang {
+struct StagedRegionCheckTestAccess {
+  // The decision about a program that has no message from the checker.
+  static std::vector<Diagnostic> decide(RegionSchemeProvider &schemes,
+                                        const RegionCheckReport &report,
+                                        const HirProgram &hir,
+                                        const MirProgram &mir) {
+    const SourceManager sources;
+    StagedRegionCheck check(schemes, sources, "main.gti");
+    const bool accepted = check.decide(report, {}, hir, mir);
+    auto errors = check.errors();
+    // A refusal without a message, or a message without a refusal.
+    if (accepted != errors.empty())
+      errors.push_back({});
+    return errors;
+  }
+};
+} // namespace lang
 
 using namespace lang;
 
@@ -160,4 +181,71 @@ GTI_UNIT_TEST(region_constants_in_macros) {
   failures +=
       check(right.canGenerateCode(), "a right macro was refused", right);
   return failures;
+}
+
+// The decision rests on the verdicts and on the bodies that the program has. A
+// body without a proof refuses it, also if the checker has no message for it.
+GTI_UNIT_TEST(region_check_staged_acceptance) {
+  int failures = 0;
+  bool ran = false;
+  FrontendOptions options;
+  options.nativeBorrowCheck = true;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    const RegionCheckReport whole = checkRegions(hir, mir, schemes);
+    const auto expect = [&](const char *what, bool accepted, auto change) {
+      RegionCheckReport report = whole;
+      settleRegionBodies(hir, mir, schemes, report);
+      change(report);
+      const auto errors =
+          StagedRegionCheckTestAccess::decide(schemes, report, hir, mir);
+      const bool right =
+          accepted ? errors.empty()
+                   : errors.size() == 1 && !errors.front().message.empty();
+      if (!right) {
+        std::cerr << what << '\n';
+        for (const Diagnostic &one : errors)
+          std::cerr << "  " << one.code << ' ' << one.message << '\n';
+        ++failures;
+      }
+    };
+    ran = whole.bodies.size() > 1;
+    if (!ran || mir.isStagedForNativeCheck())
+      return;
+    expect("an accepted program", true, [](auto &) {});
+    expect("a refused body", false, [](auto &report) {
+      report.bodies.back().verdict = RegionVerdict::Rejected;
+    });
+    expect("an unsupported body", false, [](auto &report) {
+      report.bodies.back().verdict = RegionVerdict::Unsupported;
+    });
+    expect("an accepted body with an open question", false, [](auto &report) {
+      report.bodies.back().unsupported["something"] = 1;
+    });
+    expect("an accepted body without its relations", false,
+           [](auto &report) { report.bodies.back().row.determined = false; });
+    expect("a body that the report lacks", false,
+           [](auto &report) { report.bodies.pop_back(); });
+    expect("a body that the report calls empty", false, [](auto &report) {
+      report.settled.push_back(report.bodies.back().address);
+      report.bodies.pop_back();
+    });
+  };
+  const auto directory =
+      std::filesystem::temp_directory_path() /
+      ("gti-region-acceptance-" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directory(directory);
+  std::ofstream(directory / "library.gti")
+      << "export module library;\nint first(int& x) { return x; }\n"
+         "int second(int& x) { return first(x); }\n";
+  const auto standard = std::filesystem::path(__FILE__)
+                            .parent_path()
+                            .parent_path()
+                            .parent_path() /
+                        "stdlib";
+  const auto result =
+      Frontend(options).analyze(directory / "library.gti", std::nullopt,
+                                {standard / "prelude.gti"}, {}, {standard});
+  std::filesystem::remove_all(directory);
+  return failures + check(ran, "the program was not judged", result);
 }

@@ -406,11 +406,21 @@ brk("a constructor's unwritten lifetime has to say that it outlives the class's"
 STAGED, CONSTEXPR = 'src/compiler/regions/staged.cpp', 'src/compiler/semantic_constexpr.cpp'
 SCHEMES = 'src/compiler/semantic_region_schemes.cpp'
 brk('a constant runs what the check refused', STAGED,
-    '  return errors_.empty();', '  return BROKEN || errors_.empty();')
+    '  return !open && errors_.empty();', '  return BROKEN || (!open && errors_.empty());')
+brk('a constant is accepted if no message refuses it', STAGED,
+    'open = unproven(report, mir);', 'open =\n      BROKEN ? std::nullopt : unproven(report, mir);')
+brk('a refused body of a constant has no message', STAGED,
+    '  if (open && errors_.empty()) {', '  if (!BROKEN && open && errors_.empty()) {')
+brk('the messages of the lifetime check of a constant are lost', STAGED,
+    '  errors_ = std::move(messages);', '  if (!BROKEN) errors_ = std::move(messages);')
+brk('a verdict of a constant is not read', STAGED,
+    '    if (body.verdict != RegionVerdict::Accepted ||', '    if ((!BROKEN && body.verdict != RegionVerdict::Accepted) ||')
+brk('a body of a constant that was not judged is not noticed', STAGED,
+    '    if (!body || hasCode(mir, address, *body))', '    if (!BROKEN && (!body || hasCode(mir, address, *body)))')
 brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
     '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
-    '(program.requiresNativeBorrowProof() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.requiresNativeBorrowProof()) ||\n                         program.checkedPackageDefinition(')
+    '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
 brk('a constant that only names an open type is refused', BODY,
     'return types.staged && !holdsOpen(', 'return types.staged && !BROKEN && !holdsOpen(')
 brk('a constant that holds an open type is accepted', BODY,
