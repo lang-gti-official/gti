@@ -3960,7 +3960,17 @@ private:
       else
         neededPairs.emplace_back(longer, shorter);
     };
-    const InferredRelations *const needs = needsOf(callee);
+    const InferredRelations *needs = needsOf(callee);
+    // They have the numbers of this shape, or they are about something else.
+    if (needs && std::ranges::any_of(*needs, [&](const auto &need) {
+          return need.first >= positions.size() ||
+                 (need.second != staticSlotPosition &&
+                  need.second >= positions.size());
+        })) {
+      unsupported(std::string(internalErrorReason) +
+                  "needs of a callee about lifetimes that it does not have");
+      needs = nullptr;
+    }
     CallableGroup group;
     for (const Region number : shape.generic) {
       group.all.push_back(positions[number - 1]);

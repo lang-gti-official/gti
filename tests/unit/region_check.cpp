@@ -11655,6 +11655,47 @@ int main() { return 0; }
                {}, {}, true);
 }
 
+// A generic body that hides its callable is judged a second time, with that
+// callable for any lifetime. It has no number then, so what the body asks of
+// itself has others: beyond the last one in `put`, and of another argument in
+// `swap`.
+GTI_UNIT_TEST(region_check_callable_in_recursion) {
+  return check("a hidden callable in a body that calls itself", R"(
+import std.functional;
+import std.memory;
+import std.string;
+import std.vector;
+using Fn = std::function_ptr<int(std::string_view)>;
+int any(std::string_view t) { return 1; }
+mut std::vector<std::string_view<static>> kept{};
+int keep(std::string_view<static> t) { kept.push_back(t); return 1; }
+class Base { mut int* tag = nullptr; public: Base() {} virtual int call() { return 0; } };
+class Hidden<std::copy_constructible F> : public Base { public: mut F f; Hidden(F f) : Base(), f(f) {} int call() override { return this.f("a"); } };
+int put<F>(mut F& to, F from, int n) requires std::copy_constructible<F> {
+  if (n == 0) { to = from; return 1; }
+  std::shared_ptr<Base> t = std::upcast_shared<Base, Hidden<F>>(std::make_shared<Hidden<F>>(to));
+  return put(to, from, n - 1);
+}
+int swap<F>(F from, std::string_view x, std::string_view y, mut std::vector<std::string_view>& out, int n) requires std::copy_constructible<F> {
+  if (n == 0) { out.push_back(x); return 1; }
+  std::shared_ptr<Base> t = std::upcast_shared<Base, Hidden<F>>(std::make_shared<Hidden<F>>(from));
+  return swap(from, y, x, out, n - 1);
+}
+int v_put() { mut Fn a{any}; int r = put(a, Fn(any), 2); std::string s{"a text"}; return a(s.view()) - r; }
+int w_put() { mut Fn a{any}; int r = put(a, Fn(keep), 2); std::string s{"a text"}; return a(s.view()) - r; }
+int v_swap() { std::string s{"abc"}; std::string t{"xyz"}; mut std::vector<std::string_view> out{}; int r = swap(Fn(any), s.view(), t.view(), out, 1); return int(out[0u64].size()) - r; }
+int w_swap() { std::string s{"abc"}; mut std::vector<std::string_view> out{}; mut int r = 0; { std::string t{"xyz"}; r = swap(Fn(any), s.view(), t.view(), out, 1); } return int(out[0u64].size()) - r; }
+int main() { return 0; }
+)",
+               {{"v_put", accepted},
+                {"put", accepted},
+                {"w_put", rejected},
+                {"v_swap", accepted},
+                {"swap", accepted},
+                {"w_swap", rejected}},
+               {}, {}, true);
+}
+
 // A macro's type parameters, and a field that is called without `this`.
 GTI_UNIT_TEST(region_check_written_names) {
   return check("names in macros and called fields", R"(
