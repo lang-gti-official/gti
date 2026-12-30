@@ -1,0 +1,31 @@
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Holder<lifetime a> {
+public:
+  mut std::vector<std::string_view<a>> data{};
+  Holder() = default;
+  std::vector<std::string_view<a>> replace(std::vector<std::string_view<a>> next) mut {
+    auto previous = std::move(this.data);
+    this.data = std::move(next);
+    return std::move(previous);
+  }
+};
+std::size_t count(std::vector<std::string_view> all) { return all.size(); }
+int main() {
+  std::string one{"one"};
+  std::string three{"three"};
+  mut Holder holder{};
+  holder.data.push_back(one.view());
+  mut std::vector<std::string_view> next{};
+  next.push_back(three.view());
+  next.push_back(three.view());
+  auto old = holder.replace(std::move(next));
+  if (old.size() != 1u64 || old[0u64] != "one") { return 1; }
+  if (holder.data.size() != 2u64 || holder.data[1u64] != "three") { return 2; }
+  if (count(holder.replace(std::move(old))) != 2u64) { return 3; }
+  std::vector<std::string_view> none{};
+  [[discard]] holder.replace(std::move(none));
+  return int(holder.data.size());
+}

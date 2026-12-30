@@ -16124,7 +16124,12 @@ private:
         call.loan && value.info.category == ValueCategory::Value &&
         (value.info.traits.containsBorrowedState ||
          value.info.traits.drop == DropKind::Trivial ||
-         opaqueBorrowResult(value));
+         opaqueBorrowResult(value) ||
+         // A list of text views holds borrows that neither of these sees. The
+         // new check judges them by the types.
+         (nativeVerification && !construction &&
+          (value.info.type.kind == SemanticType::Class ||
+           value.info.type.kind == SemanticType::Enum)));
     // An owning or materialized passive result exists only after a fallible
     // call succeeds, regardless of whether it is the full-expression root or a
     // nested input to another call. Passive values can carry a checked external
@@ -26439,11 +26444,28 @@ private:
                 // Return loan before retiring the body-local chain.
                 // Keep producer identity for the address proof, but attribute
                 // this use to the return statement for lifetime scheduling.
+                // The call's loan names the object that the call selected. A
+                // reference stored in that object has an address of its own,
+                // which has to be read from the selected field. The checks of
+                // the older loans do not know that form.
+                const MirPlaceId selectedField =
+                    !nativeVerification || producer == *statement.value
+                        ? 0
+                        : probePlaceForValue(
+                              *statement.value, [&](const auto *place) {
+                                return place &&
+                                       place->root == MirPlaceRootKind::Loan &&
+                                       place->loan == borrow.loan &&
+                                       place->type == value->info.type &&
+                                       storedReferenceAccessFor(*place)
+                                           .has_value();
+                              });
                 (void)appendInstruction(
                     {.kind = MirInstructionKind::Borrow,
                      .hirValue = producer,
                      .hirStatement = statement.id,
                      .operands = {{.kind = MirOperandKind::Loan,
+                                   .place = selectedField,
                                    .loan = borrow.loan,
                                    .type = value->info.type}},
                      .loan = normalized,
