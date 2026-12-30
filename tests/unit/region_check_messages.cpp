@@ -196,7 +196,8 @@ int main() {
              : 1;
 }
 
-// A callable for one lifetime is told where it is made.
+// A callable for one lifetime is told where an object takes it that can call
+// it with others, and where it is made.
 GTI_UNIT_TEST(region_check_points_at_the_callable) {
   return shows(R"(import std.functional;
 import std.string;
@@ -224,9 +225,10 @@ int main() {
   return 0;
 }
 )",
-               "21 '{keep}': GTI-S2145 This callable takes borrows of one "
-               "lifetime only, such as 'static', but it can be called with "
-               "shorter ones.\n"
+               "23 'calls.set(second)': GTI-S2127 This callable takes borrows "
+               "of one lifetime only, such as 'static', but it can be called "
+               "with shorter ones.\n"
+               "  21 '{keep}': This is where the callable is made.\n"
                "  Use a function whose parameters name no lifetime.\n")
              ? 0
              : 1;

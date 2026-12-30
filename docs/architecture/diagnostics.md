@@ -335,8 +335,11 @@ The region checker can translate a judgment of the current HIR and MIR into
 structured diagnostics. A live borrow conflict uses `GTI-S2017`, an escape
 uses `GTI-S2045`, and a missing lifetime relation uses `GTI-S2127`. Each
 diagnostic identifies the conflicting use, the origin and the shortest
-reported path between them. A missing judgment is `GTI-S2145`. A solver
-answer refused by its independent verifier remains an internal error.
+reported path between them. A callable for one lifetime in an object that can
+call it with others is also `GTI-S2127`: the error is where the object takes the
+callable, and a note is where the callable is made. A missing judgment is
+`GTI-S2145`. A solver answer refused by its independent verifier remains an
+internal error.
 
 This conversion is for validation while the existing checker decides
 compilation. With proof hints requested, a diagnostic also identifies the

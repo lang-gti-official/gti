@@ -164,9 +164,14 @@ struct WrittenSuggestion {
 writeSuggestion(const LifetimeSuggestion &suggestion,
                 const SourceManager &sources);
 
-// The one reason in `RegionBodyReport::unsupported` with a hint of its own.
+// Why a callable is refused that is for one lifetime, such as `static`, where
+// each call chooses one. As the only reason in `RegionBodyReport::unsupported`
+// it is the program's mistake and no gap of the checker, so the finished report
+// has an error of this kind instead, at the object that the callable is for.
 inline constexpr std::string_view callableForOneLifetime =
     "a callable for one lifetime where each call chooses";
+inline constexpr std::string_view callableForOneLifetimeKind =
+    "callable-for-one-lifetime";
 
 struct RegionBodyReport {
   MirBodyAddress address;
@@ -180,6 +185,8 @@ struct RegionBodyReport {
   std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
+  // Where `callableForOneLifetime` is a reason.
+  std::optional<SourceSpan> oneLifetimeCallable;
   // Conflicts with code that only the program that uses this library knows.
   std::size_t leftToProgram = 0;
   // Set when the independent verifier refuses the solver's answer.
@@ -324,8 +331,8 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
 // them after an error of today's checker. A line or column that is not known is
 // 0. KIND is moved-while-borrowed, destroyed-while-borrowed,
 // written-while-borrowed, borrowed-while-mutably-borrowed,
-// mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
-// relation-missing.
+// mutably-borrowed-while-borrowed, lifetime-too-short, not-static,
+// callable-for-one-lifetime or relation-missing.
 //
 // `foreign` has the files that the program's author cannot change, so nothing
 // is written into them.
@@ -449,7 +456,7 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 [[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "19-relayed-tasks-and-hidden-callables";
+    "20-awaited-results-and-one-lifetime-callables";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);

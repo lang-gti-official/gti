@@ -3287,10 +3287,8 @@ int main() { return 0; }
                 {"w_keep", rejected},
                 {"v_slot", accepted},
                 {"w_slot", rejected},
-                {"w_mut", RegionVerdict::Unsupported,
-                 "a callable for one lifetime where"},
-                {"w_grow", RegionVerdict::Unsupported,
-                 "a callable for one lifetime where"},
+                {"w_mut", rejected, "a callable for one lifetime where"},
+                {"w_grow", rejected, "a callable for one lifetime where"},
                 {"v_vec", accepted},
                 {"w_vec", rejected},
                 {"v_back", accepted},
@@ -3444,17 +3442,13 @@ int main() { return 0; }
                {{"v_pass", accepted},
                 {"w_pass", rejected},
                 {"v_local", accepted},
-                {"w_local", RegionVerdict::Unsupported,
-                 "a callable for one lifetime where"},
-                {"w_twice", RegionVerdict::Unsupported,
-                 "a callable for one lifetime where"},
-                {"w_relay", RegionVerdict::Unsupported,
-                 "a callable for one lifetime where"},
+                {"w_local", rejected, "a callable for one lifetime where"},
+                {"w_twice", rejected, "a callable for one lifetime where"},
+                {"w_relay", rejected, "a callable for one lifetime where"},
                 {"v_opt", accepted},
                 {"w_opt", rejected},
                 {"v_hold", accepted},
-                {"w_hold", RegionVerdict::Unsupported,
-                 "a callable for one lifetime where"},
+                {"w_hold", rejected, "a callable for one lifetime where"},
                 {"v_hold_get", accepted},
                 {"w_hold_get", rejected},
                 {"v_if", accepted},
@@ -3658,8 +3652,7 @@ Simple<int(V<_>)> simple(std::function_ptr<int(V<_>)> f) {
 }
 int main() { return 0; }
 )",
-               {{"changed", RegionVerdict::Unsupported,
-                 "a callable for one lifetime where"},
+               {{"changed", rejected, "a callable for one lifetime where"},
                 {"called", accepted}});
 }
 
@@ -4697,7 +4690,7 @@ int main() { return 0; }
                 {"v_field", accepted},
                 {"w_field", rejected, "the end of its storage"},
                 {"v_sink", accepted},
-                {"w_sink", unsupported, needs},
+                {"w_sink", rejected, needs},
                 {"u_made", unsupported, related},
                 {"u_inline", unsupported, related}},
                {}, {}, true) != 0;

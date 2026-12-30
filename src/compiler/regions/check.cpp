@@ -226,8 +226,10 @@ public:
         if (const auto found = globalRows.find(key); found != globalRows.end())
           report.row.globals = found->second;
       }
-    for (const Key &key : listed)
+    for (const Key &key : listed) {
+      blameCallable(reports.at(key));
       result.bodies.push_back(std::move(reports.at(key)));
+    }
     countBodies(result);
     countMissingConstants(result);
     nameUninstantiated(result);
@@ -960,6 +962,21 @@ private:
     }
   }
 
+  // Only for the reader of the finished report. Until then the body counts as
+  // one that cannot be judged, and it is accepted at no time.
+  static void blameCallable(RegionBodyReport &report) {
+    if (report.verdict != RegionVerdict::Unsupported || report.verification ||
+        report.unsupported.size() != 1 ||
+        !report.unsupported.contains(std::string(callableForOneLifetime)))
+      return;
+    report.unsupported.clear();
+    report.verdict = RegionVerdict::Rejected;
+    report.errors = {{.kind = callableForOneLifetimeKind,
+                      .message = std::string(callableForOneLifetime),
+                      .source = report.oneLifetimeCallable,
+                      .borrow = report.oneLifetimeCallable}};
+  }
+
   void nameUninstantiated(RegionCheckReport &result) const {
     std::unordered_set<const void *> made;
     for (const HirFunctionInstance &one : hir.functionInstances())
@@ -1464,6 +1481,8 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
+    report.oneLifetimeCallable =
+        sourceOf(key, generated.oneLifetimeCallable, true);
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor ||
         key.first == MirBodyKind::Lambda) {

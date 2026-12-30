@@ -294,6 +294,13 @@ private:
     reported = true;
   }
 
+  // `place` is where the object takes it.
+  void refuseOneLifetime(MirInstructionId place) {
+    if (output.oneLifetimeCallable == 0)
+      output.oneLifetimeCallable = place;
+    unsupported(std::string(callableForOneLifetime));
+  }
+
   // ---- The problem under construction ----
 
   Point nextPoint() { return output.problem.pointCount++; }
@@ -851,6 +858,18 @@ private:
     const auto decided = [&](Region region) {
       return isUndecided(region) ? boundRegion : region;
     };
+    // A parameter has its signature's lifetimes before any instruction. The
+    // object then takes the callable where one gives it another.
+    const auto takenAt = [&](const CallableFlow &one) {
+      if (one.instruction != 0)
+        return one.instruction;
+      for (const CallableFlow &other : callableFlows)
+        for (const Region region : {one.from, one.to})
+          if (other.instruction != 0 && region != boundRegion &&
+              (other.from == region || other.to == region))
+            return other.instruction;
+      return MirInstructionId{};
+    };
     const MirInstructionId last = current;
     for (const CallableFlow &one : callableFlows) {
       current = one.instruction;
@@ -863,7 +882,7 @@ private:
         if (decided(one.to) != boundRegion)
           flow(one.at, one.from, one.to, one.what);
         else if (!one.need)
-          unsupported(std::string(callableForOneLifetime));
+          refuseOneLifetime(takenAt(one));
         continue;
       }
       if (!TypeTable::joinCallables(
@@ -877,7 +896,7 @@ private:
                 output.problem.flows.push_back({one.at, longer, shorter});
                 output.flows.push_back({current, one.what});
               }))
-        unsupported(std::string(callableForOneLifetime));
+        refuseOneLifetime(takenAt(one));
     }
     current = last;
   }
