@@ -21,4 +21,6 @@ export namespace shapes {
         for (auto& item : items) { sum += item; }
         return sum;
     }
+    // The application compiles this body, and a failure still names this file.
+    int divided<T>(T value, int by) { return 100 / by; }
 }

@@ -1744,7 +1744,9 @@ is never assigned to a loaded artifact.
 Logical names are `<prelude>` for the implicit prelude, canonical logical source
 names such as `<std/vector>` for standard units, and `/`-separated paths
 relative to the manifest package root or, for direct compilation, the entry
-file's parent. A source outside that root uses
+file's parent. A source of another package prints as its path relative to that
+package's own root, whether the package was compiled separately or as part of
+the program. Within the artifact, every source outside the root has the name
 `<external>/<unit-id>/<basename>`, never an absolute path; `<unit-id>` is the
 64-lowercase-hexadecimal rendering of SHA-256 over the source's exact contents
 plus its selected route from the entry unit. Select routes by shortest edge
@@ -1756,7 +1758,8 @@ graph positions; the hash input uses ASCII
 `GTI-EXTERNAL-SOURCE-V1`, one zero byte, the source byte length and contents,
 the route edge count, and for each edge its dependency-spelling length/bytes and
 occurrence integer, using the encoding below.
-Artifact identity is the identity of the immutable
+The printed name of another package's source is not part of the artifact
+identity. Artifact identity is the identity of the immutable
 failure descriptor, not of unrelated code bytes, and is derived as follows:
 
 1. Byte strings are length-prefixed with an unsigned 64-bit little-endian byte

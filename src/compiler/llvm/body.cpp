@@ -5982,7 +5982,7 @@ void Bodies::emitAsyncReport() {
       awaits.push_back(llvm::ConstantStruct::get(
           awaitType, {text(program.failureMetadata()
                                .findSource(location->sourceUnit)
-                               ->logicalName),
+                               ->printedName()),
                       llvm::ConstantInt::get(
                           i64, static_cast<std::uint64_t>(location->line))}));
     }

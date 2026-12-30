@@ -1,0 +1,2 @@
+import shapes;
+int main() { return shapes::divided<int>(1, 0); }

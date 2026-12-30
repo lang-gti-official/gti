@@ -1910,6 +1910,11 @@ export int helper() { return 7; })GTIMODULE"}};
     expect(identity && identity->logicalName.starts_with("<external>/") &&
                identity->logicalName.ends_with("/body.gti"),
            "a private dependency implementation has a stable external name");
+    const auto *unit =
+        original.sourceGraph.findUnit(registration.implementationUnit);
+    expect(identity && unit && unit->packageRelativePath &&
+               identity->printedName() == *unit->packageRelativePath,
+           "a message names a dependency's source as its own package does");
     expect(
         !original.sourceGraph.isVisible(original.sourceGraph.entryUnit(),
                                         registration.implementationUnit) &&
