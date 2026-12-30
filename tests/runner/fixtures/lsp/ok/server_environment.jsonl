@@ -1,0 +1,3 @@
+// A transcript sets a variable for its server, which refuses this value.
+//@ env: GTI_REGION_CHECK=wrong
+{"exit": 64}
