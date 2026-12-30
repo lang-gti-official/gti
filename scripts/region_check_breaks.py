@@ -947,6 +947,8 @@ brk('the callables of a restored object take one lifetime', BODY,
 # --- the results of callables
 brk('the type of an object ties a result to the arguments', SCHEMES,
     '    const bool open = frame.openResults &&', '    const bool open = !BROKEN && frame.openResults &&')
+brk('the type of an instance has a `static` result', SCHEMES,
+    '  return regionSchemeBuilder().freshType(type, fresh, true);', '  return regionSchemeBuilder().freshType(type, fresh, !BROKEN);')
 brk('a reference that a callable returns borrows from nothing', SCHEMES,
     '                      type.arguments.front().kind != SemanticType::Reference;',
     '                      (BROKEN || type.arguments.front().kind != SemanticType::Reference);')

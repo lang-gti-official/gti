@@ -1,0 +1,24 @@
+// A method of the instance takes another result. The object then borrows both.
+import std.utility;
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+class Made<R()> {
+public:
+  mut R one;
+  Made(R one) : one(std::move(one)) {}
+  R& last() { return this.one; }
+  void put(R other) mut { this.one = std::move(other); }
+};
+
+int main() {
+  int one = 1;
+  mut int two = 2;
+  mut Made<V<_>()> made{V(one)};
+  made.put(V(two));
+  int result = made.last().n;
+  two = 3;
+  return result - 2;
+}
