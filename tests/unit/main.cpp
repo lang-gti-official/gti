@@ -34,7 +34,7 @@ struct Case {
   std::string name;
   std::string file;
   gti_unit::CaseFunction function;
-  gti_unit::Own own;
+  bool ownEngine;
 };
 
 std::vector<Case> &registry() {
@@ -49,13 +49,9 @@ const Case *findCase(std::string_view name) {
   return nullptr;
 }
 
-constexpr const char *checkEnvironment = "GTI_NATIVE_BORROW_CHECK";
-
 // The engine a case runs macros on: gti's own choice, made as gti makes it.
 int run(const Case &entry, int argc, char **argv) {
-  if (entry.own == gti_unit::Own::Check)
-    setenv(checkEnvironment, "0", 1);
-  if (entry.own != gti_unit::Own::Engine)
+  if (!entry.ownEngine)
     if (auto status = lang::driver::worker::configure(1, argv))
       return *status;
   return entry.function(argc, argv);
@@ -214,8 +210,8 @@ void printIndented(const std::string &text) {
 } // namespace
 
 gti_unit::Registration::Registration(const char *name, const char *file,
-                                     CaseFunction function, Own own) {
-  registry().push_back({name, file, function, own});
+                                     CaseFunction function, bool ownEngine) {
+  registry().push_back({name, file, function, ownEngine});
 }
 
 int main(int argc, char **argv) {
@@ -329,9 +325,7 @@ int main(int argc, char **argv) {
   if (!fork) {
     // One process has one engine, so cases that take the default do not run
     // beside one that brings its own.
-    const auto own = std::ranges::count_if(cases, [](const Case *entry) {
-      return entry->own == gti_unit::Own::Engine;
-    });
+    const auto own = std::ranges::count_if(cases, &Case::ownEngine);
     if (own && own != static_cast<std::ptrdiff_t>(cases.size())) {
       std::cerr << "gti_unit_tests: --no-fork cannot mix cases that install "
                    "their own macro engine with others\n";
@@ -341,12 +335,8 @@ int main(int argc, char **argv) {
       if (auto status = lang::driver::worker::configure(1, argv))
         return *status;
     int worst = 0;
-    const char *const asked = std::getenv(checkEnvironment);
-    const std::string check = asked ? asked : "0";
     for (const Case *entry : cases) {
       setenv(caseEnvironment, entry->name.c_str(), 1);
-      setenv(checkEnvironment,
-             entry->own == gti_unit::Own::Check ? "0" : check.c_str(), 1);
       const int status = entry->function(static_cast<int>(arguments.size()) - 1,
                                          arguments.data());
       // A later case may fork this process: leave it nothing to print again.
