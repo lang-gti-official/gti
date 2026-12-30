@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <optional>
@@ -13,6 +14,8 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+
+#include <unistd.h>
 
 using namespace lang;
 
@@ -701,4 +704,274 @@ int main() { return 0; }
             << ", filtered " << filtered << ", independent " << independent
             << ", uncertain " << uncertain << '\n';
   return 1;
+}
+
+namespace {
+
+std::vector<Diagnostic> errorsUnderTheCheck(const std::string &source,
+                                            bool enforce = true) {
+  FrontendOptions options;
+  options.borrowCheck.enforce = enforce;
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  auto result =
+      Frontend(options).analyze(std::filesystem::current_path() / "main.gti",
+                                source, {root / "prelude.gti"}, {}, {root});
+  std::erase_if(result.diagnostics, [](const Diagnostic &one) {
+    return one.severity != DiagnosticSeverity::Error;
+  });
+  return result.diagnostics;
+}
+
+// The text between the first quotes behind `start`, if `message` has it.
+std::optional<std::string> quotedAfter(const std::string &message,
+                                       std::string_view start) {
+  const std::size_t at = message.find(start);
+  if (at == std::string::npos)
+    return std::nullopt;
+  const std::size_t from = at + start.size();
+  return message.substr(from, message.find('\'', from) - from);
+}
+
+// Puts a declaration on its line, in front of its body or initializers.
+void replaceDeclaration(std::vector<std::string> &lines, std::size_t line,
+                        const std::string &text) {
+  std::string &old = lines.at(line - 1);
+  const std::size_t indent = old.find_first_not_of(' ');
+  const std::size_t rest =
+      std::min({old.find(" {"), old.find(" : "), old.find(';'), old.size()});
+  old = old.substr(0, indent) + text + old.substr(rest);
+}
+
+struct MessageCase {
+  std::string_view what;
+  // Each declaration that can change is on a line of its own.
+  std::string source;
+  // The line of the declaration that the hint is about. 0 without a hint.
+  std::size_t line = 0;
+  std::string hint = {};
+  std::size_t notes = 0;
+};
+
+// Writes what the message says, and nothing else, and compiles that.
+int judgeMessages(const std::vector<MessageCase> &cases) {
+  int failures = 0;
+  for (const MessageCase &item : cases) {
+    const auto fail = [&](std::string_view why, const std::string &text) {
+      std::cerr << item.what << ": " << why << '\n' << text;
+      ++failures;
+    };
+    const auto errors = errorsUnderTheCheck(item.source);
+    const auto found = std::ranges::find_if(
+        errors, [](const Diagnostic &one) { return one.code == "GTI-S2127"; });
+    if (found == errors.end()) {
+      fail("no missing relation is reported", "");
+      continue;
+    }
+    std::string shown;
+    std::optional<std::string> own;
+    for (const std::string &hint : found->hints) {
+      shown += "  " + hint + '\n';
+      if (!own)
+        own = quotedAfter(hint, "write '");
+    }
+    std::vector<std::string> lines{""};
+    for (const char one : item.source)
+      if (one == '\n')
+        lines.emplace_back();
+      else
+        lines.back() += one;
+    std::size_t notes = 0;
+    for (const RelatedDiagnostic &note : found->related)
+      if (const auto text = quotedAfter(note.message, "Write '")) {
+        shown +=
+            "  " + std::to_string(note.span.line) + ' ' + note.message + '\n';
+        replaceDeclaration(lines, static_cast<std::size_t>(note.span.line),
+                           *text);
+        ++notes;
+      }
+    if (own.value_or("") != item.hint || notes != item.notes) {
+      fail("something else is suggested", shown);
+      continue;
+    }
+    if (!own)
+      continue;
+    replaceDeclaration(lines, item.line, *own);
+    std::string corrected;
+    for (const std::string &line : lines)
+      corrected += line + '\n';
+    for (const bool enforce : {true, false})
+      for (const Diagnostic &error : errorsUnderTheCheck(corrected, enforce))
+        fail(enforce ? "the declarations are refused"
+                     : "the default mode refuses the declarations",
+             error.code + ' ' + error.message + '\n' + corrected);
+  }
+  return failures;
+}
+
+const std::string store = "class Store {\n"
+                          "  mut int value = 0;\n"
+                          "public:\n"
+                          "  Store() {}\n"
+                          "  void add(int n) mut { this.value += n; }\n"
+                          "};\n";
+const std::string openSession = store +
+                                "class Session {\n"
+                                "  mut Store& store;\n"
+                                "public:\n"
+                                "  Session(mut Store& s) : store(s) {}\n"
+                                "  void bump() mut { this.store.add(1); "
+                                "}\n"
+                                "};\n";
+const std::string namedSession = store +
+                                 "class Session<lifetime a> {\n"
+                                 "  mut Store&<a> store;\n"
+                                 "public:\n"
+                                 "  Session(mut Store&<a> s) : store(s) {}\n"
+                                 "  void bump() mut { this.store.add(1); }\n"
+                                 "};\n";
+const std::string openApp =
+    "class App {\n"
+    "  mut Session current;\n"
+    "public:\n"
+    "  App(Session s) : current(std::move(s)) {}\n"
+    "  mut Session& get() mut { return this.current; }\n"
+    "};\n";
+const std::string runsApp = "int main() {\n"
+                            "  mut Store store{};\n"
+                            "  mut App app{Session(store)};\n"
+                            "  app.get().bump();\n"
+                            "  return 0;\n"
+                            "}\n";
+} // namespace
+
+GTI_UNIT_TEST(region_suggestion_in_the_message) {
+  return judgeMessages(
+      {{"an accessor", openSession + openApp + runsApp, 17,
+        "mut Session<a>&<this> get() mut", 6},
+       {"only the class of the accessor lacks a name",
+        namedSession + openApp + runsApp, 17, "mut Session<a>&<this> get() mut",
+        3},
+       {"both classes have a name",
+        namedSession +
+            "class App<lifetime a> {\n"
+            "  mut Session<a> current;\n"
+            "public:\n"
+            "  App(Session<a> s) : current(std::move(s)) {}\n"
+            "  mut Session& get() mut { return this.current; }\n"
+            "};\n" +
+            runsApp,
+        17, "mut Session<a>&<this> get() mut", 0},
+       {"an argument that another one keeps",
+        "import std.string_view;\n"
+        "struct Slot<lifetime a> {\n"
+        "  mut std::string_view<a> text;\n"
+        "  Slot(std::string_view<a> t) : text(t) {}\n"
+        "};\n"
+        "void put<lifetime a>(mut Slot<a>& to, "
+        "std::string_view<_> text) {\n"
+        "  to.text = text;\n"
+        "}\n" +
+            start,
+        6,
+        "void put<lifetime a>(mut Slot<a>& to, "
+        "std::string_view<a> text)"}});
+}
+
+// A line that leads to the next error is worse than none.
+// The author cannot change a declaration of another package.
+GTI_UNIT_TEST(region_suggestion_in_another_package) {
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("gti-suggestion-" + std::to_string(::getpid()));
+  std::filesystem::create_directories(root / "dep");
+  std::ofstream(root / "dep/sessions.gti")
+      << "export module sessions;\n"
+         "export class Session {\n"
+         "  mut int& value;\n"
+         "public:\n"
+         "  Session(mut int& v) : value(v) {}\n"
+         "};\n";
+  FrontendOptions options;
+  options.borrowCheck.enforce = true;
+  const auto library = std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib";
+  const auto result = Frontend(options).analyze(
+      root / "main.gti",
+      "import dep.sessions;\n"
+      "class App {\n"
+      "  mut Session current;\n"
+      "public:\n"
+      "  App(Session s) : current(std::move(s)) {}\n"
+      "  mut Session& get() mut { return this.current; }\n"
+      "};\n" +
+          start,
+      {library / "prelude.gti"}, {}, {library},
+      {{.identity = "app",
+        .name = "app",
+        .packageRoot = root,
+        .sourceRoot = root,
+        .dependencies = {{"dep", "library"}}},
+       {.identity = "library",
+        .name = "library",
+        .packageRoot = root / "dep",
+        .sourceRoot = root / "dep",
+        .modules = {{"sessions", root / "dep/sessions.gti"}}}});
+  std::filesystem::remove_all(root);
+  bool found = false;
+  int failures = 0;
+  for (const Diagnostic &one : result.diagnostics) {
+    found |= one.code == "GTI-S2127";
+    const bool shown =
+        std::ranges::any_of(one.hints,
+                            [](const std::string &hint) {
+                              return quotedAfter(hint, "write '").has_value();
+                            }) ||
+        std::ranges::any_of(one.related, [](const RelatedDiagnostic &note) {
+          return quotedAfter(note.message, "Write '").has_value();
+        });
+    if (shown || one.code != "GTI-S2127") {
+      std::cerr << one.code << ' ' << one.message << '\n';
+      ++failures;
+    }
+  }
+  if (!found)
+    std::cerr << "no missing relation is reported\n";
+  return found ? failures : 1;
+}
+
+GTI_UNIT_TEST(region_suggestion_is_left_out_of_the_message) {
+  return judgeMessages(
+      {{"two lifetimes that the signature writes",
+        "import std.string_view;\n"
+        "struct Slot<lifetime a> { mut std::string_view<a> text; "
+        "Slot(std::string_view<a> t) : text(t) {} };\n"
+        "void put<lifetime a, lifetime b>(mut Slot<a>& to, "
+        "std::string_view<b> text) {\n"
+        "  to.text = text;\n"
+        "}\n" +
+            start},
+       {"a caller that the new signature would refuse",
+        "import std.string;\n"
+        "struct Slot<lifetime a> { mut std::string_view<a> text; "
+        "Slot(std::string_view<a> t) : text(t) {} };\n"
+        "void put<lifetime a>(mut Slot<a>& to, "
+        "std::string_view<_> text) {\n"
+        "  to.text = text;\n"
+        "}\n"
+        "int use(std::string_view<static> long_text) {\n"
+        "  mut Slot slot{long_text};\n"
+        "  {\n"
+
+        "    std::string brief{\"brief\"};\n"
+        "    put(slot, brief.view());\n"
+        "  }\n"
+        "  return int(slot.text.size());\n"
+        "}\n" +
+            start}});
 }

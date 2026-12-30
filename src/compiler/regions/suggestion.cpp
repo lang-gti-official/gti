@@ -798,6 +798,18 @@ private:
 
 } // namespace
 
+std::set<std::string> regions::foreignFiles(const SourceGraph &graph) {
+  std::set<std::string> foreign;
+  const auto &units = graph.sourceUnits();
+  const auto entry = std::ranges::find(units, true, &SourceUnit::entry);
+  if (entry != units.end())
+    for (const SourceUnit &unit : units)
+      if (unit.role != entry->role ||
+          unit.packageIdentity != entry->packageIdentity)
+        foreign.insert(unit.path.string());
+  return foreign;
+}
+
 std::optional<WrittenSuggestion>
 writeSuggestion(const LifetimeSuggestion &suggestion,
                 const SourceManager &sources) {

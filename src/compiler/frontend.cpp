@@ -4313,7 +4313,8 @@ void Frontend::verifyLowering(
       settleRegionBodies(source, lowered.program, semantics, report, digests);
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
-          options.borrowCheck.proofHints, mayLackDefinitions(options));
+          options.borrowCheck.proofHints, mayLackDefinitions(options),
+          &result.sourceGraph);
       if (regionErrors->empty() && options.retainNativeProof &&
           !options.inspectMir && !options.inspectSemantics) {
         // This widest graph was structurally checked by the same lowerer and
@@ -4681,7 +4682,8 @@ void Frontend::retainNativeRegionProof(
                                                  programFollows(options));
   settleRegionBodies(result.hir, result.mir, semantic, report);
   auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
-                                       result.sources, entryPath.string());
+                                       result.sources, entryPath.string(),
+                                       false, false, &result.sourceGraph);
   // Without a definition there is nothing to build, so there is no proof. The
   // editor shows such a program as valid.
   if (!errors.empty() && mayLackDefinitions(options) &&
