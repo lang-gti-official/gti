@@ -1,0 +1,38 @@
+// The callable that keeps the text and the text's owner are members of one
+// object.
+//@ check-fail
+import std.functional;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text it keeps.
+class Last<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Last(std::string_view<a> text) : text(text) {}
+  Last(Last<a>&& other) = default;
+  void put(std::string_view<a> text) mut { this.text = text; }
+  ~Last() { std::println(this.text); }
+};
+
+using Callback = std::move_only_function<void(std::string_view)>;
+
+class Whole {
+public:
+  Callback keep;
+  std::string owner;
+  Whole(Callback keep, std::string owner) : keep(std::move(keep)), owner(std::move(owner)) {}
+};
+
+int main() {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of main
+  Callback keep{[last = std::ref_cell<Last<_>>(Last<_>("none"))](std::string_view text) -> void {
+    last.borrow_mut()->put(text);
+  }};
+  Whole whole{std::move(keep), std::string("a text that is long enough to need the heap")};
+  whole.keep(whole.owner.view());
+  return 0;
+}
+//~? ERROR GTI-S2145
+//~? ERROR GTI-S2145

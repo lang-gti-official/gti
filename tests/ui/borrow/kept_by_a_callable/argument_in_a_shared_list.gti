@@ -1,0 +1,35 @@
+// A stored callable keeps its arguments in a shared list.
+//@ check-fail
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+// Its destructor reads the text it keeps.
+class Last<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Last(std::string_view<a> text) : text(text) {}
+  Last(Last<a>&& other) = default;
+  void put(std::string_view<a> text) mut { this.text = text; }
+  ~Last() { std::println(this.text); }
+};
+
+using Callback = std::move_only_function<void(std::string_view)>;
+
+int main() {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of main
+  auto all = std::make_shared<std::ref_cell<std::vector<Last<_>>>>(std::vector<Last<_>>());
+  Callback keep{[all = std::move(all)](std::string_view text) -> void {
+    all->borrow_mut()->push_back(Last<_>(text));
+  }};
+  {
+    std::string owner{"a text that is long enough to need the heap"};
+    keep(owner.view());
+  }
+  return 0;
+}
+//~? ERROR GTI-S2145
+//~? ERROR GTI-S2145

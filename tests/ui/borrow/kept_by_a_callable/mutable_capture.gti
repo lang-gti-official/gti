@@ -1,0 +1,26 @@
+// A `mut` capture cannot hold a borrow, so no call can leave one in it.
+//@ check-fail
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+
+// Its destructor reads the text it keeps.
+class Last<lifetime a> {
+  mut std::string_view<a> text;
+public:
+  Last(std::string_view<a> text) : text(text) {}
+  Last(Last<a>&& other) = default;
+  void put(std::string_view<a> text) mut { this.text = text; }
+  ~Last() { std::println(this.text); }
+};
+
+int main() {
+  mut std::move_only_function<void(std::string_view) mut> keep{
+      [mut last = Last<_>("none")](std::string_view text) -> void { last.put(text); }};  //~ ERROR GTI-S2027 A mutable lambda capture must own its value, but type 'Last' holds a reference or a view of text
+  {
+    std::string owner{"a text that is long enough to need the heap"};
+    keep(owner.view());
+  }
+  return 0;
+}
