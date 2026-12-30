@@ -1,0 +1,29 @@
+import std.memory;
+
+class Box {
+  mut int& value;
+public:
+  Box(mut int& value) : value(value) {}
+  int read() { return this.value; }
+  void add(int amount) mut { this.value += amount; }
+};
+
+// The type of an erased object does not say what the object borrows. A caller
+// could store another borrow through this result, so it cannot be handed on.
+unsafe mut Box& relay_mut(mut std::erased_object& object) {
+  unsafe {
+    mut Box& box = std::restore_mut<Box>(object);
+    return box;
+  }
+}
+
+int main() {
+  mut int value = 7;
+  mut Box box{value};
+  mut std::erased_object& object = std::erase_mut(box);
+  unsafe {
+    mut Box& relayed = relay_mut(object);
+    relayed.add(4);
+  }
+  return box.read() == 11 ? 0 : 2;
+}
