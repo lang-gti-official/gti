@@ -196,6 +196,42 @@ int main() {
              : 1;
 }
 
+// The same where the body also borrows a global that can change. Nothing says
+// yet what the calls do to it, because the callable is not judged.
+GTI_UNIT_TEST(region_check_points_at_the_callable_beside_a_global) {
+  return shows(R"(import std.functional;
+import std.string;
+import std.string_view;
+import std.vector;
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) { kept.push_back(text); }
+struct Calls<std::vector_element F> {
+  mut std::vector<F> all{};
+  Calls() = default;
+  ~Calls() {
+    if (!this.all.empty()) {
+      F call = this.all[0u64];
+      std::string text{"a text that is long enough to live on the heap"};
+      call(text.view());
+    }
+  }
+};
+int main() {
+  std::function_ptr<void(std::string_view<static>)> one{keep};
+  mut Calls<std::function_ptr<void(std::string_view<static>)>> calls{};
+  calls.all.push_back(one);
+  return kept.size() > 0u64 ? 1 : 0;
+}
+)",
+               "21 'calls.all.push_back(one)': GTI-S2127 This callable takes "
+               "borrows of one lifetime only, such as 'static', but it can be "
+               "called with shorter ones.\n"
+               "  19 '{keep}': This is where the callable is made.\n"
+               "  Use a function whose parameters name no lifetime.\n")
+             ? 0
+             : 1;
+}
+
 // A callable for one lifetime is told where an object takes it that can call
 // it with others, and where it is made.
 GTI_UNIT_TEST(region_check_points_at_the_callable) {

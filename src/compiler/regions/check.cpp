@@ -962,12 +962,20 @@ private:
     }
   }
 
+  // Cleared once the effects on globals of a body without other reasons are
+  // known.
+  static constexpr std::string_view globalGuard =
+      "a borrow of a mutable global";
+
   // Only for the reader of the finished report. Until then the body counts as
   // one that cannot be judged, and it is accepted at no time.
   static void blameCallable(RegionBodyReport &report) {
     if (report.verdict != RegionVerdict::Unsupported || report.verification ||
-        report.unsupported.size() != 1 ||
-        !report.unsupported.contains(std::string(callableForOneLifetime)))
+        !report.unsupported.contains(std::string(callableForOneLifetime)) ||
+        std::ranges::any_of(report.unsupported, [](const auto &reason) {
+          return reason.first != callableForOneLifetime &&
+                 reason.first != globalGuard;
+        }))
       return;
     report.unsupported.clear();
     report.verdict = RegionVerdict::Rejected;
@@ -1509,7 +1517,6 @@ private:
     start = Clock::now();
     report.verification = verifySolution(problem, solution);
     report.verifyMicroseconds += since(start);
-    constexpr std::string_view globalGuard = "a borrow of a mutable global";
     const bool onlyGlobalGuard =
         generated.unsupported.size() == 1 &&
         generated.unsupported.contains(std::string(globalGuard));
