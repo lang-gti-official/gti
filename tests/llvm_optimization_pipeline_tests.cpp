@@ -1084,8 +1084,11 @@ void verifyColdTerminalFailures() {
       std::cerr << diagnostic.message << '\n';
     throw std::runtime_error("invalid cold terminal failure fixture");
   }
-  const auto optimized = OptimizationPipeline().run(
-      {frontend.hir, frontend.mir, OptimizationLevel::O3});
+  const auto optimized =
+      OptimizationPipeline().run({.hir = frontend.hir,
+                                  .mir = frontend.mir,
+                                  .level = OptimizationLevel::O3,
+                                  .nativeProof = frontend.nativeRegionProof()});
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations, TargetInfo::host(), {},
@@ -1188,8 +1191,11 @@ int main() {
 )");
   if (!frontend.canGenerateCode())
     throw std::runtime_error("invalid inductive dispatch source");
-  const auto optimized = OptimizationPipeline().run(
-      {frontend.hir, frontend.mir, OptimizationLevel::O3});
+  const auto optimized =
+      OptimizationPipeline().run({.hir = frontend.hir,
+                                  .mir = frontend.mir,
+                                  .level = OptimizationLevel::O3,
+                                  .nativeProof = frontend.nativeRegionProof()});
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
       optimized.mir, optimized.report.transformations, TargetInfo::host(), {},
