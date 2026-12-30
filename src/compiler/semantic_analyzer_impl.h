@@ -684,6 +684,9 @@ public:
                  initializerBodyNeeds.end());
     return needs;
   }
+  // See SemanticVisitor::bodiesMissingInConstants.
+  [[nodiscard]] std::vector<const FunctionDecl *>
+  bodiesMissingInConstants() const;
   // Bound package functions that may access storage, and that code outside
   // main reaches.
   std::vector<const FunctionDecl *> initializerBodyNeeds;
@@ -2608,7 +2611,14 @@ private:
       std::string reason;
       // Whether the lifetime check has an error to show, or only a reason.
       bool proven = false;
-      friend bool operator==(const Refusal &, const Refusal &) = default;
+      // The bodies that were missing when it was made. With one it is no
+      // verdict yet: the request is repeated with them (see
+      // SemanticVisitor::bodiesMissingInConstants).
+      std::vector<const FunctionDecl *> missing;
+      [[nodiscard]] bool same(const Refusal &other) const {
+        return diagnostic == other.diagnostic && reason == other.reason &&
+               proven == other.proven;
+      }
       [[nodiscard]] bool reportedBy(std::span<const Diagnostic> errors) const;
     };
     std::vector<Refusal> refusals;
@@ -2619,6 +2629,7 @@ private:
       const Expr *expression = nullptr;
       const Site *outer = nullptr;
     };
+    // If semantic analysis is ever parallelised, this moves to the analyzer.
     const Site *site = nullptr;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
@@ -2680,6 +2691,7 @@ private:
       std::string detail;
       std::vector<Diagnostic> errors;
       Token callSite;
+      std::vector<const FunctionDecl *> missing; // see Refusal
     };
     std::vector<Refused> refused;
     std::size_t callDepth = 0;
@@ -2963,6 +2975,10 @@ private:
   completeConstructorBorrow(const ResolvedConstructionInfo &construction,
                             const SourceSpan &site);
   std::optional<FunctionBorrowDependencySummary> completeBorrowQuery(
+      const InstanceAnalysisKey &key, const SemanticType &result,
+      std::span<const SemanticType> parameters, const Token &name,
+      const SourceSpan &site, const ConstructorDecl *constructor = nullptr);
+  std::optional<FunctionBorrowDependencySummary> completeBorrowQueryOnce(
       const InstanceAnalysisKey &key, const SemanticType &result,
       std::span<const SemanticType> parameters, const Token &name,
       const SourceSpan &site, const ConstructorDecl *constructor = nullptr);

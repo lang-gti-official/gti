@@ -445,6 +445,13 @@ brk('a limit that is met before a constant runs answers no', CONSTEXPR,
     '    refused = true;', '    refused = !BROKEN || result->failure != ConstantEvaluationFailure::ResourceLimit;')
 brk('a refused constant counts as reported', CONSTEXPR,
     '    if (!refusals[index].reportedBy(reported) &&', '    if (!BROKEN && !refusals[index].reportedBy(reported) &&')
+brk('the borrow of a call is not asked for again with a body that was missing', 'src/compiler/semantic_ownership_analysis.cpp',
+    '  return withBodyDemands([&] {\n    return completeBorrowQueryOnce(',
+    '  if (BROKEN)\n    return completeBorrowQueryOnce(key, result, parameters, name, site,\n                                   constructor);\n'
+    '  return withBodyDemands([&] {\n    return completeBorrowQueryOnce(')
+brk('a refusal without a body that its constant needs is final', CONSTEXPR,
+    'refusal.missing = requestSession.bodyContext->neededSince(needsAtStart);',
+    'refusal.missing = BROKEN ? std::vector<const FunctionDecl *>() : requestSession.bodyContext->neededSince(needsAtStart);')
 brk('a stored macro program answers for the lifetime check', CONSTEXPR,
     '  return nativeConstants() ? nullptr : macroProofAccess();',
     # The record of evaluated constants turns the lookup off as well, today.

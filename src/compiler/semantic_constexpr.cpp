@@ -1776,7 +1776,10 @@ auto SemanticVisitor::Impl::executeStagedConstexpr(
   std::optional<
       std::pair<std::size_t, std::optional<ConstexprWorkBudget::Exhaustion>>>
       budgetAtStart;
+  std::uint64_t needsAtStart = 0;
   auto result = withBodyDemands([&] {
+    if (requestSession.bodyContext)
+      needsAtStart = requestSession.bodyContext->needSerial();
     // The request's own budget is restored by the attempt's checkpoint.
     if (context.work != nullptr &&
         context.work != requestSession.constexprWork) {
@@ -1814,6 +1817,8 @@ auto SemanticVisitor::Impl::executeStagedConstexpr(
                                           .errors =
                                               std::move(context.lifetimeErrors),
                                           .callSite = callSite};
+    if (requestSession.bodyContext)
+      refusal.missing = requestSession.bodyContext->neededSince(needsAtStart);
     if (context.expressionRoot)
       context.refused.push_back(std::move(refusal));
     else
@@ -1853,10 +1858,17 @@ auto SemanticVisitor::Impl::noteConstantRefusal(
     auto keep = [results, refusal = StagedConstantResults::Refusal{
                               .diagnostic = std::move(diagnostic),
                               .reason = std::move(reason),
-                              .proven = proven}] {
-      if (std::ranges::find(results->refusals, refusal) ==
-          results->refusals.end())
+                              .proven = proven,
+                              .missing = refused.missing}] {
+      const auto known =
+          std::ranges::find_if(results->refusals, [&](const auto &other) {
+            return other.same(refusal);
+          });
+      if (known == results->refusals.end())
         results->refusals.push_back(refusal);
+      else
+        known->missing.insert(known->missing.end(), refusal.missing.begin(),
+                              refusal.missing.end());
     };
     if (requestSession.bodyContext)
       requestSession.bodyContext->keep(std::move(keep));
@@ -1923,6 +1935,16 @@ auto SemanticVisitor::Impl::constantRefusals(
         !refusals[index].reportedBy(open))
       open.push_back(refusals[index].diagnostic);
   return open;
+}
+
+std::vector<const FunctionDecl *>
+SemanticVisitor::Impl::bodiesMissingInConstants() const {
+  std::vector<const FunctionDecl *> bodies;
+  if (const auto &constants = requestSession.stagedConstants)
+    for (const auto &refusal : constants->refusals)
+      bodies.insert(bodies.end(), refusal.missing.begin(),
+                    refusal.missing.end());
+  return bodies;
 }
 
 auto SemanticVisitor::Impl::settleConstantRefusals() -> void {

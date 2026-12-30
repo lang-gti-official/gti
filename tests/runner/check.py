@@ -590,6 +590,13 @@ def reporting_self_test(runner):
     expect(code == 2 and "unknown value 'on' of GTI_NATIVE_BORROW_CHECK" in out,
            "an unknown borrow checker is a usage error", out)
 
+    for use in ("never", "always"):
+        code, out = run(runner, FIXTURES / "pass", "--preamble", use)
+        expect(code == 0, f"--preamble {use} agrees", out)
+    code, out = run(runner, FIXTURES / "pass", "--preamble", "once")
+    expect(code == 2 and "--preamble takes never or always" in out,
+           "an unknown --preamble is a usage error", out)
+
     code, out = run(runner, "tests/ui/a\nb")
     expect(code == 2 and "holds a line break" in out and "Traceback" not in out,
            "an argument with a line break is a usage error", out)
