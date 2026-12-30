@@ -1,5 +1,6 @@
 // A function that only names a closure is judged like any other.
 //! Cannot assign to storage while an overlapping borrow
+//! native
 constexpr bool asks<F>() {
   mut int q = 1;
   int& r = q;

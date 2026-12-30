@@ -81,6 +81,8 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
           // Why a constraint has no value is a note of the error about it.
           for (const RelatedDiagnostic &note : error.related)
             reasons.push_back(note.message);
+          // And what the checker could not resolve is its help.
+          reasons.insert(reasons.end(), error.hints.begin(), error.hints.end());
         }
       judged = result.mirValid || !reasons.empty();
     }
