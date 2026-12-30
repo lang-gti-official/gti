@@ -24,14 +24,12 @@ $ gti run --verbose
 stderr: matched=1
 stderr: compiled only 1 edited function
 stderr: gti edit compare:
-// The recorded graph must still refuse an edit that needs the borrow facts of
-// the uncalled implementation.
+// The recorded graph must not serve an edit that needs the borrow facts of the
+// uncalled implementation. The edited program is valid: `pass` ends first.
 $ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
-$ gti build --verbose
-? 65
-stderr: error[GTI-S2017]
+$ gti run --verbose
+? 7
 stderr: matched=0
 !stderr: gti edit compare:
-$ gti build --no-cache
-? 65
-stderr: error[GTI-S2017]
+$ gti run --no-cache
+? 7
