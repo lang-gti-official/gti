@@ -1,0 +1,25 @@
+// An invocation pointer's text result keeps the argument's owner borrowed.
+// `string_view(string_view)` says that the result borrows from the argument, whatever the target returns.
+// Rust refuses the same with `fn(&str) -> &str`: "cannot borrow `owner` as mutable because it is also borrowed
+// as immutable" (E0502, rustc 1.99.0). It accepts `fn(&str) -> &'static str`, as in invocation_pointer_targets_static.gti.
+//@ check-fail
+import std.functional;
+import std.string;
+std::string_view tag(std::string_view s) {
+  if (s.empty()) { return "empty"; }
+  return "full";
+}
+int main() {
+  auto quiet = [](std::string_view s) -> std::string_view {
+    return s.empty() ? "none" : "some";
+  };
+  std::function_ptr<std::string_view(std::string_view)> named{tag};
+  std::function_ptr<std::string_view(std::string_view)> lambda{quiet};
+  mut std::string owner{"owned"};
+  std::string_view first = named(owner.view());
+  std::string_view second = lambda(owner.view());
+  owner.append("!");  //~ ERROR GTI-S2017
+  std::println(first);
+  std::println(second);
+  return 0;
+}
