@@ -1,27 +1,27 @@
-// Editing a callee that supplies a different global borrow rechecks its caller.
+// Editing a callee that changes another global rechecks its caller.
 mut int a = 1;
 mut int b = 2;
-mut int& pick() { return b; }
+void bump() { b = b + 1; }
 int main() {
-  mut int& left = a;
-  mut int& right = pick();
-  return left + right;
+  int& held = a;
+  bump();
+  return held + b;
 }
 // --- step 2
 mut int a = 1;
 mut int b = 2;
-mut int& pick() { return a; }
+void bump() { a = a + 1; }
 int main() {
-  mut int& left = a;
-  mut int& right = pick();
-  return left + right; //~ ERROR GTI-S2017 Cannot read storage
+  int& held = a;
+  bump(); //~ ERROR GTI-S2045 This call accesses persistent storage through an overlapping path
+  return held + b;
 }
 // --- step 3
 mut int a = 1;
 mut int b = 2;
-mut int& pick() { return b; }
+void bump() { b = b + 1; }
 int main() {
-  mut int& left = a;
-  mut int& right = pick();
-  return left + right;
+  int& held = a;
+  bump();
+  return held + b;
 }
