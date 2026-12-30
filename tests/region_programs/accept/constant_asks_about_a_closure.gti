@@ -1,0 +1,19 @@
+// A concept can ask a constexpr function about a closure whose body the compiler
+// has not finished. The function names the type and has no closure.
+import std.algorithm;
+import std.vector;
+constexpr bool takes<F>() {
+  return requires(F& f, int v) { { f(v) } -> int; };
+}
+int once<F>(F f) requires takes<F>() { return f(1); }
+
+int main() {
+  int least = 0;
+  auto kept = [&least](int& v) -> bool { return v > least; };
+  std::vector<int> n = std::vector<int>({5, -3, 8});
+  if (std::count_if(n, kept) != 2)
+    return 1;
+  if (!std::any_of(n, [](int& v) -> bool { return v < 0; }))
+    return 2;
+  return once([](int v) -> int { return v - 1; });
+}

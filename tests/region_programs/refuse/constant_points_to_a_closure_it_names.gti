@@ -1,0 +1,11 @@
+// The constant has a place that leads to the closure. What the closure holds is
+// not known there, so the lifetimes in that place are not either.
+//! a closure without its definition
+//! native
+constexpr bool asks<F>() {
+  F* at = nullptr;
+  return at == nullptr;
+}
+int once<F>(F f) requires asks<F>() { return f(1); }
+
+int main() { return once([](int v) -> int { return v - 1; }); }

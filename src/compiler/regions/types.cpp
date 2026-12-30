@@ -434,7 +434,9 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
     const std::size_t first = firstCapture(type);
     if (!lambda || type.arguments.size() < first ||
         lambda->captureModes.size() != type.arguments.size() - first) {
-      fail("a closure without its definition");
+      // Only the first can be because the program merely names the closure.
+      fail(lambda ? "a closure whose captures its type does not describe"
+                  : std::string(undefinedClosure));
       break;
     }
     const auto byReference = [&](std::size_t i) {
@@ -490,7 +492,7 @@ Typed TypeTable::capture(const Typed &closure, std::size_t index) {
   const TypeLayout &outer = layout(closure.type);
   if (!lambda || index >= outer.offsets.size() ||
       closure.regions.size() != outer.count) {
-    fail("a closure without its definition");
+    fail("the capture of a closure without its definition");
     return {};
   }
   const std::size_t first = firstCapture(closure.type);

@@ -94,7 +94,9 @@ macro call is judged by itself, and then it runs:
   a lifetime that the code around it names means `static` in it.
 - In a generic body a constant can be needed before `T` is known, as in
   `is_class<Cell<T>>()`. A body that only names such a type is judged without
-  it. One that has a place or a value of it is not accepted.
+  it. One that has a place or a value of it is not accepted. The same holds for
+  a closure that a concept asks about before its body is analysed, as in
+  `std::count_if(range, [](int& v) -> bool { ... })`.
 - A runtime function or constructor that a constant does not reach is lowered
   as a signature, and evaluation stops where one is reached. The check relies on
   that (`recordStops`): nothing after such a call runs, so the callee needs

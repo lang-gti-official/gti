@@ -441,9 +441,13 @@ brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
 brk('a constant that only names an open type is refused', BODY,
-    'return types.staged && !holdsOpen(', 'return types.staged && !BROKEN && !holdsOpen(')
+    'return types.staged && !holdsUnknown(', 'return types.staged && !BROKEN && !holdsUnknown(')
+brk('a constant that only names a closure is refused', BODY,
+    '!(names && reason == undefinedClosure)', '!(names && !BROKEN && reason == undefinedClosure)')
+brk('a constant that leads to a closure it only names is accepted', BODY,
+    '(type.kind == Kind::Lambda && !program', '(type.kind == Kind::Lambda && !BROKEN && !program')
 brk('a constant that holds an open type is accepted', BODY,
-    '    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes', '    if (BROKEN)\n      return false;\n    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes',
+    'return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (type.kind == Kind::Lambda', 'return (!BROKEN && (type.kind == Kind::Unknown || type.kind == Kind::TypeParameter)) ||\n           (type.kind == Kind::Lambda',
     unnoticed='no evaluation starts with a value of an open type')
 brk('a constant may not reach a runtime call', STAGED,
     '    // Without a signature the check refuses the call itself.\n    if (signature)\n',
@@ -836,7 +840,7 @@ brk('a `thread_local` keeps what its initializer borrows', BODY, '      declared
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
     'an unknown lifetime asks as much of a value as `static` does')
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
-brk('an open class is used', BODY, 'if (!open || reason != openType)', 'if (!open)',
+brk('an open class is used', BODY, '!(open && reason == openType)', '!open',
     'a class without a concrete use has no objects')
 brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);',

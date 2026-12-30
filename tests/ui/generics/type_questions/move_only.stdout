@@ -1,0 +1,121 @@
+std::move_constructible<T> true
+  requires true
+std::movable<T> true
+  requires true
+std::relocatable<T> true
+  requires true
+std::bitwise_relocatable<T> true
+  requires true
+std::transferable<T> true
+  requires true
+std::shareable<T> true
+  requires true
+std::copy_constructible<T> false
+std::copyable<T> false
+std::default_initializable<T> true
+  requires true
+std::equality_comparable<T> false
+std::totally_ordered<T> false
+std::ordered<T> false
+std::numeric<T> false
+std::signed_numeric<T> false
+std::integral<T> false
+std::integral_enum<T> false
+std::signed_integral<T> false
+std::unsigned_integral<T> false
+std::floating_point<T> false
+std::tryable<T> false
+std::cloneable<T> false
+std::member_cloneable<T> false
+std::once_action<T> false
+std::hashing<T> false
+std::hashable<T> false
+std::meta::reflectable<T> true
+  requires true
+std::input_iterator<T> false
+std::forward_iterator<T> false
+std::output_iterator<T> false
+std::bidirectional_iterator<T> false
+std::random_access_iterator<T> false
+std::bidirectional_cursor<T> false
+std::random_access_cursor<T> false
+std::input_range<T> false
+std::sized_range<T> false
+std::io::reader<T> false
+std::io::writer<T> false
+std::io::buffered_source<T> false
+std::vector_element<T> true
+  requires true
+std::resource_vector_element<T> true
+  requires true
+std::awaitable<T> false
+std::layout_queryable<T> true
+  requires true
+std::storage_element<T> true
+  requires true
+std::formattable<T> false
+std::formatting<T> false
+std::read_callable<T, int32_t, int32_t> false
+std::mut_callable<T, int32_t, int32_t> false
+std::once_callable<T, int32_t, int32_t> false
+std::read_binary_callable<T, int32_t, int32_t, bool> false
+std::mut_binary_callable<T, int32_t, int32_t, bool> false
+std::once_binary_callable<T, int32_t, int32_t, bool> false
+std::predicate<T, int32_t> false
+std::binary_predicate<T, int32_t, int32_t> false
+std::operation<T, int32_t, int32_t> false
+std::binary_operation<T, int32_t, int32_t, int32_t> false
+std::comparator<T, int32_t> false
+std::indirect_predicate<T, std::vector<int32_t>::iterator> false
+std::range_predicate<T, std::vector<int32_t>> false
+std::range_operation<T, std::vector<int32_t>, int32_t> false
+std::range_predicate<Taker, T> false
+std::range_of<T, int32_t> false
+std::mutable_range_of<T, int32_t> false
+std::from<T, int32_t> false
+std::from<int32_t, T> false
+std::sentinel_for<T, T> false
+std::sized_sentinel_for<T, T> false
+std::dereferences_to<T, int32_t> false
+std::writes_to<T, int32_t> false
+std::addable<T> false
+std::subtractable<T> false
+std::negatable<T> false
+std::scalable_by<T, int32_t> false
+std::vector_space<T, int32_t> false
+std::enum_underlying<T, int32_t> false
+std::meta::is_struct<T>() false
+std::meta::is_class<T>() true
+std::meta::is_enum<T>() false
+std::meta::is_integral<T>() false
+std::meta::is_floating_point<T>() false
+std::meta::is_bool<T>() false
+std::meta::is_array<T>() false
+std::meta::is_raw_pointer<T>() false
+std::meta::is_text<T>() false
+std::meta::is_payload_enum<T>() false
+std::meta::is_generic_instance<T>() false
+std::meta::is_reflectable<T>() true
+std::meta::is_signed_integral<T>() false
+std::meta::is_copy_constructible<T>() false
+std::meta::is_move_constructible<T>() true
+std::meta::is_copyable<T>() false
+std::meta::is_movable<T>() true
+std::meta::is_relocatable<T>() true
+std::meta::is_bitwise_relocatable<T>() true
+std::meta::is_transferable<T>() true
+std::meta::is_shareable<T>() true
+std::meta::is_default_initializable<T>() true
+std::meta::is_integral_enum<T>() false
+std::meta::is_unsigned_integral<T>() false
+std::meta::is_numeric<T>() false
+std::meta::is_signed_numeric<T>() false
+std::meta::has_object_layout<T>() true
+std::meta::is_borrow_free<T>() true
+std::meta::has_active_cleanup<T>() false
+std::meta::is_polymorphic<T>() false
+std::meta::may_hold_borrow<T>() false
+std::meta::is_same<T, int32_t>() false
+std::meta::is_public_base_of<T, T>() false
+std::meta::is_enum_underlying<T, int32_t>() false
+std::meta::name_of<T>().size() > 0 true

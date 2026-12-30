@@ -91,8 +91,11 @@ using InferredRelations = std::vector<std::pair<std::size_t, std::size_t>>;
 // The reason for a type that still has a type parameter.
 inline constexpr std::string_view openType =
     "a type the compiler did not make concrete";
-// Whether that is all: it names type parameters of a declaration, and nothing
-// in it is unknown.
+// The reason for a closure that the program names and doesn't have.
+inline constexpr std::string_view undefinedClosure =
+    "a closure without its definition";
+// Whether an open type is only that: it names type parameters of a declaration,
+// and nothing in it is unknown.
 [[nodiscard]] bool isOpenType(const SemanticType &type);
 
 struct SignatureShape {
@@ -230,7 +233,7 @@ public:
   [[nodiscard]] ClassQueries classQueries() const;
 
   void setReport(Report value) { report = std::move(value); }
-  // Whether this is the program of a constant. See `Generator::namesOpen`.
+  // Whether this is the program of a constant. See `Generator::onlyNames`.
   bool staged = false;
 
   // Declaration facts are cached independently of each body's access modes.
