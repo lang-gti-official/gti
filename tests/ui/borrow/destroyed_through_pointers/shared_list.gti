@@ -1,5 +1,10 @@
 // The list behind the shared owner destroys its elements.
-import std;
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
 
 class Note {
 public:

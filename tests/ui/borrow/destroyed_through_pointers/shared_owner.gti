@@ -1,6 +1,9 @@
 // A shared owner reaches its object through a raw pointer and still destroys
 // it, so what the object's destructor reads has to be there.
-import std;
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
 
 class Note {
 public:
