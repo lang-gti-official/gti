@@ -665,12 +665,13 @@ def consumed(method: str, destructor: str, stored: str, receiver: str) -> Route:
 
 
 def initialized_base(name: str, functions: tuple[str, str], good: tuple[str, str], wrong: tuple[str, str],
-                     shape: str = "base_initializer") -> tuple[Route, Route]:
+                     shape: str = "base_initializer", changed: tuple[str, str] | None = None) -> tuple[Route, Route]:
     """An object whose constructor hands something to its base, or another whole program, used right and wrong.
-    `n` is the result."""
+    `n` is the result. With `changed`, the wrong program has these functions instead."""
     def route(ending: str, steps: tuple[str, str], never: bool) -> Route:
-        return variant(name + ending, T(*functions), NONE, T(*steps), Pair("n", "n"), None, repeatable=False, inner=True,
-                       never=never, owners=("int",), holders=ONE, imports=("std.utility", "std.vector"),
+        return variant(name + ending, T(*(changed if changed and never else functions)), NONE, T(*steps), Pair("n", "n"),
+                       None, repeatable=False, inner=True, never=never, owners=("int",), holders=ONE,
+                       imports=("std.functional",) * bool(changed) + ("std.utility", "std.vector"),
                        twin=f"{shape}.{name}" if never else "")
     return route("", good, False), route("_wrong", wrong, True)
 
@@ -733,7 +734,39 @@ SELECTED_REFERENCES = tuple(route for pair in (
                       "let x = 1;\n  let y = 2;\n  let mut shelf = Shelf::new(Seen { to: &x });\n  let r = number(&shelf);\n"
                       "  *shelf.edit() = Seen { to: &y };\n  let n = *r;"), "selected_reference"),
 ) for route in pair)
+
+def run_by_base(name: str, generic: bool) -> tuple[Route, Route]:
+    """A base whose destructor calls what its derived object hands down, with a borrow of a local.
+
+    The wrong callable takes only borrows that last for the whole program.
+    """
+    bound = "F: Fn(&i32) -> i32"
+    base = ("class Base<F> {\npublic:\n  F run;\n  Base(F run) : run(std::move(run)) {}\n"
+            "  ~Base() { int own = 1; F call = this.run; int same = call(own); }\n};\n",
+            f"struct Base<{bound}> {{ run: F }}\n"
+            f"impl<{bound}> Base<F> {{ fn new(run: F) -> Self {{ Base {{ run }} }} }}\n"
+            f"impl<{bound}> Drop for Base<F> {{ fn drop(&mut self) {{ let own = 1; let same = (self.run)(&own); }} }}\n")
+
+    def program(takes: str, rust_takes: str) -> tuple[tuple[str, str], tuple[str, str]]:
+        gti, rust = f"std::function_ptr<int({takes})>", f"fn({rust_takes}) -> i32"
+        derived = (("class Derived<F> : public Base<F> {\npublic:\n  Derived(F run) : Base<F>(std::move(run)) {}\n};",
+                    f"struct Derived<{bound}> {{ base: Base<F> }}\n"
+                    f"impl<{bound}> Derived<F> {{ fn new(run: F) -> Self {{ Derived {{ base: Base::new(run) }} }} }}") if generic else
+                   (f"class Derived : public Base<{gti}> {{\npublic:\n  Derived({gti} run) : Base<{gti}>(std::move(run)) {{}}\n}};",
+                    f"struct Derived {{ base: Base<{rust}> }}\n"
+                    f"impl Derived {{ fn new(run: {rust}) -> Self {{ Derived {{ base: Base::new(run) }} }} }}"))
+        return ((f"int use({takes} x) {{ return x; }}\n{base[0]}{derived[0]}",
+                 f"fn use_it(x: {rust_takes}) -> i32 {{ *x }}\n{base[1]}{derived[1]}"),
+                (f"{{ {gti} run{{use}}; Derived{f'<{gti}>' if generic else ''} d{{run}}; }}\n  int n = 1;",
+                 f"{{ let run: {rust} = use_it; let d = Derived::new(run); }}\n  let n = 1;"))
+
+    good, wrong = program("int&", "&i32"), program("int&<static>", "&'static i32")
+    return initialized_base(name, good[0], good[1], wrong[1], changed=wrong[0])
+
+
 BASE_INITIALIZERS = tuple(route for pair in (
+    run_by_base("callable", False),
+    run_by_base("generic_callable", True),
     initialized_base("list", base_of(LIST_KIND),
                 on_list("{ mut Derived<_> d{list}; d.kept.push_back(2); }\n  int n = list[1u64];",
                         "{ let d = Derived::new(&mut list); d.base.kept.push(2); }\n  let n = list[1];"),
