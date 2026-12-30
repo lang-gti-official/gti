@@ -665,12 +665,14 @@ def consumed(method: str, destructor: str, stored: str, receiver: str) -> Route:
 
 
 def initialized_base(name: str, functions: tuple[str, str], good: tuple[str, str], wrong: tuple[str, str],
-                     shape: str = "base_initializer", changed: tuple[str, str] | None = None) -> tuple[Route, Route]:
+                     shape: str = "base_initializer", changed: tuple[str, str] | None = None,
+                     unrelated: bool = False) -> tuple[Route, Route]:
     """An object whose constructor hands something to its base, or another whole program, used right and wrong.
-    `n` is the result. With `changed`, the wrong program has these functions instead."""
+    `n` is the result. With `changed`, the wrong program has these functions instead. It is `unrelated`
+    if rustc blames only a function's signature."""
     def route(ending: str, steps: tuple[str, str], never: bool) -> Route:
         return variant(name + ending, T(*(changed if changed and never else functions)), NONE, T(*steps), Pair("n", "n"),
-                       None, repeatable=False, inner=True, never=never, owners=("int",), holders=ONE,
+                       None, repeatable=False, inner=True, never=never, unrelated=unrelated and never, owners=("int",), holders=ONE,
                        imports=("std.functional",) * bool(changed) + ("std.utility", "std.vector"),
                        twin=f"{shape}.{name}" if never else "")
     return route("", good, False), route("_wrong", wrong, True)
@@ -761,7 +763,7 @@ def run_by_base(name: str, generic: bool) -> tuple[Route, Route]:
                  f"{{ let run: {rust} = use_it; let d = Derived::new(run); }}\n  let n = 1;"))
 
     good, wrong = program("int&", "&i32"), program("int&<static>", "&'static i32")
-    return initialized_base(name, good[0], good[1], wrong[1], changed=wrong[0])
+    return initialized_base(name, good[0], good[1], wrong[1], changed=wrong[0], unrelated=not generic)
 
 
 BASE_INITIALIZERS = tuple(route for pair in (
@@ -845,6 +847,31 @@ BASE_INITIALIZERS = tuple(route for pair in (
 ) for route in pair)
 
 
+def called_with_local(name: str, of: tuple[str, str], text: bool = False) -> tuple[Route, Route]:
+    """A callable called with a borrow of a local. Its type takes any borrow, or in the wrong program only static ones."""
+    def program(gti_lifetime: str, rust_lifetime: str) -> tuple[tuple[str, str], tuple[str, str]]:
+        takes = ("std::string_view", f"&{rust_lifetime}str") if text else ("int&", f"&{rust_lifetime}i32")
+        gti = takes[0] + gti_lifetime
+        length = ("x.size() == 3u64 ? 1 : 2", "if x.len() == 3 { 1 } else { 2 }") if text else ("x", "*x")
+        own = (('std::string own{"abc"};', "own.view()", 'let own = String::from("abc");') if text else
+               ("int own = 1;", "own", "let own = 1;"))
+        callable_ = of[0].format(gti), of[1].format(takes[1])
+        made = "Box::new(use_it)" if callable_[1].startswith("Box") else "use_it"
+        return ((f"int use({gti} x) {{ return {length[0]}; }}", f"fn use_it(x: {takes[1]}) -> i32 {{ {length[1]} }}"),
+                (f"{callable_[0]} call{{use}};\n  {own[0]}\n  int n = call({own[1]});",
+                 f"let call: {callable_[1]} = {made};\n  {own[2]}\n  let n = call(&own);"))
+
+    good, wrong = program("", ""), program("<static>", "'static ")
+    return initialized_base(name, good[0], good[1], wrong[1], "static_input", changed=wrong[0])
+
+
+STATIC_INPUTS = tuple(route for pair in (
+    called_with_local("function_ptr", ("std::function_ptr<int({})>", "fn({}) -> i32")),
+    called_with_local("function", ("std::function<int({})>", "Box<dyn Fn({}) -> i32>")),
+    called_with_local("function_ptr_text", ("std::function_ptr<int({})>", "fn({}) -> i32"), text=True),
+) for route in pair)
+
+
 INHERITANCE = Group(
     "A base class is a field of the derived struct, and a base reference is a reference to "
     "that field. An interface is a trait, a call through it a call on `dyn Trait`. A written "
@@ -888,6 +915,7 @@ INHERITANCE = Group(
             picks_through("receiver", "this.own", "self.own"),
             picks_through("parameter", "hint", "hint", never=True, unrelated=True))),
         Shape("selected_reference", SELECTED_REFERENCES),
+        Shape("static_input", STATIC_INPUTS),
         Shape("base_initializer", BASE_INITIALIZERS, approximate="a base class is a field in Rust"),
         PROMISES,
     ))
