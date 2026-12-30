@@ -14,6 +14,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/persistent_declaration.h"
 #include "gti/project_template.h"
+#include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "gti/staged_dependency_cache.h"
 #include "sha256.h"
@@ -473,7 +474,10 @@ std::shared_ptr<const ToolchainPackage>
 toolchainPackage(const CompilationRequest &request,
                  const std::filesystem::path &runtime, std::string *unused) {
   const auto &target = request.target();
-  if (!request.standardLibrary().useInstalledBundles ||
+  // The package has no region rows, and a build that keeps rows needs those of
+  // every body. Such a build has cache keys of its own.
+  if (regionRecordMode() != RegionRecordMode::Disabled ||
+      !request.standardLibrary().useInstalledBundles ||
       request.backend() != BackendKind::Llvm ||
       (request.optimization() != OptimizationLevel::O0 &&
        request.optimization() != OptimizationLevel::O3) ||

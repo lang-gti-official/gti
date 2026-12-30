@@ -118,6 +118,7 @@ Every other program gets a second analysis that uses nothing saved. The word
 | Program of an unchanged build script | Compiled again |
 | Frontend, unit and macro caches | The check comes first and makes its own analysis from the sources, without any cache |
 | Package archive | Bodies are judged from the sources that every archive contains. The relations stored in it aren't read |
+| Compiled standard library of the toolchain | The program still links it, so its objects and cache keys stay the same. The second analysis judges the library's bodies from its sources. A build with `records` has cache keys of its own and compiles the library from source |
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
