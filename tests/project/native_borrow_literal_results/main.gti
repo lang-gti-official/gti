@@ -1,0 +1,21 @@
+import std.chrono;
+import std.json;
+import std.regex;
+import std.string;
+
+std::string_view<static> unit(std::chrono::seconds& span) { return span.unit_symbol(); }
+std::string_view<static> reason(std::regex_error& error) { return error.description(); }
+
+int main() {
+  std::string_view symbol = std::chrono::milliseconds(3i64).unit_symbol();
+  std::string_view regex = std::regex_error(std::regex_errc::escape, 0u64).description();
+  mut std::string_view json = "";
+  {
+    std::json::error error{std::json::errc::invalid_number, 0u64, 0u64, 0u64};
+    json = error.description();
+  }
+  if (symbol != "ms" || regex != "invalid escape sequence" || json != "invalid JSON number") return 1;
+  std::chrono::seconds span{1i64};
+  std::regex_error error{std::regex_errc::escape, 0u64};
+  return unit(span) == "s" && reason(error) == regex ? 0 : 2;
+}

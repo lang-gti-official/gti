@@ -82,7 +82,7 @@ export struct regex_error {
 
   regex_error(regex_errc code, std::size_t position) : code(code), position(position) {}
 
-  std::string_view description() { return describe(this.code); }
+  std::string_view<static> description() { return describe(this.code); }
 };
 
 /// Compilation options, the C++ syntax_option_type flags as named fields:

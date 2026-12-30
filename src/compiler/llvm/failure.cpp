@@ -48,7 +48,7 @@ llvm::GlobalVariable *artifactTable(Session &session, const FailureTable &table,
         outcomes);
     auto *text = llvm::ConstantStruct::get(
         session.abi().textView(),
-        {bytes(site.logicalSource), u64(site.logicalSource.size())});
+        {bytes(site.printedSource()), u64(site.printedSource().size())});
     sites.push_back(llvm::ConstantStruct::get(
         session.abi().failureSite(),
         {text, u64(site.line), u64(site.start), u64(site.end),

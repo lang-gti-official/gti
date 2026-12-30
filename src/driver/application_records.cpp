@@ -25,7 +25,7 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-21";
+constexpr std::string_view schema = "gti-application-records-22";
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -957,6 +957,7 @@ void ApplicationRecords::save(
   for (const auto &site : failures.sites()) {
     out.number(site.id);
     out.text(site.logicalSource);
+    out.text(site.packageSource);
     out.number(static_cast<std::uint64_t>(site.line));
     out.number(site.start);
     out.number(site.end);
@@ -1313,6 +1314,7 @@ bool ApplicationRecords::read() {
   for (auto &site : failures_.sites) {
     site.id = static_cast<FailureSiteId>(in.number());
     site.logicalSource = in.text();
+    site.packageSource = in.text();
     site.line = static_cast<int>(in.number());
     site.start = in.number();
     site.end = in.number();

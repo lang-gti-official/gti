@@ -366,6 +366,19 @@ logicalName(const SourceUnit &unit, const SourceUnit *entry,
   return externalLogicalName(unit, sources, routes, errors);
 }
 
+// A package prints these names when it is compiled on its own, so a program
+// that compiles its bodies again from source prints the same.
+[[nodiscard]] std::string nameInOwnPackage(const SourceUnit &unit,
+                                           const SourceUnit *entry) {
+  if (unit.prelude || unit.role == SourceUnitRole::Prelude ||
+      unit.standardLibraryName || !unit.packageIdentity ||
+      !unit.packageRelativePath ||
+      (entry != nullptr && entry->packageIdentity == unit.packageIdentity))
+    return {};
+  return canonicalLogicalRelativePath(*unit.packageRelativePath)
+      .value_or(std::string());
+}
+
 template <typename Callback>
 void forEachHirBody(const HirProgram &hir, Callback callback) {
   callback(hir.module());
@@ -530,7 +543,8 @@ verifyFailureMetadata(const FailureMetadata &metadata) {
     return sourceUnit != 0 && line >= 1 && end > start && site != nullptr &&
            source != metadata.sourceUnits().end() &&
            source->sourceUnit == sourceUnit &&
-           site->logicalSource == source->logicalName && site->line == line &&
+           site->logicalSource == source->logicalName &&
+           site->packageSource == source->packageName && site->line == line &&
            site->start == start && site->end == end;
   };
   for (std::size_t index = 0; index < metadata.assignments().size(); ++index) {
@@ -730,8 +744,9 @@ FailureMetadataBuilder::Session::build(const HirProgram &hir) {
     for (const SourceUnit &unit : sourceGraph.sourceUnits()) {
       if (auto name = logicalName(unit, entry, directRoot, sources, routes,
                                   result.errors))
-        table.push_back(
-            {.sourceUnit = unit.id, .logicalName = std::move(*name)});
+        table.push_back({.sourceUnit = unit.id,
+                         .logicalName = std::move(*name),
+                         .packageName = nameInOwnPackage(unit, entry)});
     }
     if (!result.errors.empty())
       return result;
@@ -753,6 +768,7 @@ FailureMetadataBuilder::Session::build(const HirProgram &hir) {
       return result;
     }
     pendingSites.push_back({.descriptor = {.logicalSource = source->logicalName,
+                                           .packageSource = source->packageName,
                                            .line = origin.line,
                                            .start = key.start,
                                            .end = key.end,
