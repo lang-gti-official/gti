@@ -125,6 +125,7 @@ struct Options {
   bool tidy = false;
   bool bless = false;
   bool isolate = false;
+  EngineOptions::Preamble preamble = EngineOptions::Preamble::Shared;
   bool package = false;
   // `--package-compare FILE`: an earlier --package run's --json report. A
   // test whose client compiles more of its library from source than it did
@@ -157,6 +158,7 @@ void usage(std::ostream &out) {
          "                [--opt O0|O3] [--isolate | --package] [--gti PATH]\n"
          "                [--package-compare JSON] [--lsp PATH]\n"
          "                [--json FILE] [--junit FILE] [--slowest N]\n"
+         "                [--preamble never|always]\n"
          "                [--cpu-budget SECONDS] [--list | --list-evidence] "
          "[--tidy]\n"
          "       gti-test --llvm-admission-evidence SOURCE NEW_DIRECTORY "
@@ -173,7 +175,9 @@ void usage(std::ostream &out) {
          "limit. --failed: the failures of the last run. --opt O3 (or\n"
          "GTI_TEST_OPT=O3): run tests without `//@ opt:` build optimized.\n"
          "--cpu-budget (or GTI_TEST_CPU_BUDGET): fail when the tests' CPU\n"
-         "together exceeds it. --package: run each single-file run test as a\n"
+         "together exceeds it. --preamble: no test, or each one, takes the\n"
+         "analysed standard library of an earlier test; both runs have to\n"
+         "agree. --package: run each single-file run test as a\n"
          "precompiled library and a client that calls it, built with gti;\n"
          "--package-compare JSON fails a test whose client compiles more of\n"
          "its library from source than in that earlier --json report (or\n"
@@ -698,6 +702,14 @@ int main(int argc, char **argv) {
       options.cpuBudget = std::strtod(value().c_str(), nullptr);
     } else if (argument == "--isolate") {
       options.isolate = true;
+    } else if (argument == "--preamble") {
+      const std::string use = value();
+      if (use != "never" && use != "always") {
+        std::cerr << "gti-test: --preamble takes never or always\n";
+        return 2;
+      }
+      options.preamble = use == "never" ? EngineOptions::Preamble::Never
+                                        : EngineOptions::Preamble::Always;
     } else if (argument == "--package") {
       options.package = true;
     } else if (argument == "--package-compare") {
@@ -947,6 +959,7 @@ int main(int argc, char **argv) {
   engineOptions.budgetFraction = changed ? 0.5 : 1.0;
   // A package build is a `gti` process, measured like an isolated case.
   engineOptions.isolate = options.isolate || options.package;
+  engineOptions.preamble = options.preamble;
   engineOptions.package = options.package;
   // GTI_TEST_PACKAGE_COMPARE names the earlier report for a CTest entry;
   // an absent file (a first run) compares with nothing.

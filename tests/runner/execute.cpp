@@ -1748,10 +1748,11 @@ Outcome Engine::run(const TestFile &given) {
   // A single check has no later consumer to amortize building a semantic
   // preamble. Its normal frontend still parses and verifies the whole program.
   const bool singleCheck =
+      options.preamble != EngineOptions::Preamble::Always &&
       test.singleUsePrefix && test.mode == Mode::CheckPass &&
       test.snapshots.empty() && test.stdlibOverlay.empty() &&
       !options.isolate && !options.bless;
-  if (singleCheck)
+  if (singleCheck || options.preamble == EngineOptions::Preamble::Never)
     reuse.preambles.reset();
   const auto requestFor = [&](const TestFile &file, const Materialized &files,
                               bool optimizationReport = false) {
@@ -2419,7 +2420,8 @@ Outcome Engine::run(const TestFile &given) {
   outcome = attempt(options.bless);
   // The budget is for a warm check. If a standalone pass exceeds it, run
   // the original shared-cache path, including its warm measurement below.
-  if (singleCheck && outcome.status == Status::Pass &&
+  if (singleCheck && options.preamble != EngineOptions::Preamble::Never &&
+      outcome.status == Status::Pass &&
       outcome.cpu > limit * options.budgetFraction) {
     reuse.preambles = state->reuse.preambles;
     outcome = attempt(false);
