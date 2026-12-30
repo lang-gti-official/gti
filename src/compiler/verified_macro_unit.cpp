@@ -129,8 +129,6 @@ VerifiedMacroUnit::extract(const StagedMirInput &input,
   const PhaseTimeScope extractionScope("procedural-host-extract");
   restored = verified->restored_;
   const auto &program = verified->program();
-  if (program.requiresNativeBorrowProof())
-    return nullptr;
   const auto *fn = program.findFunctionInstance(entry);
   const auto *source = hir.findFunctionInstance(entry);
   if (!fn || !source ||

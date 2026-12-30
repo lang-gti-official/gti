@@ -909,17 +909,19 @@ struct StagedProgramIdentity {
     // As for the archive, a unit never stands for a partial application:
     // its verification must not rest on assumptions about omitted code.
     // Staging binds no package definition either, so there is none to name.
-    if (nativeBorrowProofRequired || omitsApplicationDefinitions ||
-        !hiddenImplementations.empty() || !assumedPointerTargets.empty() ||
-        !checkedPackageDefinitions.empty() || !packageRetentions.empty() ||
-        !packageConstructors.empty() || !packageDestructors.empty() ||
-        !incompleteBodies.empty())
+    if (omitsApplicationDefinitions || !hiddenImplementations.empty() ||
+        !assumedPointerTargets.empty() || !checkedPackageDefinitions.empty() ||
+        !packageRetentions.empty() || !packageConstructors.empty() ||
+        !packageDestructors.empty() || !incompleteBodies.empty())
       throw std::logic_error("Incomplete verified macro identity");
 
     // The program-wide native layout flag is not part of the identity: it can
     // come from the caller, and the code does not depend on it. The layouts
     // that the code does depend on are named one by one below.
     static_cast<void>(nativeObjectLayout);
+    // Another checker judged such a unit, and its MIR can differ.
+    if (nativeBorrowProofRequired)
+      w.fields(std::string_view("native-borrow-proof"));
     w.fields(unit.profile, unit.host, unit.root, unit.input, unit.types, target,
              executionProfile, programKind, sourceDebugProfile, foreignStorage,
              embeddingPlan, programInitialization,

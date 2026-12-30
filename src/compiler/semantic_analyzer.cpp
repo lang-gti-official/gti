@@ -31,6 +31,7 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->recordsLambdaSchemes = recordsLambdaSchemes;
   fresh->recordsProjectedStores = recordsProjectedStores;
   fresh->constantInstances = constantInstances;
+  fresh->nativeBorrowCheck = nativeBorrowCheck;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
@@ -122,6 +123,10 @@ void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
 void SemanticVisitor::setConstantInstanceRecording(bool record) {
   impl->constantInstances =
       record ? std::make_shared<HirConstantInstances>() : nullptr;
+}
+
+void SemanticVisitor::setNativeBorrowCheck(bool native) {
+  impl->nativeBorrowCheck = native;
 }
 
 const HirConstantInstances *SemanticVisitor::constantInstances() const {

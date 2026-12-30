@@ -166,12 +166,15 @@ MIR also has an explicit native-proof-required admission marker. It records
 an obligation, not a successful check. Ordinary whole-program, program-aware
 body, loan and optimization-coherence verification reject it before receipt
 lookup or caller verification hints. Optimization, frontend success and lowered
-admission likewise require authority. Legacy staged encoding, macro identity
-construction/restoration and constant execution reject it rather than erase
-the requirement or treat a trusted-staging flag as proof. Native qualification
-sets the marker before lowering creates retaining snapshots. Constant/macro
-execution and serialized native authority still require their own connected
-admission paths; ordinary staging does not inherit contextual authority.
+admission likewise require authority. Legacy staged encoding and the constant
+execution of a bare `MirProgram` reject it rather than erase the requirement or
+treat a trusted-staging flag as proof. Native qualification sets the marker
+before lowering creates retaining snapshots. Constants and macros have an
+admission path of their own: a native `StagedMirProgram` exists only after the
+lifetime check accepted its MIR (see
+[the borrow checker](borrow-checker.md#what-runs-during-compilation)). The
+identity of a macro unit names that check. Such programs and proofs are not
+stored, and the preamble cache key names the mode.
 
 Qualification rechecks source-backed records. Executable/object keys,
 build-script host input records, checked-library shortcuts and detached bundle

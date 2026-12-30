@@ -19,6 +19,7 @@ and `GTI_REGION_CHECK=1` only reports. This page says who decides what. The
 | `check` | The whole program: which body is judged when, what callers are asked for, and what is reported |
 | `globals` | What each call can change of the program's globals |
 | `override` | What a method asks through its base |
+| `staged` | The check of what one constant or macro runs, before it runs |
 | `suggestion` | Which written lifetime would repair a rejected body |
 
 No file names a type of the standard library. Rules follow from fields,
@@ -40,6 +41,7 @@ the call does not name needs a new row here.
 | What C does with a callback | The callback has to fit its C signature for `static` or any lifetimes | After a callback was given to C, every C call counts as calling it. An `unsafe` block vouches for the C call inside it |
 | A body outside this compilation | All that its signature could leave out is asked | The call is not accepted |
 | A generic body without an instance | Nobody. It is not judged | Nobody |
+| A function that a constant calls but that cannot run during compilation | Nobody has to. Evaluation ends at the call | The same |
 | What a new thread runs | The start of the thread: everything it holds must be `static`, unless a scope waits for it | The concurrent profile has no mutable globals |
 
 ### What a type needs
@@ -56,6 +58,28 @@ object belongs to the type, like the bounds of a Rust struct.
 
 These are constraints of the body's `Problem`, so the solver proves them and the
 solution verifier checks them.
+
+## What runs during compilation
+
+A constant is needed while semantic analysis still runs, long before the whole
+program is judged. So the little program that is lowered for one constant or
+macro call is judged by itself, and then it runs:
+
+- `StagedMirProgram::lowerNative` lowers it and has `StagedRegionCheck` judge
+  exactly that MIR. Without an accepted check there is no `StagedMirProgram`,
+  so the object is the proof. The evaluator runs MIR that needs a proof only
+  out of such an object, or out of a `VerifiedMacroUnit` made from one. Stored
+  constants and stored macro proofs come from the old checker and are not used.
+- The schemes come from the running analysis. They are made anew for each
+  check, because later declarations can still change them.
+- The expression of a constant has no caller. Its value has to be `static`, and
+  a lifetime that the code around it names means `static` in it.
+- The evaluator can also interpret a body from its source, for constructs that
+  staging does not lower. It does so only for a body that was judged. Otherwise
+  the constant is refused.
+
+The check of the whole program judges these bodies again. That is a second line
+of defence and no replacement: it comes after the constant was used.
 
 ## Which places overlap
 

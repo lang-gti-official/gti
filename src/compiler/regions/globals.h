@@ -58,6 +58,11 @@ struct GlobalAccessOrigins {
                                                           TypeTable &,
                                                           const HirProgram &);
 
+// `checkRegions` for the staged program of one constant or macro. The caller
+// has recorded the functions whose call stops the evaluation.
+[[nodiscard]] RegionCheckReport
+checkStaged(const HirProgram &, const MirProgram &, RegionSchemeProvider &);
+
 // Ambient effects from generated accesses and solved reference origins. The
 // caller adds actual invocation effects separately. Missing provenance is
 // unknown, never a checked empty set.
@@ -87,7 +92,11 @@ checkWithCallbackEffects(const HirProgram &, const MirProgram &,
 // function pointer or C code. A complete program shows all of them.
 class ClosedCalls {
 public:
-  ClosedCalls(const HirProgram &hir, const MirProgram &program);
+  // `staged` says that the program is one of a constant. A record of a function
+  // whose body it does not have then says that a call of it never returns.
+  ClosedCalls(const HirProgram &hir, const MirProgram &program,
+              bool staged = false);
+  [[nodiscard]] bool stopsAt(const MirFunctionInstance &callee) const;
   // False if another compilation can add an override, take the address of a
   // function or give C a callback.
   [[nodiscard]] bool closed() const { return complete; }
@@ -116,6 +125,7 @@ private:
   static Cleanup cleanupOf(const MirDropType &type);
 
   const MirProgram &program;
+  const bool staged;
   bool complete = false;
   std::map<FunctionId, std::vector<CalleeKey>> byRoot;
   // A class with those derived from it.

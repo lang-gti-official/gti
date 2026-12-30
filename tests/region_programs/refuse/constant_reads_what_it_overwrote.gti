@@ -1,0 +1,30 @@
+// The vector keeps a view of `pair.count`. Evaluated without the check, the
+// constant is 5 and the assertion fails, which says nothing about the reason.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+import std.vector;
+
+struct Pair<lifetime a> {
+  int&<a> held;
+  mut int count = 1;
+  constexpr Pair(int&<a> held) : held(held) {}
+};
+struct View {
+  int& value;
+  constexpr View(int& value) : value(value) {}
+};
+constexpr int& own_of<lifetime a>(Pair<a>& pair) { return pair.count; }
+constexpr void keep(mut std::vector<View>& out, Pair& pair) {
+  out.push_back(View(own_of(pair)));
+}
+constexpr int read() {
+  int a = 1;
+  mut std::vector<View<_>> views{};
+  mut Pair<_> pair{a};
+  keep(views, pair);
+  pair.count = 5;
+  return views[0u64].value;
+}
+static_assert(read() == 6);
+
+int main() { return 0; }

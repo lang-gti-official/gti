@@ -128,10 +128,10 @@ public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes, bool digests,
                const NativeConstantCoverage *constantCoverage = nullptr,
-               bool programFollows = false)
+               bool programFollows = false, bool staged = false)
       : hir(hir), program(program), schemes(schemes), digests(digests),
         constantCoverage(constantCoverage), programFollows(programFollows),
-        types(program, schemes, digests),
+        closedCalls(hir, program, staged), types(program, schemes, digests),
         writtenTypes(schemes.declarations(), hir, program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -248,6 +248,7 @@ private:
   const bool digests;
   const NativeConstantCoverage *constantCoverage;
   const bool programFollows;
+  const ClosedCalls closedCalls;
   TypeTable types;
   InferredTable inferred;
   // Adds to what callers of `key` provide. Overrides add to their bases, so
@@ -263,7 +264,6 @@ private:
   // Whether the program calls bodies that were judged without the overrides
   // that exist here.
   bool compiledElsewhere = false;
-  const ClosedCalls closedCalls{hir, program};
   GlobalEffectsTable localGlobals;
   GlobalEffectsTable globalRows;
   std::set<Key> globalCandidates;
@@ -3156,6 +3156,17 @@ RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
   const auto start = Clock::now();
   RegionCheckReport report =
       ProgramCheck(hir, mir, schemes, digests, nullptr, programFollows).run();
+  report.hasMir = true;
+  report.microseconds = since(start);
+  return report;
+}
+
+RegionCheckReport regions::checkStaged(const HirProgram &hir,
+                                       const MirProgram &mir,
+                                       RegionSchemeProvider &schemes) {
+  const auto start = Clock::now();
+  RegionCheckReport report =
+      ProgramCheck(hir, mir, schemes, false, nullptr, false, true).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;

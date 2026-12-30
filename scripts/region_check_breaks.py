@@ -402,6 +402,22 @@ brk("a constructor's own lifetime need not say that it outlives the class's", TY
 brk("a constructor's unwritten lifetime has to say that it outlives the class's", TYPES + '|h',
     '(shorter < ofClass.size() &&', '(!BROKEN && shorter < ofClass.size() &&')
 
+# --- what runs during compilation is judged before it runs
+STAGED, CONSTEXPR = 'src/compiler/regions/staged.cpp', 'src/compiler/semantic_constexpr.cpp'
+SCHEMES = 'src/compiler/semantic_region_schemes.cpp'
+brk('a constant runs what the check refused', STAGED,
+    '  return errors_.empty();', '  return BROKEN || errors_.empty();')
+brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
+    '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
+brk('a constant may not reach a runtime call', STAGED,
+    '    if (signature)\n', '    if (signature && !BROKEN)\n')
+brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
+    '  return row && row->determined;\n}\n\nClosedCalls::ClosedCalls', '  return !BROKEN && row && row->determined;\n}\n\nClosedCalls::ClosedCalls')
+brk('a constant does not know the lifetimes of the function around it', SCHEMES,
+    '    if (impl.currentFunctionDeclaration)\n      name(', '    if (impl.currentFunctionDeclaration && !BROKEN)\n      name(')
+brk('a constant does not know the lifetimes of the class around it', SCHEMES,
+    '    if (impl.currentClass) {\n      const RegionScheme &open = scheme({Kind::Class, *impl.currentClass});', '    if (impl.currentClass && !BROKEN) {\n      const RegionScheme &open = scheme({Kind::Class, *impl.currentClass});')
+
 # --- the check in the build's own analysis
 HIR, FRONTEND, LOWERING = (f'src/compiler/{name}.cpp' for name in ('hir_lowering', 'frontend', 'mir_body_lowering'))
 CHECKED, LINKED = 'src/compiler/regions/check.cpp', 'src/compiler/region_check_linked.cpp'
