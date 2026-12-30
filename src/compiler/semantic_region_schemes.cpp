@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <span>
 
 namespace lang {
 
@@ -361,32 +362,45 @@ bool bindRegionType(const RegionType &open, const RegionType &actual,
       substitution.types.empty() && !open.arguments.empty() &&
       !open.arguments.back().packExpansion)
     return true;
+  // A closure's type lists its result, its parameters and its captures. A pack
+  // of parameters ends before the captures.
+  const bool closure = open.erased.kind == SemanticType::Lambda;
+  if (closure &&
+      (open.erased.lambdaId != actual.erased.lambdaId ||
+       open.erased.lambdaCaptureCount != actual.erased.lambdaCaptureCount ||
+       actual.arguments.size() != actual.erased.arguments.size()))
+    return false;
+  std::size_t next = 0;
   for (std::size_t index = 0; index < open.arguments.size(); ++index) {
     const RegionType &argument = open.arguments[index];
     if (!argument.packExpansion) {
-      if (index >= actual.arguments.size() ||
-          !bindRegionType(argument, actual.arguments[index], substitution,
+      if (next >= actual.arguments.size() ||
+          !bindRegionType(argument, actual.arguments[next++], substitution,
                           remainder))
         return false;
       continue;
     }
-    // A pack takes the rest of the list.
-    if (!isParameter(argument.erased) || index + 1 != open.arguments.size() ||
-        index > actual.arguments.size())
+    // A pack takes all that the arguments after it leave.
+    const auto after = std::span(open.arguments).subspan(index + 1);
+    if (!isParameter(argument.erased) ||
+        next + after.size() > actual.arguments.size() ||
+        (closure ? after.size() < open.erased.lambdaCaptureCount
+                 : !after.empty()) ||
+        std::ranges::any_of(after, &RegionType::packExpansion))
       return false;
-    if (actual.arguments.size() == index + 1 &&
-        actual.arguments[index].packExpansion)
-      return bindRegionType(argument, actual.arguments[index], substitution,
-                            remainder);
-    return bindParameter(
-        argument.erased.genericParameterId,
-        packOf(argument.erased.genericParameterId,
-               std::vector<RegionType>(actual.arguments.begin() +
-                                           static_cast<std::ptrdiff_t>(index),
-                                       actual.arguments.end())),
-        substitution, remainder);
+    const auto taken =
+        std::span(actual.arguments)
+            .subspan(next, actual.arguments.size() - after.size() - next);
+    next += taken.size();
+    if (!(taken.size() == 1 && taken.front().packExpansion
+              ? bindRegionType(argument, taken.front(), substitution, remainder)
+              : bindParameter(argument.erased.genericParameterId,
+                              packOf(argument.erased.genericParameterId,
+                                     {taken.begin(), taken.end()}),
+                              substitution, remainder)))
+      return false;
   }
-  return open.arguments.size() == actual.arguments.size();
+  return next == actual.arguments.size();
 }
 
 class SemanticVisitor::Impl::RegionSchemes {
