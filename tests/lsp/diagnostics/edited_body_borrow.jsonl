@@ -1,4 +1,6 @@
 // A function using class static storage reports a live reborrow and clears a novel repair before project verification.
+// The early answer about the edited body is of the earlier checker.
+//@ env: GTI_NATIVE_BORROW_CHECK=0
 {"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}, "id": 1}}
 {"expect": {"id": 1, "result": {"capabilities": {"hoverProvider": true}}}}
 {"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}

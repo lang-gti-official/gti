@@ -1,4 +1,6 @@
 // Both the first scoped MIR rejection and a novel repair are fully verified in a single frontend pass.
+// Only the earlier checker looks at signatures first and at library bodies when it has to.
+//@ env: GTI_NATIVE_BORROW_CHECK=0
 {"send": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}}
 {"expect": {"id": 1, "result": {"capabilities": {"hoverProvider": true}}}}
 {"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}

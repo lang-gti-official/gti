@@ -1,4 +1,6 @@
 // Reuse lowered leaves after undo and repair while diagnostics and navigation track the current revision.
+// The reuse is of the earlier checker: the new one checks every body again.
+//@ env: GTI_NATIVE_BORROW_CHECK=0
 {"send": {"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {"capabilities": {}}}}
 {"expect": {"id": 1, "result": {"capabilities": {"hoverProvider": true}}}}
 {"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}

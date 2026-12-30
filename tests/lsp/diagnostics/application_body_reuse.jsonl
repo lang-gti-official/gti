@@ -1,4 +1,6 @@
 // Reuse a clean sibling across an error, exact undo and distinct repair with current parameter locations.
+// The hits are of the earlier checker: the new one checks every body again.
+//@ env: GTI_NATIVE_BORROW_CHECK=0
 {"send": {"jsonrpc": "2.0", "method": "initialize", "id": 1, "params": {"capabilities": {}}}}
 {"expect": {"id": 1, "result": {"capabilities": {"hoverProvider": true}}}}
 {"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}

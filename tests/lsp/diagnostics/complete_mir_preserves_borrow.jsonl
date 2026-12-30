@@ -1,4 +1,6 @@
 // Completing library bodies in the same frontend preserves a real reborrow error and both related locations.
+// Only the earlier checker looks at signatures first and at library bodies when it has to.
+//@ env: GTI_NATIVE_BORROW_CHECK=0
 {"send": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {"textDocument": {"publishDiagnostics": {"relatedInformation": true}}}}}}
 {"expect": {"id": 1, "result": {"capabilities": {"hoverProvider": true}}}}
 {"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}
