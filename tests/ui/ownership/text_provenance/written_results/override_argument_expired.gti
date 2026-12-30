@@ -1,0 +1,24 @@
+// What an override relays through its base's `T` lives as long as the argument.
+import std.string;
+class Picker<T> {
+public:
+  Picker() {}
+  virtual T pick(T a) { return a; }
+};
+class Same : public Picker<std::string_view> {
+public:
+  Same() : Picker<std::string_view>() {}
+  std::string_view<t> pick<lifetime t>(std::string_view<t> a) override {
+    return a;
+  }
+};
+int main() {
+  Same same{};
+  Picker<std::string_view>& picker = same;
+  mut std::string_view text = "";
+  {
+    std::string owner{"text"};
+    text = picker.pick(owner.view());
+  }
+  return text == "text" ? 0 : 1;  //~ ERROR GTI-S2017
+}
