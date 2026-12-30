@@ -127,6 +127,8 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_proof) {
 
 // A proof keeps only what the build that saves it has proved itself.
 GTI_UNIT_TEST_OWN_ENGINE(procedural_proof_proves_again) {
+  gti_unit::useEarlierBorrowCheck(
+      "the evaluation of constants, which comes before the native proof");
   using namespace lang;
   const auto require = [](bool ok, const char *what) {
     if (!ok) {

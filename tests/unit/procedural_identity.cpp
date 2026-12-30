@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
+  gti_unit::useEarlierBorrowCheck(
+      "the evaluation of constants, which comes before the native proof");
   using namespace lang;
   using namespace lang::driver::worker;
   auto root =

@@ -2011,7 +2011,7 @@ verifiedLoweredProgram(LoweredProgram program,
   return VerifiedLoweredProgram(snapshot);
 }
 
-std::unordered_set<HirFunctionInstanceId>
+std::unordered_set<LoweredFunctionInstanceId>
 LoweredProgram::functionsWithoutAmbientStorage() const {
   return nativeProof_ ? nativeProof_->functionsWithoutAmbientStorage(mir_)
                       : lang::functionsWithoutAmbientStorage(mir_);
