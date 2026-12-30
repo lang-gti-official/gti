@@ -6757,6 +6757,8 @@ class Chain<T> { mut Keep<Chain<T>> next; mut Keep<T> item;
   public: Fixed() {} ~Fixed() {} };
 [[unsafe_drop_unobserved]] class FixedView<lifetime a> {
   mut View<a>* at = nullptr; public: FixedView() {} ~FixedView() {} };
+[[unsafe_drop_unobserved]] class Cursor<lifetime a> {
+  mut const Peek<a>* at = nullptr; public: Cursor() {} ~Cursor() {} };
 struct Slot<lifetime a> { mut std::uninitialized<Peek<a>> raw{}; Slot() {} };
 [[unsafe_drop_unobserved]] class Stored<lifetime a> { mut Slot<a> slot{};
   public: Stored() {} ~Stored() {} };
@@ -6769,6 +6771,7 @@ int lockedShapes(std::mutex<Shape<_>[2]>& x) { return 0; }
 int sharedShape(std::shared_ptr<Shape<_>>& x) { return 0; }
 int fixed(Fixed<_>& x) { return 0; }
 int fixedView(FixedView<_>& x) { return 0; }
+int cursor(Cursor<_>& x) { return 0; }
 int stored(Stored<_>& x) { return 0; }
 int leaks(Leaks<_>& x) { return 0; }
 int lockedPlain(std::mutex<View<_>>& x) { return 0; }
@@ -6792,9 +6795,9 @@ int main() { return 0; }
               std::pair("chain", false), std::pair("loudChain", true),
               std::pair("lockedShape", false), std::pair("lockedShapes", false),
               std::pair("sharedShape", true), std::pair("fixed", true),
-              std::pair("fixedView", false), std::pair("stored", true),
-              std::pair("leaks", false), std::pair("lockedPlain", false),
-              std::pair("locked", true)}) {
+              std::pair("fixedView", false), std::pair("cursor", false),
+              std::pair("stored", true), std::pair("leaks", false),
+              std::pair("lockedPlain", false), std::pair("locked", true)}) {
           const SemanticType type =
               named(name).parameterTypes.front().arguments[0];
           // Both answers decide whether the end of a variable counts.

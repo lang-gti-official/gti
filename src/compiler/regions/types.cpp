@@ -2910,8 +2910,10 @@ std::vector<TypeTable::Unseen> TypeTable::destroyedUnseen(const Typed &value) {
       continue;
     }
     if (kind == Kind::RawPointer && !next.type.arguments.empty()) {
-      found.push_back({argument(next, 0), false});
-      work.push_back(found.back().object);
+      // Nothing is destroyed through a read-only pointer.
+      if (next.type.pointerAccess == AccessMode::Mutable)
+        found.push_back({argument(next, 0), false});
+      work.push_back(argument(next, 0));
       continue;
     }
     if ((kind != Kind::Class && kind != Kind::Enum) ||

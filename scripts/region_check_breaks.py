@@ -143,6 +143,7 @@ brk('a value in place can be of a derived class', TYPES, '  std::vector<Unseen> 
 
 brk('a raw pointer of an owner leads to nothing that it destroys', TYPES, '    if (kind == Kind::RawPointer && !next.type.arguments.empty()) {',
     '    if (!BROKEN && kind == Kind::RawPointer && !next.type.arguments.empty()) {')
+brk('a read-only pointer of an owner leads to what it destroys', TYPES, '      if (next.type.pointerAccess == AccessMode::Mutable)\n        found', '      if (BROKEN || next.type.pointerAccess == AccessMode::Mutable)\n        found')
 brk('raw storage of an owner has nothing in it', TYPES, '        CompilerCapabilityTypeKind::UninitializedStorage)\n      for (std::size_t i = 0;',
     '        CompilerCapabilityTypeKind::UninitializedStorage)\n      if (!BROKEN) for (std::size_t i = 0;')
 
