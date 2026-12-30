@@ -1,5 +1,5 @@
-//@ run-pass
 // A branch on a negated constant never runs, so its move takes nothing.
+//@ run-pass
 import std.memory;
 void eat(std::unique_ptr<int> p) {}
 int once() {
