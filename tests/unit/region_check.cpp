@@ -440,6 +440,19 @@ int main() {
                 {"twoPhase", accepted}}) != 0;
 }
 
+// Puts the start of a mutable borrow where no path reaches it.
+void startsNowhere(MirBody &body, MirInstruction activation) {
+  activation.tombstone = false;
+  activation.id = 0;
+  for (const MirBlock &block : body.blocks)
+    for (const MirInstruction &one : block.instructions)
+      activation.id = std::max(activation.id, one.id);
+  ++activation.id;
+  MirBlock block{.id = body.blocks.size() + 1};
+  block.instructions.push_back(std::move(activation));
+  body.blocks.push_back(std::move(block));
+}
+
 // Change one MIR fact at a time after ordinary lowering. Check the original
 // program and an unmodified sibling in the same edited MIR.
 GTI_UNIT_TEST(region_check_unactivated_assignment) {
@@ -458,23 +471,33 @@ int main() { return 0; }
   int edits = 0;
   const int normal = check("indexed assignment", source,
                            {{"replace", accepted}, {"other", accepted}});
+  const auto lose = [&](bool elsewhere) -> Edit {
+    return [&edits, elsewhere](const HirProgram &hir, MirProgram &mir) {
+      auto &body = bodyOf(hir, mir, "replace");
+      std::vector<MirInstruction> lost;
+      for (auto &block : body.blocks)
+        for (auto &op : block.instructions)
+          if (op.kind == MirInstructionKind::ActivateBorrow && !op.tombstone) {
+            lost.push_back(op);
+            op.tombstone = true;
+            ++edits;
+          }
+      if (elsewhere)
+        for (const MirInstruction &op : lost)
+          startsNowhere(body, op);
+    };
+  };
   const int damaged =
-      check("lost activation", source,
+      check("an activation that nothing reaches", source,
             {{"replace", unsupported,
               "a mutable borrow that is used and never starts"},
              {"other", accepted}},
-            [&](const HirProgram &hir, MirProgram &mir) {
-              auto &body = bodyOf(hir, mir, "replace");
-              for (auto &block : body.blocks)
-                for (auto &op : block.instructions)
-                  if (op.kind == MirInstructionKind::ActivateBorrow &&
-                      !op.tombstone && op.loan && body.findLoan(*op.loan) &&
-                      body.findLoan(*op.loan)->twoPhase) {
-                    op.tombstone = true;
-                    ++edits;
-                  }
-            });
-  return normal + damaged + (edits != 1);
+            lose(true)) +
+      // Without one the borrow is an ordinary one and starts where it is made.
+      check("no activation", source,
+            {{"replace", rejected, "a borrow"}, {"other", accepted}},
+            lose(false));
+  return normal + damaged + (edits != 2);
 }
 
 GTI_UNIT_TEST(region_check_detached_capture) {
@@ -2142,6 +2165,130 @@ int main() { int x = 1; return half(View<_>(x), 1); }
             block.terminator.value = value;
           }
       });
+}
+
+// Which loans a caller made and which wait for their write is seen from the
+// instructions. What a loan says of itself has no part in it.
+GTI_UNIT_TEST(region_check_notes_on_loans) {
+  const std::string source = classes + R"(
+struct Pair<lifetime a> {
+  int&<a> first;
+  Pair(int&<a> first) : first(first) {}
+};
+int inner(Pair<_>& pair) { int& x = pair.first; return x; }
+int& through<lifetime a>(int&<a> x) { return x; }
+int captured(int& x) {
+  auto read = [&x]() -> int { return x; };
+  return read();
+}
+struct Count {
+  mut int n;
+  Count(int n) : n(n) {}
+  int size() { return this.n; }
+  void add(int by) mut { this.n = this.n + by; }
+  mut int& slot(int at) mut { return this.n; }
+};
+class Line {
+  mut int cells[2] = {1, 2};
+public:
+  Line() = default;
+  mut int& operator[](int i) mut { return this.cells[i]; }
+  int& operator[](int i) { return this.cells[i]; }
+};
+void waits(mut Line& row, mut Count& count) {
+  row[0] = row[1];
+  count.add(count.size());
+}
+struct Grid {
+  mut Count one;
+  Grid(Count one) : one(one) {}
+  mut Count& part() mut { return this.one; }
+};
+void chain(mut Grid& grid) {
+  mut int& n = grid.part().slot(0);
+  n = 1;
+}
+void changed(mut Count& count) {
+  int& n = count.n;
+  count.add(1);
+  int m = n;
+}
+int main() { return 0; }
+)";
+  const std::vector<Expected> expected = {
+      {"inner", accepted},    {"through", accepted},
+      {"captured", accepted}, {"waits", accepted},
+      {"chain", accepted},    {"changed", rejected, "conflicts"}};
+  int failures = check("loans as they are", source, expected);
+  std::size_t entries = 0, waiting = 0;
+  failures += check(
+      "loans that deny it", source, expected,
+      [&](const HirProgram &, MirProgram &mir) {
+        for (const MirBodyAddress address : enumerateMirBodyAddresses(mir))
+          for (MirLoan &loan :
+               const_cast<MirBody *>(findMirBody(mir, address))->loans) {
+            entries += loan.entry;
+            waiting += loan.twoPhase;
+            loan.entry = !loan.entry;
+            loan.twoPhase = !loan.twoPhase;
+          }
+      });
+  if (entries == 0 || waiting == 0) {
+    std::cerr << "no loan of a caller or none that waits: " << entries << ' '
+              << waiting << '\n';
+    ++failures;
+  }
+  return failures != 0;
+}
+
+// A constructor's list says which field keeps which borrow. A loan that names
+// another field would let a borrow end while the object still has it.
+GTI_UNIT_TEST(region_check_field_of_a_loan) {
+  const std::string source = R"(
+struct Two<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Two(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+int main() { int x = 1; int y = 2; Two<_, _> two{x, y}; return two.first; }
+)";
+  int failures =
+      check("fields as written", source, {{"Two::constructor", accepted}});
+  std::size_t moved = 0;
+  const Edit exchange = [&](const HirProgram &hir, MirProgram &mir) {
+    std::vector<MirLoan *> kept;
+    for (MirLoan &loan : bodyOf(hir, mir, "Two::constructor").loans)
+      if (loan.storedField != 0)
+        kept.push_back(&loan);
+    moved = kept.size();
+    if (moved == 2)
+      std::swap(kept[0]->storedField, kept[1]->storedField);
+  };
+  failures += check(
+      "fields exchanged", source,
+      {{"Two::constructor", unsupported, "its initializer does not name"}},
+      exchange);
+  if (moved != 2) {
+    std::cerr << "the constructor fills " << moved << " fields with loans\n";
+    ++failures;
+  }
+  // A mutable reference moves into its field without an instruction.
+  std::string changing = source;
+  for (const std::string_view field : {"int&<a> f", "int&<b> s", "int&<a> x",
+                                       "int&<b> y", "int x = 1", "int y = 2"})
+    changing.insert(changing.find(field), "mut ");
+  failures += check("mutable fields as written", changing,
+                    {{"Two::constructor", accepted}});
+  moved = 0;
+  failures += check(
+      "mutable fields exchanged", changing,
+      {{"Two::constructor", unsupported, "its initializer does not name"}},
+      exchange);
+  if (moved != 2) {
+    std::cerr << "the constructor moves " << moved << " loans to fields\n";
+    ++failures;
+  }
+  return failures != 0;
 }
 
 // The relations a body asks of its callers are its own: neither the order of
@@ -7839,7 +7986,7 @@ int main() { Held<int(V<_>)> h{}; int k = 1; return h.model.call(V<_>(k)) - 1; }
   return check("a first value for any lifetime", source,
                {{"Held::fields", accepted}, {"main", accepted}}) +
          check("a first value for one lifetime", wrong,
-               {{"Held::fields", unsupported,
+               {{"Held::fields", rejected,
                  "a callable for one lifetime where each call chooses"}});
 }
 
@@ -10034,6 +10181,9 @@ int main() { return reserved(); }
       for (MirLoan &loan : body.loans)
         if (loan.id == *call->loan) {
           loan.twoPhase = reserved;
+          if (reserved)
+            startsNowhere(body, {.kind = MirInstructionKind::ActivateBorrow,
+                                 .loan = loan.id});
           return;
         }
       throw std::runtime_error("no returned loan");

@@ -133,6 +133,14 @@ brk('a moved value keeps its destructor', BODY, '        output.problem.variable
 brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, into);\n    return;\n  case Kind::Lambda',
     '      observe(argument(value, i), BROKEN, into);\n    return;\n  case Kind::Lambda')
 
+# --- what is seen of a loan
+brk('a loan that a caller made passes for one of the body', BODY, '    if (!loan || madeLoans.contains(loan->id))\n',
+    '    if (BROKEN || !loan || madeLoans.contains(loan->id))\n')
+brk('a loan without an activation waits for its write too', BODY, '      if (!activatedLoans.contains(assigned.id))\n        continue;\n',
+    '      if (!BROKEN && !activatedLoans.contains(assigned.id))\n        continue;\n')
+brk('a field takes the borrow that another one is given', BODY, '                        (argument ? one.arguments.front() == *argument\n',
+    '                        (BROKEN || argument ? BROKEN || one.arguments.front() == *argument\n')
+
 # --- places, two-phase borrows, raw storage
 brk('a store through a pointer replaces the root', BODY, 'const bool replaces = !leavesObject(place) &&', 'const bool replaces = (BROKEN || !leavesObject(place)) &&')
 brk('no two-phase borrows', BODY, 'exclusive && !reserve ? AccessKind::Exclusive : AccessKind::Read',
