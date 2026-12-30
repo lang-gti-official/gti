@@ -179,6 +179,17 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
            (text[start - 1] == ';' && text[start - 2] == ')')))) &&
         number && *number != 0;
 
+    // MirPrinter::type writes a semantic declaration immediately after
+    // native-c. Both analyses see the same declarations, even when they
+    // instantiate different functions. Calls and signatures still name HIR
+    // instances and must go through the instance table below.
+    const bool typeFunction = [&] {
+      if (key != "function" || start < 2 || text[start - 1] != ';')
+        return false;
+      const auto field = text.rfind(';', start - 2);
+      return field != std::string::npos &&
+             text.compare(field, 10, ";native-c=") == 0;
+    }();
     // Within a type, `lambda` is the semantic lambda, numbered as analysis
     // meets it.
     const bool typeLambda = key == "lambda" && start > 0 &&
@@ -214,6 +225,8 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
       auto &order = seen[key];
       out += "#" + std::to_string(
                        order.try_emplace(value, order.size()).first->second);
+    } else if (typeFunction) {
+      out += value;
     } else if (typeLambda) {
       out += "<" + lambdaType(*number) + ">";
     } else if (kind != hirIds.end() && number && *number != 0) {

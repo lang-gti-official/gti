@@ -1697,7 +1697,10 @@ that the edit links to equals the whole program's: static storage, the code
 that initializes it before `main` and the dispatch tables. The inventory may differ only
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
-identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
+identity, and lambdas by their source. A function-item type names its semantic
+declaration, which both analyses share. Calls and callable signatures name
+instances, which the comparison resolves by persistent identity.
+`GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there.
 
 An omitted lambda has no checked declaration to supply its effects.
