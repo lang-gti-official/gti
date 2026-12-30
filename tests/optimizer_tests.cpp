@@ -5967,7 +5967,7 @@ int switch_reactivation(mut int& parent) {
   expect(siblingChildren.size() == 2 &&
              siblingChildren[0]->parent == siblingChildren[1]->parent &&
              siblingChildren[0]->source != siblingChildren[1]->source &&
-             lang::verifyMirBody(*siblings).valid(),
+             lang::verifyMirBody(*siblings, 0, nullptr, &frontend.mir).valid(),
          "disjoint field reborrows should coexist as children of one suspended "
          "mutable parent");
 
@@ -5975,7 +5975,8 @@ int switch_reactivation(mut int& parent) {
     lang::MirBody overlappingSibling = *siblings;
     overlappingSibling.loans[siblingChildren[1]->id - 1].source =
         siblingChildren[0]->source;
-    expect(hasError(lang::verifyMirBody(overlappingSibling),
+    expect(hasError(lang::verifyMirBody(overlappingSibling, 0, nullptr,
+                                        &frontend.mir),
                     "active sibling loan"),
            "the verifier should reject overlapping mutable sibling reborrows");
   }
@@ -5993,14 +5994,17 @@ int switch_reactivation(mut int& parent) {
                  readonlySiblingChildren[1]->source &&
              readonlySiblingChildren[0]->access == lang::AccessMode::ReadOnly &&
              readonlySiblingChildren[1]->access == lang::AccessMode::ReadOnly &&
-             lang::verifyMirBody(*readonlySiblings).valid(),
+             lang::verifyMirBody(*readonlySiblings, 0, nullptr, &frontend.mir)
+                 .valid(),
          "disjoint read-only field reborrows should coexist as distinct "
          "children of one mutable parent");
   if (readonlySiblingChildren.size() == 2) {
     lang::MirBody overlappingReadonlyLocals = *readonlySiblings;
     overlappingReadonlyLocals.loans[readonlySiblingChildren[1]->id - 1].source =
         readonlySiblingChildren[0]->source;
-    expect(lang::verifyMirBody(overlappingReadonlyLocals).valid(),
+    expect(lang::verifyMirBody(overlappingReadonlyLocals, 0, nullptr,
+                               &frontend.mir)
+               .valid(),
            "distinct read-only reborrows of an ordinary reference may "
            "overlap while retaining their independent endpoints");
   }
@@ -6022,7 +6026,8 @@ int switch_reactivation(mut int& parent) {
     }
   }
   expect(disjointChild != disjointParent->loans.end() && childField != 0 &&
-             lang::verifyMirBody(*disjointParent).valid(),
+             lang::verifyMirBody(*disjointParent, 0, nullptr, &frontend.mir)
+                 .valid(),
          "a suspended parent should authorize access to a known disjoint "
          "sibling field while its child remains live");
   if (childField != 0) {
@@ -6053,7 +6058,8 @@ int switch_reactivation(mut int& parent) {
         break;
       }
     }
-    expect(rewired && hasError(lang::verifyMirBody(overlappingParentUse),
+    expect(rewired && hasError(lang::verifyMirBody(overlappingParentUse, 0,
+                                                   nullptr, &frontend.mir),
                                "active child reborrow"),
            "a suspended parent should not authorize access that overlaps its "
            "active child place");
@@ -6079,7 +6085,9 @@ int switch_reactivation(mut int& parent) {
   }
   expect(readonlyChild != readonlyDisjointParent->loans.end() &&
              readonlyChildField != 0 &&
-             lang::verifyMirBody(*readonlyDisjointParent).valid(),
+             lang::verifyMirBody(*readonlyDisjointParent, 0, nullptr,
+                                 &frontend.mir)
+                 .valid(),
          "a suspended mutable parent should permit a read of a known disjoint "
          "field while a read-only child is active");
   const auto overlapParentRead = [&](lang::MirBody &body,
@@ -6122,7 +6130,8 @@ int switch_reactivation(mut int& parent) {
   if (readonlyChildField != 0) {
     lang::MirBody overlappingCopy = *readonlyDisjointParent;
     expect(overlapParentRead(overlappingCopy, lang::MirOperandKind::Copy) &&
-               lang::verifyMirBody(overlappingCopy).valid(),
+               lang::verifyMirBody(overlappingCopy, 0, nullptr, &frontend.mir)
+                   .valid(),
            "an overlapping Copy through a suspended mutable parent should be "
            "allowed when every overlapping child is read-only");
 
@@ -6826,20 +6835,24 @@ int switch_reactivation(mut int& parent) {
                   .type = lang::SemanticType::Int32,
                   .access = lang::AccessMode::Mutable,
                   .traits = lang::semanticTraits(lang::SemanticType::Int32)}}};
-  expect(lang::rebuildMirValueUses(callAliases) &&
-             hasError(lang::verifyMirBody(callAliases),
-                      "overlapping call-duration reference operands"),
-         "call-boundary verification should reject overlapping mutable and "
-         "read-only temporary borrows");
+  const lang::MirProgram withoutUnions;
+  expect(
+      lang::rebuildMirValueUses(callAliases) &&
+          hasError(lang::verifyMirBody(callAliases, 0, nullptr, &withoutUnions),
+                   "overlapping call-duration reference operands"),
+      "call-boundary verification should reject overlapping mutable and "
+      "read-only temporary borrows");
 
   lang::MirBody disjointCallBorrows = callAliases;
   disjointCallBorrows.blocks.front().instructions.front().operands[1].place = 2;
   disjointCallBorrows.blocks.front().instructions.front().operands[1].kind =
       lang::MirOperandKind::BorrowWrite;
-  expect(lang::rebuildMirValueUses(disjointCallBorrows) &&
-             lang::verifyMirBody(disjointCallBorrows).valid(),
-         "call-boundary verification should allow mutable borrows of disjoint "
-         "sibling fields");
+  expect(
+      lang::rebuildMirValueUses(disjointCallBorrows) &&
+          lang::verifyMirBody(disjointCallBorrows, 0, nullptr, &withoutUnions)
+              .valid(),
+      "call-boundary verification should allow mutable borrows of disjoint "
+      "sibling fields");
 
   lang::MirBody sharedCallBorrows = callAliases;
   sharedCallBorrows.blocks.front().instructions.front().operands[0].kind =
@@ -7176,7 +7189,8 @@ int main() {
         });
   };
 
-  expect(callResults(*retained) == 3 && lang::verifyMirBody(*retained).valid(),
+  expect(callResults(*retained) == 3 &&
+             lang::verifyMirBody(*retained, 0, nullptr, &frontend.mir).valid(),
          "retaining a three-deep receiver chain should preserve and retire an "
          "arbitrary transient ancestry suffix");
 
@@ -7187,7 +7201,8 @@ int main() {
       });
   expect(callResults(*receiverReturn) == 3 &&
              returned != receiverReturn->loans.end() && returned->parent == 0 &&
-             lang::verifyMirBody(*receiverReturn).valid(),
+             lang::verifyMirBody(*receiverReturn, 0, nullptr, &frontend.mir)
+                 .valid(),
          "a receiver-tied return chain should retire transient ancestors and "
          "escape one normalized return loan");
 
@@ -7199,16 +7214,20 @@ int main() {
   }
   expect(projectedResults.size() == 2 &&
              projectedResults[0]->source != projectedResults[1]->source &&
-             lang::verifyMirBody(*projected).valid(),
+             lang::verifyMirBody(*projected, 0, nullptr, &frontend.mir).valid(),
          "selected receiver projections should survive canonicalization so "
          "disjoint sibling calls remain disjoint");
 
-  expect(lang::verifyMirBody(*retainedProjectedReceiver).valid() &&
-             lang::verifyMirBody(*retainedProjectedHelper).valid() &&
-             callResults(*retainedProjectedReceiver) == 1 &&
-             callResults(*retainedProjectedHelper) == 1,
-         "retaining receiver- and argument-origin call results should retire "
-         "their exact projected transient before creating the semantic child");
+  expect(
+      lang::verifyMirBody(*retainedProjectedReceiver, 0, nullptr, &frontend.mir)
+              .valid() &&
+          lang::verifyMirBody(*retainedProjectedHelper, 0, nullptr,
+                              &frontend.mir)
+              .valid() &&
+          callResults(*retainedProjectedReceiver) == 1 &&
+          callResults(*retainedProjectedHelper) == 1,
+      "retaining receiver- and argument-origin call results should retire "
+      "their exact projected transient before creating the semantic child");
 
   const auto allValuesDefined = [](const lang::MirBody &body) {
     return std::all_of(body.values.begin(), body.values.end(),
@@ -7217,11 +7236,12 @@ int main() {
                                 value.definition != 0;
                        });
   };
-  expect(allValuesDefined(*comma) && allValuesDefined(*commaReads) &&
-             lang::verifyMirBody(*comma).valid() &&
-             lang::verifyMirBody(*commaReads).valid(),
-         "comma reference expressions should evaluate earlier operands while "
-         "forwarding the right-hand place and loan identity");
+  expect(
+      allValuesDefined(*comma) && allValuesDefined(*commaReads) &&
+          lang::verifyMirBody(*comma, 0, nullptr, &frontend.mir).valid() &&
+          lang::verifyMirBody(*commaReads, 0, nullptr, &frontend.mir).valid(),
+      "comma reference expressions should evaluate earlier operands while "
+      "forwarding the right-hand place and loan identity");
 
   const auto temporaryStored =
       std::find_if(stored->loans.begin(), stored->loans.end(),
@@ -7232,7 +7252,7 @@ int main() {
   expect(temporaryStored != stored->loans.end() &&
              instructionForLoan(*stored, lang::MirInstructionKind::EndBorrow,
                                 temporaryStored->id) &&
-             lang::verifyMirBody(*stored).valid(),
+             lang::verifyMirBody(*stored, 0, nullptr, &frontend.mir).valid(),
          "a carrier-free temporary Stored loan should end at its full "
          "expression before a following owner mutation");
 }
