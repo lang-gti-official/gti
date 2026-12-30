@@ -20,7 +20,7 @@ namespace lang::regions {
 // in the type of a local, and in what an expression names. In a closure, one of
 // the function around it stands for any lifetime.
 struct BodyWrites {
-  std::unordered_map<const VariableDecl *, RegionType> locals;
+  std::unordered_map<const VariableDecl *, WrittenLocal> locals;
   std::unordered_map<const Expr *, WrittenRegions> expressions;
   // Optional type identities, separate from mandatory written lifetimes.
   std::unordered_map<const Expr *,

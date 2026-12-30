@@ -235,9 +235,9 @@ const RegionScheme &SemanticVisitor::lambdaScheme(const SemanticType &type) {
   return impl->lambdaScheme(type);
 }
 
-RegionTypes SemanticVisitor::writtenLocalType(const SchemeOwner &body,
-                                              const VariableDecl &local,
-                                              const RegionSource &fresh) {
+WrittenLocal SemanticVisitor::writtenLocalType(const SchemeOwner &body,
+                                               const VariableDecl &local,
+                                               const RegionSource &fresh) {
   return impl->writtenLocalType(body, local, fresh);
 }
 

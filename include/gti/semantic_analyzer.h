@@ -279,7 +279,7 @@ public:
                      const RegionSource &fresh) override;
   [[nodiscard]] const RegionScheme &
   lambdaScheme(const SemanticType &type) override;
-  [[nodiscard]] RegionTypes
+  [[nodiscard]] WrittenLocal
   writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
                    const RegionSource &fresh) override;
   [[nodiscard]] WrittenRegions
