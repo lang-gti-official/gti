@@ -8,6 +8,14 @@ public:
   void add(int amount) mut { this.value += amount; }
 };
 
+class Count {
+  mut int value;
+public:
+  Count(int value) : value(value) {}
+  int read() { return this.value; }
+  void add(int amount) mut { this.value += amount; }
+};
+
 int read_erased(std::erased_object& object) {
   unsafe {
     Box& box = std::restore_ref<Box>(object);
@@ -22,12 +30,21 @@ void add_erased(mut std::erased_object& object, int amount) {
   }
 }
 
-// This unrelated source helper proves that backend admission follows the
+// These unrelated source helpers prove that backend admission follows the
 // verifier's exact restoration chain rather than recognizing a stdlib name.
 unsafe Box& relay_read(std::erased_object& object) {
   unsafe {
     Box& box = std::restore_ref<Box>(object);
     return box;
+  }
+}
+
+// A mutable reference can be handed on only to an object that borrows nothing.
+// llvm_erased_class_mutable_relay_reject has the program with Box.
+unsafe mut Count& relay_mut(mut std::erased_object& object) {
+  unsafe {
+    mut Count& count = std::restore_mut<Count>(object);
+    return count;
   }
 }
 
@@ -46,5 +63,14 @@ int main() {
     mut std::erased_object& object = std::erase_mut(box);
     add_erased(object, 5);
   }
+  mut Count count{7};
+  {
+    mut std::erased_object& object = std::erase_mut(count);
+    unsafe {
+      mut Count& relayed = relay_mut(object);
+      relayed.add(4);
+    }
+  }
+  if (count.read() != 11) return 4;
   return box.read() == 12 ? 0 : 2;
 }
