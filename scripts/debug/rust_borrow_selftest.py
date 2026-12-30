@@ -282,6 +282,7 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.rust(1, "error[E0597]: `x` does not live long enough",
                                    "error: aborting due to 1 previous error"), "reject")
         self.assertEqual(self.rust(1, "error: lifetime may not live long enough"), "reject")
+        self.assertEqual(self.rust(1, "error[E0309]: the parameter type `T` may not live long enough"), "reject")
         self.assertEqual(self.rust(1, "error[E0308]: mismatched types"), "other")
         self.assertEqual(self.rust(1, "error[E0597]: `x`", "error[E0308]: mismatched"), "other")
         self.assertEqual(self.rust(1), "other")

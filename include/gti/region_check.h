@@ -431,7 +431,7 @@ formatLinkedBodies(const FrontendResult &built,
 // Part of the keys of a build that this check judges. Raise it with
 // every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "20-awaited-results-and-one-lifetime-callables";
+    "21-closure-packs-and-lifetimes-on-type-parameters";
 
 // With a report asked for, says that a build stopped before this target.
 void printUnreachedTarget(const BorrowCheckOptions &options,

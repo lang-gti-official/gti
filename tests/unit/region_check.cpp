@@ -6760,9 +6760,9 @@ GTI_UNIT_TEST(region_check_override_clauses) {
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
     }
-    RegionTypes writtenLocalType(const SchemeOwner &body,
-                                 const VariableDecl &local,
-                                 const RegionSource &fresh) override {
+    WrittenLocal writtenLocalType(const SchemeOwner &body,
+                                  const VariableDecl &local,
+                                  const RegionSource &fresh) override {
       return from.writtenLocalType(body, local, fresh);
     }
     WrittenRegions writtenRegions(const SchemeOwner &body,
@@ -11151,9 +11151,9 @@ GTI_UNIT_TEST(region_check_nonmaterial_nominal_identity_controls) {
     const RegionScheme &lambdaScheme(const SemanticType &type) override {
       return from.lambdaScheme(type);
     }
-    RegionTypes writtenLocalType(const SchemeOwner &body,
-                                 const VariableDecl &local,
-                                 const RegionSource &fresh) override {
+    WrittenLocal writtenLocalType(const SchemeOwner &body,
+                                  const VariableDecl &local,
+                                  const RegionSource &fresh) override {
       return from.writtenLocalType(body, local, fresh);
     }
     WrittenRegions writtenRegions(const SchemeOwner &body,

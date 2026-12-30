@@ -723,12 +723,12 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
     // describes.
     if (!binding.variable || owner.kind == SchemeOwner::Kind::Class)
       continue;
-    RegionTypes type =
+    WrittenLocal type =
         schemes.writtenLocalType(owner, *binding.variable, fresh);
     if (type.incomplete)
       continue;
-    if (!type.types.empty())
-      found.locals.emplace(binding.variable, std::move(type.types.front()));
+    if (type.type)
+      found.locals.emplace(binding.variable, std::move(type));
     addType(binding.variable->type(), found.judged);
   }
   // A `for` over a range states the type of its variable a second time.

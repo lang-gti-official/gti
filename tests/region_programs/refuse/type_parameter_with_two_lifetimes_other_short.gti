@@ -1,0 +1,13 @@
+// The first lifetime of `T` is that of a local.
+//! GTI-S2045
+//! native
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+struct Two<lifetime a, lifetime b> { int&<a> one; int&<b> two; Two(int&<a> one, int&<b> two) : one(one), two(two) {} };
+class Box<T> { public: T item; Box(T item) : item(item) {} };
+enum class Maybe<T> { none, some(T item) };
+T same<T>(T item) { return item; }
+int use<T>(T& item) { return 1; }
+void tag<X>() {}
+int global = 7;
+void always<T>(T item) { tag<T<static>>(); }
+int main() { int x = 1; always(Two<_, _>(x, global)); return 0; }

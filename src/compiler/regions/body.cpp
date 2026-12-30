@@ -1020,6 +1020,7 @@ private:
   }
 
   std::unordered_set<HirBindingId> writtenLocals;
+  std::unordered_set<HirBindingId> boundedLocals;
   std::unordered_set<const Expr *> writtenExpressions;
   std::unordered_map<Region, Region> openRegions;
 
@@ -1032,7 +1033,8 @@ private:
     const auto local = writes.locals.find(binding->variable);
     if (local == writes.locals.end() || !naming)
       return {};
-    const std::optional<Typed> written = types.written(*naming, local->second);
+    const std::optional<Typed> written =
+        types.written(*naming, *local->second.type);
     if (!written)
       return {};
     if (!sameShape(written->type, type) ||
@@ -1042,6 +1044,27 @@ private:
     }
     writtenLocals.insert(id);
     return written->regions;
+  }
+
+  // What `T<a>` says of `T` where a local of that type begins.
+  void requireBounds(std::uint32_t storage, Point at) {
+    if (storages[storage].root != Root::Binding || writes.locals.empty())
+      return;
+    const auto binding = std::ranges::find(
+        source->bindings, storages[storage].id, &HirBinding::id);
+    if (binding == source->bindings.end())
+      return;
+    if (const auto local = writes.locals.find(binding->variable);
+        local != writes.locals.end() && naming) {
+      requireBounds(at, local->second.bounds);
+      boundedLocals.insert(binding->id);
+    }
+  }
+  void requireBounds(Point at, const std::vector<SchemeOutlives> &bounds) {
+    for (const auto &[longer, shorter] : types.writtenBounds(*naming, bounds)) {
+      const std::vector<Region> own = ownRegions({longer, shorter});
+      flow(at, own[0], own[1], "a written lifetime");
+    }
   }
 
   // The lifetimes of this body that written ones stand for.
@@ -1133,6 +1156,7 @@ private:
         type->regions.size() != made.regions.size())
       return false;
     equate(at, made.regions, type->regions);
+    requireBounds(at, written->second.bounds);
     writtenExpressions.insert(written->first);
     return true;
   }
@@ -1219,6 +1243,7 @@ private:
       }
       equate(at, own(signature.lifetimes), lifetimes);
     }
+    requireBounds(at, all.bounds);
     writtenExpressions.insert(written->first);
     return shown;
   }
@@ -1241,7 +1266,9 @@ private:
       return;
     for (const HirBinding &binding : source->bindings)
       if (binding.variable && writes.locals.contains(binding.variable) &&
-          !writtenLocals.contains(binding.id))
+          (!writtenLocals.contains(binding.id) ||
+           (!boundedLocals.contains(binding.id) &&
+            !writes.locals.at(binding.variable).bounds.empty())))
         return unsupported("a lifetime written for a local without storage");
     for (const auto &[expression, written] : writes.expressions)
       if (!written.inherits && !writtenExpressions.contains(expression) &&
@@ -2738,6 +2765,7 @@ private:
   std::optional<std::set<MirInstructionId>> taken;
 
   void define(std::uint32_t storage, Point at) {
+    requireBounds(storage, at);
     storages[storage].filled = true;
     begun.emplace_back(storage, at);
     if (storages[storage].variable != noVariable)

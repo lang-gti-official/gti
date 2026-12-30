@@ -327,6 +327,14 @@ struct RegionTypes {
   std::optional<std::string> incomplete;
 };
 
+// The type that a body writes for a local, if it names a lifetime.
+struct WrittenLocal {
+  std::optional<RegionType> type;
+  // `T<a>` says that all of `T` outlives `a`. The body has to show that.
+  std::vector<SchemeOutlives> bounds;
+  std::optional<std::string> incomplete;
+};
+
 // What an expression in a body writes about lifetimes.
 struct WrittenRegions {
   // The class it constructs, the target of a cast, or the type before `::`.
@@ -340,6 +348,8 @@ struct WrittenRegions {
   // A bare type parameter can carry slots even when no lifetime was
   // written. Its identity is evidence only at a matching concrete call.
   std::vector<std::pair<std::size_t, GenericParameterId>> forwarded;
+  // As for a local.
+  std::vector<SchemeOutlives> bounds;
   std::optional<std::string> incomplete;
 };
 
@@ -434,7 +444,7 @@ public:
   // Both read the syntax they are given.
   //
   // The type written for a local. A parameter's is in its scheme.
-  [[nodiscard]] virtual RegionTypes
+  [[nodiscard]] virtual WrittenLocal
   writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
                    const RegionSource &fresh) = 0;
   // What a call, a construction, a cast or a qualified name writes itself,
