@@ -1,0 +1,35 @@
+// The same through three constructors.
+import std.string;
+import std.string_view;
+
+class Base<lifetime a> {
+public:
+  mut std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  int n = 0;
+  Derived(std::string_view<a> v) : Base<a>(v) {}
+};
+
+class Third<lifetime a> : public Derived<a> {
+public:
+  Third(std::string_view<a> v) : Derived<a>(v) {}
+};
+
+class Fourth<lifetime a> : public Third<a> {
+public:
+  Fourth(std::string_view<a> v) : Third<a>(v) {}
+};
+
+int main() {
+  mut std::string t{"a text that is long enough to live on the heap"};
+  {
+    Fourth<_> d{t.view()};
+    if (d.v.size() == 0u64) return 1;
+  }
+  t.push_back('x');
+  return 0;
+}

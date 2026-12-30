@@ -1,0 +1,41 @@
+// A base destructor changes the list that the constructor passed down, before
+// it is read.
+import std.vector;
+
+class Base<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Base(mut std::vector<int>&<a> values) : values(values) {}
+  virtual int go() {
+    return 0;
+  }
+  ~Base() {
+    this.values.push_back(2);
+  }
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived(mut std::vector<int>&<a> values) : Base<a>(values) {}
+  int go() override {
+    return 1;
+  }
+};
+
+class Third<lifetime a> : public Derived<a> {
+public:
+  Third(mut std::vector<int>&<a> values) : Derived<a>(values) {}
+  int go() override {
+    return 2;
+  }
+};
+
+int main() {
+  mut std::vector<int> n{};
+  n.push_back(1);
+  {
+    Third<_> d{n};
+  }
+  int& k = n[0u64];
+  return k - 1;
+}

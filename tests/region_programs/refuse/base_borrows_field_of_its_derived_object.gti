@@ -1,0 +1,24 @@
+// The object borrows from itself, so nothing in it can change.
+//! main: a mutable borrow
+import std.string;
+import std.string_view;
+
+class Base<lifetime a> {
+public:
+  mut std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  mut std::string s;
+  Derived()
+      : Base<a>("x"), s("a text that is long enough to live on the heap") {}
+};
+
+int main() {
+  mut Derived<_> d{};
+  d.v = d.s.view();
+  d.s.push_back('x');
+  return d.v.size() > 0u64 ? 0 : 1;
+}

@@ -1,0 +1,23 @@
+// What a generic base holds comes with the type argument.
+//! main: a mutable borrow
+import std.string;
+import std.string_view;
+import std.utility;
+
+class Base<T> {
+public:
+  mut T v;
+  Base(T v) : v(std::move(v)) {}
+};
+
+class Derived<T> : public Base<T> {
+public:
+  Derived(T v) : Base<T>(std::move(v)) {}
+};
+
+int main() {
+  mut std::string t{"a text that is long enough to live on the heap"};
+  Derived<std::string_view<_>> d{t.view()};
+  t.push_back('x');
+  return d.v.size() > 0u64 ? 0 : 1;
+}
