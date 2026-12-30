@@ -431,6 +431,8 @@ brk('a constant that was not judged answers no', CONSTEXPR,
     'if (refused && !context.dispensable) {', 'if (!BROKEN && refused && !context.dispensable) {')
 brk('a constant that was not judged is dropped with the question', CONSTEXPR,
     'requestSession.bodyContext->keep(std::move(keep));', '(BROKEN ? void() : requestSession.bodyContext->keep(std::move(keep)));')
+brk('a limit that is met before a constant runs answers no', CONSTEXPR,
+    '    refused = true;', '    refused = !BROKEN || result->failure != ConstantEvaluationFailure::ResourceLimit;')
 brk('a refused constant counts as reported', CONSTEXPR,
     '    if (!refusals[index].reportedBy(reported) &&', '    if (!BROKEN && !refusals[index].reportedBy(reported) &&')
 brk('a stored macro program answers for the lifetime check', CONSTEXPR,

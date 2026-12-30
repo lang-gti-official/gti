@@ -1804,8 +1804,9 @@ auto SemanticVisitor::Impl::executeStagedConstexpr(
                   callSite, ConstantEvaluationFailure::UnsupportedExpression,
                   "The code that this constant runs could not be lowered, "
                   "so its lifetimes were not checked.");
-    // A constant that has no end has none with the other checker either.
-    refused = result->failure != ConstantEvaluationFailure::ResourceLimit;
+    // So is a limit that was met before anything ran. The constant might not
+    // take that path.
+    refused = true;
   }
   if (refused && !context.dispensable) {
     ConstexprInterpreter::Refused refusal{.location = result->location,
@@ -3042,8 +3043,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
         recordLimitExhaustion(context, &CompileLimits::constexprDepth);
         context.stagingRejection = constexprFailure(
             *hir.endlessDefault, ConstantEvaluationFailure::ResourceLimit,
-            "The constexpr call depth exceeded the compiler limit of " +
-                std::to_string(compileLimits.constexprDepth) + ".");
+            // As describeLimitExhaustion says it.
+            "The constexpr call depth exceeded the request's limit of " +
+                std::to_string(compileLimits.constexprDepth) +
+                " nested calls.");
       }
       return std::nullopt;
     }

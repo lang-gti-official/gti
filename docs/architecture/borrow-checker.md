@@ -122,7 +122,9 @@ other error did. Three details matter:
 
 - A reason of the language is still a "no", with the same answer from both
   checkers: the value is false, the operation does not exist, the evaluation
-  fails or reaches a limit, or the body is not `constexpr`.
+  fails or reaches a limit while it runs, or the body is not `constexpr`. A
+  limit that is met while the code is prepared is no such reason: the constant
+  might not take that path.
 - An answer that was found with a refused constant is not kept for a later
   question, a worker or an editor (`bodyNeedSerial`).
 - A constant that only makes something more exact may be missing without an
