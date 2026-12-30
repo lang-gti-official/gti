@@ -449,6 +449,9 @@ brk('the borrow of a call is not asked for again with a body that was missing', 
     '  return withBodyDemands([&] {\n    return completeBorrowQueryOnce(',
     '  if (BROKEN)\n    return completeBorrowQueryOnce(key, result, parameters, name, site,\n                                   constructor);\n'
     '  return withBodyDemands([&] {\n    return completeBorrowQueryOnce(')
+brk('a refusal without a body that its constant needs is final', CONSTEXPR,
+    'refusal.missing = requestSession.bodyContext->neededSince(needsAtStart);',
+    'refusal.missing = BROKEN ? std::vector<const FunctionDecl *>() : requestSession.bodyContext->neededSince(needsAtStart);')
 brk('a stored macro program answers for the lifetime check', CONSTEXPR,
     '  return nativeConstants() ? nullptr : macroProofAccess();',
     # The record of evaluated constants turns the lookup off as well, today.

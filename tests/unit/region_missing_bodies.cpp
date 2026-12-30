@@ -12,6 +12,7 @@
 #include <iostream>
 #include <random>
 #include <string>
+#include <utility>
 
 namespace {
 using namespace lang;
@@ -207,5 +208,52 @@ GTI_UNIT_TEST(region_constants_missing_body_preamble) {
     }
     expect(options.preambleCache->stats().hits != 0, "no preamble was adopted");
   }
+  return failures;
+}
+
+// If the repeat does not get the body either, the refusal is reported. It is
+// neither dropped nor asked for again without end.
+GTI_UNIT_TEST(region_constants_missing_body_stays) {
+  const Files files;
+  FrontendOptions options;
+  options.borrowCheck = {};
+  options.borrowCheck.enforce = true;
+  options.trustedBodies = TrustedBodyAnalysis::Reachable;
+  options.cache = std::make_shared<FrontendCache>();
+  options.preambleCache = std::make_shared<SemanticPreambleCache>();
+  options.deferPreambleBuild = true;
+  const auto first = files.analyze(options, false);
+  expect(first.semanticValid && first.deferredPreambleBuild, "no preamble",
+         first.diagnostics);
+  if (failures != 0)
+    return failures;
+  const auto preamble = first.deferredPreambleBuild->run({}, nullptr);
+  options.deferPreambleBuild = false;
+  FrontendWorkMetrics metrics;
+  options.workMetrics = &metrics;
+  const auto rounds = [&] {
+    return std::exchange(metrics.semanticDemandRounds, 0);
+  };
+  expect(files.analyze(options, false).semanticValid && rounds() == 0,
+         "the query did not complete the body itself");
+  // From now on nothing can complete this body.
+  auto &session = (*preamble->state).*expose(SessionKey{});
+  expect(std::erase_if(session.preambleBodies,
+                       [](const auto &body) {
+                         return body.first->name().lexeme ==
+                                "readable_dereference_declaration";
+                       }) == 1,
+         "the library has no such function");
+  const auto last = files.analyze(options, false);
+  const auto errors =
+      std::ranges::count_if(last.diagnostics, [](const Diagnostic &diagnostic) {
+        return diagnostic.severity == DiagnosticSeverity::Error;
+      });
+  const auto repeats = rounds();
+  expect(!last.semanticValid && errors == 1 &&
+             last.diagnostics.front().code == "GTI-S2145" && repeats == 1,
+         "a refusal without its body, after " + std::to_string(repeats) +
+             " repeats",
+         last.diagnostics);
   return failures;
 }
