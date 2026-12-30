@@ -1,0 +1,17 @@
+// The function says that its result borrows from the argument.
+//! native
+import std.string;
+
+using Pick = (c_string, c_string) -> c_string;
+
+c_string second(c_string first, c_string second) { return second; }
+
+c_string<a> pick<lifetime a>(Pick chosen, c_string<a> text) {
+  unsafe { return chosen("a", text); }
+}
+
+int main() {
+  std::string text = std::string("a text that is long enough for the heap");
+  c_string kept = pick(second, text.c_string());
+  return kept == nullptr ? 1 : 0;
+}

@@ -830,7 +830,8 @@ brk('global: a refused borrow is not told', GLOBALS, '          } else if (!refu
 brk('global: what a raw pointer leads to is always unknown', GLOBALS, '                      return step.kind == Projection::Kind::Raw;', '                      return BROKEN || step.kind == Projection::Kind::Raw;')
 brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;')
 brk('a global is a local variable of its initializer', BODY, '    if (body.kind != MirBodyKind::Module ||\n', '    if (BROKEN || body.kind != MirBodyKind::Module ||\n')
-brk('a constant global refers to anything', BODY, 'value.regions.assign(types.slots(value.type), staticRegion);', 'value.regions.assign(types.slots(value.type), BROKEN ? temporaryRegion() : staticRegion);')
+brk('a constant global refers to anything', BODY, 'value.regions.assign(types.slots(value.type), staticRegion);', 'value.regions.assign(types.slots(value.type), BROKEN ? temporaryRegion() : staticRegion);',
+    'the global has `static` in each such slot, and a lifetime without a loan lasts as long. Only the slot of a callable differs: there the break accepts a valid constant that the line refuses')
 
 # --- initializers
 brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||')
