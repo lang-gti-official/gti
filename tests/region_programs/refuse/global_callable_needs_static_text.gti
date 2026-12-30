@@ -1,0 +1,18 @@
+// A global is not a constant: its callable can need more than its type says.
+//! module: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+import std.string_view;
+
+using Any = std::function_ptr<void(std::string_view)>;
+
+mut std::string_view<static> kept = "a";
+void keep(std::string_view<static> text) { kept = text; }
+
+Any call{keep};
+
+int main() {
+  std::string text = std::string("a text that is long enough for the heap");
+  call(text.view());
+  return 0;
+}

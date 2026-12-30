@@ -5852,8 +5852,11 @@ private:
       // is everything it refers to.
       if (instruction.destination && instruction.operands.empty() &&
           computedWhileCompiling(instruction.id)) {
-        Typed value{.type = resolve(*instruction.destination).typed.type};
-        value.regions.assign(types.slots(value.type), staticRegion);
+        // No constant holds a callable: the evaluator has no value for a
+        // function, a closure or an object that calls one. So a callable's
+        // slot belongs to a type that no part of the value has, and takes any
+        // lifetime, as in every global.
+        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);
         store(*instruction.destination, std::move(value), at, false,
               "a constant");
         break;
