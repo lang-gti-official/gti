@@ -1917,11 +1917,11 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
               std::optional<std::string> native = std::nullopt) {
   IdentityBuilder identity;
   identity.add("cache.schema", buildCacheSchema(request));
-  if (regionCheckRequired())
+  if (request.compilation().borrowCheck().needsProof())
     identity.add("region-check.required", regionRulesVersion);
-  if (nativeBorrowCheckRequested())
+  if (request.compilation().borrowCheck().enforce)
     identity.add("region-check.native-caller-store", regionRulesVersion);
-  const auto records = regionRecordMode();
+  const auto records = request.compilation().borrowCheck().records();
   if (records != RegionRecordMode::Disabled)
     identity.add(records == RegionRecordMode::Store ? "region-check.rows"
                                                     : "region-check.comparison",
@@ -5173,7 +5173,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   if (compiledLibrary) {
     try {
       CompiledLibrarySnapshot reused;
-      if (request.cache() && !needsFreshRegionAnalysis()) {
+      if (request.cache() &&
+          !request.compilation().borrowCheck().needsFreshAnalysis()) {
         const detail::CheckedLibrary checked(request);
         if (auto found = checked.find()) {
           reused = std::move(found->bytes);
@@ -5485,12 +5486,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           }
           // The key is noted with the RFC 0021 check too; what it leads to was
           // not judged.
-          if (auto object = needsFreshRegionAnalysis()
-                                ? std::nullopt
-                                : readCompilationObjects(*objectEntry, *key,
-                                                         codegen.units,
-                                                         result.cache.warning,
-                                                         false, keepsRecords)) {
+          if (auto object =
+                  request.compilation().borrowCheck().needsFreshAnalysis()
+                      ? std::nullopt
+                      : readCompilationObjects(
+                            *objectEntry, *key, codegen.units,
+                            result.cache.warning, false, keepsRecords)) {
             result.compilation.artifact =
                 BackendArtifact{.kind = BackendArtifactKind::Object,
                                 .extension = ".o",
@@ -5560,7 +5561,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
             keepsRecords);
         // A result from the cache is not analysed, so it would not be judged.
         if (lookup.status == CacheLookupStatus::Hit &&
-            !needsFreshRegionAnalysis()) {
+            !request.compilation().borrowCheck().needsFreshAnalysis()) {
           cacheProgress.update("hit; restoring executable");
           result.cache.status = BuildCacheStatus::Hit;
           result.cache.detail = lookup.detail;
@@ -5750,7 +5751,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           objectReference =
               request.cache()->root / "object-entry-v1" / *objects;
           std::error_code missing;
-          const bool reuses = !needsFreshRegionAnalysis();
+          const bool reuses =
+              !request.compilation().borrowCheck().needsFreshAnalysis();
           const auto producer =
               reuses &&
                       !managedPathDiagnostic(*request.managedOutput(),
@@ -6437,7 +6439,8 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         std::move(linkInputs), request.compilation().debugInfo(),
         ForwardedSourcePolicy{request.compilation().cppStandard(),
                               request.compilation().optimization()});
-    if (regionRecordMode() == RegionRecordMode::Store) {
+    if (request.compilation().borrowCheck().records() ==
+        RegionRecordMode::Store) {
       const bool matched =
           matchStagedRegionObjects(nativeRequest, result.compilation,
                                    importedObjects, importedRegionUnits);

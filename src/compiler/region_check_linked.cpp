@@ -1008,8 +1008,9 @@ std::optional<std::string> settleRegionCheckSetting() {
          "no check";
 }
 
-void printUncompiledBuildScript(const std::filesystem::path &script) {
-  if (regionCheckRequested())
+void printUncompiledBuildScript(const BorrowCheckOptions &options,
+                                const std::filesystem::path &script) {
+  if (options.reports())
     std::cerr << "region-check NOT JUDGED: this command does not compile the "
                  "build script "
               << script.string() << '\n';

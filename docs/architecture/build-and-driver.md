@@ -107,7 +107,7 @@ when compiler validation is disabled or callers claim all prior checks passed.
 The proof and rewrite records remain owned by the detached lowered program.
 
 The off-by-default qualification switch `GTI_NATIVE_BORROW_CHECK=1` (or
-`FrontendOptions::nativeBorrowCheck`) enables native admission for the exact
+`BorrowCheckOptions::enforce`) enables native admission for the exact
 witnessed nonstatic caller-store rule, including retained text. It requires a
 fresh complete native judgment, retained source authority and canonical optimizer replay.
 The same private context can defer an overlap between exact direct binding
@@ -188,7 +188,7 @@ observation report cannot change them. Without the
 required row, a call across the boundary remains unproved.
 
 Both modes below and qualification use
-`needsFreshRegionAnalysis()` to rule out an old executable, object or build
+`BorrowCheckOptions::needsFreshAnalysis()` to rule out an old executable, object or build
 script as proof. For diagnostic replay, `GTI_REGION_PROOF=1` appends a
 machine-readable hint to a region error without changing the verdict.
 Reporting alone leaves normal checking in charge.
@@ -203,7 +203,7 @@ sites belong only to the inspected MIR generation. The comparison never
 changes a verdict or supplies a saved judgment.
 An empty value, `0` and `off` turn it off, and an unknown value is an error. A
 body that the run doesn't judge has to be named, so **with the check on, nothing
-saved is used**. A new cache or shortcut asks `needsFreshRegionAnalysis()` before it
+saved is used**. A new cache or shortcut asks `BorrowCheckOptions::needsFreshAnalysis()` before it
 takes an earlier result, and gets a test like
 `tests/project/region_check_relinked_objects`: the second build judges the same
 bodies as the first.

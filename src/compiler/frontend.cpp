@@ -2476,10 +2476,10 @@ bool Frontend::appendTestDispatcher(
 }
 
 Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
-  options.nativeBorrowCheck |= nativeBorrowCheckRequested();
-  options.requireRegions |= regionCheckRequired() || options.nativeBorrowCheck;
-  options.retainNativeProof |= options.nativeBorrowCheck;
-  if (options.requireRegions) {
+  // Enforcing needs the complete proof, and keeps it.
+  options.borrowCheck.require |= options.borrowCheck.enforce;
+  options.retainNativeProof |= options.borrowCheck.enforce;
+  if (options.borrowCheck.require) {
     // Qualification must see the original errors and the full definitions.
     // A saved analysis without a checked region row cannot certify a body.
     // An analysis for an observer alone qualifies nothing.
@@ -3001,7 +3001,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
       (options.inspectSemantics ||
-               (options.requireRegions ||
+               (options.borrowCheck.require ||
                 (options.inspectMir && options.inspectionOnly))
            ? "\nlambda-schemes"
            : "") +
@@ -3801,7 +3801,7 @@ HirLoweringResult Frontend::lowerHir(
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
         !options.lowerEntryUnitOnly && bindPackages &&
-        !(options.requireRegions ||
+        !(options.borrowCheck.require ||
           (options.inspectMir && options.inspectionOnly)))
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
@@ -4123,7 +4123,7 @@ void Frontend::verifyLowering(
   // A persistent-storage rejection fails MIR verification. It is the
   // program's borrow error, anchored at the rejected invocation, not an ICE.
   const mir_detail::NativeBorrowVerification nativeContext;
-  const auto *native = options.nativeBorrowCheck ? &nativeContext : nullptr;
+  const auto *native = options.borrowCheck.enforce ? &nativeContext : nullptr;
   const auto persistentStorageRejection = [&](MirBorrowCheck &check,
                                               const MirProgram &program,
                                               const HirProgram &source) {
@@ -4188,7 +4188,7 @@ void Frontend::verifyLowering(
   // The capability never leaves this exact lowering transaction. Observers
   // can mutate the semantic provider, so their analysis never gets a proof and
   // nothing can be built from it. A caller that wants both is refused here.
-  if (options.nativeBorrowCheck && !options.inspectionOnly &&
+  if (options.borrowCheck.enforce && !options.inspectionOnly &&
       (options.inspectMir || options.inspectSemantics)) {
     result.diagnostics.push_back(makeDiagnostic(
         DiagnosticId::RegionProofIncomplete,
@@ -4280,18 +4280,18 @@ void Frontend::verifyLowering(
     if (inspected || !options.needsRegionFacts())
       return;
     inspected = true;
-    if (options.requireRegions && lowered.valid() && lowered.errors.empty() &&
-        lowered.diagnostics.empty() && result.inspectionGap.empty()) {
+    if (options.borrowCheck.require && lowered.valid() &&
+        lowered.errors.empty() && lowered.diagnostics.empty() &&
+        result.inspectionGap.empty()) {
       const PhaseTimeScope timeScope("region-check");
       const bool digests = options.regionObservation.enabled &&
                            options.regionObservation.digests;
       auto report = checkRegions(source, lowered.program, semantics, digests,
                                  programFollows(options));
       settleRegionBodies(source, lowered.program, semantics, report, digests);
-      const char *proof = std::getenv("GTI_REGION_PROOF");
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
-          proof && std::string_view(proof) == "1", mayLackDefinitions(options));
+          options.borrowCheck.proofHints, mayLackDefinitions(options));
       if (regionErrors->empty() && options.retainNativeProof &&
           !options.inspectMir && !options.inspectSemantics) {
         // This widest graph was structurally checked by the same lowerer and
@@ -4355,7 +4355,7 @@ void Frontend::verifyLowering(
     // borrowChecked can omit additional declarations even when the
     // inspection did not need to instantiate any extra bodies.
     const HirProgram &checked =
-        !options.requireRegions &&
+        !options.borrowCheck.require &&
                 !(options.inspectMir && options.inspectionOnly) &&
                 hir.borrowChecked
             ? *hir.borrowChecked
@@ -4581,8 +4581,9 @@ void Frontend::verifyLowering(
   }
   if (!awaitsAudited && rejectedAwaitHolds(result.mir, result.hir))
     return;
-  if (options.requireRegions && (!result.inspectionGap.empty() ||
-                                 !regionErrors || !regionErrors->empty())) {
+  if (options.borrowCheck.require &&
+      (!result.inspectionGap.empty() || !regionErrors ||
+       !regionErrors->empty())) {
     if (regionErrors && !regionErrors->empty())
       append(result.diagnostics, *regionErrors);
     if (!regionErrors || !result.inspectionGap.empty())
@@ -4627,7 +4628,7 @@ void Frontend::retainNativeRegionProof(
   // Observers can access the live provider, so this transaction cannot
   // establish unchanged pairing when either callback is configured. Keep
   // their diagnostic behavior, but do not issue execution authority.
-  if (!options.requireRegions || !options.retainNativeProof ||
+  if (!options.borrowCheck.require || !options.retainNativeProof ||
       options.inspectMir || options.inspectSemantics ||
       !(result.sourceValid && result.syntaxValid && result.semanticValid &&
         result.hirValid && result.failureMetadataValid && result.mirValid) ||
