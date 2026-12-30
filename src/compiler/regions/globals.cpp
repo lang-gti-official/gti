@@ -982,8 +982,18 @@ void mergeInvokedEffects(RegionGlobalEffects &into,
 
 } // namespace
 
-ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program)
-    : program(program) {
+bool ClosedCalls::stopsAt(const MirFunctionInstance &callee) const {
+  if (!staged || (callee.definitionKind == MirDefinitionKind::Source &&
+                  !callee.body.blocks.empty()))
+    return false;
+  const RegionRelations *const row =
+      program.regionRelations({MirBodyKind::Function, callee.id});
+  return row && row->determined;
+}
+
+ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program,
+                         bool staged)
+    : program(program), staged(staged) {
   const auto omitted = [](const auto &instances) {
     return std::ranges::any_of(instances,
                                [](const auto &one) { return one.bodyOmitted; });
@@ -1200,9 +1210,15 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
                                       instruction.unsafeOperation !=
                                           UnsafeOperationKind::None,
                                   hir, program));
-        if (callee && compiledImport(*callee, hir) &&
-            (program.importedWithoutAmbientStorage(callee->id) ||
-             plainSignature(*callee))) {
+        if (callee && calls && instruction.intrinsic == IntrinsicKind::None &&
+            instruction.dispatch == CallDispatch::Static &&
+            calls->stopsAt(*callee)) {
+          // Nothing of the program runs after the call.
+          boundary = false;
+          node.invokes.clear();
+        } else if (callee && compiledImport(*callee, hir) &&
+                   (program.importedWithoutAmbientStorage(callee->id) ||
+                    plainSignature(*callee))) {
           // The library proved that the function reaches no global, or it can
           // touch each of them and give out none.
           if (!program.importedWithoutAmbientStorage(callee->id))

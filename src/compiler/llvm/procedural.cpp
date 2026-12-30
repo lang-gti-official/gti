@@ -2545,12 +2545,21 @@ void ProceduralFrame::push(MirBlockId block, MirInstructionId op, bool macro,
 // bounded by the recipe itself, not calls. Only a source call can fail
 // inside another body; the trace keeps its single drop site.
 void ProceduralFrame::beginCleanup(MirBlockId block, MirInstructionId op,
-                                   size_t) {
+                                   bool macro) {
   Request req{ir, request};
   debit(block, op, 1, ValueBudget);
   stopIf(ir.CreateICmpUGE(ir.CreateAdd(req.read(Depth), ir.getInt64(1)),
                           req.read(DepthLimit)),
          block, op, CleanupDepthBudget);
+  if (macro) {
+    // This checked level counts even when there is no source destructor.
+    // The first unused caller slot is in bounds after the depth check.
+    // Its owner is private high-water evidence, never a live trace entry.
+    Request marker{ir,
+                   ir.CreateGEP(ir.getInt64Ty(), req.at(SyntaxWords),
+                                ir.CreateMul(req.read(Depth), ir.getInt64(3)))};
+    marker.set(0, owner);
+  }
 }
 // Keep the number of selections in the low word. The high word names
 // the sequence of enclosing aggregate sizes, used only for a write.

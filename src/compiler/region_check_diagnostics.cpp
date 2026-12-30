@@ -385,6 +385,15 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
               "directly.");
     return;
   }
+  // Where the value lives. The primary place says where its borrow leaves.
+  if ((error.returned || error.kind == "lifetime-too-short") &&
+      error.persistent == RegionCheckError::Persistent::No &&
+      !error.owner.empty() && error.ownerPlace)
+    diagnostic.related.push_back(
+        {*error.ownerPlace,
+         "'" + error.owner + "' is destroyed " +
+             (error.ownerEndsWithFunction ? "when the function returns."
+                                          : "at the end of its scope.")});
   if (error.returned) {
     diagnostic.hints.push_back(
         error.persistent == RegionCheckError::Persistent::No

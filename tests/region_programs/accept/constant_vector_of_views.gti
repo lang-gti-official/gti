@@ -1,0 +1,35 @@
+// The check that judges the running program also judges what a constant runs.
+// The earlier check could not follow the borrows through the vector.
+//! native
+import std.vector;
+
+class Reading<lifetime a> {
+  int&<a> value;
+
+public:
+  constexpr Reading(int&<a> value) : value(value) {}
+  constexpr int read() { return this.value; }
+};
+class Wrapper<lifetime a, lifetime b> {
+  Reading<a>&<b> reading;
+
+public:
+  constexpr Wrapper(Reading<a>&<b> reading) : reading(reading) {}
+  constexpr int read() { return this.reading.read(); }
+};
+constexpr std::vector<Wrapper<a, b>>
+wrap<lifetime a, lifetime b>(std::vector<Reading<a>>&<b> items) {
+  mut std::vector<Wrapper<a, b>> out{};
+  out.push_back(Wrapper<a, b>(items[0u64]));
+  return out;
+}
+constexpr int first() {
+  int n = 41;
+  mut std::vector<Reading<_>> source{};
+  source.push_back(Reading<_>(n));
+  std::vector<Wrapper<_, _>> wrapped = wrap(source);
+  return wrapped[0u64].read();
+}
+static_assert(first() == 41);
+
+int main() { return first() - 41; }

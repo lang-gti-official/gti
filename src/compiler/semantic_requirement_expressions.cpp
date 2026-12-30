@@ -189,6 +189,7 @@ auto SemanticVisitor::Impl::unevaluatedExpressionWorker(
   auto worker = std::make_unique<Impl>(
       target, sourceGraph, false, nullptr, sources, RawPointerAuditMode::Off,
       false, trustedBodies, sourceDebugProfile, compileLimits);
+  worker->nativeBorrowCheck = nativeConstants();
   if (workMetrics != nullptr)
     ++workMetrics->semanticQueryWorkers;
   // The catalog is the bulk of the request session. Once it is sealed, the

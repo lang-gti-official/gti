@@ -1,0 +1,20 @@
+// The call that evaluation does not reach doesn't hide the overwrite before it.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+struct Big {
+  int n;
+  constexpr Big(int n) : n(n) {}
+};
+int peek(Big& big) { return big.n; }
+constexpr int go(bool now) {
+  mut int q = 1;
+  int& r = q;
+  if (now) {
+    q = 2;
+    return r;
+  }
+  return peek(Big(4));
+}
+static_assert(go(true) == 2);
+
+int main() { return 0; }

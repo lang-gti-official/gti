@@ -1,0 +1,13 @@
+struct Pair<lifetime a> {
+  int&<a> held;
+  mut int count = 1;
+  constexpr Pair(int&<a> held) : held(held) {}
+};
+struct View {
+  int& value;
+  constexpr View(int& value) : value(value) {}
+};
+constexpr int& own_of<lifetime a>(Pair<a>& pair) { return pair.count; }
+constexpr void keep(mut std::vector<View>& out, Pair& pair) {
+  out.push_back(View(own_of(pair)));
+}

@@ -412,6 +412,50 @@ brk("a constructor's own lifetime need not say that it outlives the class's", TY
 brk("a constructor's unwritten lifetime has to say that it outlives the class's", TYPES + '|h',
     '(shorter < ofClass.size() &&', '(!BROKEN && shorter < ofClass.size() &&')
 
+# --- what runs during compilation is judged before it runs
+STAGED, CONSTEXPR = 'src/compiler/regions/staged.cpp', 'src/compiler/semantic_constexpr.cpp'
+SCHEMES = 'src/compiler/semantic_region_schemes.cpp'
+brk('a constant runs what the check refused', STAGED,
+    '  return !open && errors_.empty();', '  return BROKEN || (!open && errors_.empty());')
+brk('a constant is accepted if no message refuses it', STAGED,
+    'open = unproven(report, mir);', 'open =\n      BROKEN ? std::nullopt : unproven(report, mir);')
+brk('a refused body of a constant has no message', STAGED,
+    '  if (open && errors_.empty()) {', '  if (!BROKEN && open && errors_.empty()) {')
+brk('the messages of the lifetime check of a constant are lost', STAGED,
+    '  errors_ = std::move(messages);', '  if (!BROKEN) errors_ = std::move(messages);')
+brk('a verdict of a constant is not read', STAGED,
+    '    if (body.verdict != RegionVerdict::Accepted ||', '    if ((!BROKEN && body.verdict != RegionVerdict::Accepted) ||')
+brk('a body of a constant that was not judged is not noticed', STAGED,
+    '    if (!body || hasCode(mir, address, *body))', '    if (!BROKEN && (!body || hasCode(mir, address, *body)))')
+brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
+    '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
+brk('a stored macro program answers for the lifetime check', CONSTEXPR,
+    '  return nativeConstants() ? nullptr : macroProofAccess();',
+    # The record of evaluated constants turns the lookup off as well, today.
+    '  if (BROKEN && requestSession.stagedConstants)\n    requestSession.stagedConstants->instances = nullptr;\n'
+    '  return nativeConstants() && !BROKEN ? nullptr : macroProofAccess();')
+brk('the lifetime check has a store of verified programs', 'src/compiler/semantic_analyzer.cpp',
+    '  proceduralVerificationCache = nativeConstants() ? nullptr', '  proceduralVerificationCache = !BROKEN && nativeConstants() ? nullptr',
+    unnoticed='a second line: Frontend gives an enforcing analysis no such cache')
+brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_macro.cpp',
+    '        nativeConstants() ? nullptr\n        : adoptedPreamble', '        !BROKEN && nativeConstants() ? nullptr\n        : adoptedPreamble',
+    unnoticed='a second line: Frontend gives an enforcing analysis no such cache')
+brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
+    '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
+brk('a constant that only names an open type is refused', BODY,
+    'return types.staged && !holdsOpen(', 'return types.staged && !BROKEN && !holdsOpen(')
+brk('a constant that holds an open type is accepted', BODY,
+    '    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes', '    if (BROKEN)\n      return false;\n    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes',
+    unnoticed='no evaluation starts with a value of an open type')
+brk('a constant may not reach a runtime call', STAGED,
+    '    if (signature)\n', '    if (signature && !BROKEN)\n')
+brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
+    '  return row && row->determined;\n}\n\nClosedCalls::ClosedCalls', '  return !BROKEN && row && row->determined;\n}\n\nClosedCalls::ClosedCalls')
+brk('a constant does not know the lifetimes of the function around it', SCHEMES,
+    '    if (impl.currentFunctionDeclaration)\n      name(', '    if (impl.currentFunctionDeclaration && !BROKEN)\n      name(')
+brk('a constant does not know the lifetimes of the class around it', SCHEMES,
+    '    if (impl.currentClass) {\n      const RegionScheme &open = scheme({Kind::Class, *impl.currentClass});', '    if (impl.currentClass && !BROKEN) {\n      const RegionScheme &open = scheme({Kind::Class, *impl.currentClass});')
+
 # --- the check in the build's own analysis
 HIR, FRONTEND, LOWERING = (f'src/compiler/{name}.cpp' for name in ('hir_lowering', 'frontend', 'mir_body_lowering'))
 CHECKED, LINKED = 'src/compiler/regions/check.cpp', 'src/compiler/region_check_linked.cpp'
@@ -864,6 +908,14 @@ brk('written: a case names a type without a search', WRITTEN, '          addType
 SCHEMES = 'src/compiler/semantic_region_schemes.cpp'
 brk('a borrow that waits across a block is lost', BODY, '        waiting.insert(before->second);', '        if (!BROKEN) waiting.insert(before->second);')
 
+brk('an escape does not say where the owner is declared', CHECK,
+    '        error.ownerPlace = declared(storage.binding);\n', '        if (!BROKEN) error.ownerPlace = declared(storage.binding);\n')
+brk('the owner of a block is said to end with the function', CHECK,
+    '            source && endsWithFunction(*source, storage.binding);\n', '            BROKEN || (source && endsWithFunction(*source, storage.binding));\n')
+brk('a reference is named as the owner of what it borrows', CHECK,
+    '      if (std::ranges::none_of(steps, throughReference) &&\n          !named(', '      if ((BROKEN || std::ranges::none_of(steps, throughReference)) &&\n          !named(',
+    unnoticed='a borrow through a reference that escapes is reported as a missing lifetime; 2947 programs show no difference')
+
 
 def broken_sources():
     texts = {}
@@ -1082,7 +1134,7 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST\(\s*(region_(?:programs|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

@@ -3227,8 +3227,12 @@ mirFieldTypeThroughBases(const MirProgram &program,
                            MirDefinitionKind::Source ||
                        (functionTarget->definitionKind ==
                             MirDefinitionKind::Declaration &&
-                        program.checkedPackageDefinition(
-                            functionTarget->id))) &&
+                        // The program of a constant has only the signature of
+                        // a runtime function. The lifetime check then asks
+                        // for a record of what the missing body needs.
+                        (program.isStagedForNativeCheck() ||
+                         program.checkedPackageDefinition(
+                             functionTarget->id)))) &&
                       functionTarget->linkage == LanguageLinkage::Gti &&
                       index < functionTarget->parameterTypes.size() &&
                       functionTarget->parameterTypes[index] ==

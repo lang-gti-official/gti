@@ -1,0 +1,15 @@
+// The view that the constant makes outlives what it refers to.
+//! does not outlive the function
+//! native
+struct View {
+  int& value;
+  constexpr View(int& value) : value(value) {}
+};
+constexpr View<static> leak() {
+  int q = 3;
+  return View<static>(q);
+}
+constexpr int use(View<_> view) { return view.value; }
+static_assert(use(leak()) == 3);
+
+int main() { return 0; }

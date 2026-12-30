@@ -5,6 +5,7 @@
 namespace lang {
 class Frontend;
 class NativeRegionProof;
+class StagedMirProgram;
 struct MirNativeVerificationTestAccess;
 namespace mir_detail {
 
@@ -16,6 +17,7 @@ class NativeBorrowVerification final {
   NativeBorrowVerification() = default;
   friend class ::lang::Frontend;
   friend class ::lang::NativeRegionProof;
+  friend class ::lang::StagedMirProgram;
   friend struct ::lang::MirNativeVerificationTestAccess;
 
 public:

@@ -1,0 +1,16 @@
+// A constant has only the signature of a runtime function. What the function
+// does to a global is no question there, because evaluation ends at the call.
+// The check of the whole program has the body and finds no change.
+//! native
+mut int calls = 4;
+int count(int& x) { return x; }
+constexpr int read(bool now, int x) {
+  if (now) {
+    return x;
+  }
+  int& before = calls;
+  return count(x) + before;
+}
+static_assert(read(true, 3) == 3);
+
+int main() { return read(false, 3) - 7; }

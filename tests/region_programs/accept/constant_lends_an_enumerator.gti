@@ -1,0 +1,9 @@
+// An enumerator is a constant and no runtime variable, also where a constant
+// lends it to a function that takes a reference.
+enum class Mode : int8_t { ready = 0, running = 1 };
+
+constexpr bool is_ready(Mode& value) { return value == Mode::ready; }
+constexpr bool lends() { return is_ready(Mode::ready); }
+static_assert(lends());
+
+int main() { return lends() ? 0 : 1; }

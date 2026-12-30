@@ -37,6 +37,17 @@
 namespace lang {
 namespace {
 
+// A parameter, or a variable that no block or loop of the body encloses.
+bool endsWithFunction(const HirBody &body, HirBindingId id) {
+  for (const HirBinding &binding : body.bindings)
+    if (binding.id == id && binding.parameter)
+      return true;
+  return std::ranges::any_of(body.roots, [&](HirStatementId root) {
+    const HirStatement *statement = body.findStatement(root);
+    return statement && statement->binding == id;
+  });
+}
+
 // The CPU time of this thread, so other work on the machine does not count.
 struct Clock {
   static double now() {
@@ -128,11 +139,12 @@ public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes, bool digests,
                const NativeConstantCoverage *constantCoverage = nullptr,
-               bool programFollows = false)
+               bool programFollows = false, bool staged = false)
       : hir(hir), program(program), schemes(schemes), digests(digests),
         constantCoverage(constantCoverage), programFollows(programFollows),
-        types(program, schemes, digests),
+        closedCalls(hir, program, staged), types(program, schemes, digests),
         writtenTypes(schemes.declarations(), hir, program.target()) {
+    types.staged = staged;
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
     initializing = findInitializing();
@@ -250,6 +262,7 @@ private:
   const bool digests;
   const NativeConstantCoverage *constantCoverage;
   const bool programFollows;
+  const ClosedCalls closedCalls;
   TypeTable types;
   InferredTable inferred;
   // Adds to what callers of `key` provide. Overrides add to their bases, so
@@ -265,7 +278,6 @@ private:
   // Whether the program calls bodies that were judged without the overrides
   // that exist here.
   bool compiledElsewhere = false;
-  const ClosedCalls closedCalls{hir, program};
   GlobalEffectsTable localGlobals;
   GlobalEffectsTable globalRows;
   std::set<Key> globalCandidates;
@@ -2527,6 +2539,18 @@ private:
                                     : std::string_view{});
       return {};
     };
+    const auto declared = [&](HirBindingId id) -> std::optional<SourceSpan> {
+      if (source && id)
+        for (const HirBinding &binding : source->bindings)
+          if (binding.id == id && (binding.variable || binding.parameter))
+            return tokenSpan(binding.variable ? binding.variable->name()
+                                              : binding.parameter->name);
+      return std::nullopt;
+    };
+    const auto throughReference = [](const Projection &step) {
+      return step.kind == Projection::Kind::SharedReference ||
+             step.kind == Projection::Kind::MutableReference;
+    };
     error.exclusiveBorrow = loan.exclusive;
     if (loan.place.root < generated.storages.size()) {
       const auto &storage = generated.storages[loan.place.root];
@@ -2541,6 +2565,13 @@ private:
       // The compiler's own variable for a loop's range says nothing.
       if (error.borrowed.starts_with("__gti"))
         error.borrowed.clear();
+      if (std::ranges::none_of(steps, throughReference) &&
+          !named(storage.binding).starts_with("__gti")) {
+        error.owner = named(storage.binding);
+        error.ownerPlace = declared(storage.binding);
+        error.ownerEndsWithFunction =
+            source && endsWithFunction(*source, storage.binding);
+      }
     }
 
     // The first use of a mutable borrow is described by what made the borrow.
@@ -2610,20 +2641,13 @@ private:
         break;
       }
 
-    const auto throughReference = [](const Projection &step) {
-      return step.kind == Projection::Kind::SharedReference ||
-             step.kind == Projection::Kind::MutableReference;
-    };
     if (origin.what == "a destructor" && source &&
         access.place.root < generated.storages.size() &&
         std::ranges::any_of(loan.place.projections, throughReference)) {
       const HirBindingId id = generated.storages[access.place.root].binding;
       error.destroyer = named(id);
-      for (const HirBinding &binding : source->bindings)
-        if (id && binding.id == id && !error.destroyer.empty())
-          error.destroyerPlace =
-              tokenSpan(binding.variable ? binding.variable->name()
-                                         : binding.parameter->name);
+      if (!error.destroyer.empty())
+        error.destroyerPlace = declared(id);
     }
 
     findLaterUse(key, body, generated, access.at, conflict.holder, named,
@@ -3270,6 +3294,17 @@ RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
   const auto start = Clock::now();
   RegionCheckReport report =
       ProgramCheck(hir, mir, schemes, digests, nullptr, programFollows).run();
+  report.hasMir = true;
+  report.microseconds = since(start);
+  return report;
+}
+
+RegionCheckReport regions::checkStaged(const HirProgram &hir,
+                                       const MirProgram &mir,
+                                       RegionSchemeProvider &schemes) {
+  const auto start = Clock::now();
+  RegionCheckReport report =
+      ProgramCheck(hir, mir, schemes, false, nullptr, false, true).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;

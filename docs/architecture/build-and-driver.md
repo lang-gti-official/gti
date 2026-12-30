@@ -166,12 +166,15 @@ MIR also has an explicit native-proof-required admission marker. It records
 an obligation, not a successful check. Ordinary whole-program, program-aware
 body, loan and optimization-coherence verification reject it before receipt
 lookup or caller verification hints. Optimization, frontend success and lowered
-admission likewise require authority. Legacy staged encoding, macro identity
-construction/restoration and constant execution reject it rather than erase
-the requirement or treat a trusted-staging flag as proof. Native qualification
-sets the marker before lowering creates retaining snapshots. Constant/macro
-execution and serialized native authority still require their own connected
-admission paths; ordinary staging does not inherit contextual authority.
+admission likewise require authority. Legacy staged encoding and the constant
+execution of a bare `MirProgram` reject it rather than erase the requirement or
+treat a trusted-staging flag as proof. Native qualification sets the marker
+before lowering creates retaining snapshots. Constants and macros have an
+admission path of their own: a native `StagedMirProgram` exists only after the
+lifetime check accepted its MIR (see
+[the borrow checker](borrow-checker.md#what-runs-during-compilation)). The
+identity of a macro unit names that check. Such programs and proofs are not
+stored, and the preamble cache key names the mode.
 
 Qualification rechecks source-backed records. Executable/object keys,
 build-script host input records, checked-library shortcuts and detached bundle
@@ -1452,6 +1455,20 @@ unavailable reuse, ineligible keys, cold lookups, failed validation and local
 or session hits. These are events, so late demands can retry a lookup.
 `demandFallbacks` counts restarts in complete analysis.
 
+Three additional work lines split body counts between `macro`, `constant`
+and `application`. `attempts` counts fresh preparations including retries,
+`prepared` counts successful ones, `executions` counts evaluator entries
+and `replays` counts reused answers. `prepareUs`, `executeUs` and `replayUs`
+measure the corresponding intervals in microseconds, excluding nested
+work counted in its own category. For macros, `memoryHits` and `proofHits`
+distinguish resident programs from decoded proofs. `proofUs` measures the
+probe and any restoration. `plans` and `images` count native lowering plans
+and image compilations with `planUs` and `imageUs` reporting their costs.
+Execution includes worker acquisition and transport. Caller checking
+is outside these intervals. The LSP frontend
+trace reports these categories for each request as `macroWork`,
+`constantWork` and `applicationWork`.
+
 The counts come from `gti/work_census.h`. They are process-wide and cover
 every frontend the command ran, so staged constant and macro programs and
 isolated body checks are included. A count rises when the work runs, whether
@@ -1578,8 +1595,15 @@ use the same worker limit as ordinary project lowering and verification.
 Checks still complete before interpretation and report in program order.
 The interpreter runs the invocation once on the requesting thread.
 
-Project builds on macOS and Linux can also restore a verified procedural macro
-program from an earlier compiler process. The frontend checks the current
+Native execution first looks for a
+[verified producer](semantic-analysis.md#reusing-a-verified-producer).
+A valid proof can skip staging through verification. Source-built packages
+and the application can share that work in one command. A reference to an
+already owned package program preserves its storage identity. It cannot
+authorize skipping verification if the proof is unavailable.
+
+During staging, project builds on macOS and Linux can also restore a
+procedural macro program from an earlier compiler process. The frontend checks the current
 macro and its reachable helpers and constructs their HIR. The cache key covers
 the checked HIR, admitted source bytes and parser tokens of its source
 dependencies, type and borrow contracts, target and failure metadata.
@@ -1988,7 +2012,11 @@ that the edit links to equals the whole program's: static storage, the code
 that initializes it before `main` and the dispatch tables. The inventory may differ only
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
-identity, and lambdas by their source. `GTI_EDIT_COMPARE_DUMP=<dir>`
+identity, and lambdas by their source. A function-item type names its semantic
+declaration, which both analyses share. A cleanup field keeps its declaration
+symbol even when local binding numbers change. Calls and callable signatures name
+instances, which the comparison resolves by persistent identity.
+`GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there.
 
 An omitted lambda has no checked declaration to supply its effects.

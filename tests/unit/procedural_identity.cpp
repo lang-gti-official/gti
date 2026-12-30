@@ -5,10 +5,12 @@
 #include "gti/mir_verification_cache.h"
 #include "unit_test.h"
 #include <unistd.h>
+#include <utility>
 
 GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   gti_unit::useEarlierBorrowCheck(
-      "the evaluation of constants, which comes before the native proof");
+      "the inputs of a stored macro program, which a native analysis has not");
+
   using namespace lang;
   using namespace lang::driver::worker;
   auto root =
@@ -25,19 +27,13 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   // Isolate pre-staging inputs from the native library key. The ordinary
   // interpreter never fingerprints these source units for the AOT driver.
   SourceGraph graph;
-  const auto inputs = [&](const TargetInfo &target,
-                          std::vector<FunctionId> pending = {},
-                          size_t depth = 1) {
-    return mir_detail::StagedProgramCodec::producerInputs(
-        graph, result.sources, target, nullptr, graph.entryUnit(),
-        unit->syntaxTypes(), std::move(pending), depth);
+  using Codec = mir_detail::StagedProgramCodec;
+  const auto inputs = [&](const TargetInfo &target) {
+    return Codec::producerTarget(target);
   };
   auto target = TargetInfo::host();
   const auto baseline = inputs(target);
   require(!baseline.empty());
-  require(inputs(target, {1, 2}) == inputs(target, {2, 1}));
-  require(inputs(target, {1}) != inputs(target, {2}));
-  require(inputs(target, {}, 2) != baseline);
   auto changedTarget = target;
   changedTarget.dataLayout = TargetDataLayout::unsupported();
   require(inputs(changedTarget) != baseline);
@@ -48,7 +44,12 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
   ++changedTarget.build.optimization;
   require(inputs(changedTarget) != baseline);
   graph = result.sourceGraph;
-  require(inputs(target).empty());
+  const auto evidence = [&] {
+    std::vector<MacroObservation> prior;
+    return Codec::producerInputs(graph, result.sources, graph.entryUnit(),
+                                 nullptr, {}, {}, prior);
+  };
+  require(evidence().empty());
   // Request parser fingerprints without installing a global native driver.
   struct EmptyStore final : StagedMacroStore {
     std::optional<std::string> read(std::string_view) const override {
@@ -64,15 +65,37 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_identity) {
       {stdlib / "prelude.gti"}, {}, {stdlib});
   require(parsed.semanticValid);
   graph = parsed.sourceGraph;
-  const auto fresh = inputs(target);
+  const auto fresh = evidence();
   require(!fresh.empty());
   const auto dependency = graph.sourceUnitForPath(
       (root / "tests/project/verified_macro_unit/library.gti").string());
   require(dependency != 0);
-  // Main 65bfcf66a removed SourceUnit::verifiedProjectBodies, the runtime
-  // scheduling flag this step used to set; producer inputs never read it.
-  if (inputs(target) != fresh)
-    throw std::runtime_error("producer inputs are not stable");
+  // Edited application rows schedule runtime bodies. Package-supplied
+  // facts and the profile of the verification store are separate inputs.
+  auto recorded = std::make_shared<CheckedPackageEntries>();
+  recorded->application = true;
+  recorded->scope = "previous-build";
+  auto checked = std::make_shared<CheckedPackageFunctions>();
+  checked->emplace(17, CheckedPackageFunction{.nativeEntry = true});
+  recorded->checked.emplace(
+      std::as_const(graph).findUnit(dependency)->path.string(), checked);
+  graph.attachApplicationEntries(recorded);
+  require(std::as_const(graph).findUnit(dependency)->recordedBodies);
+  require(evidence() == fresh);
+  std::vector<MacroObservation> prior;
+  std::string fromSource;
+  const auto configured = [&](std::string_view profile,
+                              std::string_view packages) {
+    return Codec::producerInputs(graph, result.sources, graph.entryUnit(),
+                                 nullptr, profile, packages, prior, &fromSource,
+                                 "k1111");
+  };
+  const auto source = configured("k1111", {});
+  require(!source.empty() && source == fromSource);
+  const auto consumer = configured("k1110", "package-a");
+  require(!consumer.empty() && consumer != source && fromSource == source);
+  require(configured("k1110", "package-b") != consumer && fromSource == source);
+  require(configured("k1010", "package-a") != consumer && fromSource == source);
   const auto plan = ProceduralLowering::macro(unit);
   const auto env = currentLibraryEnvironment();
   require(env.has_value());

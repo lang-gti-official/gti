@@ -297,6 +297,36 @@ def saving(root, namespace):
     assert len(kinds) == 3, kinds
 
 
+def producers(root, namespace):
+    """Unsaved buffers share verified code, never a previous invocation."""
+    main, library = program(root, "producers")
+    before = records(namespace)
+    server = Server(root, namespace, GTI_MACRO_DISABLE_REPLAY="1")
+
+    def prepare_count():
+        return len(re.findall(r"^macro-proof .* staged=1 ", server.text(), re.M))
+
+    try:
+        for value in (1, 2, 3):
+            previous = len(server.text())
+            assert server.diagnostics(main, server.write(main, MACRO % (value, ""))) == []
+            log = server.text()[previous:]
+            assert re.search(r"^macro-request .* name=choose ", log, re.M), log[-1800:]
+            if value > 1:
+                assert re.search(r"^macro-proof .* state=hit staged=0 ", log, re.M), log[-1800:]
+            assert prepare_count() == 1, log[-1800:]
+        # An overlay changes a helper. Its restored caller must now fail at
+        # the new invocation, including after a second edit of that caller.
+        server.write(library, LIBRARY % ("", -10))
+        for value in (4, 5):
+            messages = server.diagnostics(main, server.write(main, MACRO % (value, "")))
+            assert any("wrong" in text for text in messages), messages
+            assert prepare_count() == 2, server.text()[-1800:]
+    finally:
+        server.stop()
+    assert records(namespace) == before, records(namespace) - before
+
+
 def ends(root, namespace):
     """Exit, kill and exit in the middle of a compilation leave no worker."""
     main, library = program(root, "ends")
@@ -321,7 +351,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="gti-native-lsp-") as directory:
             root = Path(directory).resolve()
-            for case in (default_engine, refusal, lost_worker, replaced_versions, saving, ends):
+            for case in (default_engine, refusal, lost_worker, replaced_versions, saving, producers, ends):
                 case(root, namespace)
                 print(f"{case.__name__} passed", flush=True)
     finally:

@@ -1,0 +1,12 @@
+// A constant can lend a temporary to a call that it does not reach.
+//! native
+struct Big { int n; constexpr Big(int n) : n(n) {} };
+int peek(Big& big) { return big.n; }
+constexpr int go(bool now) {
+  if (now) {
+    return 3;
+  }
+  return peek(Big(4));
+}
+static_assert(go(true) == 3);
+int main() { return go(false) - 4; }
