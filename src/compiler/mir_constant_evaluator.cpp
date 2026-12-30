@@ -1187,13 +1187,8 @@ private:
         owner = &program.module();
       // Storage without an initializer body in this program stays outside
       // the profile, as before, rather than becoming an authoritative error.
-      // In a native program nothing else has said yet that it is a runtime
-      // variable: the lifetime check is content with any global.
       if (!owner)
-        return {.failure =
-                    program.requiresNativeBorrowProof()
-                        ? ConstantEvaluationFailure::NonConstantReference
-                        : ConstantEvaluationFailure::UnsupportedExpression};
+        return {.failure = ConstantEvaluationFailure::UnsupportedExpression};
       if (std::find(initializedStorageBodies.begin(),
                     initializedStorageBodies.end(),
                     owner) != initializedStorageBodies.end())
