@@ -311,7 +311,9 @@ brk("unborrowed: a thread's task need not be static", 'function.intrinsic == Int
 brk('unborrowed: a released task need not be static', 'function.intrinsic == IntrinsicKind::AsyncTaskRelease)', 'function.intrinsic == IntrinsicKind::AsyncTaskRelease && !BROKEN)')
 brk('unborrowed: an adopted task need not be static', 'function.intrinsic == IntrinsicKind::AsyncTaskAdopt)', 'function.intrinsic == IntrinsicKind::AsyncTaskAdopt && !BROKEN)')
 brk('destructor: whether it is written is flipped', '    const ClassTypeInfo *published =\n', '    if (BROKEN) scheme.destructor.written = !scheme.destructor.written;\n    const ClassTypeInfo *published =\n')
-brk('destructor: its promise not to use the borrows is flipped', '.unobserved = info.unobservedDrop}', '.unobserved = info.unobservedDrop != BROKEN}')
+brk('destructor: its promise not to use the borrows is flipped', '    const ClassTypeInfo *published =\n', '    if (BROKEN) scheme.destructor.unobserved = !scheme.destructor.unobserved;\n    const ClassTypeInfo *published =\n')
+brk('destructor: what the compiler owns is not destroyed', '            use.destroyed || (info.destructor.has_value()', '            (use.destroyed && !BROKEN) || (info.destructor.has_value()')
+brk('destructor: a task does not use what it borrows', '(use.destroyed && !task)', '(use.destroyed && (BROKEN || !task))')
 
 
 source = INTRINSICS

@@ -134,6 +134,19 @@ brk('a moved value keeps its destructor', BODY, '        output.problem.variable
 brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, into);\n    return;\n  case Kind::Lambda',
     '      observe(argument(value, i), BROKEN, into);\n    return;\n  case Kind::Lambda')
 
+brk('what is owned through a raw pointer is not destroyed', TYPES, '        scheme->destructor.written && destroysUnseen(value, met, 0)) {',
+    '        !BROKEN && scheme->destructor.written && destroysUnseen(value, met, 0)) {')
+brk('an owner through raw pointers in another one destroys nothing', TYPES, '    return scheme->destructor.written && destroysUnseen(value, met, depth);',
+    '    return !BROKEN && scheme->destructor.written && destroysUnseen(value, met, depth);')
+brk('an owner through raw pointers holds exactly its type', TYPES, '    if ((!itself && open(owned.type)) ||', '    if ((!BROKEN && !itself && open(owned.type)) ||')
+brk('a value in place can be of a derived class', TYPES, '  std::vector<Unseen> found;\n', '  std::vector<Unseen> found;\n  if (BROKEN) return {{argument(value, 0), false}};\n')
+
+brk('a raw pointer of an owner leads to nothing that it destroys', TYPES, '    if (kind == Kind::RawPointer && !next.type.arguments.empty()) {',
+    '    if (!BROKEN && kind == Kind::RawPointer && !next.type.arguments.empty()) {')
+brk('a read-only pointer of an owner leads to what it destroys', TYPES, '      if (next.type.pointerAccess == AccessMode::Mutable)\n        found', '      if (BROKEN || next.type.pointerAccess == AccessMode::Mutable)\n        found')
+brk('raw storage of an owner has nothing in it', TYPES, '        CompilerCapabilityTypeKind::UninitializedStorage)\n      for (std::size_t i = 0;',
+    '        CompilerCapabilityTypeKind::UninitializedStorage)\n      if (!BROKEN) for (std::size_t i = 0;')
+
 # --- what is seen of a loan
 brk('a loan that a caller made passes for one of the body', BODY, '    if (!loan || madeLoans.contains(loan->id))\n',
     '    if (BROKEN || !loan || madeLoans.contains(loan->id))\n')
@@ -369,6 +382,14 @@ brk('an operand borrows the receiver in its first block only', BODY,
 brk('taking an address is no access', BODY,
     '      access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type',
     '      if (BROKEN) {\n        use(place.storage, at);\n        passedOn = true;\n      } else\n        access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type')
+brk('the address for a reference field is no access', BODY,
+    '      access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type',
+    '      if (BROKEN && body.kind == MirBodyKind::Constructor) {\n        use(place.storage, at);\n        passedOn = true;\n      } else\n        access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type')
+brk('a field borrows before the address of its argument is taken', BODY,
+    'const bool address = instruction.operation == MirOperation::AddressOf;',
+    'const bool address = instruction.operation == MirOperation::AddressOf;\n          if (BROKEN && address)\n            continue;')
+brk('a field borrows at the first address of its parameter', BODY,
+    '!fills(loan, instruction.hirValue)', '(!BROKEN && !fills(loan, instruction.hirValue))')
 brk('an operand without an access goes unnoticed', BODY,
     '    if (usesPlace(operand) && !passedOn &&', '    if (!BROKEN && usesPlace(operand) && !passedOn &&',
     unnoticed='every kind of operand has a rule; this is for a kind that comes later')

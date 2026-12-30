@@ -131,6 +131,8 @@ std::size_t firstCapture(const SemanticType &closure) {
 // with a destructor of its own is answered before the limit is asked, so such
 // a chain may be one class longer than one without.
 constexpr std::size_t depthLimit = 24;
+// How many types behind raw pointers one destruction looks at.
+constexpr std::size_t mostUnseen = 256;
 
 // One number for each declaration of a class or an enum.
 std::size_t declarationOf(const SemanticType &type) {
@@ -2802,7 +2804,8 @@ void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
   case Kind::Array:
   case Kind::TypePack:
     for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-      observe(argument(value, i), exact, into);
+      // Behind an owner too, an element is of the type that is written.
+      observe(argument(value, i), true, into);
     return;
   case Kind::UniqueOwner:
   case Kind::SharedPointer:
@@ -2843,8 +2846,8 @@ void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
     // A destructor that promises not to look at the elements still destroys
     // them, and they are judged by their own destructors.
     if (scheme->destructor.written)
-      for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-        observe(argument(value, i), false, into);
+      for (const auto &[owned, itself] : destroyedUnseen(value))
+        observe(owned, itself, into);
     --into.around[id];
     return;
   }
@@ -2869,6 +2872,82 @@ const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
     observe(value, true, into);
     return result;
   });
+}
+
+// What a destructor that promises not to look at the elements may destroy
+// without a member that shows it: objects of the type arguments, and those
+// that a raw pointer or storage without a value of its own leads to.
+std::vector<TypeTable::Unseen> TypeTable::destroyedUnseen(const Typed &value) {
+  const auto capability = [&](const SemanticType &type) {
+    const auto owner = type.kind == Kind::Class
+                           ? program.findClassByType(type)
+                           : program.classInstances().end();
+    return owner == program.classInstances().end()
+               ? CompilerCapabilityTypeKind::None
+               : owner->compilerCapability;
+  };
+  const CompilerCapabilityTypeKind own = capability(value.type);
+  const bool inPlace = own == CompilerCapabilityTypeKind::MutexStorage ||
+                       own == CompilerCapabilityTypeKind::OptionalStorage ||
+                       own == CompilerCapabilityTypeKind::ThreadHandle;
+  std::vector<Unseen> found;
+  for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
+    found.push_back({argument(value, i), inPlace});
+  std::vector<Typed> met{value};
+  std::vector<Typed> work;
+  const auto below = [&](const Typed &outer) {
+    for (const auto &[member, child] : members(outer))
+      work.push_back(child);
+  };
+  below(value);
+  while (!work.empty()) {
+    const Typed next = std::move(work.back());
+    work.pop_back();
+    const Kind kind = next.type.kind;
+    if (kind == Kind::Array || kind == Kind::TypePack) {
+      for (std::size_t i = 0; i < next.type.arguments.size(); ++i)
+        work.push_back(argument(next, i));
+      continue;
+    }
+    if (kind == Kind::RawPointer && !next.type.arguments.empty()) {
+      // Nothing is destroyed through a read-only pointer.
+      if (next.type.pointerAccess == AccessMode::Mutable)
+        found.push_back({argument(next, 0), false});
+      work.push_back(argument(next, 0));
+      continue;
+    }
+    if ((kind != Kind::Class && kind != Kind::Enum) ||
+        std::ranges::any_of(met, [&](const Typed &seen) {
+          return seen.type == next.type && seen.regions == next.regions;
+        }))
+      continue;
+    // A type can keep growing.
+    if (met.size() >= mostUnseen) {
+      fail("a type whose parts nest too deeply to judge its destruction");
+      break;
+    }
+    met.push_back(next);
+    if (capability(next.type) ==
+        CompilerCapabilityTypeKind::UninitializedStorage)
+      for (std::size_t i = 0; i < next.type.arguments.size(); ++i) {
+        found.push_back({argument(next, i), true});
+        work.push_back(found.back().object);
+      }
+    // A destructor of its own answers for what is behind it.
+    if (const RegionScheme *scheme = declaration(next.type);
+        scheme && !scheme->destructor.written)
+      below(next);
+  }
+  return found;
+}
+
+bool TypeTable::destroysUnseen(const Typed &value,
+                               std::vector<SemanticType> &met,
+                               std::size_t depth) {
+  for (const auto &[owned, itself] : destroyedUnseen(value))
+    if ((!itself && open(owned.type)) || runsDestructor(owned, met, depth + 1))
+      return true;
+  return false;
 }
 
 bool TypeTable::runsDestructor(const Typed &value,
@@ -2906,7 +2985,7 @@ bool TypeTable::runsDestructor(const Typed &value,
     for (const auto &[member, child] : members(value))
       if (runsDestructor(child, met, depth + 1))
         return true;
-    return false;
+    return scheme->destructor.written && destroysUnseen(value, met, depth);
   }
   default:
     return false;
@@ -2951,6 +3030,11 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
       return;
     const std::size_t id = declarationOf(value.type);
     if (scheme->destructor.written && !scheme->destructor.unobserved) {
+      found.push_back(path);
+      return;
+    }
+    if (std::vector<SemanticType> met;
+        scheme->destructor.written && destroysUnseen(value, met, 0)) {
       found.push_back(path);
       return;
     }

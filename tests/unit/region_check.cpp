@@ -4755,6 +4755,81 @@ int main() {
                {}, {}, true) != 0;
 }
 
+// A reference field of an enum without a copy takes only the address of its
+// argument. The field has its borrow from there on: what the initializer list
+// evaluates before it is free, and what comes after it is not.
+GTI_UNIT_TEST(region_check_address_for_a_field) {
+  const std::string tree = R"(
+import std.memory;
+import std.utility;
+enum Tree { leaf, node(std::unique_ptr<int> value), };
+void change(mut Tree& tree) { tree = Tree::leaf; }
+void see(const Tree* tree) {}
+void look(Tree& tree) {}
+)";
+  return check("the address for a reference field", tree + R"(
+class Whole { mut Tree& tree; public: Whole(mut Tree& tree) : tree((tree)) {} };
+class Read { Tree& tree; public: Read(Tree& tree) : tree(tree) {} };
+class Earlier {
+  Tree* at = nullptr; mut Tree& tree;
+public:
+  Earlier(mut Tree& tree) : at(&tree), tree(tree) {}
+};
+class Later {
+  mut Tree& tree; Tree* at = nullptr;
+public:
+  Later(mut Tree& tree) : tree(tree), at(&tree) {}
+};
+class Inside {
+  mut Tree& tree;
+public:
+  Inside(mut Tree& tree) : tree(tree) { see(&tree); change(this.tree); }
+};
+class Base { public: mut Tree& tree; Base(mut Tree& tree) : tree(tree) {} };
+class Derived : public Base { public: Derived(mut Tree& tree) : Base(tree) {} };
+class DerivedInside : public Base {
+public:
+  DerivedInside(mut Tree& tree) : Base(tree) { see(&tree); change(this.tree); }
+};
+int lent_before() {
+  mut Tree tree = Tree::leaf;
+  Tree& other = tree;
+  mut Whole whole{tree};
+  look(other);
+  return 0;
+}
+int main() {
+  mut Tree tree = Tree::leaf;
+  { mut Whole one{tree}; }
+  { mut Earlier one{tree}; }
+  { mut Derived one{tree}; }
+  { Read one{tree}; }
+  return 0;
+}
+)",
+               {{"Whole::constructor", accepted},
+                {"Read::constructor", accepted},
+                {"Earlier::constructor", accepted},
+                {"Later::constructor", rejected},
+                {"Inside::constructor", rejected},
+                {"Base::constructor", accepted},
+                {"Derived::constructor", accepted},
+                {"DerivedInside::constructor", rejected},
+                {"lent_before", rejected},
+                {"main", accepted}},
+               {}, {}, true) +
+         // Both fields would have the only mutable borrow.
+         check("one argument for two fields", tree + R"(
+class Two {
+  mut Tree& first; mut Tree& second;
+public:
+  Two(mut Tree& tree) : first(tree), second(tree) {}
+};
+int main() { return 0; }
+)",
+               {{"Two::constructor", rejected}}, {}, {}, true);
+}
+
 // The address of a place is a read of it, wherever the place is. For one behind
 // a raw pointer, it is a read of the pointer.
 GTI_UNIT_TEST(region_check_addresses) {
@@ -6734,6 +6809,123 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
         expect("boxed", true, {true}, false, "nest too deeply");
         return failures;
       });
+}
+
+// A destructor that promises not to look at the elements still destroys them.
+// Raw pointers to them say nothing, only the type arguments do.
+GTI_UNIT_TEST(region_check_destruction_behind_pointers) {
+  return askTypes(
+      R"(
+import std.memory;
+import std.mutex;
+import std.string;
+class View<lifetime a> { public: std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {} };
+class Peek<lifetime a> { public: std::string_view<a> value;
+  Peek(std::string_view<a> value) : value(value) {} ~Peek() { auto last = this.value.size(); } };
+interface Look<lifetime a> { int look(int&<a> at); };
+[[unsafe_drop_unobserved]] class Keep<T> { mut T* at = nullptr;
+  public: Keep() {} ~Keep() {} };
+class Chain<T> { mut Keep<Chain<T>> next; mut Keep<T> item;
+  public: Chain() {} };
+[[unsafe_drop_unobserved]] class Fixed<lifetime a> { mut Peek<a>* at = nullptr;
+  public: Fixed() {} ~Fixed() {} };
+[[unsafe_drop_unobserved]] class FixedView<lifetime a> {
+  mut View<a>* at = nullptr; public: FixedView() {} ~FixedView() {} };
+[[unsafe_drop_unobserved]] class Cursor<lifetime a> {
+  mut const Peek<a>* at = nullptr; public: Cursor() {} ~Cursor() {} };
+struct Slot<lifetime a> { mut std::uninitialized<Peek<a>> raw{}; Slot() {} };
+[[unsafe_drop_unobserved]] class Stored<lifetime a> { mut Slot<a> slot{};
+  public: Stored() {} ~Stored() {} };
+class Leaks<lifetime a> { mut Peek<a>* at = nullptr; public: Leaks() {} };
+class Shape<lifetime a> { public: std::string_view<a> value;
+  Shape(std::string_view<a> value) : value(value) {}
+  virtual int sides() { return 0; } };
+int lockedShape(std::mutex<Shape<_>>& x) { return 0; }
+int lockedShapes(std::mutex<Shape<_>[2]>& x) { return 0; }
+int sharedShape(std::shared_ptr<Shape<_>>& x) { return 0; }
+int fixed(Fixed<_>& x) { return 0; }
+int fixedView(FixedView<_>& x) { return 0; }
+int cursor(Cursor<_>& x) { return 0; }
+int stored(Stored<_>& x) { return 0; }
+int leaks(Leaks<_>& x) { return 0; }
+int lockedPlain(std::mutex<View<_>>& x) { return 0; }
+int locked(std::mutex<Peek<_>>& x) { return 0; }
+int quiet(Keep<View<_>>& x) { return 0; }
+int loud(Keep<Peek<_>>& x) { return 0; }
+int twice(Keep<Keep<Peek<_>>>& x) { return 0; }
+int any(Keep<Look<_>>& x) { return 0; }
+int shared(std::shared_ptr<Peek<_>>& x) { return 0; }
+int plain(std::shared_ptr<View<_>>& x) { return 0; }
+int chain(Chain<View<_>>& x) { return 0; }
+int loudChain(Chain<Peek<_>>& x) { return 0; }
+int main() { return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        int failures = 0;
+        for (const auto &[name, destroys] :
+             {std::pair("quiet", false), std::pair("loud", true),
+              std::pair("twice", true), std::pair("any", true),
+              std::pair("shared", true), std::pair("plain", false),
+              std::pair("chain", false), std::pair("loudChain", true),
+              std::pair("lockedShape", false), std::pair("lockedShapes", false),
+              std::pair("sharedShape", true), std::pair("fixed", true),
+              std::pair("fixedView", false), std::pair("cursor", false),
+              std::pair("stored", true), std::pair("leaks", false),
+              std::pair("lockedPlain", false), std::pair("locked", true)}) {
+          const SemanticType type =
+              named(name).parameterTypes.front().arguments[0];
+          // Both answers decide whether the end of a variable counts.
+          if (types.destroys(type) != destroys ||
+              types.observed(type) != std::vector{destroys}) {
+            std::cerr << name << ": another destruction "
+                      << types.destroys(type) << '\n';
+            ++failures;
+          }
+        }
+        return failures;
+      });
+}
+
+// The object behind the pointer may end before what its destructor reads, and
+// without such a destructor nothing is read.
+GTI_UNIT_TEST(region_check_shared_owner_ends) {
+  return check("shared owner ends", R"(
+import std.memory;
+import std.string;
+import std.utility;
+class View<lifetime a> { public: std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {} };
+class Peek<lifetime a> { public: std::string_view<a> value;
+  Peek(std::string_view<a> value) : value(value) {} ~Peek() { auto last = this.value.size(); } };
+[[unsafe_drop_unobserved]] class Keep<T> { mut T* at = nullptr;
+  public: Keep() {} ~Keep() {} void hold(T value) mut {} };
+void take(std::shared_ptr<Peek<_>> given) {}
+int held() { mut Keep<Peek<_>> kept{}; std::string x{"one"}; kept.hold(Peek<_>(x.view()));
+  return 0; }
+int heldQuietly() { mut Keep<View<_>> kept{}; std::string x{"one"};
+  kept.hold(View<_>(x.view())); return 0; }
+int late() { mut std::shared_ptr<Peek<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); return 0; }
+int inOrder() { std::string x{"one"}; mut std::shared_ptr<Peek<_>> kept{};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); return 0; }
+int quiet() { mut std::shared_ptr<View<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<View<_>>(View<_>(x.view())); return 0; }
+int givenAway() { mut std::shared_ptr<Peek<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); take(std::move(kept));
+  return 0; }
+int changed() { mut std::string x{"one"}; mut std::shared_ptr<Peek<_>> kept{};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); x = std::string("two"); return 0; }
+int main() { return held() + heldQuietly() + late() + inOrder() + quiet() +
+  givenAway() + changed(); }
+)",
+               {{"held", rejected},
+                {"heldQuietly", accepted},
+                {"late", rejected},
+                {"inOrder", accepted},
+                {"quiet", accepted},
+                {"givenAway", accepted},
+                {"changed", rejected, "conflicts with a borrow"}});
 }
 
 // LC-4: a type that is taken by something that is taken is given.

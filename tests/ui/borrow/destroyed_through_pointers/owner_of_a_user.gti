@@ -1,0 +1,27 @@
+// The promise of the attribute is about the owner's own destructor. The value
+// in its storage is still destroyed, although no type argument names it.
+import std;
+
+class Note {
+public:
+  std::string_view text;
+  Note(std::string_view text) : text(text) {}
+  ~Note() { std::println(this.text); }
+};
+[[unsafe_drop_unobserved]] class Keep {
+  mut std::uninitialized<Note> raw{};
+
+public:
+  Keep(Note note) {
+    unsafe { std::construct_at(this.raw.data(), std::move(note)); }
+  }
+  Keep(Keep& other) = delete;
+  ~Keep() { unsafe { std::destroy_at(this.raw.data()); } }
+};
+
+int main() {
+  mut std::string text{"a text long enough for the heap, so that it is freed"};
+  Keep kept{Note(text.view())};  //~ ERROR GTI-S2017
+  text = std::string("another one");
+  return 0;
+}
