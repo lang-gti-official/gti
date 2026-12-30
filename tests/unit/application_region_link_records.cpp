@@ -49,6 +49,9 @@ struct Scratch {
 } // namespace
 
 GTI_UNIT_TEST(application_region_link_records) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   Scratch scratch;
   const auto path = scratch.path / "main.gti";
   const auto recordPath = scratch.path / "application.record";
@@ -264,11 +267,11 @@ GTI_UNIT_TEST(application_region_link_records) {
   if (!write(prefix + oversized) || !load(source, false, std::nullopt, {}))
     return 8;
   auto oldSchema = prefix;
-  const auto schemaAt = oldSchema.find("gti-application-records-21");
+  const auto schemaAt = oldSchema.find("gti-application-records-22");
   if (schemaAt == std::string::npos)
     return 9;
-  oldSchema.replace(schemaAt, std::string("gti-application-records-21").size(),
-                    "gti-application-records-20");
+  oldSchema.replace(schemaAt, std::string("gti-application-records-22").size(),
+                    "gti-application-records-21");
   if (!write(oldSchema) || !load(source, false, std::nullopt, {}))
     return 10;
   return 0;

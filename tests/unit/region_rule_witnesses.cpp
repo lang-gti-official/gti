@@ -1,6 +1,7 @@
 // Check ownership constraints that can be masked by earlier diagnostics.
 // Change only a copy of the inspected MIR, never what the compiler executes.
 #include "../../src/compiler/regions/body.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
@@ -29,7 +30,7 @@ template <class Test> int inspect(std::string source, Test test) {
   const auto result = Frontend(options).analyze(
       std::filesystem::current_path() / "witness.gti", std::move(source),
       {root / "prelude.gti"}, {}, {root});
-  if (observed && result.canGenerateCode())
+  if (observed && gti_test::accepted(result))
     return 0;
   std::cerr << "failed to reproduce the required checked MIR rule\n";
   for (const auto &diagnostic : result.diagnostics)
@@ -126,6 +127,113 @@ int main() { mut Box x{3}; return Guard<_>(x).take(); }
         }
         return false;
       });
+}
+
+// A call can take over the end of its object, as it does for one that owns a
+// task. Neither body has a drop then, and the destructor runs when the call is
+// done, while the result may still need what the object borrows. Today's
+// language refuses such a method of an object with a task, so this hands the
+// end of another one over.
+GTI_UNIT_TEST(region_check_consumed_by_its_call) {
+  const auto judge = [](std::string_view method, std::string_view use,
+                        RegionVerdict expected) {
+    bool passed = false;
+    FrontendOptions options;
+    // The older checker refuses the use as well, before there is any MIR.
+    options.overlook = [](const Diagnostic &error) {
+      return error.code == "GTI-S2017" || error.code == "GTI-S2045";
+    };
+    options.inspectMir = [&](RegionSchemeProvider &schemes,
+                             const HirProgram &hir, const MirProgram &mir) {
+      if (!verdict(checkRegions(hir, mir, schemes), "main", expected))
+        return;
+      auto lost = mir;
+      auto handed = mir;
+      for (const auto &item : hir.functionInstances()) {
+        if (!item.source || item.source->name().lexeme != "main")
+          continue;
+        MirDropObligationId moved = 0;
+        for (MirProgram *program : {&lost, &handed}) {
+          auto &body = const_cast<MirFunctionInstance &>(
+                           *program->findFunctionInstance(item.id))
+                           .body;
+          for (auto &block : body.blocks)
+            for (auto &inst : block.instructions)
+              if (inst.kind == MirInstructionKind::Drop && !inst.tombstone &&
+                  body.findPlace(*inst.destination)->root ==
+                      MirPlaceRootKind::Value) {
+                moved = inst.lifecycle.front().source;
+                inst.tombstone = true;
+              }
+        }
+        auto &body = const_cast<MirFunctionInstance &>(
+                         *handed.findFunctionInstance(item.id))
+                         .body;
+        if (moved == 0)
+          return;
+        for (auto &block : body.blocks)
+          for (auto &call : block.instructions)
+            if (call.kind == MirInstructionKind::Call && call.receiver)
+              for (auto &before : body.blocks)
+                for (auto &input : before.instructions)
+                  if (input.result && *input.result == call.receiver->value &&
+                      input.kind == MirInstructionKind::CallInput) {
+                    input.destination = body.findDropObligation(moved)->place;
+                    call.lifecycle.push_back(
+                        {.kind = MirLifecycleEventKind::TransferOut,
+                         .source = moved});
+                    passed = true;
+                  }
+      }
+      passed = passed &&
+               verdict(checkRegions(hir, lost, schemes), "main",
+                       RegionVerdict::Unsupported,
+                       "a consumed object whose end is not known") &&
+               verdict(checkRegions(hir, handed, schemes), "main", expected);
+    };
+    const auto root = std::filesystem::path(__FILE__)
+                          .parent_path()
+                          .parent_path()
+                          .parent_path() /
+                      "stdlib";
+    (void)Frontend(options).analyze(std::filesystem::current_path() /
+                                        "witness.gti",
+                                    R"(
+import std.utility;
+struct Box { mut int n; Box(int v): n(v) {} };
+class Loud<lifetime o> {
+public:
+  mut Box&<o> at;
+  Loud(mut Box&<o> at) : at(at) {}
+  ~Loud() { this.at.n = 99; }
+};
+class Job<lifetime o> {
+public:
+  Loud<o> loud;
+  Job(Loud<o> l) : loud(std::move(l)) {}
+)" + std::string(method) +
+                                        R"(
+};
+int main() {
+  mut Box b{1};
+  Job<_> job{Loud<_>(b)};
+)" + std::string(use) + "}\n",
+                                    {root / "prelude.gti"}, {}, {root});
+    if (!passed)
+      std::cerr << "a call that ends its object is judged wrongly:" << use
+                << '\n';
+    return passed;
+  };
+  // The result borrows what the destructor changes, or it does not.
+  const bool borrowed =
+      judge("  Box&<o> finish() && { return this.loud.at; }",
+            "  Box& r = std::move(job).finish();\n  return r.n;\n",
+            RegionVerdict::Rejected);
+  const bool copied =
+      judge("  int finish() && { return this.loud.at.n; }",
+            "  int n = std::move(job).finish();\n  b.n = 2;\n  return n;\n",
+            RegionVerdict::Accepted);
+  return borrowed && copied ? 0 : 1;
 }
 
 // Overwriting a borrowed object invalidates the borrow. Only a path that

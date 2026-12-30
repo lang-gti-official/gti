@@ -1,0 +1,5 @@
+// Members of a union share their memory, and only one is borrowed at a time.
+//! native
+union Number { mut int whole; mut uint32_t bits; };
+void set(mut uint32_t& b) { b = 7u32; }
+int main() { mut Number n{}; unsafe { n.whole = 1; int& k = n.whole; int c = k; set(n.bits); return c - 1; } }

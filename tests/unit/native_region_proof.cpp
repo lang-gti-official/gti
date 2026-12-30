@@ -21,7 +21,19 @@ static_assert(
         lang::NativeRegionProof, lang::MirSource,
         std::vector<std::pair<lang::MirBodyAddress, lang::RegionRelations>>>);
 
+namespace {
+// A change of the optimizer's own output is an error of the compiler. It is
+// looked for where the compiler checks itself, with either borrow checker.
+struct Validated {
+  bool previous = lang::loweredProgramSealValidation();
+  Validated() { lang::setLoweredProgramSealValidation(true); }
+  ~Validated() { lang::setLoweredProgramSealValidation(previous); }
+};
+} // namespace
+
 GTI_UNIT_TEST(native_region_proof) {
+  gti_unit::useEarlierBorrowCheck("both checks, chosen by its own options");
+
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {
@@ -112,6 +124,7 @@ GTI_UNIT_TEST(native_region_proof) {
             "valid native lowered contents failed validation");
     auto &mir = const_cast<MirProgram &>(lowered.program->mir());
     findMirBody(mir, address)->blocks.clear();
+    const Validated validated;
     const auto errors = verifyLoweredProgram(*lowered.program);
     require(std::ranges::any_of(errors,
                                 [](const auto &e) {
@@ -158,6 +171,7 @@ GTI_UNIT_TEST(native_region_proof) {
     changedRow.recordRegionRelations(body, row);
     require(verifyMirProgram(changedRow).valid(),
             "row mutation did not remain structurally valid");
+    const Validated validated;
     auto changed = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir,
         optimized.sourceMir(), changedRow, optimized.report.transformations,
@@ -180,11 +194,15 @@ GTI_UNIT_TEST(native_region_proof) {
           "valid native output did not receive immutable admission");
   auto forgedRecords = optimized.report.transformations;
   forgedRecords.push_back({});
-  auto forged = LoweredProgramBuilder().build(
-      frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
-      optimized.mir, forgedRecords, TargetInfo::host(), claimedChecks, proof);
-  require(!forged.valid(),
-          "caller flags admitted forged native rewrite records");
+  {
+    const Validated validated;
+    auto forged = LoweredProgramBuilder().build(
+        frontend.program, frontend.semantics, frontend.hir,
+        optimized.sourceMir(), optimized.mir, forgedRecords, TargetInfo::host(),
+        claimedChecks, proof);
+    require(!forged.valid(),
+            "caller flags admitted forged native rewrite records");
+  }
   if (hadValidation)
     setenv("GTI_COMPILER_VALIDATION", savedValidation.c_str(), 1);
   else
@@ -219,6 +237,22 @@ GTI_UNIT_TEST(native_region_proof) {
             "observer transaction minted proof or skipped requested callback");
     options.inspectMir = {};
     options.inspectSemantics = {};
+  }
+  // Under the native judgment, an analysis for an observer alone runs, and
+  // nothing can be built from it. One that is also compiled is refused.
+  for (bool observerOnly : {true, false}) {
+    FrontendOptions inspecting = options;
+    inspecting.nativeBorrowCheck = true;
+    inspecting.inspectionOnly = observerOnly;
+    bool called = false;
+    inspecting.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                                const MirProgram &) { called = true; };
+    const auto observed = Frontend(inspecting).analyze("native.gti", source);
+    require(called == observerOnly && !observed.nativeRegionProof() &&
+                !observed.canGenerateCode(),
+            "an observed native analysis has the wrong authority");
+    require(observed.mirValid == observerOnly,
+            "an observer of a compiled native analysis was not refused");
   }
   const std::string unsupportedSource =
       "import std.memory;\n"
@@ -271,5 +305,56 @@ GTI_UNIT_TEST(native_region_proof) {
     else
       unsetenv("GTI_COMPILER_VALIDATION");
   }
+  return failures;
+}
+
+// Which locals a debugger can read is asked of the program that the proof
+// covers. The same question without the proof stays refused.
+GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
+  using namespace lang;
+  int failures = 0;
+  const auto require = [&](bool value, const char *why) {
+    if (!value) {
+      std::cerr << why << '\n';
+      ++failures;
+    }
+  };
+  FrontendOptions options;
+  options.nativeBorrowCheck = true;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  auto frontend = Frontend(options).analyze(
+      "native_debug.gti", "int main() { int x = 1; int y = x; return y - 1; }");
+  for (const auto &d : frontend.diagnostics)
+    std::cerr << d.code << ": " << d.message << '\n';
+  const auto proof = frontend.nativeRegionProof();
+  require(bool(proof), "the program has no proof");
+  if (!proof)
+    return failures;
+  const MirProgram &mir = proof->sourceMir();
+  require(mir.requiresNativeBorrowProof(), "the program needs no proof");
+  std::size_t asked = 0;
+  for (const auto &function : mir.functionInstances()) {
+    const MirBodyAddress address{MirBodyKind::Function, function.id};
+    const auto *body = findMirBody(mir, address);
+    if (!body || !body->sourceDebug.tables ||
+        body->sourceDebug.tables->locals.empty() || body->blocks.empty())
+      continue;
+    ++asked;
+    const std::vector<MirDebugAvailabilityRequest> requests{
+        {body->sourceDebug.tables->locals.front().declaration.id,
+         {body->blocks.front().id, 0, false}}};
+    require(proof->queryDebugAvailability(mir, address, requests)
+                .verification.valid(),
+            "the proof does not answer the question");
+    require(
+        proof->queryDebugAvailability(mir, address, {}).verification.valid(),
+        "the proof does not answer an empty question");
+    require(
+        !queryMirDebugAvailability(mir, address, requests).verification.valid(),
+        "the question was answered without the proof");
+    require(!queryMirDebugAvailability(mir, address, {}).verification.valid(),
+            "an empty question was answered without the proof");
+  }
+  require(asked != 0, "no body has a local to ask about");
   return failures;
 }

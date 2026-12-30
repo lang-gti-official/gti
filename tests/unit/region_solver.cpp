@@ -524,6 +524,7 @@ GTI_UNIT_TEST(region_place_conflicts) {
         {.place = place(std::move(accessed)), .kind = kind});
   };
   const Projection a{Kind::Part, 1}, b{Kind::Part, 2};
+  const Projection one{Kind::UnionMember, 1}, two{Kind::UnionMember, 2};
   const Projection first{Kind::ConstantElement, 0};
   const Projection second{Kind::ConstantElement, 1};
   const Projection any{Kind::Element, 0};
@@ -538,6 +539,18 @@ GTI_UNIT_TEST(region_place_conflicts) {
   expect("the whole", hit(false, {a, b}, Write, {}), true);
   expect("another element", hit(true, {first}, Write, {second}), false);
   expect("an unknown element", hit(false, {first}, Write, {any}), true);
+  expect("an element of unknown index twice", hit(true, {any}, Write, {any}),
+         true);
+  expect("another part of an unknown element",
+         hit(true, {any, a}, Write, {any, b}), false);
+  expect("another union member", hit(false, {one}, Write, {two}), true);
+  expect("a part of another union member",
+         hit(false, {one, a}, Write, {two, b}), true);
+  expect("another part of one union member",
+         hit(false, {one, a}, Write, {one, b}), false);
+  expect("a union beside it", hit(false, {a, one}, Write, {b, two}), false);
+  expect("behind a pointer in a union", hit(false, {one, shared}, Write, {two}),
+         false);
   expect("a replaced reference", hit(true, {unique}, Write, {}), false);
   expect("a moved mut reference", hit(true, {unique}, Exclusive, {}), true);
   expect("a read mut reference", hit(true, {unique}, Read, {}), true);
@@ -553,6 +566,92 @@ GTI_UNIT_TEST(region_place_conflicts) {
                    exit),
          false);
   expect("an ended owner", hit(false, {owner, a}, End, {}), true);
+  return failures;
+}
+
+// The solver and its verifier each have their own rule for which access
+// touches a borrowed place. They agree on every short pair of paths.
+GTI_UNIT_TEST(region_place_rules_agree) {
+  const std::vector<Projection> steps = {
+      {Kind::Part, 1},
+      {Kind::Part, 2},
+      {Kind::UnionMember, 1},
+      {Kind::UnionMember, 2},
+      {Kind::ConstantElement, 1},
+      {Kind::ConstantElement, 2},
+      {Kind::Element, 0},
+      {Kind::Element, 1},
+      {Kind::SharedReference, 0},
+      {Kind::MutableReference, 0},
+      {Kind::Owner, 0},
+      {Kind::Raw, 0},
+  };
+  std::vector<std::vector<Projection>> paths{{}};
+  std::size_t shorter = 0;
+  for (std::size_t from = 0, length = 1; length <= 3; ++length) {
+    const std::size_t end = paths.size();
+    shorter = end;
+    for (; from < end; ++from)
+      for (const Projection &step : steps) {
+        paths.push_back(paths[from]);
+        paths.back().push_back(step);
+      }
+  }
+  using enum AccessKind;
+  std::size_t compared = 0;
+  const auto same = [&](const auto &borrowed, const auto &accessed) {
+    for (const bool exclusive : {false, true})
+      for (const AccessKind kind : {Read, Write, Exclusive, End, EndBody})
+        for (const std::uint32_t root : {1U, 2U}) {
+          const Loan loan{.place = {.root = 1, .projections = borrowed},
+                          .exclusive = exclusive,
+                          .local = root == 1};
+          const Access access{.place = {.root = root, .projections = accessed},
+                              .kind = kind};
+          ++compared;
+          if (conflicts(loan, access) != verifierConflicts(loan, access))
+            return false;
+        }
+    return true;
+  };
+  for (std::size_t one = 0; one < paths.size(); ++one)
+    for (std::size_t other = 0; other < shorter; ++other)
+      if (!same(paths[one], paths[other]) || !same(paths[other], paths[one])) {
+        std::cerr << "the two rules differ on paths " << one << " and " << other
+                  << '\n';
+        return 1;
+      }
+  return compared < 1'000'000;
+}
+
+// An answer that calls two places separate although they are not is refused,
+// whatever made it do so.
+GTI_UNIT_TEST(region_verifier_overlap_hidden) {
+  const auto refused = [](std::vector<Projection> borrowed,
+                          std::vector<Projection> written) {
+    Builder body({4}, {});
+    const Region kept = body.variable({3}, {0});
+    body.borrow(kept, 0, 1);
+    body.problem.loans.back().place.projections = std::move(borrowed);
+    body.access(2, 1);
+    body.problem.accesses.back().place.projections = std::move(written);
+    Solution answer = solve(body.problem);
+    if (answer.conflicts.empty())
+      return -1;
+    if (verifySolution(body.problem, answer))
+      return -2;
+    answer.conflicts.clear();
+    return static_cast<int>(verifySolution(body.problem, answer).has_value());
+  };
+  const Projection a{Kind::Part, 1}, b{Kind::Part, 2};
+  const Projection one{Kind::UnionMember, 1}, two{Kind::UnionMember, 2};
+  const Projection first{Kind::ConstantElement, 0}, any{Kind::Element, 0};
+  expect("a part of the borrowed place", refused({a}, {a, b}), 1);
+  expect("the object around it", refused({a, b}, {a}), 1);
+  expect("two union members", refused({one, a}, {two, b}), 1);
+  expect("an element of unknown index", refused({first}, {any}), 1);
+  expect("what it owns", refused({{Kind::Owner, 0}, a}, {}), 1);
+  expect("two fields", refused({a}, {b}), -1);
   return failures;
 }
 
@@ -730,6 +829,30 @@ GTI_UNIT_TEST(region_verifier_constraint_dropped) {
     expect("it hides an error", Damage::conflictCount(damaged) < 2, true);
     body.rejected("a flow the solver did not see", damaged);
   }
+  return failures;
+}
+
+// What a type needs of its object is a relation between lifetimes of the
+// caller. An answer that keeps quiet about a missing one is refused, and what
+// a body may count on has to be in the problem.
+GTI_UNIT_TEST(region_verifier_need_of_a_type) {
+  Builder body({3}, {});
+  const Region longer = body.caller(), shorter = body.caller();
+  body.flow(1, longer, shorter);
+  const Solution honest = solve(body.problem);
+  expect("the need is missing", static_cast<int>(honest.missing.size()), 1);
+  expect("it is said", verifySolution(body.problem, honest).has_value(), false);
+  Solution quiet = honest;
+  quiet.missing.clear();
+  expect("nobody says it", verifySolution(body.problem, quiet).has_value(),
+         true);
+  Problem counted = body.problem;
+  counted.known.emplace_back(longer, shorter);
+  const Solution allowed = solve(counted);
+  expect("the body may count on it", static_cast<int>(allowed.missing.size()),
+         0);
+  expect("with the need", verifySolution(counted, allowed).has_value(), false);
+  expect("without it", verifySolution(body.problem, allowed).has_value(), true);
   return failures;
 }
 

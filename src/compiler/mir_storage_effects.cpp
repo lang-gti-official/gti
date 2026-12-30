@@ -504,8 +504,10 @@ MirVerificationResult analyzePersistentStorageEffects(
   if (program.requiresNativeBorrowProof() && !native)
     return {{{.message = "MIR requires native borrow proof authority"}}};
   // Diagnostics may collect failures under the same private policy, but
-  // cannot publish an ordinary reusable storage summary.
-  if (native && (!program.requiresNativeBorrowProof() || exports))
+  // cannot publish an ordinary reusable storage summary. The closed form only
+  // tells which functions touch no such storage, which no borrow rule decides.
+  if (native && (!program.requiresNativeBorrowProof() ||
+                 (exports && exportKind != StorageExport::Closed)))
     return {{{.message = "native verification cannot publish ordinary storage "
                          "summaries"}}};
   const bool nativePackage = exportKind == StorageExport::NativePackage;
@@ -1145,17 +1147,21 @@ MirStorageSummaries nativePackageStorageSummaries(const MirProgram &program) {
 }
 
 std::vector<MirStorageSummary>
-functionStorageSummaries(const MirProgram &program) {
+functionStorageSummaries(const MirProgram &program,
+                         const mir_detail::NativeBorrowVerification *native) {
   MirStorageSummaries result;
-  if (!analyzePersistentStorageEffects(program, nullptr, &result).valid())
+  if (!analyzePersistentStorageEffects(program, nullptr, &result,
+                                       StorageExport::Closed, nullptr, native)
+           .valid())
     return {};
   return std::move(result.functions);
 }
 
-std::unordered_set<HirFunctionInstanceId>
-functionsWithoutAmbientStorage(const MirProgram &program) {
+std::unordered_set<HirFunctionInstanceId> functionsWithoutAmbientStorage(
+    const MirProgram &program,
+    const mir_detail::NativeBorrowVerification *native) {
   std::unordered_set<HirFunctionInstanceId> result;
-  const auto summaries = functionStorageSummaries(program);
+  const auto summaries = functionStorageSummaries(program, native);
   for (std::size_t i = 0; i < summaries.size(); ++i)
     if (!summaries[i].unknown && summaries[i].accesses.empty())
       result.insert(i + 1);

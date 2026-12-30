@@ -1,0 +1,15 @@
+// A borrow used after its owner ended is told at the part of the statement that uses it.
+struct Holder {
+  int& value;
+  Holder(int& value) : value(value) {}
+};
+int main() {
+  int first = 1;
+  mut Holder kept{first};
+  {
+    int second = 2;
+    kept = Holder(second);
+  }
+  return 1 +
+         kept.value;  //~ ERROR GTI-S2017
+}

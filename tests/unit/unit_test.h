@@ -19,6 +19,17 @@
 // as the installed-library smoke and the native cthread harnesses do.
 #pragma once
 
+#include <cstdlib>
+
+namespace gti_unit {
+// Runs the rest of the case with the borrow check before RFC 0021. Only for a
+// case whose subject the native check does not have, which `reason` names:
+// delete such a case together with that subject.
+inline void useEarlierBorrowCheck([[maybe_unused]] const char *reason) {
+  setenv("GTI_NATIVE_BORROW_CHECK", "0", 1);
+}
+} // namespace gti_unit
+
 #if !defined(GTI_UNIT_TESTS_RUNNER)
 
 #define GTI_UNIT_TEST(name)                                                    \

@@ -2837,6 +2837,14 @@ const MirLoan *rawBorrowResultLoan(const MirBody &body,
   return loan;
 }
 
+bool rawBorrowNamesWitness(const MirBody &body,
+                           const MirInstruction &instruction) {
+  const MirLoan *const loan = rawBorrowResultLoan(body, instruction);
+  const auto &witness = instruction.operands[1];
+  return loan &&
+         (witness.kind != MirOperandKind::Loan || loan->parent == witness.loan);
+}
+
 bool ownedContentEntry(const MirBody &entryBody, const MirLoan &entryLoan,
                        const MirProgram *program) {
   std::vector<std::pair<const MirBody *, MirLoanId>> path;

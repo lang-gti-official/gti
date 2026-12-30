@@ -167,6 +167,8 @@ public:
             writeType(instruction, at,
                       storages[valueStorage(*instruction.result)].typed);
           }
+          if (consumed)
+            end(*std::exchange(consumed, std::nullopt), nextPoint());
           settle(instruction);
         }
         endBindings(block->id, instruction.id);
@@ -680,6 +682,14 @@ private:
     bool need = false;
   };
   std::vector<CallableFlow> callableFlows;
+  // The callables in the type arguments of a call, and those of them that the
+  // callee needs something of. It was judged for lifetimes that meet this, and
+  // with all of `all` for any lifetime (`alsoForAny`), but not for a mixture.
+  struct CallableGroup {
+    std::vector<Region> all;
+    std::vector<Region> needed;
+  };
+  std::vector<CallableGroup> groups;
 
   [[nodiscard]] bool isUndecided(Region region) const {
     return region < undecided.size() && undecided[region];
@@ -822,6 +832,11 @@ private:
         if (flow.kind == SlotKind::FixedCallable)
           spread(flow.to, flow.from);
       }
+      for (const CallableGroup &group : groups)
+        if (const auto one = std::ranges::find_if(group.all, named);
+            one != group.all.end())
+          for (const Region region : group.needed)
+            spread(*one, region);
       if (!openedLate.empty())
         for (const auto &flow : output.problem.flows)
           if (openedLate.contains(flow.longer) &&
@@ -848,7 +863,7 @@ private:
         if (decided(one.to) != boundRegion)
           flow(one.at, one.from, one.to, one.what);
         else if (!one.need)
-          unsupported("a callable for one lifetime where each call chooses");
+          unsupported(std::string(callableForOneLifetime));
         continue;
       }
       if (!TypeTable::joinCallables(
@@ -862,7 +877,7 @@ private:
                 output.problem.flows.push_back({one.at, longer, shorter});
                 output.flows.push_back({current, one.what});
               }))
-        unsupported("a callable for one lifetime where each call chooses");
+        unsupported(std::string(callableForOneLifetime));
     }
     current = last;
   }
@@ -1882,21 +1897,29 @@ private:
         const auto payload = at.typed.type.kind == Kind::Enum
                                  ? types.payloadOf(step.field)
                                  : std::nullopt;
-        if (const auto owner = program.findClassByType(at.typed.type);
-            payload || (owner != program.classInstances().end() &&
-                        owner->unionLayout.has_value())) {
+        const auto owner = program.findClassByType(at.typed.type);
+        const bool member = owner != program.classInstances().end() &&
+                            owner->unionLayout.has_value();
+        if (payload || member) {
           at.alternative = true;
           if (!at.widenAt)
             at.widenAt = at.place.projections.size();
         }
         const bool any = !at.typed.regions.empty();
         Typed inner = types.field(at.typed, step.field);
+        // MIR names an inherited field on the whole object. Its place is in
+        // the base, where that base's destructor finds it too.
+        if (!payload &&
+            !throughBases(at.typed.type, step.field, at.place.projections))
+          unsupported("a field that no base of its class has");
         if (any && inner.type.kind == Kind::Unknown)
           unsupported("a field its class's scheme does not list");
         at.typed = std::move(inner);
         at.place.projections.push_back(
             payload ? payloadPart(payload->first, payload->second)
                     : fieldPart(step.field));
+        if (member)
+          at.place.projections.back().kind = Projection::Kind::UnionMember;
         break;
       }
       case MirProjectionKind::Base: {
@@ -1962,6 +1985,34 @@ private:
     }
     at.typed.type = place.type;
     return places.emplace(id, std::move(at)).first->second;
+  }
+
+  // Adds the steps from an object to the base that declares the field.
+  bool throughBases(const SemanticType &type, SymbolId field,
+                    std::vector<Projection> &path) const {
+    const auto owner = program.findClassByType(type);
+    if (owner == program.classInstances().end() || owner->bases.empty())
+      return true;
+    const auto &classes = hir.classInstances();
+    const auto declares = [&](HirClassInstanceId id) {
+      return id != 0 && id <= classes.size() && classes[id - 1].id == id &&
+             std::ranges::any_of(classes[id - 1].fields, [&](const auto &one) {
+               return one.info.symbol == field;
+             });
+    };
+    const auto search = [&](const auto &self, HirClassInstanceId id) -> bool {
+      if (declares(id))
+        return true;
+      const MirClassInstance *const instance = program.findClassInstance(id);
+      for (std::size_t i = 0; instance && i < instance->bases.size(); ++i) {
+        path.push_back(basePart(i));
+        if (self(self, instance->bases[i].instance))
+          return true;
+        path.pop_back();
+      }
+      return false;
+    };
+    return search(search, owner->id);
   }
 
   // Whether the place lies behind a reference or pointer. A write there does
@@ -2218,6 +2269,15 @@ private:
       unsupported("a flow between types with different slots");
   }
 
+  // Nobody can call through a slot that disappeared, so a callable's needs no
+  // more than the others: to live long enough.
+  void hides(Point at, Region region, Region hidden, std::string_view what) {
+    if (isCallable(region))
+      joinCallables(at, region, hidden, SlotKind::Value, what);
+    else
+      flow(at, region, hidden, what);
+  }
+
   // A class value seen as one of its bases. The slots that disappear from
   // the type must outlive `hidden`.
   std::optional<Typed> asBase(Point at, const Typed &object,
@@ -2239,7 +2299,7 @@ private:
             for (const Region region : object.regions)
               if (std::find(found->regions.begin(), found->regions.end(),
                             region) == found->regions.end())
-                flow(at, region, hidden, what);
+                hides(at, region, hidden, what);
             // From here on, its virtual methods can run.
             meetCreationNeeds(object, at);
             return found;
@@ -3813,9 +3873,18 @@ private:
         neededPairs.emplace_back(longer, shorter);
     };
     const InferredRelations *const needs = needsOf(callee);
-    for (const Region number : shape.generic)
-      if (!isNeeded(needs, number))
-        leaveUndecided(positions[number - 1]);
+    CallableGroup group;
+    for (const Region number : shape.generic) {
+      group.all.push_back(positions[number - 1]);
+      if (isNeeded(needs, number)) {
+        if (!types.alsoForAny(callee))
+          continue;
+        group.needed.push_back(positions[number - 1]);
+      }
+      leaveUndecided(positions[number - 1]);
+    }
+    if (!group.needed.empty())
+      groups.push_back(std::move(group));
     const auto region = [&](Region number) {
       return number == staticRegion || number == boundRegion
                  ? number
@@ -3837,6 +3906,15 @@ private:
       for (const auto &[longer, shorter] : *needs) {
         const Region other =
             shorter == staticSlotPosition ? staticRegion : positions[shorter];
+        // One of a group. Where all of it is for any lifetime, the callee was
+        // judged without this need.
+        if (isCallable(positions[longer]) || isCallable(other)) {
+          joinCallables(at, positions[longer], other, SlotKind::Value,
+                        "a store in the callee");
+          if (positions[longer] != other)
+            callableFlows.back().need = true;
+          continue;
+        }
         need(positions[longer], other);
         flow(at, positions[longer], other, "a store in the callee");
       }
@@ -4079,12 +4157,15 @@ private:
   // A consuming method may return what its object borrows through a `mut`
   // reference. The caller destroys the object afterwards, as the type that it
   // has there, so such a reference is still in use if a destructor may use it.
-  void consume(const MirOperand &receiver, const Typed &declared, Point at) {
+  void consume(const MirInstruction &call, const Typed &declared, Point at) {
+    const MirOperand &receiver = *call.receiver;
     std::optional<Resolved> object = holderPlace(receiver);
     if (!object)
       return unsupported("a consumed object without a place");
     if (!types.destroys(object->typed.type))
       return;
+    if (endsReceiver(call))
+      consumed = *object;
     if (!stepToBase(*object, declared.type))
       return unsupported("a consumed object of another type");
     const auto *prepared = preparedOperand(receiver, at);
@@ -4097,9 +4178,35 @@ private:
     keepBorrowed(*object, declared, prepared->at, at);
     evaluation = previousEvaluation;
     if (output.problem.loans.size() != before &&
-        storages[object->storage].root != Root::This &&
+        storages[object->storage].root != Root::This && !consumed &&
         !destroyed(object->storage))
       unsupported("a consumed object whose end is not known");
+  }
+  // Whether the call takes over the end of its object. No instruction of the
+  // caller or of the method says so: what is left of the object is destroyed
+  // when the call is done.
+  bool endsReceiver(const MirInstruction &call) const {
+    if (call.receiver->kind != MirOperandKind::Value)
+      return false;
+    const MirInstruction *const input = definitionOf(call.receiver->value);
+    if (!input || input->kind != MirInstructionKind::CallInput ||
+        !input->destination)
+      return false;
+    return std::ranges::any_of(
+        call.lifecycle, [&](const MirLifecycleEvent &event) {
+          if (event.kind != MirLifecycleEventKind::TransferOut)
+            return false;
+          const MirDropObligation *duty = body.findDropObligation(event.source);
+          return duty && duty->place == *input->destination;
+        });
+  }
+  std::optional<Resolved> consumed;
+  void end(const Resolved &place, Point at) {
+    dropped.push_back(place.storage);
+    access(at, place, AccessKind::End, "the end of its value");
+    meetCreationNeeds(place.typed, at);
+    if (types.destroys(place.typed.type))
+      destroyPart(place, at);
   }
   bool stepToBase(Resolved &object, const SemanticType &target) {
     if (sameShape(object.typed.type, target))
@@ -4119,6 +4226,8 @@ private:
   }
   // Borrows what each `mut` reference in the object refers to, for as long as
   // something with that reference's lifetime is needed.
+  // A union member becomes an ordinary part here. Next to a path that says
+  // `UnionMember`, that counts as the same memory, so it errs to a refusal.
   void keepBorrowed(const Resolved &object, const Typed &declared, Point at,
                     Point invocation) {
     if (declared.regions.empty())
@@ -4200,6 +4309,30 @@ private:
     }
   }
 
+  // The signature of a virtual method has the callables in its object for any
+  // lifetime, because a call through a base sees nothing else of them. What the
+  // bodies need is met where the object was made (`created`), so an object of
+  // the class itself can keep callables for one lifetime. It cannot where the
+  // method takes or gives a callable too: that could be one of the object's.
+  void keepAsCreated(const SignatureShape &signature, Typed &receiver,
+                     const Typed &given,
+                     std::pair<MirBodyKind, std::size_t> callee, Point at) {
+    const auto bound = [](const Typed &value) {
+      return std::ranges::find(value.regions, boundRegion) !=
+             value.regions.end();
+    };
+    if (!types.dispatches(callee.first, callee.second) || !bound(receiver) ||
+        !sameShape(given.type, receiver.type) ||
+        given.regions.size() != receiver.regions.size() ||
+        std::ranges::any_of(signature.parameters, bound) ||
+        (signature.result && bound(*signature.result)))
+      return;
+    for (std::size_t i = 0; i < receiver.regions.size(); ++i)
+      if (receiver.regions[i] == boundRegion)
+        receiver.regions[i] = given.regions[i];
+    meetCreationNeeds(receiver, at);
+  }
+
   // Passes the values and takes the result. False if there is none.
   bool applyCall(const MirInstruction &instruction,
                  const std::vector<Typed> &values,
@@ -4215,6 +4348,7 @@ private:
       if (signature.receiver) {
         const auto before = callableFlows.size();
         Typed receiver = renamed(*signature.receiver, positions);
+        keepAsCreated(signature, receiver, values[0], callee, at);
         chooseSlots(signature, receiver, at);
         pass(at, receiver, values[0], *instruction.receiver);
         // Only the receiver pass, never the argument, return, or storage
@@ -4231,8 +4365,7 @@ private:
       }
       if (signature.receiver &&
           signature.receiver->type.kind != Kind::Reference)
-        consume(*instruction.receiver, renamed(*signature.receiver, positions),
-                at);
+        consume(instruction, renamed(*signature.receiver, positions), at);
       next = 1;
     }
     if (values.size() - next != signature.parameters.size()) {
@@ -5656,12 +5789,7 @@ private:
       }
       {
         leaveOperands(Unrelated::Ends);
-        const Resolved place = resolve(*instruction.destination);
-        dropped.push_back(place.storage);
-        access(at, place, AccessKind::End, "the end of its value");
-        meetCreationNeeds(place.typed, at);
-        if (types.destroys(place.typed.type))
-          destroyPart(place, at);
+        end(resolve(*instruction.destination), at);
       }
       break;
     case MirInstructionKind::Lifecycle:

@@ -39,6 +39,12 @@ public:
 void delegateBorrowRejections(MirVerificationResult &result,
                               const NativeBorrowVerification *native);
 
+// Which locals a debugger can read, from a program with a native proof.
+[[nodiscard]] MirDebugAvailabilityBatch
+queryMirDebugAvailability(const MirProgram &program, MirBodyAddress address,
+                          std::span<const MirDebugAvailabilityRequest> requests,
+                          const NativeBorrowVerification *native);
+
 [[nodiscard]] MirVerificationResult verifyMirBodyWithContext(
     const MirBody &body, std::size_t owner, const MirProgram *program,
     MirCarrierAnalysis *analysis, VerificationSession *reuse,

@@ -314,8 +314,12 @@ private:
     maximumDiscoveredInstances = discoveredGenericInstances + 4 * limit;
     inspectsEveryBody = true;
     const StmtList &declarations = source.declarations();
-    if (completeDeclarations)
-      for (const auto &[first, count] : *completeDeclarations)
+    // An editor judges the other files where they are open themselves.
+    const auto scope = entryDeclarations
+                           ? std::optional(std::vector{*entryDeclarations})
+                           : completeDeclarations;
+    if (scope)
+      for (const auto &[first, count] : *scope)
         for (std::size_t index = first;
              index < std::min(declarations.size(), first + count); ++index)
           seedDeclaration(declarations[index], std::nullopt);
@@ -323,6 +327,7 @@ private:
       seedDeclarations(declarations, std::nullopt);
     processPendingInstances();
     lowerConstantInstances();
+    finishSourceDebugInventory();
     maximumDiscoveredInstances = limit;
     inspectsEveryBody = false;
     recordDemands = demanded;
@@ -336,19 +341,25 @@ private:
       std::swap(output.program, made.program);
       return counts;
     }();
+    const auto plans = verifyHirProgramPlans(*baseModel, made.program);
     const bool complete =
         lifecycleValid && made.requiredSemanticBodies.empty() &&
-        !hasErrorDiagnostics(made.diagnostics) &&
-        verifyHirProgramPlans(*baseModel, made.program).valid();
+        !hasErrorDiagnostics(made.diagnostics) && plans.valid();
     lifecycleValid = true;
     if (before == after && complete)
       return;
+    // The frontend analyzes these library bodies and lowers again.
+    for (const FunctionDecl *body : made.requiredSemanticBodies)
+      if (std::ranges::find(output.requiredSemanticBodies, body) ==
+          output.requiredSemanticBodies.end())
+        output.requiredSemanticBodies.push_back(body);
     if (complete)
       output.inspected = std::move(made.program);
     else
-      output.inspectionGap = made.diagnostics.empty()
-                                 ? "they could not be lowered"
-                                 : made.diagnostics.front().message;
+      output.inspectionGap = !made.diagnostics.empty()
+                                 ? made.diagnostics.front().message
+                             : !plans.valid() ? plans.errors.front()
+                                              : "they could not be lowered";
   }
 
   // With what they call, which can be more than an evaluation needed. What
@@ -1346,10 +1357,13 @@ private:
     const bool implicitTransfer =
         construction.kind != ConstructorKind::Ordinary &&
         construction.declaration == nullptr && construction.constructor == 0;
+    // Designated construction selects a generated constructor that only stores
+    // its inputs. No source body has to complete before it can run.
+    const bool designated = !construction.designatedArguments.empty();
     if (constantClosure && !implicitTransfer &&
         !construction.generatedDefault &&
         (!constant ||
-         (!defaulted &&
+         (!defaulted && !designated &&
           std::find(constantConstructors.begin(), constantConstructors.end(),
                     construction.constructor) == constantConstructors.end()))) {
       lifecycleValid = false;

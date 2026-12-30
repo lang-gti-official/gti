@@ -3,6 +3,7 @@
 #include "gti/mir_verifier.h"
 #include "gti/process_memory_runtime.h"
 #include "lowered_program_test_support.h"
+#include "verified_mir_test_access.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -68,7 +69,7 @@ lang::MirFunctionInstance *mutableFunction(lang::MirProgram &program,
 }
 
 bool rejectsRuntimeContract(const lang::MirProgram &program) {
-  const auto verification = lang::verifyMirProgram(program);
+  const auto verification = gti_test::verifyMir(program);
   return std::any_of(verification.errors.begin(), verification.errors.end(),
                      [](const auto &error) {
                        return error.message ==
@@ -250,7 +251,7 @@ void testTarget(std::string_view os) {
   expect(classified == expected,
          "exactly the target-selected runtime family classifies");
   expect(lang::verifyHirProgramPlans(result.semantics, result.hir).valid() &&
-             lang::verifyMirProgram(result.mir).valid(),
+             gti_test::verifyMir(result.mir).valid(),
          "classified HIR and MIR verify");
   const auto dump = lang::MirPrinter().print(result.mir);
   expect(dump.starts_with("mir-v125 ") &&
@@ -359,7 +360,7 @@ void testTarget(std::string_view os) {
   if (auto *function = mutableFunction(erased, allocator)) {
     function->processMemoryOperation = Operation::None;
   }
-  expect(!lang::verifyMirProgram(erased).valid(),
+  expect(!gti_test::verifyMir(erased).valid(),
          "an erased classification cannot keep its precise summary");
 }
 
@@ -454,7 +455,7 @@ int main() {
   }
   expect(!patched.canGenerateCode() ||
              (sawRelease && sawQuery && sawAllocation &&
-              lang::verifyMirProgram(patched.mir).valid()),
+              gti_test::verifyMir(patched.mir).valid()),
          "patched declarations remain ordinary verified natives");
   std::filesystem::remove_all(copy);
 }

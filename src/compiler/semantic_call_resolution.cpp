@@ -8964,7 +8964,10 @@ auto SemanticVisitor::Impl::recordResolvedCall(
       resolved.checkedArguments.emplace_back(index, *construction);
   }
   if (declarationInfo != nullptr &&
-      (declarationInfo->isAsync || relaysTask(*declarationInfo))) {
+      (declarationInfo->isAsync || relaysTask(*declarationInfo) ||
+       (isAsyncTaskType(function.returnType) &&
+        declarationInfo->declaration != nullptr &&
+        hasExplicitBorrowContract(*declarationInfo->declaration)))) {
     narrowTaskSuppliers(call, resolved);
     checkTaskLambdaArguments(call);
   }

@@ -11,6 +11,7 @@
 #include "../../src/compiler/llvm/parameter_packs.h"
 #include "../../src/compiler/llvm/placement.h"
 #include "../../src/compiler/mir_verification_queries.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/llvm_admission.h"
 #include "gti/llvm_backend.h"
@@ -200,7 +201,8 @@ lang::VerifiedLoweredProgram lower(std::string_view source,
   }
   auto build = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   if (!build.valid())
     throw std::runtime_error(build.issues.front().detail);
   std::vector<lang::LoweredProgramIssue> issues;
@@ -357,7 +359,7 @@ int main() {
       ++alias.key->root;
       body->places.push_back(std::move(alias));
     }
-    return !verifyMirProgram(malformed).valid();
+    return !gti_test::verifyMir(malformed).valid();
   };
   const auto checkMutations = [&](MirBodyKind kind, std::size_t owner,
                                   std::string_view name) {
@@ -379,6 +381,9 @@ int main() {
 void testVerifiedRestorationRelay() {
   using namespace lang;
 
+  // The object restored for writing holds no borrow: a helper that hands out
+  // one that does could have a shorter borrow stored in it, and the region
+  // check does not prove it (region_erased_storing_inside).
   const auto verified = lower(R"(
 import std.memory;
 class Cell {
@@ -386,22 +391,29 @@ class Cell {
 public:
   Cell(mut int& value) : value(value) {}
   int read() { return this.value; }
+};
+class Count {
+  mut int value = 3;
+public:
+  Count() {}
+  int read() { return this.value; }
   void add(int amount) mut { this.value += amount; }
 };
 unsafe Cell& relay_read(std::erased_object& object) {
   unsafe { Cell& cell = std::restore_ref<Cell>(object); return cell; }
 }
-unsafe mut Cell& relay_mut(mut std::erased_object& object) {
-  unsafe { mut Cell& cell = std::restore_mut<Cell>(object); return cell; }
+unsafe mut Count& relay_mut(mut std::erased_object& object) {
+  unsafe { mut Count& count = std::restore_mut<Count>(object); return count; }
 }
 int main() {
   mut int value = 3;
   mut Cell cell{value};
   { std::erased_object& object = std::erase_ref(cell);
     unsafe { if (relay_read(object).read() != 3) return 1; } }
-  { mut std::erased_object& object = std::erase_mut(cell);
+  mut Count count{};
+  { mut std::erased_object& object = std::erase_mut(count);
     unsafe { relay_mut(object).add(2); } }
-  return cell.read() == 5 ? 0 : 2;
+  return count.read() == 5 ? 0 : 2;
 }
 )",
                               true);
@@ -1073,7 +1085,7 @@ int main() { Message message = Message::item(E::first); return read(message) == 
       enums.front().underlyingType = SemanticType::Unknown;
     auto build = LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-        TargetInfo::host());
+        TargetInfo::host(), {}, frontend.nativeRegionProof());
     bool rejected = !build.valid();
     if (build.valid()) {
       std::vector<LoweredProgramIssue> issues;
@@ -1120,11 +1132,11 @@ int main() { Message message = Message::item(E::first); return read(message) == 
   for (std::size_t index = 0; index < summaries.functions.size(); ++index)
     const_cast<MirFunctionInstance &>(rawMir.functionInstances()[index])
         .effectSummary = summaries.functions[index];
-  expect(verifyMirProgram(rawMir).valid(),
+  expect(gti_test::verifyMir(rawMir).valid(),
          "conservative relay effect does not change verified loan authority");
   auto rawBuild = LoweredProgramBuilder().build(
       rawFrontend.program, rawFrontend.semantics, rawFrontend.hir, rawMir,
-      rawMir, {}, TargetInfo::host());
+      rawMir, {}, TargetInfo::host(), {}, rawFrontend.nativeRegionProof());
   if (!rawBuild.valid())
     throw std::runtime_error(rawBuild.issues.front().detail);
   std::vector<LoweredProgramIssue> issues;
@@ -1312,7 +1324,7 @@ int main(){mut int x=42;View<_> v{x};return read(&v)-42;}
       // independently reject an access upgrade along that well-typed path.
       auto built = LoweredProgramBuilder().build(
           frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-          TargetInfo::host());
+          TargetInfo::host(), {}, frontend.nativeRegionProof());
       std::vector<LoweredProgramIssue> issues;
       auto verified =
           built.program
@@ -1323,7 +1335,7 @@ int main(){mut int x=42;View<_> v{x};return read(&v)-42;}
       expect(verified && !planLlvmAdmission(*verified).admitted(),
              "read-only raw receiver gained mutable reference admission");
     } else {
-      expect(changed && !verifyMirProgram(mir).valid(),
+      expect(changed && !gti_test::verifyMir(mir).valid(),
              "malformed raw reference projection passed MIR verification: " +
                  std::to_string(mutation));
     }
@@ -1433,7 +1445,7 @@ int main() {
     const auto frontend =
         lang::Frontend().analyze("valid-raw-field.gti", valid);
     expect(frontend.canGenerateCode() &&
-               lang::verifyMirProgram(frontend.mir).valid(),
+               gti_test::verifyMir(frontend.mir).valid(),
            "raw projection type verification preserves readonly, padded, "
            "nested-array and base fields");
   }
@@ -1542,7 +1554,7 @@ int main() { Dynamic object{}; unsafe { const Dynamic* pointer = &object; return
                 place.value = 0;
               changed = true;
             }
-    const auto verification = lang::verifyMirProgram(mir);
+    const auto verification = gti_test::verifyMir(mir);
     bool rejected = !verification.valid();
     expect(changed && rejected,
            "malformed raw class field is rejected by program verification");
@@ -1562,7 +1574,7 @@ int main() { Dynamic object{}; unsafe { const Dynamic* pointer = &object; return
              "place");
     const auto mirrored = lang::LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-        lang::TargetInfo::host());
+        lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
     expect(
         !mirrored.valid(),
         "mirrored malformed snapshots cannot enter verified lowered sealing");
@@ -1570,7 +1582,7 @@ int main() { Dynamic object{}; unsafe { const Dynamic* pointer = &object; return
     if (!rejected) {
       auto build = lang::LoweredProgramBuilder().build(
           frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
-          lang::TargetInfo::host());
+          lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
       rejected = !build.valid();
       rejectedBy = "LoweredProgramBuilder";
       if (!build.valid() && !build.issues.empty())
@@ -1652,12 +1664,18 @@ GTI_UNIT_TEST(llvm_admission_ledger) {
 }
 
 GTI_UNIT_TEST(llvm_admission_raw_field_witnesses) {
+  gti_unit::useEarlierBorrowCheck(
+      "MIR that the test edits, for which there is no native proof");
+
   testRawReferenceProjections();
   testRawFieldWitnesses();
   return failures == 0 ? 0 : 1;
 }
 
 GTI_UNIT_TEST(llvm_admission_integral_enum_references) {
+  gti_unit::useEarlierBorrowCheck(
+      "MIR that the test edits, for which there is no native proof");
+
   testIntegralEnumReferences();
   return failures == 0 ? 0 : 1;
 }

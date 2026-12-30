@@ -9,6 +9,9 @@
 #include <set>
 #include <tuple>
 GTI_UNIT_TEST(mir_caller_store_enumeration) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()

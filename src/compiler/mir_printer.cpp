@@ -342,8 +342,12 @@ public:
          program.failureMetadata().sites()) {
       output << "failure-site @" << site.id
              << " source=" << site.logicalSource.size() << ':'
-             << site.logicalSource << " line=" << site.line
-             << " span=" << site.start << ".." << site.end << " outcomes=[";
+             << site.logicalSource;
+      if (!site.packageSource.empty())
+        output << " package-source=" << site.packageSource.size() << ':'
+               << site.packageSource;
+      output << " line=" << site.line << " span=" << site.start << ".."
+             << site.end << " outcomes=[";
       for (std::size_t index = 0; index < site.outcomes.size(); ++index) {
         separator(index);
         const DefinedFailureOutcome outcome = site.outcomes[index];

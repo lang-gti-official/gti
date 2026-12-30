@@ -1,6 +1,6 @@
 // The closure needs text that lives as long as what its captured pointer takes,
 // and `std::function` calls it with any.
-//! Cannot prove the lifetime requirements of store
+//! This callable takes borrows of one lifetime only
 //! native
 import std.functional;
 import std.string;

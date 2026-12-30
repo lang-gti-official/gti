@@ -8,6 +8,7 @@
 #include "gti/optimizer.h"
 #include "gti/semantic_analyzer.h"
 #include "gti/source_debug.h"
+#include "verified_mir_test_access.h"
 
 #include "../src/compiler/mir_source_debug.h"
 #include "../src/compiler/mir_verification_queries.h"
@@ -774,7 +775,8 @@ int main() { return probe(4, true); }
          "a moved interior cuts ranges even when reinitialization restores it");
   auto lowered = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(lowered.valid(),
          "move/reinitialize fixture constructs fresh source ranges");
   if (lowered.valid() && movedStop) {
@@ -1381,18 +1383,19 @@ int main() {
     return std::nullopt;
   }
 
-  lang::OptimizedProgram optimized =
-      lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                        .mir = frontend.mir,
-                                        .level = lang::OptimizationLevel::O1,
-                                        .target = lang::TargetInfo::host()});
+  lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
+      {.hir = frontend.hir,
+       .mir = frontend.mir,
+       .level = lang::OptimizationLevel::O1,
+       .target = lang::TargetInfo::host(),
+       .nativeProof = frontend.nativeRegionProof()});
   if (!optimized.valid()) {
     return std::nullopt;
   }
   lang::LoweredProgramBuild build = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
-      optimized.mir, optimized.report.transformations,
-      lang::TargetInfo::host());
+      optimized.mir, optimized.report.transformations, lang::TargetInfo::host(),
+      {}, frontend.nativeRegionProof());
   if (!build.valid()) {
     for (const lang::LoweredProgramIssue &issue : build.issues) {
       std::cerr << "lowered-program issue: " << issue.detail << '\n';
@@ -1677,11 +1680,12 @@ int main() {
   return value;
 }
 )");
-  const lang::OptimizedProgram optimized =
-      lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                        .mir = frontend.mir,
-                                        .level = lang::OptimizationLevel::O1,
-                                        .target = lang::TargetInfo::host()});
+  const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
+      {.hir = frontend.hir,
+       .mir = frontend.mir,
+       .level = lang::OptimizationLevel::O1,
+       .target = lang::TargetInfo::host(),
+       .nativeProof = frontend.nativeRegionProof()});
   expect(frontend.canGenerateCode() && optimized.valid() &&
              !optimized.report.transformations.empty(),
          "the forged-evidence fixture should produce verified transformations");
@@ -1695,10 +1699,10 @@ int main() {
   forged.front().requiredAnalyses.dominance =
       !forged.front().requiredAnalyses.dominance;
   const lang::LoweredProgramBuild rejected =
-      lang::LoweredProgramBuilder().build(frontend.program, frontend.semantics,
-                                          frontend.hir, optimized.sourceMir(),
-                                          optimized.mir, forged,
-                                          lang::TargetInfo::host());
+      lang::LoweredProgramBuilder().build(
+          frontend.program, frontend.semantics, frontend.hir,
+          optimized.sourceMir(), optimized.mir, forged,
+          lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
   expect(!rejected.valid() &&
              hasIssue(rejected.issues,
                       lang::LoweredProgramIssueKind::InvalidOptimization),
@@ -1765,7 +1769,8 @@ int main() { Owner owner{}; return owner.read(); }
     return;
   const auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(
       built.valid(),
       "implicit receiver witnesses preserve exact identity for debug ranges");
@@ -1795,7 +1800,8 @@ int main() { Receiver owner{}; return owner.read(); }
     return;
   auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(), "verified field loads produce lowered debug fragments");
   if (!built.valid())
     return;
@@ -1893,7 +1899,8 @@ int main() { return first(7) + first(7, 9, 11) == 14 ? 0 : 1; }
     return;
   const auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(), "pack parameter availability seals");
   if (!built.valid())
     return;
@@ -1958,7 +1965,8 @@ int main() { return first(7, Owner(), Owner()) == 7 ? 0 : 1; }
     return;
   const auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(), "owned pack availability seals");
   if (!built.valid())
     return;
@@ -2142,16 +2150,17 @@ void testDebugValueEvents() {
     }
     ++controls;
   }
-  const auto optimized =
-      lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                        .mir = frontend.mir,
-                                        .level = lang::OptimizationLevel::O3,
-                                        .target = lang::TargetInfo::host()});
+  const auto optimized = lang::OptimizationPipeline().run(
+      {.hir = frontend.hir,
+       .mir = frontend.mir,
+       .level = lang::OptimizationLevel::O3,
+       .target = lang::TargetInfo::host(),
+       .nativeProof = frontend.nativeRegionProof()});
   expect(optimized.valid(), "debug events preserve optimizer eligibility");
   auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
-      optimized.mir, optimized.report.transformations,
-      lang::TargetInfo::host());
+      optimized.mir, optimized.report.transformations, lang::TargetInfo::host(),
+      {}, frontend.nativeRegionProof());
   expect(built.valid(), "verified promotion seals debug value events");
   if (!built.valid())
     return;
@@ -2213,15 +2222,16 @@ int main() { return probe(4); }
     expect(frontend.canGenerateCode(), "lexical-end control analyzes");
     if (!frontend.canGenerateCode())
       continue;
-    const auto optimized =
-        lang::OptimizationPipeline().run({.hir = frontend.hir,
-                                          .mir = frontend.mir,
-                                          .level = lang::OptimizationLevel::O3,
-                                          .target = lang::TargetInfo::host()});
+    const auto optimized = lang::OptimizationPipeline().run(
+        {.hir = frontend.hir,
+         .mir = frontend.mir,
+         .level = lang::OptimizationLevel::O3,
+         .target = lang::TargetInfo::host(),
+         .nativeProof = frontend.nativeRegionProof()});
     auto built = lang::LoweredProgramBuilder().build(
         frontend.program, frontend.semantics, frontend.hir,
         optimized.sourceMir(), optimized.mir, optimized.report.transformations,
-        lang::TargetInfo::host());
+        lang::TargetInfo::host(), {}, frontend.nativeRegionProof());
     expect(built.valid(), "lexical-end controls seal");
     if (!built.valid())
       continue;
@@ -2272,7 +2282,8 @@ int main() { return probe(3); }
     return;
   auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(),
          "fresh scalar availability must construct lowered ranges");
   if (!built.valid())
@@ -2768,7 +2779,8 @@ int main() {
   }
   auto staticBuild = lang::LoweredProgramBuilder().build(
       staticFrontend.program, staticFrontend.semantics, staticFrontend.hir,
-      staticFrontend.mir, staticFrontend.mir, {}, lang::TargetInfo::host());
+      staticFrontend.mir, staticFrontend.mir, {}, lang::TargetInfo::host(), {},
+      staticFrontend.nativeRegionProof());
   expect(staticBuild.valid(),
          "class and interface static contracts cross the lowered boundary");
   if (!staticBuild.valid()) {
@@ -2825,7 +2837,7 @@ int main() {
         break;
       }
       }
-      const auto verification = lang::verifyMirProgram(forged);
+      const auto verification = gti_test::verifyMir(forged);
       expect(!verification.valid() &&
                  std::any_of(
                      verification.errors.begin(), verification.errors.end(),
@@ -2923,7 +2935,8 @@ int main() {
          "two instances and shadowed locals retain separate typed identities");
   auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(), "concrete-only locals cross the lowered inventory");
   if (!built.valid())
     return;
@@ -2994,7 +3007,8 @@ int main() { return execute() + execute(4) + execute(7, true) - 9; }
   }
   auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(),
          "detached lambda inventory preserves lexical packs and flattened ABI");
   if (!built.valid()) {
@@ -3126,7 +3140,8 @@ int main() { Box<1> first{}; Box<2> second{}; Box<3> third{}; return 0; }
          "another owner's closed alias type fails HIR verification");
   auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(), "concrete aliases survive detached lowering");
   if (!built.valid())
     return;
@@ -3220,7 +3235,8 @@ int main() {
   }
   auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(),
          "concept/member/expression/predicate requirements cross the lowered "
          "boundary without AST pointers or fabricated member names");
@@ -3449,7 +3465,8 @@ int main() {
     return;
   auto built = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   expect(built.valid(), "definition family crosses the lowered boundary");
   if (!built.valid())
     return;

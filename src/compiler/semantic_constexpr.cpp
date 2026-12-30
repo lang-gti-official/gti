@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <random>
 #include <ranges>
 #include <span>
@@ -123,6 +124,15 @@ struct StagedInstanceKeyView {
   std::span<const CompileTimeValue> values;
 };
 
+InstanceAnalysisKey ownedStagedInstanceKey(const StagedInstanceKeyView &view) {
+  return {.kind = view.kind,
+          .declaration = view.declaration,
+          .classTypes = {view.ownerTypes.begin(), view.ownerTypes.end()},
+          .classValues = {view.ownerValues.begin(), view.ownerValues.end()},
+          .types = {view.types.begin(), view.types.end()},
+          .values = {view.values.begin(), view.values.end()}};
+}
+
 struct StagedHash {
   std::size_t value = 0;
   void add(std::size_t next) {
@@ -200,8 +210,8 @@ public:
                                             SemanticInstanceAnalysis &)>;
   using InstanceRequest =
       std::function<SemanticInstanceAnalysis(SemanticInstanceProvider &)>;
-  using Analyze =
-      std::function<SemanticInstanceAnalysis(const InstanceRequest &)>;
+  using Analyze = std::function<SemanticInstanceAnalysis(
+      const StagedInstanceKeyView &, const InstanceRequest &)>;
   StagedInstanceProvider(const SemanticInstanceProvider &facts, Analyze analyze,
                          ValidateResult validate)
       : facts(facts), analyze(std::move(analyze)),
@@ -232,17 +242,17 @@ public:
       const std::vector<CompileTimeValue> &ownerValues,
       const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = analyze([&](SemanticInstanceProvider &worker) {
+    const StagedInstanceKeyView key{.kind = InstanceAnalysisKind::Function,
+                                    .declaration = id,
+                                    .ownerTypes = ownerTypes,
+                                    .ownerValues = ownerValues,
+                                    .types = types,
+                                    .values = values};
+    auto result = analyze(key, [&](SemanticInstanceProvider &worker) {
       return worker.analyzeFunctionInstance(id, ownerTypes, ownerValues, types,
                                             values);
     });
-    validate({.kind = InstanceAnalysisKind::Function,
-              .declaration = id,
-              .ownerTypes = ownerTypes,
-              .ownerValues = ownerValues,
-              .types = types,
-              .values = values},
-             result);
+    validate(key, result);
     return result;
   }
   SemanticInstanceAnalysis analyzeConstructorInstance(
@@ -250,43 +260,44 @@ public:
       const std::vector<CompileTimeValue> &ownerValues,
       const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = analyze([&](SemanticInstanceProvider &worker) {
+    const StagedInstanceKeyView key{.kind = InstanceAnalysisKind::Constructor,
+                                    .declaration = id,
+                                    .ownerTypes = ownerTypes,
+                                    .ownerValues = ownerValues,
+                                    .types = types,
+                                    .values = values};
+    auto result = analyze(key, [&](SemanticInstanceProvider &worker) {
       return worker.analyzeConstructorInstance(id, ownerTypes, ownerValues,
                                                types, values);
     });
-    validate({.kind = InstanceAnalysisKind::Constructor,
-              .declaration = id,
-              .ownerTypes = ownerTypes,
-              .ownerValues = ownerValues,
-              .types = types,
-              .values = values},
-             result);
+    validate(key, result);
     return result;
   }
   SemanticInstanceAnalysis analyzeDestructorInstance(
       ClassId id, const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = analyze([&](SemanticInstanceProvider &worker) {
+    const StagedInstanceKeyView key{.kind = InstanceAnalysisKind::Destructor,
+                                    .declaration = id,
+                                    .ownerTypes = types,
+                                    .ownerValues = values};
+    auto result = analyze(key, [&](SemanticInstanceProvider &worker) {
       return worker.analyzeDestructorInstance(id, types, values);
     });
-    validate({.kind = InstanceAnalysisKind::Destructor,
-              .declaration = id,
-              .ownerTypes = types,
-              .ownerValues = values},
-             result);
+    validate(key, result);
     return result;
   }
   SemanticInstanceAnalysis analyzeClassFieldInitializers(
       ClassId id, const std::vector<SemanticType> &types,
       const std::vector<CompileTimeValue> &values) override {
-    auto result = analyze([&](SemanticInstanceProvider &worker) {
+    const StagedInstanceKeyView key{
+        .kind = InstanceAnalysisKind::ClassFieldInitializers,
+        .declaration = id,
+        .ownerTypes = types,
+        .ownerValues = values};
+    auto result = analyze(key, [&](SemanticInstanceProvider &worker) {
       return worker.analyzeClassFieldInitializers(id, types, values);
     });
-    validate({.kind = InstanceAnalysisKind::ClassFieldInitializers,
-              .declaration = id,
-              .ownerTypes = types,
-              .ownerValues = values},
-             result);
+    validate(key, result);
     return result;
   }
 
@@ -296,6 +307,52 @@ private:
   ValidateResult validate;
 };
 } // namespace
+
+// A staged worker is rebuilt whenever its visible declaration/body inventory
+// changes. Keep only deltas whose effects are entirely in their returned
+// model, and validate their recorded base reads again at each use.
+struct SemanticVisitor::Impl::StagedInstanceMemo {
+  static constexpr std::size_t maximumEntries = 256;
+  static constexpr std::size_t maximumBytes = 16U * 1024U * 1024U;
+  struct Entry {
+    SemanticModel model;
+    std::size_t bytes = 0;
+    std::size_t lastUse = 0;
+  };
+  std::unordered_map<InstanceAnalysisKey, Entry, InstanceAnalysisKeyHash> rows;
+  std::size_t bytes = 0;
+  std::size_t clock = 0;
+
+  Entry *find(const InstanceAnalysisKey &key) {
+    const auto found = rows.find(key);
+    if (found == rows.end())
+      return nullptr;
+    found->second.lastUse = ++clock;
+    return &found->second;
+  }
+
+  void remember(InstanceAnalysisKey key, SemanticModel model) {
+    const std::size_t cost = model.estimatedInstanceBytes() + sizeof(Entry) +
+                             sizeof(InstanceAnalysisKey);
+    if (cost > maximumBytes)
+      return;
+    if (auto old = rows.find(key); old != rows.end()) {
+      bytes -= old->second.bytes;
+      rows.erase(old);
+    }
+    while (!rows.empty() &&
+           (rows.size() >= maximumEntries || bytes > maximumBytes - cost)) {
+      const auto oldest = std::min_element(
+          rows.begin(), rows.end(), [](const auto &left, const auto &right) {
+            return left.second.lastUse < right.second.lastUse;
+          });
+      bytes -= oldest->second.bytes;
+      rows.erase(oldest);
+    }
+    bytes += cost;
+    rows.emplace(std::move(key), Entry{std::move(model), cost, ++clock});
+  }
+};
 
 auto SemanticVisitor::Impl::insideImmediateFunction() const -> bool {
   if (currentProgramEffectOwner.kind == ProgramEffectOwnerKind::Function) {
@@ -1242,12 +1299,28 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
                                          workMetrics, sources, rawPointerAudit,
                                          false, TrustedBodyAnalysis::Complete,
                                          sourceDebugProfile, compileLimits);
-    worker.impl->catalog = catalog.snapshotForInstanceAnalysis();
+    auto idle = takeIdleQueryCatalog();
+    const PhaseTimeScope catalogScope(idle ? "constexpr-staged-catalog-reuse"
+                                           : "constexpr-staged-catalog-copy");
+    worker.impl->catalog =
+        idle ? std::move(*idle) : catalog.snapshotForInstanceAnalysis();
     worker.impl->macroLookup = macroLookup;
     worker.impl->macroLookupBase = macroLookupBase;
     worker.impl->nextExpansion = nextExpansion;
-    worker.impl->valueFlow = valueFlow;
-    worker.impl->valueFlow.rebindCallables(worker.impl->catalog);
+    // The current analyzer resumes between uses of this worker. Only
+    // indexes already borrowed from a suspended ancestor may stay shared.
+    const bool sameSeal =
+        catalog.sealed && valueFlow.namespaceSeal == catalog.sealedShape &&
+        worker.impl->catalog.sealedShape == catalog.sealedShape &&
+        &worker.impl->catalog.callables() == &catalog.callables();
+    if (sameSeal)
+      worker.impl->valueFlow.assignSharingNamespaces(
+          valueFlow, ValueFlowState::NamespaceSharing::ExistingLoansOnly);
+    else
+      worker.impl->valueFlow = valueFlow;
+    worker.impl->valueFlow.rebindCallables(
+        worker.impl->catalog,
+        [sameSeal](const DeclarationIndex<Symbol> &) { return sameSeal; });
     for (const FunctionDecl *definition : constexprDefinitionsAnalyzed) {
       if (declaredBeforeCurrent(definition))
         worker.impl->constexprDefinitionsAnalyzed.insert(definition);
@@ -1264,6 +1337,7 @@ auto SemanticVisitor::Impl::stagedWorkerFor(
     worker.definitions = definitions;
     worker.constructors = constructors;
     worker.bodyRevision = bodyRevision;
+    worker.instanceMemo = std::make_shared<StagedInstanceMemo>();
   }
   worker.impl->requestSession.constexprWork = work;
   worker.impl->requestSession.bodyContext = requestSession.bodyContext;
@@ -2108,6 +2182,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     // writes to its own instance delta. HIR consumes those deltas before
     // returning and retains the synthesized syntax it uses.
     std::unique_ptr<SemanticModel> stageBaseSnapshot;
+    std::map<SymbolId, SymbolId> usedInstanceSymbols;
     // A closure records all nested work for later replay. A previous
     // lowering on this worker may have checked the same class assertions,
     // but its result carries no charge for this closure. Check each concrete
@@ -2116,8 +2191,74 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       stagedWorker.impl->requestSession.classAssertionOutcomes.clear();
     StagedInstanceProvider provider(
         *this,
-        [&](const StagedInstanceProvider::InstanceRequest &analyze) {
+        [&](const StagedInstanceKeyView &request,
+            const StagedInstanceProvider::InstanceRequest &analyze) {
           auto &worker = stagedWorkerFor(context.work);
+          const bool inPlace = canonicalModel.onlyDemandObservesReads();
+          if (!inPlace && !stageBaseSnapshot) {
+            stageBaseSnapshot = std::make_unique<SemanticModel>(canonicalModel);
+            stageBaseSnapshot->setFunctionDemandSink(nullptr);
+            stageBaseSnapshot->setCallJournal(nullptr);
+            if (workMetrics)
+              ++workMetrics->constexprStagedModelCopies;
+          }
+          const SemanticModel &base =
+              inPlace ? canonicalModel : *stageBaseSnapshot;
+          const InstanceAnalysisKey key = ownedStagedInstanceKey(request);
+          const auto open = worker.openReanalyses();
+          const bool reusableContext =
+              stagedConstants->enabled &&
+              context.work->stagingChain.size() == 1 && open->empty() &&
+              !requestSession.layoutAssertionWork &&
+              !worker.requestSession.layoutAssertionWork;
+          const auto rangeFree = [&](const SemanticModel &model) {
+            const SymbolId floor = model.database().instanceIdentityFloor();
+            const SymbolId ceiling = model.database().symbolIdentityCeiling();
+            if (ceiling <= floor)
+              return true;
+            if (floor < canonicalModel.database().symbolIdentityCeiling())
+              return false;
+            const SymbolId first = floor + 1;
+            const auto following = usedInstanceSymbols.lower_bound(first);
+            return (following == usedInstanceSymbols.end() ||
+                    following->first > ceiling) &&
+                   (following == usedInstanceSymbols.begin() ||
+                    std::prev(following)->second < first);
+          };
+          const auto markRange = [&](const SemanticModel &model) {
+            const SymbolId floor = model.database().instanceIdentityFloor();
+            const SymbolId ceiling = model.database().symbolIdentityCeiling();
+            if (ceiling > floor)
+              usedInstanceSymbols.emplace(floor + 1, ceiling);
+            worker.instanceSymbolCeiling =
+                std::max(worker.instanceSymbolCeiling, ceiling);
+          };
+          const auto reuse = [&]() -> std::optional<SemanticInstanceAnalysis> {
+            if (!reusableContext ||
+                worker.requestSession.assertionsOwnedUpChain ||
+                !worker.requestSession.classAssertionOutcomes.empty() ||
+                !stagedWorker.instanceMemo)
+              return std::nullopt;
+            auto *cached = stagedWorker.instanceMemo->find(key);
+            if (!cached || !cached->model.instanceReuseJournalMatches(base) ||
+                !rangeFree(cached->model))
+              return std::nullopt;
+            SemanticInstanceAnalysis reused{.model = cached->model,
+                                            .diagnostics = {}};
+            reused.model.rebaseReusedInstance(base);
+            reused.model.silenceBaseDemand();
+            if (!reused.model.verifySourceDebug().empty())
+              return std::nullopt;
+            markRange(reused.model);
+            return reused;
+          };
+          if (inPlace) {
+            const StagedModelReading reading(&canonicalModel, nullptr);
+            if (auto cached = reuse())
+              return std::move(*cached);
+          } else if (auto cached = reuse()) {
+            return std::move(*cached);
+          }
           // Neither the worker nor HIR, which keeps reading the delta after
           // this callback returns, may mark the enclosing analysis or the
           // proof's record of what the closure consulted. A demand sink is
@@ -2125,22 +2266,42 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
           // canonical model does not change before HIR has consumed the
           // delta. A model with a base or a reuse journal has marks this does
           // not cover, so it gives the delta a private copy.
-          if (canonicalModel.onlyDemandObservesReads()) {
+          const std::size_t stepsBefore = context.work->steps;
+          const std::size_t stagingBefore = constexprAvailabilityObservations();
+          const std::uint64_t needsBefore = bodyNeedSerial();
+          const std::size_t diagnosticsBefore = diagnostics.size();
+          const bool assertionsBefore =
+              worker.requestSession.classAssertionOutcomes.empty();
+          worker.journalNextInstance = reusableContext;
+          SemanticInstanceAnalysis result;
+          if (inPlace) {
             const StagedModelReading reading(&canonicalModel, nullptr);
             const StagedBaseScope scope(worker, canonicalModel);
-            auto analysis = analyze(worker);
-            analysis.model.silenceBaseDemand();
-            return analysis;
+            result = analyze(worker);
+            result.model.silenceBaseDemand();
+          } else {
+            const StagedBaseScope scope(worker, *stageBaseSnapshot);
+            result = analyze(worker);
           }
-          if (!stageBaseSnapshot) {
-            stageBaseSnapshot = std::make_unique<SemanticModel>(canonicalModel);
-            stageBaseSnapshot->setFunctionDemandSink(nullptr);
-            stageBaseSnapshot->setCallJournal(nullptr);
-            if (workMetrics)
-              ++workMetrics->constexprStagedModelCopies;
+          worker.journalNextInstance = false;
+          markRange(result.model);
+          const bool quiet =
+              reusableContext && result.diagnostics.empty() &&
+              !worker.lastInstanceAllocatedIdentities &&
+              context.work->steps == stepsBefore &&
+              constexprAvailabilityObservations() == stagingBefore &&
+              bodyNeedSerial() == needsBefore &&
+              diagnostics.size() == diagnosticsBefore && assertionsBefore &&
+              worker.requestSession.classAssertionOutcomes.empty();
+          if (quiet) {
+            SemanticModel saved = result.model;
+            if (saved.freezeInstanceReuseJournal()) {
+              saved.rebase(nullptr);
+              stagedWorker.instanceMemo->remember(key, std::move(saved));
+            }
           }
-          const StagedBaseScope scope(worker, *stageBaseSnapshot);
-          return analyze(worker);
+          result.model.endInstanceReuseJournal();
+          return result;
         },
         [&](const StagedInstanceKeyView &request,
             SemanticInstanceAnalysis &analysis) {
@@ -2216,9 +2377,27 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                              std::move(hir.constantRejection->reason));
       return std::nullopt;
     }
-    if (stagedConstants->instances)
+    if (stagedConstants->instances) {
+      // Whether the constant is in a body whose own parameters are still open.
+      const auto open = [&](const auto &named) {
+        return hasUnresolvedImmediateInput(
+            substituteType(named.second, instanceTypeSubstitution));
+      };
+      const auto openValue = [&](const auto &named) {
+        return named.second.kind == CompileTimeValue::Parameter &&
+               !instanceValueSubstitution.contains(named.second.parameterId);
+      };
+      const bool generic =
+          std::ranges::any_of(typeParameterScopes,
+                              [&](const auto &scope) {
+                                return std::ranges::any_of(scope, open);
+                              }) ||
+          std::ranges::any_of(valueParameterScopes, [&](const auto &scope) {
+            return std::ranges::any_of(scope, openValue);
+          });
       stagedConstants->instances->note(
-          hir.program, expressionEntry ? &*expressionEntry : nullptr);
+          hir.program, expressionEntry ? &*expressionEntry : nullptr, generic);
+    }
     // A procedural closure can reach deferred definitions of a library
     // through concrete instances. Resolve this frontier together before
     // lowering an incomplete program. The owning attempt restores its charges

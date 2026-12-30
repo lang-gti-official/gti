@@ -19,11 +19,21 @@ stderr: imported 1 checked package instances before body lowering
 $ cp uses/failed.gti src/main.gti
 $ gti run
 ? 70
-stderr: division_by_zero
+stderr: src/lib.gti:7: runtime error[GTI-R0002]: division_by_zero
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 70
+stderr: src/lib.gti:7: runtime error[GTI-R0002]: division_by_zero
+unset GTI_NATIVE_BORROW_CHECK
 $ cp uses/failed_cleanup.gti src/main.gti
 $ gti run
 ? 70
-stderr: division_by_zero
+stderr: src/lib.gti:7: runtime error[GTI-R0002]: division_by_zero
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 70
+stderr: src/lib.gti:7: runtime error[GTI-R0002]: division_by_zero
+unset GTI_NATIVE_BORROW_CHECK
 
 $ python3 edit.py constructor_storage
 $ cp uses/storage.gti src/main.gti

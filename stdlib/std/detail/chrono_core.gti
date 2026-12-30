@@ -87,7 +87,7 @@ public:
     auto unit = Unit();
     return unit.tick_nanoseconds();
   }
-  constexpr std::string_view unit_symbol() {
+  constexpr std::string_view<static> unit_symbol() {
     auto unit = Unit();
     int64_t scale = unit.tick_nanoseconds();
     if (scale == 1i64) { return "ns"; }

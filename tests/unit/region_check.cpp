@@ -5291,6 +5291,9 @@ int main() { return two() + read() + after(); }
 // Lowering can give up on a part of a body and go on. The check must not
 // accept what is left. An endless loop leaves nothing out.
 GTI_UNIT_TEST(region_check_incomplete_bodies) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   // One error can stand for a part that several bodies lack.
   const int instances = check(
       "instances", R"(
@@ -6357,6 +6360,12 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
     nested += "class " + name + "<lifetime a> { public: " + inner + " item; " +
               name + "(" + inner + " item) : item(item) {} };\n";
   }
+  // One class in itself, as in a type that keeps growing.
+  nested += "class Nest<T> { public: T item; Nest(T item) : item(item) {} };\n";
+  nested += "using Nest0 = Nest<View<_>>;\n";
+  for (int i = 1; i < 26; ++i)
+    nested += "using Nest" + std::to_string(i) + " = Nest<Nest" +
+              std::to_string(i - 1) + ">;\n";
   return askTypes(
       recursive + "interface Look<lifetime a> { int look(int&<a> at); };\n" +
           nested +
@@ -6365,6 +6374,7 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
           "int other(LoudEven<View<_>>& x) { return 0; }\n"
           "int seen(Look<_>& x) { return 0; }\n"
           "int nested(Deep25<_>& x) { return 0; }\n"
+          "int boxed(Nest25& x) { return 0; }\n"
           "int main() { return 0; }\n",
       [](regions::TypeTable &types, const Named &named) {
         int failures = 0;
@@ -6404,7 +6414,9 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
         }
         // Any class may stand behind the interface.
         expect("seen", true, {true}, true);
-        expect("nested", false, {true}, false, "nest too deeply");
+        // However many classes there are, each one can be looked at.
+        expect("nested", false, {false});
+        expect("boxed", true, {true}, false, "nest too deeply");
         return failures;
       });
 }
@@ -10697,27 +10709,23 @@ int main() {
                                                 return self(self, child);
                                               });
                  };
-                 std::size_t comparisons = 0, callers = 0;
+                 // `forward` also asks for its own `T`, which has no code.
+                 std::size_t made = 0;
                  for (const auto &fn : hir.functionInstances()) {
                    if (!fn.source)
                      continue;
                    const auto *instance = mir.findFunctionInstance(fn.id);
                    if (!instance)
                      throw std::runtime_error("missing identity MIR instance");
-                   if (!std::ranges::any_of(instance->typeArguments,
-                                            [&](const SemanticType &type) {
-                                              return symbolic(symbolic, type);
-                                            }))
-                     continue;
-                   if (fn.source->name().lexeme == "is_same")
-                     ++comparisons;
-                   if (fn.source->name().lexeme == "identities")
-                     ++callers;
+                   made += fn.source->name().lexeme == "identities";
+                   if (std::ranges::any_of(instance->typeArguments,
+                                           [&](const SemanticType &type) {
+                                             return symbolic(symbolic, type);
+                                           }))
+                     throw std::runtime_error("an open parameter has code");
                  }
-                 if (comparisons != 3 || callers != 1)
-                   throw std::runtime_error(
-                       "requires_8 lost its three symbolic "
-                       "comparisons or symbolic caller");
+                 if (made != 1)
+                   throw std::runtime_error("identities was not judged");
                });
 }
 

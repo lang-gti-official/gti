@@ -164,6 +164,10 @@ struct WrittenSuggestion {
 writeSuggestion(const LifetimeSuggestion &suggestion,
                 const SourceManager &sources);
 
+// The one reason in `RegionBodyReport::unsupported` with a hint of its own.
+inline constexpr std::string_view callableForOneLifetime =
+    "a callable for one lifetime where each call chooses";
+
 struct RegionBodyReport {
   MirBodyAddress address;
   std::string name;
@@ -176,6 +180,8 @@ struct RegionBodyReport {
   std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
+  // Conflicts with code that only the program that uses this library knows.
+  std::size_t leftToProgram = 0;
   // Set when the independent verifier refuses the solver's answer.
   std::optional<std::string> verification;
   // Relations callers must satisfy (LC-7), between positions in the
@@ -265,8 +271,14 @@ struct RegionCheckObservation {
 [[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
                                              const MirProgram &mir,
                                              RegionSchemeProvider &schemes,
-                                             bool digests = false);
+                                             bool digests = false,
+                                             bool programFollows = false);
 
+// With `programFollows`, this is a library that GTI programs use. A program is
+// judged with all bodies of its libraries, and knows the code that a callback,
+// a virtual call or a destructor runs. A conflict with nothing but such code is
+// then left to it, and counted in `leftToProgram`.
+//
 // A declaration location shared by the diagnostic and comparison paths.
 [[nodiscard]] std::optional<SourceSpan>
 regionDeclaration(const HirProgram &hir, MirBodyAddress address);
@@ -274,10 +286,15 @@ regionDeclaration(const HirProgram &hir, MirBodyAddress address);
 // Converts a judgment of this exact HIR/MIR snapshot to structured compiler
 // diagnostics. Missing or ambiguous coverage cannot count as success. Proof
 // annotations are for the side-by-side test harness only.
+//
+// A request that may lack definitions, as an editor's, passes `fragment`. A
+// body that is unproven only because it calls a function that is declared and
+// not defined then gives no error; a build reports the missing definition.
 [[nodiscard]] std::vector<Diagnostic>
 regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
                        const MirProgram &mir, const SourceManager &sources,
-                       std::string_view compilation, bool proofHints = false);
+                       std::string_view compilation, bool proofHints = false,
+                       bool fragment = false);
 
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends
@@ -411,12 +428,18 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // This is a qualification switch; the compiler default remains unchanged.
 [[nodiscard]] bool nativeBorrowCheckRequested();
 
+// Whether a build may use no earlier result. A report and a qualification run
+// have to see every body themselves. An enforcing build only stores what this
+// check accepted, under keys that name the mode, `regionRulesVersion` and the
+// compiler, so it can use that again.
+[[nodiscard]] inline bool needsFreshRegionAnalysis() {
+  return regionCheckRequested() ||
+         (regionCheckRequired() && !nativeBorrowCheckRequested());
+}
+
 // Whether `error` is of a lifetime rule of the semantic analysis that this
 // check decides instead.
 [[nodiscard]] bool replacedByRegionCheck(const Diagnostic &error);
-[[nodiscard]] inline bool needsFreshRegionAnalysis() {
-  return regionCheckRequested() || regionCheckRequired();
-}
 
 // Whether `records` is among the words of GTI_REGION_CHECK: a build then keeps
 // a row for each accepted body, uses the rows for what an edit leaves alone,
@@ -426,7 +449,7 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 [[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "16-global-effects-and-dispatched-needs";
+    "19-relayed-tasks-and-hidden-callables";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);

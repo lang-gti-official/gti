@@ -1,0 +1,27 @@
+// Two parts of one member are as separate as in any struct.
+//! native
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+[[c_abi]] struct Pair {
+  mut int first;
+  mut int second;
+};
+union Pairs {
+  mut Pair one;
+  mut Pair other;
+};
+int main() {
+  mut Pairs pairs{};
+  mut Number number{};
+  unsafe {
+    pairs.one.first = 1;
+    int& kept = pairs.one.first;
+    pairs.one.second = 2;
+    number.whole = 1;
+    int copied = number.whole;
+    number.bits = 2u32;
+    return kept - copied;
+  }
+}

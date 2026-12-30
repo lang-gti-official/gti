@@ -1,0 +1,29 @@
+// What a callable for any lifetime gives back can need more of the callers
+// than one for a single lifetime.
+//! main: the end of its value
+import std.functional;
+import std.memory;
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+int& same(int& n) { return n; }
+using Pick = std::function_ptr<int&(int&)>;
+class Slot<lifetime o> {
+  mut View<o> kept;
+public:
+  Slot(View<o> kept) : kept(kept) {}
+  void put(View<o> next) mut { this.kept = next; }
+  int value() { return this.kept.at; }
+};
+void relay(Pick pick, int& n, mut Slot& slot) { slot.put(View(pick(n))); }
+int main() {
+  int first = 1;
+  mut Slot slot{View(first)};
+  {
+    std::unique_ptr<int> boxed = std::make_unique<int>(2);
+    relay(Pick(same), *boxed, slot);
+  }
+  return slot.value();
+}

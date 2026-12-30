@@ -2,6 +2,7 @@
 // including two calls of the same callee in one caller.
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/regions/globals.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"
 #include "gti/region_check.h"
@@ -62,8 +63,7 @@ GTI_UNIT_TEST(region_global_call_slot_mapping) {
       }
       const auto *body = findMirBody(mir, {MirBodyKind::Function, function.id});
       mir_detail::MirInvocationQueries queries(mir);
-      const auto invocations =
-          bodyGlobalInvocations(*body, hir, mir, types, queries);
+      const auto invocations = bodyGlobalInvocations(*body, hir, mir, queries);
       regionCount = generated.problem.regions.size();
       const auto solution = solve(generated.problem);
       verified = !verifySolution(generated.problem, solution);
@@ -105,7 +105,7 @@ int main() { int first = 1; int second = 2;
   auto a = identity(one); auto b = identity(two);
   mut View<_> out{first}; fill(out, one); return a.value + b.value + out.value; }
 )");
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -190,7 +190,7 @@ GTI_UNIT_TEST(region_global_failure_cleanup_invocation) {
         row.accesses.writes.push_back(written);
     }
     TypeTable types(observed, schemes);
-    const auto rows = programGlobalEffects(hir, observed, types, local);
+    const auto rows = programGlobalEffects(hir, observed, local);
     if (const auto found = rows.find({MirBodyKind::Function, target});
         found != rows.end())
       retained = found->second.known &&
@@ -205,7 +205,7 @@ class Cleanup { public: Cleanup() {} ~Cleanup() { state = 1; } };
 int convert(int value) { Cleanup cleanup{}; return int(numbers::Number(value)); }
 int main() { return convert(1); }
 )");
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -246,14 +246,14 @@ GTI_UNIT_TEST(region_global_holder_operations) {
       block.instructions.push_back(std::move(call));
       body.blocks.push_back(std::move(block));
       mir_detail::MirInvocationQueries queries(mir);
-      const auto rows = bodyGlobalInvocations(body, hir, mir, types, queries);
+      const auto rows = bodyGlobalInvocations(body, hir, mir, queries);
       if (!rows.empty())
         ++failures;
     }
   };
   const auto result = Frontend(options).analyze("global-holder-barrier.gti",
                                                 "int main() { return 0; }");
-  return result.canGenerateCode() && result.mirValid && failures == 0 ? 0 : 1;
+  return gti_test::accepted(result) && result.mirValid && failures == 0 ? 0 : 1;
 }
 
 // An operation reaches a global through the code that it runs, which MIR names:
@@ -279,7 +279,7 @@ GTI_UNIT_TEST(region_global_operation_code) {
         own.emplace(MirBodyKind::Destructor, one.id);
     const auto visit = [&](const MirBody &body) {
       mir_detail::MirInvocationQueries queries(mir);
-      const auto rows = bodyGlobalInvocations(body, hir, mir, types, queries);
+      const auto rows = bodyGlobalInvocations(body, hir, mir, queries);
       for (const auto &block : body.blocks)
         for (const auto &instruction : block.instructions) {
           const auto row = std::ranges::find(rows, instruction.id,
@@ -345,7 +345,7 @@ int main() {
 }
 )",
                                 {root / "prelude.gti"}, {}, {root});
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -507,7 +507,7 @@ Hook make() { return callback; }
 int main() { Hook first = make(); Hook second = callback;
   unsafe { return first(second(0)); } }
 )");
-  return failures + !inspected + !result.canGenerateCode() + !result.mirValid;
+  return failures + !inspected + !gti_test::accepted(result) + !result.mirValid;
 }
 
 GTI_UNIT_TEST(region_global_mir_conversion_inventory_empty) {
@@ -529,7 +529,7 @@ GTI_UNIT_TEST(region_global_mir_conversion_inventory_empty) {
   };
   const auto result = Frontend(options).analyze("empty-inventory.gti",
                                                 "int main() { return 0; }");
-  return !inspected || !empty || !refusesMissing || !result.canGenerateCode();
+  return !inspected || !empty || !refusesMissing || !gti_test::accepted(result);
 }
 
 namespace {
@@ -587,10 +587,10 @@ int checkConversionFixture(const std::string &source, bool concurrent,
   const auto result = Frontend(options).analyze(
       std::filesystem::current_path() / "conversion-fixture.gti", source,
       {root / "prelude.gti"}, {}, {root});
-  if (!result.canGenerateCode() || !result.mirValid)
+  if (!gti_test::accepted(result) || !result.mirValid)
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
-  return failures + !inspected + !result.canGenerateCode() + !result.mirValid;
+  return failures + !inspected + !gti_test::accepted(result) + !result.mirValid;
 }
 } // namespace
 
@@ -936,7 +936,7 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
                            bodyGlobalEffects(generated, solution, types, hir));
         continue;
       }
-      const auto direct = bodyGlobalCallEffects(*body, hir, mir, types, {});
+      const auto direct = bodyGlobalCallEffects(*body, hir, mir, {});
       if (direct.size() != 1) {
         ++failures;
         continue;
@@ -962,8 +962,7 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
         ++failures;
         continue;
       }
-      const auto calls =
-          bodyGlobalCallEffects(*body, hir, mir, types, transitive);
+      const auto calls = bodyGlobalCallEffects(*body, hir, mir, transitive);
       // These strings are fixture-only identity evidence, never a production
       // stable-site construction algorithm.
       std::map<MirInstructionId, std::string> sites;
@@ -1018,7 +1017,17 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
             });
       failures += regionGlobalObligationsSatisfied(*row, nullptr, nullptr);
       auto ordinary = generated;
-      failures += constrainGlobalBody(ordinary, solved, calls, types, hir);
+      // C can run whatever another part of the program gave it. That is a
+      // conflict for what is lent then, and nothing to anything else.
+      const bool constrained =
+          constrainGlobalBody(ordinary, solved, calls, types, hir);
+      const auto judged = solve(ordinary.problem);
+      if (!constrained || verifySolution(ordinary.problem, judged) ||
+          judged.conflicts.empty() == (live || name == "dormant")) {
+        std::cerr << name << ": " << judged.conflicts.size()
+                  << " conflicts with what C can run\n";
+        ++failures;
+      }
       failures += bodyGlobalCallbackObligations(generated, solved, calls, types,
                                                 hir, *body, mir, transitive, {})
                       .has_value();
@@ -1080,25 +1089,25 @@ GTI_UNIT_TEST(region_global_symbolic_caller_obligations) {
   (void)Frontend(options).analyze("symbolic-caller-obligations.gti", R"(
 mut int number = 1;
 extern "C" { void boundary(); int tick(); }
-int sharedLive() { int& kept = number; unsafe { boundary(); } return kept; }
-int sharedDead() { int& kept = number; int copy = kept; unsafe { boundary(); } return copy; }
-int exclusiveLive() { mut int& kept = number; kept = 2; unsafe { boundary(); } kept = 3; return kept; }
-mut int& resultAfter() { unsafe { boundary(); } return number; }
+int sharedLive() { int& kept = number; boundary(); return kept; }
+int sharedDead() { int& kept = number; int copy = kept; boundary(); return copy; }
+int exclusiveLive() { mut int& kept = number; kept = 2; boundary(); kept = 3; return kept; }
+mut int& resultAfter() { boundary(); return number; }
 struct State {
   mut int n = 1;
   State() = default;
-  int during() mut { unsafe { boundary(); } return 0; }
+  int during() mut { boundary(); return 0; }
   void set(int value) mut { this.n = value; }
 };
 mut State state{};
 int activation() { return state.during(); }
-int dormant() { unsafe { state.set(tick()); } return state.n; }
+int dormant() { state.set(tick()); return state.n; }
 int reborrow() { mut int& outer = number; mut int& inner = outer;
-  unsafe { boundary(); } inner = 3; return inner; }
+  boundary(); inner = 3; return inner; }
 int branchLive(bool choose) { int& kept = number;
-  if (choose) { unsafe { boundary(); } return kept; } return 0; }
+  if (choose) { boundary(); return kept; } return 0; }
 int branchDead(bool choose) { int& kept = number;
-  if (choose) { return kept; } unsafe { boundary(); } return 0; }
+  if (choose) { return kept; } boundary(); return 0; }
 int main() { return 0; }
 )");
   return failures + (seen.size() != 9);
@@ -1174,9 +1183,9 @@ GTI_UNIT_TEST(region_global_callback_comparison) {
   (void)Frontend(options).analyze("callback-comparison.gti", R"(
 mut int number = 1;
 extern "C" { void boundary(); }
-int live() { int& kept = number; unsafe { boundary(); } return kept; }
-int same() { int& kept = number; unsafe { boundary(); } return kept; }
-int dead() { int& kept = number; int copy = kept; unsafe { boundary(); } return copy; }
+int live() { int& kept = number; boundary(); return kept; }
+int same() { int& kept = number; boundary(); return kept; }
+int dead() { int& kept = number; int copy = kept; boundary(); return copy; }
 int left(bool stop) { if (stop) { return live(); } return right(true); }
 int right(bool stop) { return left(stop); }
 int outer() { int& kept = number; int value = right(true); return kept + value; }

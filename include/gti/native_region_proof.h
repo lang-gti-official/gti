@@ -4,6 +4,8 @@
 #include "gti/mir_verifier.h"
 #include "gti/region_relations.h"
 
+#include <span>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -34,6 +36,16 @@ public:
   [[nodiscard]] MirVerificationResult
   verifyOptimized(const MirProgram &optimized,
                   const std::vector<MirTransformRecord> &transformations) const;
+
+  // The functions of `program` that certainly touch no global storage, for
+  // what a compiled library says of its exports.
+  [[nodiscard]] std::unordered_set<HirFunctionInstanceId>
+  functionsWithoutAmbientStorage(const MirProgram &program) const;
+
+  // Which locals a debugger can read in a program that verifyOptimized accepts.
+  [[nodiscard]] MirDebugAvailabilityBatch queryDebugAvailability(
+      const MirProgram &optimized, MirBodyAddress address,
+      std::span<const MirDebugAvailabilityRequest> requests) const;
 
 private:
   [[nodiscard]] std::unique_ptr<const mir_detail::NativeBorrowVerification>

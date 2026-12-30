@@ -1,0 +1,24 @@
+import std.vector;
+
+// Its initializer makes a local, which only the lifetime check lowers.
+class Counter {
+public:
+  mut int count = [](int from) -> int { int next = from + 1; return next; }(1);
+  Counter() = default;
+};
+
+int larger(int left, int right) { return left < right ? right : left; }
+
+T first<T>(std::vector<T>& values, T fallback)
+  requires std::vector_element<T> && std::copyable<T> {
+  return values.size() > 0u64 ? values[0u64] : fallback;
+}
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(3);
+  mut Counter counter{};
+  mut int& count = counter.count;
+  count += larger(values[0u64], count);
+  return count + first(values, 0) - 8;
+}

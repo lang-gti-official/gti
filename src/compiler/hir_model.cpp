@@ -4304,9 +4304,21 @@ HirConstantInstances::written(const HirProgram &program) {
 }
 
 void HirConstantInstances::note(const HirProgram &constant,
-                                const FunctionDecl *entry) {
+                                const FunctionDecl *entry, bool generic) {
+  // What a generic body evaluates for a parameter of its own runs again for
+  // the argument of each use. Until then no code can be made of it.
+  const auto unresolved = [](const SemanticType &type) {
+    return containsUnresolvedGeneric(type);
+  };
+  const auto open = [&](const Instance &one) {
+    return containsUnresolvedGeneric(one.owner) ||
+           std::ranges::any_of(one.types, unresolved) ||
+           std::ranges::any_of(one.values, [](const CompileTimeValue &value) {
+             return value.kind == CompileTimeValue::Parameter;
+           });
+  };
   for (Instance &one : written(constant))
-    if (one.source != decltype(one.source)(entry) &&
+    if (one.source != decltype(one.source)(entry) && !(generic && open(one)) &&
         std::ranges::none_of(
             noted, [&](const Instance &known) { return known.sameBody(one); }))
       noted.push_back(std::move(one));

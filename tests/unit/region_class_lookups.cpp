@@ -1,6 +1,7 @@
 // A cold type lookup without a selected consumer must still describe the
 // exact class hierarchy consulted by each later user of the cached answer.
 #include "../../src/compiler/regions/types.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
@@ -115,7 +116,7 @@ int main() {
       {root / "prelude.gti"}, {}, {root});
   for (const auto &diagnostic : built.diagnostics)
     std::cerr << diagnostic.code << " " << diagnostic.message << '\n';
-  if (!checked || !built.canGenerateCode())
+  if (!checked || !gti_test::accepted(built))
     return 1;
   auto &names = observed.classQueries.at(owner).named;
   const auto verify = [&](bool incomplete, const char *what) {
@@ -154,6 +155,9 @@ int main() {
 // function changes. Compare the earlier report with the newly linked
 // class inventory without installing any rows from that report.
 GTI_UNIT_TEST(region_check_class_lookups_across_analyses) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   const auto root = std::filesystem::path(__FILE__)
                         .parent_path()
                         .parent_path()
@@ -198,7 +202,7 @@ int main() {
   auto target = build("Indirect<V<_>> item{};", added);
   const auto check = [](FrontendResult &program,
                         const RegionCheckReport &report, bool incomplete) {
-    if (!program.canGenerateCode())
+    if (!gti_test::accepted(program))
       return false;
     const auto log =
         recordRegionRows(program, report, false, RegionRecordMode::CompareOnly);

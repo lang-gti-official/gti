@@ -1,0 +1,36 @@
+// Nothing that the derived classes inherit has a destructor.
+//! native
+import std.vector;
+class Plain<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Plain(mut std::vector<int>&<a> values) : values(values) {}
+};
+class Derived<lifetime a> : public Plain<a> {
+public:
+  Derived(mut std::vector<int>&<a> values) : Plain<a>(values) {}
+};
+class Further<lifetime a> : public Derived<a> {
+public:
+  Further(mut std::vector<int>&<a> values) : Derived<a>(values) {}
+};
+class Holder<lifetime a> {
+public:
+  mut Plain<a> inner;
+  Holder(mut std::vector<int>&<a> values) : inner(Plain<a>(values)) {}
+};
+class DerivedHolder<lifetime a> : public Holder<a> {
+public:
+  DerivedHolder(mut std::vector<int>&<a> values) : Holder<a>(values) {}
+};
+int&<a> one<lifetime a>(Derived<a> object) { return object.values[0u64]; }
+int&<a> two<lifetime a>(Further<a> object) { return object.values[0u64]; }
+int&<a> held<lifetime a>(DerivedHolder<a> object) { return object.inner.values[0u64]; }
+int main() {
+  mut std::vector<int> numbers{};
+  numbers.push_back(1);
+  int first = one(Derived<_>(numbers));
+  int second = two(Further<_>(numbers));
+  int third = held(DerivedHolder<_>(numbers));
+  return first + second + third - 3;
+}

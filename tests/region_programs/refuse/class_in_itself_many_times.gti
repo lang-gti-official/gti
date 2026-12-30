@@ -1,0 +1,36 @@
+// RFC 0021 LC-8: past a limit nobody knows which objects are inside, and every body that asks is told.
+//! second: a type whose parts nest too deeply to find its objects
+class Box<T> {
+public:
+  T item;
+  Box(T item) : item(item) {}
+};
+using B0 = Box<int>;
+using B1 = Box<B0>;
+using B2 = Box<B1>;
+using B3 = Box<B2>;
+using B4 = Box<B3>;
+using B5 = Box<B4>;
+using B6 = Box<B5>;
+using B7 = Box<B6>;
+using B8 = Box<B7>;
+using B9 = Box<B8>;
+using B10 = Box<B9>;
+using B11 = Box<B10>;
+using B12 = Box<B11>;
+using B13 = Box<B12>;
+using B14 = Box<B13>;
+using B15 = Box<B14>;
+using B16 = Box<B15>;
+using B17 = Box<B16>;
+using B18 = Box<B17>;
+using B19 = Box<B18>;
+using B20 = Box<B19>;
+using B21 = Box<B20>;
+using B22 = Box<B21>;
+using B23 = Box<B22>;
+using B24 = Box<B23>;
+using B25 = Box<B24>;
+int first(B25& x) { return 1; }
+int second(B25& x) { return 2; }
+int main() { return 0; }

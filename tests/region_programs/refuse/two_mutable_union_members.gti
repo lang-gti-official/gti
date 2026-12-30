@@ -1,0 +1,4 @@
+// Members of a union share their memory: both are borrowed to change them.
+//! main: a mutable borrow
+union Number { mut int whole; mut uint32_t bits; };
+int main() { mut Number n{}; unsafe { n.whole = 1; mut int& k = n.whole; mut uint32_t& j = n.bits; k = 3; j = 4u32; return k - 3; } }

@@ -602,6 +602,10 @@ public:
             const HirValue *input = findValue(argument);
             if (input != nullptr && hasAssignmentResultCopy(*input))
               (void)assignmentResultValue(*input);
+            else if (input != nullptr &&
+                     borrowsUncopyableEnum(initializer, argumentIndex, *input))
+              // Its value is never read, and an enum has no copy to read.
+              emitAddressOnly(*input);
             else
               (void)emitValue(argument);
           }
@@ -8447,6 +8451,29 @@ private:
     return {};
   }
 
+  // Whether a constructor initializer only takes the address of a named enum
+  // that cannot be copied: for a field that is a reference, or for a reference
+  // parameter of a base.
+  [[nodiscard]] bool
+  borrowsUncopyableEnum(const HirConstructorInitializer &initializer,
+                        std::size_t argument, const HirValue &value) const {
+    if (value.info.type.kind != SemanticType::Enum ||
+        value.info.traits.copyable ||
+        value.info.category != ValueCategory::Place ||
+        (value.kind != HirValueKind::Variable &&
+         value.kind != HirValueKind::Grouping &&
+         value.kind != HirValueKind::MemberAccess))
+      return false;
+    if (initializer.storesReference)
+      return true;
+    const auto *target =
+        initializer.constructorTarget
+            ? program.findConstructorInstance(*initializer.constructorTarget)
+            : nullptr;
+    return target != nullptr && argument < target->parameterTypes.size() &&
+           target->parameterTypes[argument].kind == SemanticType::Reference;
+  }
+
   [[nodiscard]] static bool isPlaceExpression(HirValueKind kind) {
     switch (kind) {
     case HirValueKind::Call:
@@ -8729,6 +8756,34 @@ private:
                              .definedFailure = localDefinedFailure(&value),
                              .info = info});
     checkedPlacePrefixes.insert(value.id);
+  }
+
+  // Evaluates a named place without reading it. The address marks where that
+  // is done.
+  void emitAddressOnly(const HirValue &value) {
+    emitPlaceDependencies(value.id);
+    if (terminated())
+      return;
+    const MirPlaceId place = placeForValue(value.id);
+    const auto *selected = output.findPlace(place);
+    if (selected == nullptr) {
+      valid = false;
+      return;
+    }
+    const auto pointer =
+        SemanticType::rawPointerTo(selected->type, selected->access);
+    ExpressionInfo info{.type = pointer,
+                        .category = ValueCategory::Value,
+                        .access = AccessMode::ReadOnly,
+                        .traits = semanticTraits(pointer)};
+    (void)appendInstruction({.kind = MirInstructionKind::Compute,
+                             .hirValue = value.id,
+                             .result = appendValue(value.id, info),
+                             .operands = {{.kind = MirOperandKind::Address,
+                                           .place = place,
+                                           .type = selected->type}},
+                             .operation = MirOperation::AddressOf,
+                             .info = info});
   }
 
   void emitPlaceDependencies(HirValueId id, bool checkedPrefix = false) {

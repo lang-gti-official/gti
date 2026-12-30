@@ -141,6 +141,10 @@ private:
     const std::map<MirInstructionId, std::string> &stableSites,
     const ClosedCalls * = nullptr);
 
+// What an access is called that code of another part of the program could make.
+inline constexpr std::string_view codeChosenElsewhere =
+    "a called body's access, in code that another part of the program chooses";
+
 struct GlobalInvocation {
   MirInstructionId instruction = 0;
   RegionGlobalEffects direct{.known = true};
@@ -150,26 +154,25 @@ struct GlobalInvocation {
 // is an explicit unknown event; pure formation contributes no invocation.
 [[nodiscard]] std::vector<GlobalInvocation>
 bodyGlobalInvocations(const MirBody &, const HirProgram &, const MirProgram &,
-                      TypeTable &, mir_detail::MirInvocationQueries &,
+                      mir_detail::MirInvocationQueries &,
                       const ClosedCalls * = nullptr);
-// Closed targets only: without semantic type queries, virtual/foreign
-// acquisition classification remains unknown. Shares the ordinary collector.
-[[nodiscard]] std::vector<GlobalInvocation>
-bodyClosedGlobalInvocations(const MirBody &, const HirProgram &,
-                            const MirProgram &,
-                            mir_detail::MirInvocationQueries &);
 // Resolve actual instruction effects against the current body-effect closure.
 // An absent callee remains an explicit unknown event.
 [[nodiscard]] std::map<MirInstructionId, RegionGlobalEffects>
 bodyGlobalCallEffects(const MirBody &, const HirProgram &, const MirProgram &,
-                      TypeTable &, const GlobalEffectsTable &,
+                      const GlobalEffectsTable &,
                       const ClosedCalls * = nullptr);
 // Least fixed point of the actual invocation graph, separate from conversions
 // used by lifetime inference. No old borrow/storage summary is proof here.
 [[nodiscard]] GlobalEffectsTable
-programGlobalEffects(const HirProgram &, const MirProgram &, TypeTable &,
+programGlobalEffects(const HirProgram &, const MirProgram &,
                      const GlobalEffectsTable &local,
                      const ClosedCalls * = nullptr);
+// The bodies whose row leaves out an effect of their own or of a body that
+// they call. Reads each call once and never repeats, unlike the search above.
+[[nodiscard]] std::vector<CalleeKey> unsettledGlobalEffects(
+    const HirProgram &, const MirProgram &, const GlobalEffectsTable &local,
+    const GlobalEffectsTable &rows, const ClosedCalls * = nullptr);
 
 // MIR contribution for one explicitly selected source unit. This is not a
 // linked-program completeness certificate. Inputs must describe verified MIR

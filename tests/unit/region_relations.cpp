@@ -233,6 +233,9 @@ GTI_UNIT_TEST(region_relations_rows) {
 // An analysis for the check alone has every body, so no row stands in for one:
 // what `put` stores must show in its callers' verdicts, whatever its row says.
 GTI_UNIT_TEST(region_relations_bindings) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
   int failures = 0;
@@ -328,6 +331,9 @@ GTI_UNIT_TEST(region_relations_bindings) {
 
 // Where a build's own analysis lacks a body, its row answers for it, if it can.
 GTI_UNIT_TEST(region_check_recorded_callees) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const auto root = gti_test::temporaryDirectory();
   int failures = 0;
   const auto fail = [&](std::string_view what, std::string_view why) {
@@ -447,6 +453,9 @@ int main() {
 
 // LC-10 also applies to a bound package function that takes and returns int.
 GTI_UNIT_TEST(region_check_closed_callee) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
   int failures = 0;
@@ -503,6 +512,9 @@ GTI_UNIT_TEST(region_check_closed_callee) {
 // An analysis for source facts can bind a body that another object defines. It
 // has none and needs none; a body that is present still does.
 GTI_UNIT_TEST(region_relations_source_facts) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const auto root = gti_test::temporaryDirectory();
   const Producer producer(root);
   const FrontendResult result = analyze(root, producer.entries, {}, application,

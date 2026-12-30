@@ -1366,7 +1366,10 @@ public:
     }
   };
   // `entry` stands for an expression of its own and is not in the source.
-  void note(const HirProgram &constant, const FunctionDecl *entry);
+  // `generic` says that the constant is in a body whose own parameters are
+  // open.
+  void note(const HirProgram &constant, const FunctionDecl *entry,
+            bool generic = false);
   [[nodiscard]] const std::vector<Instance> &all() const { return noted; }
   // Those that `program` does not have, or has without their code.
   [[nodiscard]] std::vector<Instance>

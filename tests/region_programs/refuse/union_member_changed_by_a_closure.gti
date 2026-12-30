@@ -1,0 +1,4 @@
+// Members of a union share their memory: a closure captures the other one.
+//! main: a mutable borrow
+union Number { mut int whole; mut uint32_t bits; };
+int main() { mut Number n{}; unsafe { n.whole = 1; int& k = n.whole; mut auto f = [mut &n]() { unsafe { n.bits = 2u32; } }; f(); return k - 1; } }

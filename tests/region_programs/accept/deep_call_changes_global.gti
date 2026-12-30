@@ -1,0 +1,10 @@
+// The borrow ends before the call that changes the global four calls away.
+mut int state = 1;
+void second(int depth);
+void third(int depth);
+void fourth(int depth);
+void first(int depth) { second(depth); }
+void second(int depth) { third(depth); }
+void third(int depth) { fourth(depth); }
+void fourth(int depth) { state = depth; }
+int main() { int& seen = state; int before = seen; first(2); return before; }

@@ -5,9 +5,8 @@
 // A body's result depends on its callees' inferred relations, so callees come
 // first and a body is checked again when a callee's relations grow. They only
 // grow and a signature has finitely many slots, so this ends at the least
-// fixed point. A coupled ambient proof can revoke a provisional need; that
-// component is left unproven and the analysis restarts with fresh tables. The
-// permanent blocked set grows on each restart, bounding those attempts.
+// fixed point. What a body publishes stays published also if a later judgment
+// no longer finds it: asking a caller for more than is needed is safe.
 
 #include "body.h"
 #include "globals.h"
@@ -74,6 +73,7 @@ std::string digest(const Problem &problem) {
     for (const Projection &step : one.projections) {
       const bool numbered =
           step.id != 0 && (step.kind == Projection::Kind::Part ||
+                           step.kind == Projection::Kind::UnionMember ||
                            step.kind == Projection::Kind::Element);
       add(step.kind,
           numbered ? seen.try_emplace({step.kind, step.id}, seen.size() + 1)
@@ -127,9 +127,11 @@ class ProgramCheck {
 public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes, bool digests,
-               const NativeConstantCoverage *constantCoverage = nullptr)
+               const NativeConstantCoverage *constantCoverage = nullptr,
+               bool programFollows = false)
       : hir(hir), program(program), schemes(schemes), digests(digests),
-        constantCoverage(constantCoverage), types(program, schemes, digests),
+        constantCoverage(constantCoverage), programFollows(programFollows),
+        types(program, schemes, digests),
         writtenTypes(schemes.declarations(), hir, program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -138,23 +140,6 @@ public:
 
   RegionCheckReport run(GlobalEffectsTable *comparison = nullptr,
                         std::string_view unit = {}) {
-    if (auto result = runAttempt(comparison, unit))
-      return std::move(*result);
-    auto blocked = std::move(blockedGlobalProofs);
-    for (;;) {
-      // Rebuild every derived table, signature reference and report. Needs
-      // inferred from an abandoned global proof must not reach any caller.
-      ProgramCheck fresh(hir, program, schemes, digests, constantCoverage);
-      fresh.blockedGlobalProofs = std::move(blocked);
-      if (auto result = fresh.runAttempt(comparison, unit))
-        return std::move(*result);
-      blocked = std::move(fresh.blockedGlobalProofs);
-    }
-  }
-
-private:
-  std::optional<RegionCheckReport> runAttempt(GlobalEffectsTable *comparison,
-                                              std::string_view unit) {
     const auto omitted = [](const auto &instances) {
       return std::ranges::any_of(
           instances, [](const auto &one) { return one.bodyOmitted; });
@@ -178,23 +163,11 @@ private:
         const bool binds = bindCallables(key, report);
         if (binds)
           check(key, report);
+        const bool any = updateForAny(key, report);
         for (const Key &maker : updateCreation(key))
           if (queued.insert(maker).second)
             pending.push_back(maker);
-        const bool revoked =
-            std::ranges::any_of(before,
-                                [&](const auto &need) {
-                                  return std::ranges::find(report.inferred,
-                                                           need) ==
-                                         report.inferred.end();
-                                }) ||
-            (lent && !lending.contains(key));
-        if (revoked && globalCandidates.contains(key) &&
-            !report.unsupported.empty() && !blockedGlobalProofs.contains(key)) {
-          blockGlobalComponent(key);
-          return std::nullopt;
-        }
-        if (!binds && report.inferred == before &&
+        if (!binds && !any && report.inferred == before &&
             lent == lending.contains(key))
           continue;
         const auto revisit = [&](const Key &changed) {
@@ -214,7 +187,7 @@ private:
                 revisit({MirBodyKind::Function, base.method});
       }
       auto refreshed =
-          programGlobalEffects(hir, program, types, localGlobals, &closedCalls);
+          programGlobalEffects(hir, program, localGlobals, &closedCalls);
       if (refreshed == globalRows)
         break;
       globalRows = std::move(refreshed);
@@ -226,6 +199,9 @@ private:
       if (pending.empty())
         break;
     }
+    confirmSettled();
+    confirmGlobalRows();
+    confirmCreationNeeds();
     std::vector<Key> listed = order;
     checkOverrides(listed);
     doubtCallers();
@@ -235,6 +211,7 @@ private:
     if (digests)
       result.classQueries = types.classQueries();
     suggest();
+    confirmAccepted();
     for (auto &[key, report] : reports)
       if (report.verdict == RegionVerdict::Accepted) {
         // With what the overrides that a call can reach ask for.
@@ -270,6 +247,7 @@ private:
   RegionSchemeProvider &schemes;
   const bool digests;
   const NativeConstantCoverage *constantCoverage;
+  const bool programFollows;
   TypeTable types;
   InferredTable inferred;
   // Adds to what callers of `key` provide. Overrides add to their bases, so
@@ -289,8 +267,6 @@ private:
   GlobalEffectsTable localGlobals;
   GlobalEffectsTable globalRows;
   std::set<Key> globalCandidates;
-  // This set only grows across fresh attempts, so revocation cannot loop.
-  std::set<Key> blockedGlobalProofs;
   // LC-5: the `operator*() mut` of cursors whose elements don't borrow the
   // cursor: their bodies lend what it refers to, and were excused nothing. One
   // that did not once stays out, so that bodies which call each other settle.
@@ -301,6 +277,8 @@ private:
   std::map<Key, std::vector<Key>> callees;
   // The bodies that make each closure.
   std::map<HirLambdaId, std::vector<Key>> makers;
+  // The same, by the body that makes them.
+  std::map<Key, std::set<HirLambdaId>> madeIn;
   std::vector<Key> order;
   std::map<Key, RegionBodyReport> reports;
   // Bodies whose callers may have to provide something.
@@ -320,6 +298,91 @@ private:
     inferred.erase(key);
     keeping.erase(key);
     return true;
+  }
+
+  // `upcast_shared<T, M<F>>` needs what is in `F` to be `static`, as nobody can
+  // see it later. A callable in it that is for any lifetime meets that, but
+  // then the body has one too, and not one for `static`. So the body is judged
+  // with that as well, and a caller has either all or none of them
+  // (`applySignature`). True if the answer changed. A body that lost it once
+  // does not get it back, so that bodies which call each other settle.
+  bool updateForAny(const Key &key, const RegionBodyReport &report) {
+    const auto signature = signatures.find(key);
+    const bool had = types.alsoForAny(key);
+    bool any = report.verdict == RegionVerdict::Accepted &&
+               signature != signatures.end() && signature->second &&
+               signature->second->passesCallables &&
+               !types.bindsCallables(key.first, key.second) &&
+               !notForAny.contains(key) &&
+               std::ranges::any_of(signature->second->generic,
+                                   [&](const Region number) {
+                                     return isNeeded(&report.inferred, number);
+                                   });
+    if (any) {
+      types.bindCallables(key.first, key.second);
+      const GeneratedBody generated = generateBody(
+          hir, program, types, {.kind = key.first, .owner = key.second},
+          inferred, lending, sourceBody(key), writesOf(key));
+      types.unbindCallables(key.first, key.second);
+      const std::map<Region, std::size_t> known =
+          positionsIn(generated, *signature->second);
+      const Solution solution = solve(generated.problem);
+      any = generated.unsupported.empty() && solution.conflicts.empty() &&
+            !verifySolution(generated.problem, solution) &&
+            generated.signature &&
+            std::ranges::all_of(
+                solution.missing, [&](const MissingRelation &missing) {
+                  const auto longer = known.find(missing.longer);
+                  const auto shorter = known.find(missing.shorter);
+                  // Callers provide this one already.
+                  return longer != known.end() && shorter != known.end() &&
+                         std::ranges::find(
+                             report.inferred,
+                             std::pair{longer->second, shorter->second}) !=
+                             report.inferred.end();
+                });
+      for (const HirClassInstanceId object : generated.created)
+        creators[object].insert(key);
+    }
+    if (any == had)
+      return false;
+    if (had)
+      notForAny.insert(key);
+    types.setAlsoForAny(key, any);
+    return true;
+  }
+  std::set<Key> notForAny;
+
+  // The position in `shape` of each lifetime that callers of a body name, where
+  // the body was generated for another shape of the same signature: one with
+  // callables for any lifetime, which are not numbered.
+  static std::map<Region, std::size_t>
+  positionsIn(const GeneratedBody &generated, const SignatureShape &shape) {
+    std::map<std::size_t, std::size_t> renumbered;
+    const auto match = [&](const Typed &from, const Typed &to) {
+      if (from.regions.size() != to.regions.size())
+        return;
+      for (std::size_t i = 0; i < from.regions.size(); ++i)
+        if (from.regions[i] != boundRegion && from.regions[i] != staticRegion &&
+            to.regions[i] != boundRegion && to.regions[i] != staticRegion)
+          renumbered.emplace(from.regions[i] - 1, to.regions[i] - 1);
+    };
+    std::map<Region, std::size_t> result{{staticRegion, staticSlotPosition}};
+    if (!generated.signature)
+      return result;
+    const SignatureShape &own = *generated.signature;
+    if (own.receiver && shape.receiver)
+      match(*own.receiver, *shape.receiver);
+    if (own.parameters.size() == shape.parameters.size())
+      for (std::size_t i = 0; i < own.parameters.size(); ++i)
+        match(own.parameters[i], shape.parameters[i]);
+    if (own.result && shape.result)
+      match(*own.result, *shape.result);
+    for (const auto &[region, position] : generated.positionOf)
+      if (const auto found = renumbered.find(position);
+          found != renumbered.end())
+        result.emplace(region, found->second);
+    return result;
   }
 
   // The bodies that make an object of each class.
@@ -374,6 +437,173 @@ private:
     }
   }
 
+  // A body with the callables in its object as they were made, and the slot of
+  // the object behind each position of the signature.
+  std::pair<GeneratedBody, std::map<std::size_t, std::size_t>>
+  generateAsCreated(const Key &key) {
+    types.setAsCreated(key);
+    GeneratedBody generated = generateBody(
+        hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
+        lending, sourceBody(key), writesOf(key));
+    std::map<std::size_t, std::size_t> slots;
+    if (generated.signature && generated.signature->receiver) {
+      const Typed object = objectOf(*generated.signature);
+      for (std::size_t i = 0; i < object.regions.size(); ++i)
+        if (object.regions[i] != staticRegion &&
+            object.regions[i] != boundRegion)
+          slots.emplace(object.regions[i] - 1, i);
+    }
+    types.setAsCreated(std::nullopt);
+    return {std::move(generated), std::move(slots)};
+  }
+
+  void failed(const Key &key, const char *what) {
+    RegionBodyReport &report = reports.at(key);
+    // A fault of the check and not of the program.
+    ++report.unsupported[std::string(internalErrorReason) + what];
+    report.verdict = RegionVerdict::Unsupported;
+  }
+
+  // What was derived for the objects of a class is enough for this body: with
+  // it, and with nothing else about the object, the body has no error. A body
+  // that needs any lifetime was judged with that already.
+  void confirmCreationNeeds() {
+    for (const auto &[key, needs] : creationNeeds) {
+      if (!needs.any.empty())
+        continue;
+      auto [generated, slots] = generateAsCreated(key);
+      std::map<std::size_t, Region> regionAt;
+      for (const auto &[region, position] : generated.positionOf)
+        if (const auto slot = slots.find(position); slot != slots.end())
+          regionAt.emplace(slot->second, region);
+      regionAt.emplace(staticSlotPosition, staticRegion);
+      for (const auto &[longer, shorter] : needs.outlives)
+        if (regionAt.contains(longer) && regionAt.contains(shorter))
+          generated.problem.known.emplace_back(regionAt.at(longer),
+                                               regionAt.at(shorter));
+      const Solution solution = solve(generated.problem);
+      if (!generated.unsupported.empty() || !solution.conflicts.empty() ||
+          !solution.missing.empty() ||
+          verifySolution(generated.problem, solution))
+        failed(key, "needs of an object that are not enough for it");
+    }
+  }
+
+  // Some rules here decide about more than one body, so no single problem and
+  // no verification of a solution covers them: who is judged again, whose
+  // global effects reach whom, and who depends on a body without an answer.
+  // Each has one pass below that looks only at the result, and that can only
+  // refuse.
+
+  // The fixed point is one: judging any body again changes nothing that
+  // another body reads. The lists of who has to be judged again are not used,
+  // so this finds what they forget.
+  void confirmSettled() {
+    for (const Key &key : order) {
+      RegionBodyReport again = reports.at(key);
+      const bool lent = lending.contains(key);
+      const bool kept = keeping.contains(key);
+      const auto effects = localGlobals[key];
+      check(key, again);
+      const auto known = inferred.find(key);
+      const bool published =
+          std::ranges::all_of(again.inferred, [&](const auto &need) {
+            return known != inferred.end() &&
+                   std::ranges::find(known->second, need) !=
+                       known->second.end();
+          });
+      if (again.verdict == RegionVerdict::Accepted)
+        acceptedTwice.insert(key);
+      const auto needOf = [&] {
+        const auto found = creationNeeds.find(key);
+        return found == creationNeeds.end() ? TypeTable::CreationNeeds{}
+                                            : found->second;
+      };
+      const auto needs = needOf();
+      updateCreation(key);
+      if (updateForAny(key, again) ||
+          again.verdict != reports.at(key).verdict || !published ||
+          lent != lending.contains(key) || kept != keeping.contains(key) ||
+          effects != localGlobals[key] || needs != needOf() ||
+          !askedOfBases(key, again.inferred))
+        failed(key, "a judgment that had not settled");
+    }
+  }
+  std::set<Key> acceptedTwice;
+
+  // Whoever calls the method that this one overrides is asked for its needs.
+  bool askedOfBases(const Key &key, const InferredRelations &needs) {
+    if (needs.empty() || !dispatched(key))
+      return true;
+    const auto bases = dispatchNeeds(
+        program, types, *program.findFunctionInstance(key.second), needs);
+    // What cannot be asked is an error of the override (`checkOverrides`).
+    return !bases || std::ranges::all_of(*bases, [&](const auto &base) {
+      const auto asked = inferred.find({MirBodyKind::Function, base.method});
+      return std::ranges::all_of(base.needs, [&](const auto &need) {
+        return asked != inferred.end() &&
+               std::ranges::find(asked->second, need) != asked->second.end();
+      });
+    });
+  }
+
+  // Each row of global effects has those of its own body and of all it calls.
+  void confirmGlobalRows() {
+    for (const Key &key : unsettledGlobalEffects(hir, program, localGlobals,
+                                                 globalRows, &closedCalls))
+      if (reports.contains(key))
+        failed(key, "global effects that leave out a call");
+  }
+
+  // An accepted body was accepted by both judgments, and calls no body whose
+  // needs are still unknown.
+  void confirmAccepted() {
+    std::map<FunctionId, std::vector<Key>> overrides;
+    for (const MirFunctionInstance &function : program.functionInstances())
+      for (const FunctionId root : function.virtualRoots)
+        overrides[root].emplace_back(MirBodyKind::Function, function.id);
+    const auto unknown = [&](const Key &key) {
+      if (!relating.contains(key))
+        return false;
+      if (const auto known = reports.find(key); known != reports.end())
+        return known->second.verdict == RegionVerdict::Unsupported;
+      const HirFunctionInstance *const source =
+          key.first == MirBodyKind::Function
+              ? hir.findFunctionInstance(key.second)
+              : nullptr;
+      const RegionRelations *const row =
+          program.regionRelations({.kind = key.first, .owner = key.second});
+      return source && source->bodyOmitted && !source->virtualRoots.empty() &&
+             !(row && row->determined && row->pairs.empty());
+    };
+    std::vector<std::pair<Key, const char *>> wrong;
+    for (const auto &[key, report] : reports) {
+      if (report.verdict != RegionVerdict::Accepted)
+        continue;
+      if (!acceptedTwice.contains(key))
+        wrong.emplace_back(key, "a refusal that was taken back");
+      const auto called = callees.find(key);
+      if (called == callees.end())
+        continue;
+      if (std::ranges::any_of(called->second, [&](const Key &callee) {
+            if (unknown(callee))
+              return true;
+            const MirFunctionInstance *const method =
+                callee.first == MirBodyKind::Function
+                    ? program.findFunctionInstance(callee.second)
+                    : nullptr;
+            return method &&
+                   std::ranges::any_of(
+                       method->virtualRoots, [&](const FunctionId root) {
+                         return std::ranges::any_of(overrides[root], unknown);
+                       });
+          }))
+        wrong.emplace_back(key, "a call of a body whose needs are unknown");
+    }
+    for (const auto &[key, what] : wrong)
+      failed(key, what);
+  }
+
   // Judges a virtual method once more, without taking the callables in its
   // object for any lifetime. What is missing then is what the object needs.
   // Returns the bodies that must be judged again.
@@ -385,21 +615,9 @@ private:
       return {};
     TypeTable::CreationNeeds &known = creationNeeds[key];
     TypeTable::CreationNeeds needs = known;
-    types.setAsCreated(key);
     types.observeClasses(key);
-    const GeneratedBody generated = generateBody(
-        hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
-        lending, sourceBody(key), writesOf(key));
+    const auto [generated, slots] = generateAsCreated(key);
     const Solution solution = solve(generated.problem);
-    std::map<std::size_t, std::size_t> slots;
-    if (generated.signature && generated.signature->receiver) {
-      const Typed object = objectOf(*generated.signature);
-      for (std::size_t i = 0; i < object.regions.size(); ++i)
-        if (object.regions[i] != staticRegion &&
-            object.regions[i] != boundRegion)
-          slots.emplace(object.regions[i] - 1, i);
-    }
-    types.setAsCreated(std::nullopt);
     const auto slotOf = [&](Region region) -> std::optional<std::size_t> {
       if (region == staticRegion)
         return staticSlotPosition;
@@ -459,29 +677,6 @@ private:
   // Bodies that lack a part of their source.
   std::set<const MirBody *> incomplete;
   std::set<const MirBody *> initializing;
-
-  void blockGlobalComponent(const Key &key) {
-    const auto reachable = [&](const auto &edges) {
-      std::set<Key> seen{key};
-      std::vector<Key> pending{key};
-      while (!pending.empty()) {
-        const Key next = pending.back();
-        pending.pop_back();
-        if (const auto found = edges.find(next); found != edges.end())
-          for (const Key &neighbor : found->second)
-            if (seen.insert(neighbor).second)
-              pending.push_back(neighbor);
-      }
-      return seen;
-    };
-    const auto forward = reachable(callees);
-    const auto backward = reachable(callers);
-    // Include the revoking key even if transitive ambient effects cross an
-    // otherwise singleton lifetime-call component.
-    for (const Key &member : forward)
-      if (backward.contains(member))
-        blockedGlobalProofs.insert(member);
-  }
 
   // A signature leaves relations between its unwritten lifetimes to its body.
   // Those of an unsupported body are not known, so a caller without errors is
@@ -895,8 +1090,10 @@ private:
           if (instruction.lambdaTarget &&
               instruction.kind == MirInstructionKind::Call)
             list.emplace_back(MirBodyKind::Lambda, *instruction.lambdaTarget);
-          else if (instruction.lambdaTarget)
+          else if (instruction.lambdaTarget) {
             makers[*instruction.lambdaTarget].push_back(key);
+            madeIn[key].insert(*instruction.lambdaTarget);
+          }
         }
       // Another thread calls these.
       for (const MirThreadTaskAdapter &task : program.threadTaskAdapters())
@@ -1051,8 +1248,7 @@ private:
       };
       if (auto value =
               of(source->values, one.hirValue, [](const Expr &expression) {
-                const auto &origin = expression.writtenOrigin();
-                return origin ? std::optional(*origin) : std::nullopt;
+                return writtenPlace(expression);
               }))
         return value;
       return of(source->statements, one.hirStatement,
@@ -1076,6 +1272,45 @@ private:
           if (auto before = written(block.instructions[j]))
             return before;
         return sourceBeside(body, block.id, written);
+      }
+    return std::nullopt;
+  }
+
+  // The `await` whose waiting ends the block at a point.
+  std::optional<SourceSpan> waitingAt(const Key &key, const MirBody &body,
+                                      const GeneratedBody &generated,
+                                      Point at) const {
+    const HirBody *const source = writtenBody(key);
+    const auto &blocks = generated.problem.blocks;
+    for (std::size_t b = 0; source && b < blocks.size(); ++b) {
+      if (at < blocks[b].first || blocks[b].last < at)
+        continue;
+      const MirBlock *const block = body.findBlock(generated.blocks[b]);
+      const HirValue *const value =
+          block ? source->findValue(block->terminator.hirValue) : nullptr;
+      if (value && value->source)
+        if (auto place = writtenPlace(*value->source))
+          return place;
+      return sourceAt(key, body, generated, b, at);
+    }
+    return std::nullopt;
+  }
+
+  // The variable that an instruction destroys, where it is declared.
+  std::optional<SourceSpan> destroyedAt(const Key &key, const MirBody &body,
+                                        MirInstructionId id) const {
+    const HirBody *const source = writtenBody(key);
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.id != id || one.kind != MirInstructionKind::Drop ||
+            !one.destination || !source)
+          continue;
+        const MirPlace *const place = body.findPlace(*one.destination);
+        if (place && place->root == MirPlaceRootKind::Binding)
+          for (const HirBinding &binding : source->bindings)
+            if (binding.id == place->binding && binding.variable &&
+                !binding.variable->name().generated)
+              return tokenSpan(binding.variable->name());
       }
     return std::nullopt;
   }
@@ -1181,8 +1416,8 @@ private:
           if (!instruction.tombstone)
             sites.emplace(instruction.id,
                           prefix + std::to_string(sites.size()));
-      const auto calls = bodyGlobalCallEffects(*body, hir, program, types,
-                                               globalRows, &closedCalls);
+      const auto calls =
+          bodyGlobalCallEffects(*body, hir, program, globalRows, &closedCalls);
       const auto extra = bodyGlobalCallbackObligations(
           generated, solution, calls, types, hir, *body, program, globalRows,
           sites, &closedCalls);
@@ -1198,7 +1433,7 @@ private:
     // Invocation families already reached their fixed point in globalRows.
     // Adding obligations cannot create new invocations. Propagate through
     // every caller, including recursive components with no ambient loans.
-    return programGlobalEffects(hir, program, types, local, &closedCalls);
+    return programGlobalEffects(hir, program, local, &closedCalls);
   }
 
   void check(const Key &key, RegionBodyReport &report) {
@@ -1211,6 +1446,7 @@ private:
       report.instructions = body.instructionCount();
     }
     report.errors.clear();
+    report.leftToProgram = 0;
     diagnosticProblems.erase(key);
     uncertainEdits.erase(key);
 
@@ -1228,9 +1464,6 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
-    if (blockedGlobalProofs.contains(key))
-      ++report
-            .unsupported["global effects that revoke inferred lifetime facts"];
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor ||
         key.first == MirBodyKind::Lambda) {
@@ -1261,20 +1494,19 @@ private:
     const bool onlyGlobalGuard =
         generated.unsupported.size() == 1 &&
         generated.unsupported.contains(std::string(globalGuard));
-    localGlobals[key] =
-        !blockedGlobalProofs.contains(key) &&
-                (generated.unsupported.empty() || onlyGlobalGuard) &&
-                !report.verification && !incomplete.contains(&body)
-            ? bodyGlobalEffects(generated, solution, types, hir)
-            : RegionGlobalEffects{};
+    localGlobals[key] = (generated.unsupported.empty() || onlyGlobalGuard) &&
+                                !report.verification &&
+                                !incomplete.contains(&body)
+                            ? bodyGlobalEffects(generated, solution, types, hir)
+                            : RegionGlobalEffects{};
     const bool ambientBorrow =
         std::ranges::any_of(problem.loans, [&](const Loan &loan) {
           return generated.globalRoots.contains(loan.place.root);
         });
     if (ambientBorrow) {
       globalCandidates.insert(key);
-      const auto calls = bodyGlobalCallEffects(body, hir, program, types,
-                                               globalRows, &closedCalls);
+      const auto calls =
+          bodyGlobalCallEffects(body, hir, program, globalRows, &closedCalls);
       if (localGlobals[key].known && !report.verification &&
           constrainGlobalBody(generated, solution, calls, types, hir)) {
         report.unsupported.erase(std::string(globalGuard));
@@ -1296,6 +1528,10 @@ private:
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
+      if (programFollows && access.what == codeChosenElsewhere) {
+        ++report.leftToProgram;
+        continue;
+      }
       const auto thread =
           problem.accesses[conflict.access].kind == AccessKind::EndBody ||
                   access.what == "the end of its storage"
@@ -1327,6 +1563,14 @@ private:
       // A compiler-made operand is written where its operation is; what a
       // scope's end destroys has no place, so the borrow stands for it.
       const AccessKind kind = problem.accesses[conflict.access].kind;
+      // An object whose destructor runs is told by its declaration.
+      if (!error.source && access.what.starts_with("a called body's access"))
+        error.source = destroyedAt(key, body, access.instruction);
+      // What runs while a task waits has the place of the waiting.
+      if (access.what.starts_with("what runs during"))
+        if (auto waits = waitingAt(key, body, generated,
+                                   problem.accesses[conflict.access].at))
+          error.source = std::move(waits);
       if (!error.source && kind != AccessKind::End &&
           kind != AccessKind::EndBody && access.what != "a destructor")
         error.source = sourceOf(key, access.instruction, true);
@@ -2173,8 +2417,16 @@ private:
     if (loan.place.root < generated.storages.size()) {
       const auto &storage = generated.storages[loan.place.root];
       error.temporary = storage.temporary;
-      if (loan.place.projections.empty())
+      // What a reference refers to goes by its name too.
+      const auto &steps = loan.place.projections;
+      if (steps.empty() ||
+          (steps.size() == 1 &&
+           (steps.front().kind == Projection::Kind::SharedReference ||
+            steps.front().kind == Projection::Kind::MutableReference)))
         error.borrowed = named(storage.binding);
+      // The compiler's own variable for a loop's range says nothing.
+      if (error.borrowed.starts_with("__gti"))
+        error.borrowed.clear();
     }
 
     // The first use of a mutable borrow is described by what made the borrow.
@@ -2318,7 +2570,8 @@ private:
            });
   }
 
-  // Follows control from `at` to the closest point that still needs `holder`.
+  // Follows control from `at` to the closest point that still needs `holder`,
+  // and to a destructor that does, which holds on to it whatever is used last.
   template <class Named>
   void findLaterUse(const Key &key, const MirBody &body,
                     const GeneratedBody &generated, Point at, Region holder,
@@ -2342,7 +2595,17 @@ private:
       return b;
     };
     std::vector<Point> work{at};
+    // The step of `work` that each one comes from.
+    std::vector<std::size_t> from{0};
     std::set<Point> met;
+    const auto again = [&](std::size_t step) {
+      const std::size_t use = blockAt(work[step]);
+      for (; step != 0; step = from[step])
+        if (loopHolds(problem, blockAt(work[from[step]]), blockAt(work[step]),
+                      {blockAt(at), use}))
+          return true;
+      return false;
+    };
     for (std::size_t next = 0; next < work.size(); ++next) {
       const std::size_t b = blockAt(work[next]);
       if (b == problem.blocks.size())
@@ -2353,14 +2616,21 @@ private:
           ended = true;
           break;
         }
-        if (variable ? has(variable->uses, p) : flows.contains(p)) {
+        if (!error.laterUse &&
+            (variable ? has(variable->uses, p) : flows.contains(p))) {
           error.laterUse = sourceAt(key, body, generated, b, p);
-          error.laterIteration = p < at && leadsTo(problem, b, blockAt(at));
+          error.laterIteration = again(next);
           for (std::size_t i = 0; i < problem.flows.size(); ++i)
             error.laterReturn |= problem.flows[i].at == p &&
                                  generated.flows[i].what == "a return";
-          if (error.laterUse)
-            return;
+          // An error at the use itself is about the variable that holds the
+          // borrow, wherever it stands in the statement.
+          if (error.laterUse && error.kind == "destroyed-while-borrowed" &&
+              !error.temporary && error.destroyer.empty())
+            for (const auto &storage : generated.storages)
+              if (storage.variable == index && index != noVariable)
+                error.laterUse =
+                    useOf(key, storage.binding, *std::move(error.laterUse));
         }
         if (variable && has(variable->drops, p) &&
             std::ranges::find(variable->observed, holder) !=
@@ -2376,24 +2646,69 @@ private:
         }
       }
       if (!ended)
-        for (const std::uint32_t after : problem.blocks[b].successors)
+        for (const std::uint32_t after : problem.blocks[b].successors) {
           work.push_back(problem.blocks[after].first);
+          from.push_back(next);
+        }
     }
   }
 
-  // Whether control can go from one block to another.
-  static bool leadsTo(const Problem &problem, std::size_t from,
-                      std::size_t to) {
-    std::vector<std::size_t> work{from};
-    std::set<std::size_t> met;
-    for (std::size_t next = 0; next < work.size(); ++next)
-      for (const std::uint32_t after : problem.blocks[work[next]].successors) {
-        if (after == to)
-          return true;
-        if (met.insert(after).second)
-          work.push_back(after);
-      }
-    return from == to;
+  // Where a statement first names a variable, or else the statement.
+  SourceSpan useOf(const Key &key, HirBindingId variable,
+                   SourceSpan statement) const {
+    const HirBody *const source = writtenBody(key);
+    const HirBinding *binding = nullptr;
+    for (const HirBinding &one : source->bindings)
+      if (variable && one.id == variable && one.info.symbol)
+        binding = &one;
+    std::optional<SourceSpan> first;
+    for (const HirValue &value : source->values) {
+      if (!binding || value.symbol != binding->info.symbol || !value.source ||
+          value.source->exprKind() != ExprKind::Variable)
+        continue;
+      const Token name = expressionAnchorToken(*value.source);
+      const SourceSpan place = tokenSpan(name);
+      if (!name.generated && place.source == statement.source &&
+          statement.start <= place.start && place.end <= statement.end &&
+          (!first || place.start < first->start))
+        first = place;
+    }
+    return first.value_or(std::move(statement));
+  }
+
+  // Whether the step from one block to another goes back to the start of a
+  // loop that has all of `members`. A use after such a step is one of a later
+  // iteration, wherever it stands in the source.
+  static bool loopHolds(const Problem &problem, std::size_t from,
+                        std::size_t to, const std::set<std::size_t> &members) {
+    // Every way from the entry to `from` has to pass `to`.
+    std::set<std::size_t> reached;
+    std::vector<std::size_t> work;
+    const auto visit = [&](std::size_t block) {
+      if (block != to && reached.insert(block).second)
+        work.push_back(block);
+    };
+    visit(problem.entry);
+    while (!work.empty()) {
+      const std::size_t block = work.back();
+      work.pop_back();
+      for (const std::uint32_t after : problem.blocks[block].successors)
+        visit(after);
+    }
+    if (reached.contains(from))
+      return false;
+    // What gets to `from` without `to` is in the loop.
+    reached = {to};
+    visit(from);
+    while (!work.empty()) {
+      const std::size_t block = work.back();
+      work.pop_back();
+      for (std::size_t before = 0; before < problem.blocks.size(); ++before)
+        if (std::ranges::find(problem.blocks[before].successors, block) !=
+            problem.blocks[before].successors.end())
+          visit(before);
+    }
+    return std::ranges::includes(reached, members);
   }
 
   // The statement that runs at a point.
@@ -2582,8 +2897,8 @@ private:
   void addJudged(const Key &key, WrittenTypes::Judged &judged) {
     const BodyWrites &own = writesOf(key);
     judged.insert(own.judged.begin(), own.judged.end());
-    for (const auto &[closure, made] : makers)
-      if (std::ranges::find(made, key) != made.end())
+    if (const auto made = madeIn.find(key); made != madeIn.end())
+      for (const HirLambdaId closure : made->second)
         addJudged({MirBodyKind::Lambda, closure}, judged);
   }
 
@@ -2609,11 +2924,14 @@ private:
     const auto known = writtenBodies.find(key);
     if (known != writtenBodies.end())
       return known->second;
-    const auto owner = [&](std::optional<HirClassInstanceId> id) {
-      const auto found = std::ranges::find_if(
-          hir.classInstances(),
-          [&](const HirClassInstance &one) { return id && one.id == *id; });
-      return found == hir.classInstances().end() ? nullptr : found->source;
+    const auto &classes = hir.classInstances();
+    const auto instance = [&](HirClassInstanceId id) {
+      return id != 0 && id <= classes.size() ? &classes[id - 1] : nullptr;
+    };
+    const auto owner =
+        [&](std::optional<HirClassInstanceId> id) -> const ClassDecl * {
+      const HirClassInstance *const type = id ? instance(*id) : nullptr;
+      return type ? type->source : nullptr;
     };
     std::optional<std::string> result;
     const auto search = [&](const auto *instance) {
@@ -2635,13 +2953,12 @@ private:
       search(hir.findConstructorInstance(key.second));
     if (key.first == MirBodyKind::Destructor)
       search(hir.findDestructorInstance(key.second));
-    for (const HirClassInstance &type : hir.classInstances())
-      if (type.id == key.second) {
-        if (key.first == MirBodyKind::FieldInitializers)
-          initializers(type.source, type.fieldInitializers);
-        if (key.first == MirBodyKind::StaticFieldInitializers)
-          initializers(type.source, type.staticFieldInitializers);
-      }
+    if (key.first == MirBodyKind::FieldInitializers)
+      if (const HirClassInstance *const type = instance(key.second))
+        initializers(type->source, type->fieldInitializers);
+    if (key.first == MirBodyKind::StaticFieldInitializers)
+      if (const HirClassInstance *const type = instance(key.second))
+        initializers(type->source, type->staticFieldInitializers);
     if (key.first == MirBodyKind::Module)
       initializers(nullptr, hir.module());
     // Its text is a part of the body around it, whose names it can use.
@@ -2708,14 +3025,34 @@ private:
            !signature.input[position->second];
   }
 
-  // The parameter, or `this`, whose type has the lifetime at a position.
+  // Whether an expression in a part of a body names a parameter.
+  bool namedAt(const Key &key, const std::string &name,
+               const SourceSpan &place) const {
+    const HirBody *const source = writtenBody(key);
+    return source &&
+           std::ranges::any_of(source->values, [&](const HirValue &value) {
+             if (!value.source ||
+                 value.source->exprKind() != ExprKind::Variable)
+               return false;
+             const Token token = expressionAnchorToken(*value.source);
+             const SourceSpan span = tokenSpan(token);
+             return token.lexeme == name && span.source == place.source &&
+                    place.start <= span.start && span.end <= place.end;
+           });
+  }
+
+  // The parameter, or `this`, whose type has the lifetime at a position. If
+  // there are several, the first that is named at `place`, where the borrow
+  // comes from.
   std::string inputWith(const Key &key, const SignatureShape &signature,
-                        std::size_t position) const {
+                        std::size_t position,
+                        const std::optional<SourceSpan> &place = {}) const {
     const auto number = static_cast<Region>(position + 1);
     const auto in = [&](const Typed &typed) {
       return std::ranges::find(typed.regions, number) != typed.regions.end();
     };
-    if (signature.receiver && in(*signature.receiver))
+    const bool own = signature.receiver && in(*signature.receiver);
+    if (own && !place)
       return "this";
     const std::vector<Parameter> *parameters = nullptr;
     if (key.first == MirBodyKind::Function) {
@@ -2726,11 +3063,17 @@ private:
       if (const auto *constructor = hir.findConstructorInstance(key.second);
           constructor && constructor->source)
         parameters = &constructor->source->parameters();
+    std::string first = own ? "this" : "";
     if (parameters && parameters->size() == signature.parameters.size())
       for (std::size_t i = 0; i < parameters->size(); ++i)
-        if (in(signature.parameters[i]))
-          return std::string((*parameters)[i].name.lexeme);
-    return {};
+        if (in(signature.parameters[i])) {
+          const std::string name((*parameters)[i].name.lexeme);
+          if (!place || namedAt(key, name, *place))
+            return name;
+          if (first.empty())
+            first = name;
+        }
+    return first;
   }
 
   void relationError(const Key &key, const GeneratedBody &generated,
@@ -2770,11 +3113,14 @@ private:
     const auto *const function = key.first == MirBodyKind::Function
                                      ? hir.findFunctionInstance(key.second)
                                      : nullptr;
-    const auto input = [&](auto position) {
+    const auto input = [&](auto position,
+                           const std::optional<SourceSpan> &place = {}) {
       return position == generated.positionOf.end()
                  ? std::string{}
-                 : inputWith(key, *generated.signature, position->second);
+                 : inputWith(key, *generated.signature, position->second,
+                             place);
     };
+    std::string lender = input(longer, origin);
     report.errors.push_back(
         {.kind = missing.shorter == staticRegion ||
                          generated.staticResults.contains(missing.shorter)
@@ -2790,7 +3136,7 @@ private:
          .source = std::move(source),
          .borrow = std::move(origin),
          .path = explain(key, generated, missing.path),
-         .lender = input(longer),
+         .lender = std::move(lender),
          // A lifetime that a `return` names is the result's.
          .keeper = !missing.path.empty() &&
                            generated.flows[missing.path.back()].what ==
@@ -2805,21 +3151,22 @@ private:
 } // namespace
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
-                               RegionSchemeProvider &schemes, bool digests) {
+                               RegionSchemeProvider &schemes, bool digests,
+                               bool programFollows) {
   const auto start = Clock::now();
-  RegionCheckReport report = ProgramCheck(hir, mir, schemes, digests).run();
+  RegionCheckReport report =
+      ProgramCheck(hir, mir, schemes, digests, nullptr, programFollows).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
 }
 
-RegionCheckReport
-checkRegionsWithConstantCoverage(const HirProgram &hir, const MirProgram &mir,
-                                 RegionSchemeProvider &schemes,
-                                 const NativeConstantCoverage *coverage) {
+RegionCheckReport checkRegionsWithConstantCoverage(
+    const HirProgram &hir, const MirProgram &mir, RegionSchemeProvider &schemes,
+    const NativeConstantCoverage *coverage, bool programFollows) {
   const auto start = Clock::now();
   RegionCheckReport report =
-      ProgramCheck(hir, mir, schemes, false, coverage).run();
+      ProgramCheck(hir, mir, schemes, false, coverage, programFollows).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;

@@ -1,10 +1,14 @@
 // Materialized owning receiver storage survives borrowed-result formation.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
 #include <algorithm>
 #include <iostream>
 GTI_UNIT_TEST(mir_temporary_receiver_storage) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   using namespace lang;
   const auto lib = std::filesystem::path(__FILE__)
                        .parent_path()
@@ -125,7 +129,8 @@ int main() {
             "temporary retention produced an internal error");
   }
   for (const auto *result : {&positive, &named, &namedFunction})
-    require(result->canGenerateCode() && verifyMirProgram(result->mir).valid(),
+    require(result->canGenerateCode() &&
+                gti_test::verifyMir(result->mir).valid(),
             "live owning receiver control failed");
   if (!positive.canGenerateCode())
     return failures;
@@ -189,7 +194,7 @@ int main() {
   if (!external)
     return failures;
   const_cast<MirLoan *>(body->findLoan(resultLoan))->source = external;
-  auto verification = verifyMirProgram(malformed);
+  auto verification = gti_test::verifyMir(malformed);
   require(
       std::any_of(verification.errors.begin(), verification.errors.end(),
                   [](const auto &e) {
@@ -204,7 +209,7 @@ int main() {
   for (auto &b : body->blocks)
     std::erase_if(b.instructions,
                   [&](const auto &i) { return i.id == producer; });
-  require(!verifyMirProgram(malformed).valid(),
+  require(!gti_test::verifyMir(malformed).valid(),
           "missing actual temporary producer accepted");
   // A fabricated stored-dependency link must not use the alternate mapping
   // family to bypass the physical accessor proof.
@@ -236,7 +241,7 @@ int main() {
         auto *changed = findMirBody(copy, {MirBodyKind::Function, fn.id});
         const_cast<MirLoan *>(changed->findLoan(parent->id))->storedDependency =
             group->id;
-        require(!verifyMirProgram(copy).valid(),
+        require(!gti_test::verifyMir(copy).valid(),
                 "fabricated accessor stored dependency accepted");
         checkedStoredLink = true;
       }

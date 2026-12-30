@@ -5,6 +5,9 @@
 #include <iostream>
 
 GTI_UNIT_TEST(frontend_shadow) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang::frontend_shadow;
   for (auto profile : {Profile::Build, Profile::Editor}) {
     const auto run = [&](std::string expr, std::string extra = "",

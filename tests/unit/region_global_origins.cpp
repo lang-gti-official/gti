@@ -182,7 +182,7 @@ GTI_UNIT_TEST(region_global_origins) {
   const auto original = solve(direct.problem);
   if (verifySolution(direct.problem, original))
     return 35;
-  for (int variant = 0; variant < 4; ++variant) {
+  for (int variant = 0; variant < 6; ++variant) {
     auto checked = direct;
     RegionGlobalEffects call{.known = true};
     if (variant < 2)
@@ -191,11 +191,15 @@ GTI_UNIT_TEST(region_global_origins) {
       call.accesses.writesAll = true;
     if (variant == 3)
       call.accesses.writesForeign = true;
+    if (variant == 4)
+      call.invokesNativeCallbacks = true;
+    if (variant == 5)
+      call.invokesFunctionPointers = true;
     if (!constrainGlobalBody(checked, original, {{20, call}}, types, hir))
       return 36;
     const auto solved = solve(checked.problem);
     if (verifySolution(checked.problem, solved) ||
-        solved.conflicts.size() != (variant == 0 || variant == 2 ? 1u : 0u) ||
+        solved.conflicts.size() != (variant == 1 || variant == 3 ? 0u : 1u) ||
         !solved.missing.empty() || checked.globalSources.size() != 1 ||
         checked.problem.loans[0].place.root <= 11)
       return 37;
@@ -207,16 +211,11 @@ GTI_UNIT_TEST(region_global_origins) {
     if (constrainGlobalBody(checked, solved, {}, types, hir))
       return 39;
   }
-  for (int variant = 0; variant < 4; ++variant) {
+  for (int variant = 0; variant < 2; ++variant) {
     auto unchanged = direct;
     RegionGlobalEffects unknown;
-    if (variant != 0)
-      unknown.known = true;
-    if (variant == 1)
-      unknown.invokesNativeCallbacks = true;
-    if (variant == 2)
-      unknown.invokesFunctionPointers = true;
-    if (variant == 3)
+    unknown.known = variant == 1;
+    if (unknown.known)
       unknown.outputs = {{RegionGlobalOutput::Kind::Result, 0, borrowed}};
     if (constrainGlobalBody(unchanged, original, {{20, unknown}}, types, hir) ||
         unchanged.problem.loans[0].place != direct.problem.loans[0].place ||

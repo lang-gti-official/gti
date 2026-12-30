@@ -1,0 +1,7 @@
+// What nobody can call through later only has to live long enough. A callable for any lifetime does.
+import std.functional;
+import std.string;
+int k(std::string_view t) { return int(t.size()); }
+int in<X>(std::function_ptr<int(X)> g) { std::function<int(X)> f{[g](X t) -> int { return g(t); }}; return 1; }
+int go() { return in<std::string_view>(std::function_ptr<int(std::string_view)>(k)); }
+int main() { return go() - 1; }

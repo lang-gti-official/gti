@@ -1,0 +1,17 @@
+// A task of a stored asynchronous closure borrows the closure.
+//! start: the end of its value
+import std.async;
+import std.functional;
+import std.string;
+import std.utility;
+
+using Job = std::move_only_function<std::task<uint64_t>()>;
+Job job() {
+  std::string text{"abc"};
+  return Job(async [text = std::move(text)]() -> uint64_t {
+    await std::async::yield_now();
+    return text.size();
+  });
+}
+std::task<uint64_t> start(Job job) { return job(); }
+int main() { return int(std::async::run(start(job()))) - 3; }

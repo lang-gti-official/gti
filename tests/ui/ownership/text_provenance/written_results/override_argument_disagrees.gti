@@ -1,0 +1,61 @@
+// An override may say that its text comes from an argument only where the
+// method it overrides takes it from there too: a call through the base keeps
+// what that method returns borrowed, and nothing else.
+import std.string;
+class First<T> {
+public:
+  First() {}
+  virtual T pick(T a, T b) { return a; }
+};
+class Second : public First<std::string_view> {
+public:
+  Second() : First<std::string_view>() {}
+  std::string_view<t> pick<lifetime t>(std::string_view a, std::string_view<t> b) override {  //~ ERROR GTI-S2042
+    return b;
+  }
+};
+interface Pure<T> {
+  T pick(T a);
+};
+class Relay : public Pure<std::string_view> {
+public:
+  Relay() {}
+  std::string_view<t> pick<lifetime t>(std::string_view<t> a) override {  //~ ERROR GTI-S2042
+    return a;
+  }
+};
+class Fixed {
+public:
+  Fixed() {}
+  virtual std::string_view name(std::string_view a) { return "fixed"; }
+};
+class Lent : public Fixed {
+public:
+  Lent() : Fixed() {}
+  std::string_view<t> name<lifetime t>(std::string_view<t> a) override {  //~ ERROR GTI-S2042
+    return a;
+  }
+};
+class One<T> {
+public:
+  One() {}
+  virtual T pick(T a) { return a; }
+};
+class Both : public One<std::string_view>, public Pure<std::string_view> {
+public:
+  Both() : One<std::string_view>() {}
+  std::string_view<t> pick<lifetime t>(std::string_view<t> a) override {  //~ ERROR GTI-S2042
+    return a;
+  }
+};
+interface Written {
+  std::string_view<t> pick<lifetime t>(std::string_view<t> a);
+};
+class Mixed : public Written, public One<std::string_view>, public Pure<std::string_view> {
+public:
+  Mixed() : One<std::string_view>() {}
+  std::string_view<t> pick<lifetime t>(std::string_view<t> a) override {  //~ ERROR GTI-S2042
+    return a;
+  }
+};
+int main() { return 0; }

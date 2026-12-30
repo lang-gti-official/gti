@@ -159,7 +159,7 @@ RegionLinkProof checkRegionGlobalLink(
               std::string::npos)
         return {};
       try {
-        (void)encodeRegionGlobalEffects(effects);
+        (void)canonicalRegionGlobalEffects(effects);
       } catch (const std::invalid_argument &) {
         return {};
       }

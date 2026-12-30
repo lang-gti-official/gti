@@ -795,10 +795,15 @@ bool conflicts(const Loan &loan, const Access &access) {
   const auto &borrowed = loan.place.projections;
   const auto &accessed = access.place.projections;
   using Kind = Projection::Kind;
-  const std::size_t common = std::min(borrowed.size(), accessed.size());
+  std::size_t common = std::min(borrowed.size(), accessed.size());
   for (std::size_t i = 0; i < common; ++i) {
     const Projection &a = borrowed[i];
     const Projection &b = accessed[i];
+    // Another member of a union: an access to all that the union holds.
+    if (a.kind == Kind::UnionMember && b.kind == a.kind && a.id != b.id) {
+      common = i;
+      break;
+    }
     // A constant and a run-time index may name one element.
     if (a.kind == b.kind && a.id != b.id &&
         (a.kind == Kind::Part || a.kind == Kind::ConstantElement))
@@ -809,6 +814,7 @@ bool conflicts(const Loan &loan, const Access &access) {
   for (std::size_t i = common; i < borrowed.size(); ++i)
     switch (borrowed[i].kind) {
     case Kind::Part:
+    case Kind::UnionMember:
     case Kind::ConstantElement:
     case Kind::Element:
       break;

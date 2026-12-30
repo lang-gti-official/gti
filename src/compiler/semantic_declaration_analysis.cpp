@@ -6426,15 +6426,24 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                                 holdsOpaqueBorrows(candidate.returnType);
       // A text result that writes no lifetime, or `static`, has no contract
       // here. Calls read the root's, and the checks of the bodies hold every
-      // override to it (validateWrittenTextOverride where it writes `this`),
-      // so only an override and a base with two different contracts disagree.
+      // override to it (validateWrittenTextOverride where it writes `this` or
+      // a parameter's lifetime), so only an override and a base with two
+      // different contracts disagree. A base's `T` has none either where the
+      // derived class makes a text of it, and cannot write one.
       const auto textOwner = [](const CallableCandidate &method) {
         return (method.returnType.kind == SemanticType::StringView ||
                 method.returnType.kind == SemanticType::CString) &&
                (method.returnBorrowOrigin == BorrowOriginKind::None ||
                 method.returnBorrowOrigin == BorrowOriginKind::Receiver);
       };
-      const bool sameTextOwner = textOwner(base) && textOwner(candidate);
+      const bool relaysArgument =
+          base.returnType.kind == SemanticType::StringView &&
+          candidate.returnType.kind == SemanticType::StringView &&
+          base.returnBorrowOrigin == BorrowOriginKind::None &&
+          !hasExplicitBorrowContract(*base.declaration) &&
+          candidate.returnBorrowOrigin == BorrowOriginKind::Argument;
+      const bool sameTextOwner =
+          (textOwner(base) && textOwner(candidate)) || relaysArgument;
       if (!sameTextOwner &&
           (candidate.returnType.kind == SemanticType::Reference ||
            opaqueResult || hasExplicitBorrowContract(*candidate.declaration) ||
@@ -9282,23 +9291,44 @@ auto SemanticVisitor::Impl::inheritedClassInstance(const SemanticType &derived,
 
 void SemanticVisitor::Impl::validateWrittenTextOverride(
     const FunctionDecl &stmt, const FunctionInfo &function) {
+  const bool receiver =
+      function.returnBorrowOrigin == BorrowOriginKind::Receiver;
   if (!function.overrideMethod || function.virtualRoots.empty() ||
-      function.returnBorrowOrigin != BorrowOriginKind::Receiver ||
+      (!receiver &&
+       function.returnBorrowOrigin != BorrowOriginKind::Argument) ||
       (function.returnType.kind != SemanticType::StringView &&
        function.returnType.kind != SemanticType::CString))
     return;
-  const FunctionInfo *root =
-      semanticModel.findFunction(function.virtualRoots.front());
-  if (root == nullptr && instanceBaseModel != nullptr)
-    root = instanceBaseModel->findFunction(function.virtualRoots.front());
-  if (root == nullptr || root->declaration == nullptr ||
-      root->returnBorrowOrigin == BorrowOriginKind::Receiver)
+  const auto findRoot = [&](FunctionId id) {
+    const FunctionInfo *root = semanticModel.findFunction(id);
+    return root == nullptr && instanceBaseModel != nullptr
+               ? instanceBaseModel->findFunction(id)
+               : root;
+  };
+  const auto writesTheSame = [&](const FunctionInfo &root) {
+    return root.returnBorrowOrigin == function.returnBorrowOrigin &&
+           (receiver ||
+            root.returnBorrowParameter == function.returnBorrowParameter);
+  };
+  const FunctionInfo *root = findRoot(function.virtualRoots.front());
+  if (root == nullptr || root->declaration == nullptr)
     return;
-  // The unwritten summary of an override is that of its root.
+  if (receiver ? writesTheSame(*root)
+               : std::ranges::all_of(function.virtualRoots, [&](FunctionId id) {
+                   const FunctionInfo *each = findRoot(id);
+                   return each != nullptr && writesTheSame(*each);
+                 }))
+    return;
+  // The unwritten summary of an override is that of its first root. It allows
+  // an argument only where it is the only root, and relays all of it.
   FunctionInfo unwritten = function;
   unwritten.returnBorrowOrigin = BorrowOriginKind::None;
   const auto summary = dynamicTextReturnBorrowSummary(unwritten);
-  if (summary && summary->origin == BorrowOriginKind::Receiver)
+  if (summary && summary->origin == function.returnBorrowOrigin &&
+      (receiver ||
+       (function.virtualRoots.size() == 1 &&
+        summary->parameter == function.returnBorrowParameter &&
+        summary->fields.empty() && function.returnBorrowParameters.empty())))
     return;
   report(stmt.name(),
          "Override reference lifetime must use the same borrow origin as the "
@@ -10415,8 +10445,16 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
       designatedMoves.insert(transfers.begin(), transfers.end());
       Token name = owner.name;
       name.generated = true;
+      // Storing the inputs is constant whenever they are. The reversed form
+      // serves std::meta::construct, which constant evaluation does not select.
+      std::optional<Token> constexprKeyword;
+      if (!reversed) {
+        constexprKeyword = name;
+        constexprKeyword->kind = TokenKind::CONSTEXPR;
+        constexprKeyword->lexeme = "constexpr";
+      }
       auto declaration = std::make_shared<ConstructorDecl>(
-          std::nullopt, name, std::vector<GenericParameter>{},
+          std::move(constexprKeyword), name, std::vector<GenericParameter>{},
           std::move(parameters), std::nullopt, std::move(initializers),
           std::nullopt, std::make_unique<BlockStmt>(StmtList{}));
       ConstructorInfo info{.id = nextConstructorId++,
@@ -10424,7 +10462,8 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
                            .declaration = declaration.get(),
                            .parameterTypes = std::move(types),
                            .requiredParameterCount =
-                               owner.fields.size() + (reversed ? 1 : 0)};
+                               owner.fields.size() + (reversed ? 1 : 0),
+                           .constexprConstructor = !reversed};
       if (owner.storedReference) {
         for (std::size_t i = 0; i < info.parameterTypes.size(); ++i)
           if (info.parameterTypes[i].kind == SemanticType::Reference)

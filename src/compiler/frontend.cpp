@@ -62,6 +62,21 @@
 
 namespace lang {
 namespace {
+// Whether a function may be declared and called without a definition, as in the
+// request of an editor. Every build reports it instead.
+bool mayLackDefinitions(const FrontendOptions &options) {
+  return !options.retainApplicationBodies &&
+         !options.requireFunctionDefinitions && !options.requireEntryPoint &&
+         options.program.kind != ProgramKind::Library;
+}
+
+// Whether a GTI program can use what is analysed here. It is then judged again
+// as a part of that program. A library for C has no such program.
+bool programFollows(const FrontendOptions &options) {
+  return !options.requireEntryPoint && !options.program.testSuite &&
+         options.program.kind != ProgramKind::Library;
+}
+
 // What an analysis found, from its `first` diagnostic on.
 std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
                                       std::size_t first,
@@ -1295,30 +1310,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         return entry.source;
     return nullptr;
   };
-  const auto ownerlessRequirement = [&](MirBodyKind kind, std::size_t owner,
-                                        MirBlockId blockId,
-                                        MirInstructionId site) {
-    const auto [lowered, source] = bodiesOf(kind, owner);
-    const auto *block = lowered ? lowered->findBlock(blockId) : nullptr;
-    if (!block || !source)
-      return false;
-    for (const auto &instruction : block->instructions) {
-      if (instruction.id != site)
-        continue;
-      const Expr *siteExpression = borrowSite(*source, instruction);
-      if (!siteExpression)
-        return false;
-      const Token token = expressionAnchorToken(*siteExpression);
-      if (token.lexeme.empty())
-        return false;
-      add(tokenSpan(token),
-          "This storage or call requires an ownerless value, but the supplied "
-          "value retains an external owner.",
-          "GTI-S2017");
-      return true;
-    }
-    return false;
-  };
   // Explain only concrete storage retained by the rejected return loan. A
   // reference binding is an alias, not evidence that its referent dies here.
   const auto addExplainedEscape = [&](SourceSpan span, MirBodyKind kind,
@@ -1391,10 +1382,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     auto &related = check.diagnostics.back().related;
     if (related.empty())
       related.push_back(
-          {tokenSpan(token),
-           borrow.kind == MirBorrowRejectionKind::OwnerlessRequirement
-               ? "The retained borrow originates here."
-               : "The overlapping borrow originates here."});
+          {tokenSpan(token), "The overlapping borrow originates here."});
   };
   const auto addGuarded = [&](SourceSpan span) {
     const std::size_t before = check.diagnostics.size();
@@ -1417,12 +1405,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     if (error.borrow.kind != MirBorrowRejectionKind::None && error.source)
       rejectedBodies.push_back(error.body);
   for (const MirLoweringError &error : mir.errors) {
-    if (error.borrow.kind == MirBorrowRejectionKind::OwnerlessRequirement &&
-        ownerlessRequirement(error.body.kind, error.body.owner, error.block,
-                             error.instruction)) {
-      relateLoan(error.body, error.borrow);
-      continue;
-    }
     if (error.borrow.kind == MirBorrowRejectionKind::None &&
         std::any_of(rejectedBodies.begin(), rejectedBodies.end(),
                     [&](const MirBodyAddress &body) {
@@ -1444,7 +1426,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention ||
-        error.borrow.kind == MirBorrowRejectionKind::GuardedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::AwaitedBorrow) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
@@ -1504,11 +1485,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           check.diagnostics.back().hints.emplace_back(
               "Give '" + source + "' the lifetime that '" + destination +
               "' holds, or require 'outlives' between their lifetimes.");
-        continue;
-      }
-      if (span &&
-          error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) {
-        addGuarded(*span);
         continue;
       }
       if (span && error.borrow.kind ==
@@ -1898,10 +1874,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
   }
   for (const MirVerificationError &error : verifyMirProgram(program).errors) {
     if (error.message == "MIR program is marked invalid")
-      continue;
-    if (error.borrow.kind == MirBorrowRejectionKind::OwnerlessRequirement &&
-        ownerlessRequirement(error.bodyKind, error.owner, error.block,
-                             error.instruction))
       continue;
     const auto span =
         error.borrow.kind == MirBorrowRejectionKind::Escape ||
@@ -2496,7 +2468,9 @@ Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
   if (options.requireRegions) {
     // Qualification must see the original errors and the full definitions.
     // A saved analysis without a checked region row cannot certify a body.
-    options.overlook = {};
+    // An analysis for an observer alone qualifies nothing.
+    if (!options.inspectMir || !options.inspectionOnly)
+      options.overlook = {};
     options.reuseApplicationBodies = false;
     options.lowerLibraryOnlyInstanceBodies = true;
     options.instanceCache = nullptr;
@@ -4198,8 +4172,9 @@ void Frontend::verifyLowering(
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
   // The capability never leaves this exact lowering transaction. Observers
-  // can mutate the semantic provider, so they cannot request native authority.
-  if (options.nativeBorrowCheck &&
+  // can mutate the semantic provider, so their analysis never gets a proof and
+  // nothing can be built from it. A caller that wants both is refused here.
+  if (options.nativeBorrowCheck && !options.inspectionOnly &&
       (options.inspectMir || options.inspectSemantics)) {
     result.diagnostics.push_back(makeDiagnostic(
         DiagnosticId::RegionProofIncomplete,
@@ -4293,15 +4268,16 @@ void Frontend::verifyLowering(
     inspected = true;
     if (options.requireRegions && lowered.valid() && lowered.errors.empty() &&
         lowered.diagnostics.empty() && result.inspectionGap.empty()) {
-      const PhaseTimeScope timeScope("region-check-required");
+      const PhaseTimeScope timeScope("region-check");
       const bool digests = options.regionObservation.enabled &&
                            options.regionObservation.digests;
-      auto report = checkRegions(source, lowered.program, semantics, digests);
+      auto report = checkRegions(source, lowered.program, semantics, digests,
+                                 programFollows(options));
       settleRegionBodies(source, lowered.program, semantics, report, digests);
       const char *proof = std::getenv("GTI_REGION_PROOF");
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
-          proof && std::string_view(proof) == "1");
+          proof && std::string_view(proof) == "1", mayLackDefinitions(options));
       if (regionErrors->empty() && options.retainNativeProof &&
           !options.inspectMir && !options.inspectSemantics) {
         // This widest graph was structurally checked by the same lowerer and
@@ -4664,10 +4640,18 @@ void Frontend::retainNativeRegionProof(
     return;
   }
   auto report = checkRegionsWithConstantCoverage(result.hir, result.mir,
-                                                 semantic, constantCoverage);
+                                                 semantic, constantCoverage,
+                                                 programFollows(options));
   settleRegionBodies(result.hir, result.mir, semantic, report);
   auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
                                        result.sources, entryPath.string());
+  // Without a definition there is nothing to build, so there is no proof. The
+  // editor shows such a program as valid.
+  if (!errors.empty() && mayLackDefinitions(options) &&
+      regionCheckDiagnostics(report, result.hir, result.mir, result.sources,
+                             entryPath.string(), false, true)
+          .empty())
+    return;
   if (!errors.empty()) {
     append(result.diagnostics, errors);
     result.semanticValid = false;

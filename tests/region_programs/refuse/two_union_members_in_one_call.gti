@@ -1,0 +1,5 @@
+// Members of a union share their memory: both are given to one call.
+//! main: the first use of a mutable borrow
+union Number { mut int whole; mut uint32_t bits; };
+void set(mut uint32_t& b) { b = 7u32; }
+int main() { mut Number n{}; unsafe { n.whole = 1; int& k = n.whole; set(n.bits); return k - 1; } }

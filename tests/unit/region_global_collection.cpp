@@ -2,10 +2,12 @@
 // and local storage do not become ambient global roots.
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/regions/globals.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
 
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -39,7 +41,7 @@ GTI_UNIT_TEST(region_global_effect_collection) {
       }
     }
     regions::TypeTable types(mir, schemes);
-    const auto closure = regions::programGlobalEffects(hir, mir, types, local);
+    const auto closure = regions::programGlobalEffects(hir, mir, local);
     for (const auto &function : hir.functionInstances())
       if (function.source)
         if (const auto row = closure.find({MirBodyKind::Function, function.id});
@@ -67,7 +69,8 @@ int recursiveB(int n) { return recursiveA(n); }
 int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + callsEmpty() +
   inputReference(fixed) + throughReference() + returnedGlobal() + recursiveA(0); }
 )");
-  if (!result.canGenerateCode() || !result.mirValid || report.bodies.empty()) {
+  if (!gti_test::accepted(result) || !result.mirValid ||
+      report.bodies.empty()) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -147,8 +150,10 @@ GTI_UNIT_TEST(region_global_native_boundary) {
       if (!caller)
         continue;
       const auto missing = regions::bodyGlobalInvocations(
-          caller->body, HirProgram{}, mir, types, queries);
-      missingRejected = missing.size() == 1 && !missing.front().direct.known;
+          caller->body, HirProgram{}, mir, queries);
+      missingRejected = missing.size() == 1 &&
+                        missing.front().direct.accesses.readsAll &&
+                        missing.front().direct.accesses.writesAll;
     }
     report = checkRegions(hir, mir, schemes);
   };
@@ -167,10 +172,12 @@ int borrowed() {
   notify();
   return ref;
 }
+int copied() { int& ref = changed; int copy = ref; notify(); return copy; }
+int vouched() { int& ref = changed; unsafe { notify(); } return ref; }
 int external() { return other_count(1); }
 int forwarding() { return external(); }
 )");
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -180,13 +187,22 @@ int forwarding() { return external(); }
     rows.emplace(body.name, body.row.globals);
   if (!missingRejected)
     return 5;
-  if (!rows.contains("pointerCall") || rows.at("pointerCall").known)
-    return 3;
+  // The block around the call answers for what C kept, here as in a program.
+  for (const char *name : {"pointerCall", "vouched"}) {
+    const auto &row = rows[name];
+    if (!row.known || row.invokesNativeCallbacks ||
+        !row.accesses.readsForeign || !row.accesses.writesForeign ||
+        row.accesses.writesAll)
+      return 3;
+  }
   bool guarded = false;
   for (const auto &body : report.bodies)
     if (body.name == "borrowed")
-      guarded = body.verdict == RegionVerdict::Unsupported &&
-                body.unsupported.contains("a borrow of a mutable global");
+      guarded = body.verdict == RegionVerdict::Rejected &&
+                body.unsupported.empty() && !body.errors.empty();
+    else if ((body.name == "vouched" || body.name == "copied") &&
+             body.verdict != RegionVerdict::Accepted)
+      return 6;
   if (!guarded)
     return 4;
   for (const char *name : {"external", "forwarding"}) {
@@ -240,4 +256,74 @@ int main() { )" + std::string(given) + " return borrowed(); }\n");
       RegionVerdict::Accepted)
     return 4;
   return 0;
+}
+
+// Only the program that uses a library knows what a callback, a virtual call or
+// a destructor runs there. A conflict with that alone is left to the program,
+// and an error where no program follows.
+GTI_UNIT_TEST(region_global_left_to_the_program) {
+  using namespace lang;
+  std::map<std::string, RegionBodyReport> alone, followed;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    for (const bool follows : {false, true})
+      for (auto &body : checkRegions(hir, mir, schemes, false, follows).bodies)
+        (follows ? followed : alone).emplace(body.name, body);
+  };
+  // The older rules refuse some of these before there is MIR.
+  options.overlook = [](const Diagnostic &) { return true; };
+  const auto root = std::filesystem::path(__FILE__)
+                        .parent_path()
+                        .parent_path()
+                        .parent_path() /
+                    "stdlib";
+  const auto result = Frontend(options).analyze(
+      std::filesystem::current_path() / "left-to-the-program.gti", R"(
+import std.memory;
+extern "C" { void notify(); }
+class Job { public: Job() = default; virtual int run() { return 1; } };
+mut int changed = 0;
+void change() { changed = 1; }
+int runs(Job& job) { return job.run(); }
+int both(Job& job) { changed = 2; return job.run(); }
+int left_virtual(Job& job) { int& ref = changed; int n = job.run(); return ref + n; }
+int left_helper(Job& job) { int& ref = changed; int n = runs(job); return ref + n; }
+int left_callback() { int& ref = changed; notify(); return ref; }
+int left_destructor(mut std::unique_ptr<Job> job) { int& ref = changed; job.reset(); return ref; }
+int fine_virtual(Job& job) { int copy = changed; return copy + job.run(); }
+int wrong_direct() { int& ref = changed; change(); return ref; }
+int wrong_both(Job& job) { int& ref = changed; int n = both(job); return ref + n; }
+int wrong_beside(Job& job) { int& ref = changed; int n = job.run(); change(); return ref + n; }
+int wrong_local() { mut int own = 1; int& ref = own; own = 2; return ref; }
+)",
+      {root / "prelude.gti"}, {}, {root});
+  int failures = 0;
+  for (const char *name : {"left_virtual", "left_helper", "left_callback",
+                           "left_destructor", "fine_virtual", "wrong_direct",
+                           "wrong_both", "wrong_beside", "wrong_local"}) {
+    if (!alone.contains(name) || !followed.contains(name)) {
+      std::cerr << name << " was not judged\n";
+      for (const auto &diagnostic : result.diagnostics)
+        std::cerr << diagnostic.message << '\n';
+      return 1;
+    }
+    const std::string_view text(name);
+    const auto &library = followed.at(name);
+    const bool wrong = text.starts_with("wrong");
+    const bool left = text.starts_with("left");
+    if ((library.verdict == RegionVerdict::Accepted) == wrong ||
+        (left && library.leftToProgram == 0) ||
+        (text.starts_with("fine") && library.leftToProgram != 0) ||
+        alone.at(name).leftToProgram != 0 ||
+        alone.at(name).verdict != (wrong || left ? RegionVerdict::Rejected
+                                                 : RegionVerdict::Accepted)) {
+      std::cerr << name << ": alone "
+                << static_cast<int>(alone.at(name).verdict) << ", in a library "
+                << static_cast<int>(library.verdict) << " with "
+                << library.leftToProgram << " left\n";
+      ++failures;
+    }
+  }
+  return failures;
 }

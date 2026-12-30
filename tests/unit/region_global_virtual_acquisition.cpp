@@ -1,21 +1,24 @@
-// Virtual read/write-all is not a global-origin acquisition contract for a
-// borrowed result or a lifetime stored through a mutable input.
+// A virtual call may touch every global, but its result and what it stores
+// borrow none that can change: each body that would do so is rejected itself.
 #include "../../src/compiler/regions/globals.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"
+#include "gti/region_check.h"
 #include "unit_test.h"
 
 #include <iostream>
 #include <map>
 
 GTI_UNIT_TEST(region_global_virtual_acquisition) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   using namespace lang;
   using namespace lang::regions;
   std::map<std::string, RegionGlobalEffects> effects;
+  std::map<std::string, RegionVerdict> lending;
   FrontendOptions options;
-  // The current frontend cannot summarize these explicit-static virtual
-  // results. Inspect their MIR as the region checker past-refusal harness does;
-  // this test claims collector incompleteness, never source acceptance.
+  // The older rules refuse these bodies first. Inspect their MIR all the same.
   options.overlook = [](const Diagnostic &diagnostic) {
     return (diagnostic.code == "GTI-S2127" &&
             diagnostic.message.starts_with("The result is declared 'static', "
@@ -26,14 +29,15 @@ GTI_UNIT_TEST(region_global_virtual_acquisition) {
   };
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
-    // Isolate the invocation collector from the local origin pass: even if
-    // every visible local body is known, the dynamic boundary still needs its
-    // own complete output acquisition contract.
+    // Only the calls count here, not what each body does.
     GlobalEffectsTable local;
     for (const auto address : enumerateMirBodyAddresses(mir))
       local[{address.kind, address.owner}].known = true;
-    TypeTable types(mir, schemes);
-    const auto rows = programGlobalEffects(hir, mir, types, local);
+    for (const auto &body : checkRegions(hir, mir, schemes).bodies)
+      if (body.name.ends_with("::source") || body.name.ends_with("::fill") ||
+          body.name.ends_with("::fillShared"))
+        lending.emplace(body.name, body.verdict);
+    const auto rows = programGlobalEffects(hir, mir, local);
     for (const auto &function : hir.functionInstances())
       if (function.source)
         if (const auto row = rows.find({MirBodyKind::Function, function.id});
@@ -89,12 +93,17 @@ int main() { Derived value{}; mut View<static> out{changed};
       !effects.contains("scalarDispatch") ||
       !effects.contains("sharedDispatch"))
     return 2;
-  if (effects.at("outputDispatch").known || effects.at("storeDispatch").known)
-    return 3;
-  if (effects.at("sharedDispatch").known)
-    return 5;
-  const auto &scalar = effects.at("scalarDispatch");
-  return scalar.known && scalar.accesses.readsAll && scalar.accesses.writesAll
-             ? 0
-             : 4;
+  for (const auto *name : {"outputDispatch", "storeDispatch", "sharedDispatch",
+                           "scalarDispatch"}) {
+    const auto &row = effects.at(name);
+    if (!row.known || !row.accesses.readsAll || !row.accesses.writesAll)
+      return 3;
+  }
+  int failures = lending.size() == 5 ? 0 : 4;
+  for (const auto &[name, verdict] : lending)
+    if (verdict != RegionVerdict::Rejected) {
+      std::cerr << name << " may lend a global that can change\n";
+      failures = 5;
+    }
+  return failures;
 }

@@ -3959,17 +3959,20 @@ projectedMirType(const MirProgram &program, SemanticType current,
         &noNormalResultProof,
     const CompleteBorrowQueries &queries, MirCarrierAnalysis &carrierAnalysis) {
   // How loans record what each producer borrows is the earlier checker's
-  // evidence. The native judgment follows the instructions instead.
-  if (program.requiresNativeBorrowProof())
-    return verifyMirTaskTakes(program, body, owner, carrierAnalysis);
-  if (auto entries = verifyStoredEntryPaths(program, body, owner);
-      !entries.valid()) {
-    return entries;
-  }
-  if (auto shells =
-          verifyCarrierShellDependencies(program, body, owner, queries);
-      !shells.valid()) {
-    return shells;
+  // evidence, which `loans` turns off: the native judgment follows the
+  // instructions instead. What an instruction runs, and on which inputs, is
+  // checked either way.
+  const bool loans = !program.requiresNativeBorrowProof();
+  if (loans) {
+    if (auto entries = verifyStoredEntryPaths(program, body, owner);
+        !entries.valid()) {
+      return entries;
+    }
+    if (auto shells =
+            verifyCarrierShellDependencies(program, body, owner, queries);
+        !shells.valid()) {
+      return shells;
+    }
   }
   if (auto takes = verifyMirTaskTakes(program, body, owner, carrierAnalysis);
       !takes.valid())
@@ -4396,7 +4399,7 @@ projectedMirType(const MirProgram &program, SemanticType current,
       // or interface type, borrows the carrier object. The carrier's Stored
       // loan designates its external referent, not the carrier, so it cannot
       // stand for that reference's loan.
-      if (instruction.kind == MirInstructionKind::Initialize &&
+      if (loans && instruction.kind == MirInstructionKind::Initialize &&
           instruction.destination && instruction.operands.size() == 1) {
         const MirOperand &operand = instruction.operands.front();
         const MirPlace *destination = body.findPlace(*instruction.destination);
@@ -4440,6 +4443,8 @@ projectedMirType(const MirProgram &program, SemanticType current,
                 body, owner,
                 "parallel task lost its consumed transport contract", block.id,
                 instruction.id);
+          if (!loans)
+            continue;
           const auto paths = findStoredCarrierReferences(program, operand.type);
           const auto *loan = body.findLoan(task.dependency);
           if (!traits->containsBorrowedState) {
@@ -4876,6 +4881,8 @@ projectedMirType(const MirProgram &program, SemanticType current,
                   block.id, instruction.id);
             }
           }
+          if (!loans)
+            continue;
           std::vector<std::pair<std::size_t, MirLoanDependency>> borrows;
           for (std::size_t index = 0; index < lambda->captureModes.size();
                ++index) {
@@ -5011,7 +5018,7 @@ projectedMirType(const MirProgram &program, SemanticType current,
                                          block.id, instruction.id);
           }
         }
-        if (instruction.borrowOrigin != BorrowOriginKind::None &&
+        if (loans && instruction.borrowOrigin != BorrowOriginKind::None &&
             instruction.operation != MirOperation::Closure) {
           return verificationFailure(
               body, owner,
@@ -5261,7 +5268,7 @@ projectedMirType(const MirProgram &program, SemanticType current,
              instruction.borrowArgument == target->returnBorrowParameter &&
              instruction.borrowArguments == target->returnBorrowParameters) ||
             narrowedTaskSuppliers(program, body, instruction, *target);
-        if (!dependentTextCallPublication(instruction, *target) &&
+        if (loans && !dependentTextCallPublication(instruction, *target) &&
             (!sameSuppliers ||
              (instruction.borrowFields != target->returnBorrowFields &&
               !coarserSignatureFields) ||
@@ -5515,7 +5522,7 @@ projectedMirType(const MirProgram &program, SemanticType current,
               "schedule",
               block.id, instruction.id);
         }
-        if (instruction.kind == MirInstructionKind::Construct &&
+        if (loans && instruction.kind == MirInstructionKind::Construct &&
             !dependentTextPublication(program, instruction,
                                       *constructorTarget) &&
             (instruction.borrowOrigin != constructorTarget->borrowOrigin ||
@@ -5603,7 +5610,7 @@ projectedMirType(const MirProgram &program, SemanticType current,
         // An async lambda's call carries its task contract: the receiver is
         // the closure, whose loan the result publishes with those of the
         // borrowing arguments.
-        if (lambda->body.async &&
+        if (loans && lambda->body.async &&
             (instruction.kind != MirInstructionKind::Call ||
              !instruction.receiver || !instruction.loan ||
              instruction.borrowOrigin != BorrowOriginKind::Receiver ||
@@ -5640,6 +5647,22 @@ projectedMirType(const MirProgram &program, SemanticType current,
             block.id, instruction.id);
       }
 
+      if (instruction.noNormalBorrowResult) {
+        // Query independently reconstructed exact input-domain exclusion
+        // before allowing an absent result loan. The mutable MIR flag alone
+        // cannot authorize this path; unknown or forged domains fail here.
+        if (!instruction.neverReturns || instruction.result ||
+            instruction.loan || instruction.successResultDrop ||
+            instruction.successResultDestination ||
+            !noNormalResultProof(body, owner, instruction.id))
+          return verificationFailure(
+              body, owner,
+              "terminal result exclusion lacks independent input-domain proof",
+              block.id, instruction.id);
+        continue;
+      }
+      if (!loans)
+        continue;
       const auto *resultValue =
           instruction.result ? body.findValue(*instruction.result) : nullptr;
       // A value's complete conditional contract carries permissions per
@@ -5666,20 +5689,6 @@ projectedMirType(const MirProgram &program, SemanticType current,
           return verificationFailure(
               body, owner,
               "independently empty call result must not invent an owner loan",
-              block.id, instruction.id);
-        continue;
-      }
-      if (instruction.noNormalBorrowResult) {
-        // Query independently reconstructed exact input-domain exclusion
-        // before allowing an absent result loan. The mutable MIR flag alone
-        // cannot authorize this path; unknown or forged domains fail here.
-        if (!instruction.neverReturns || instruction.result ||
-            instruction.loan || instruction.successResultDrop ||
-            instruction.successResultDestination ||
-            !noNormalResultProof(body, owner, instruction.id))
-          return verificationFailure(
-              body, owner,
-              "terminal result exclusion lacks independent input-domain proof",
               block.id, instruction.id);
         continue;
       }
@@ -11935,7 +11944,8 @@ verifyMirOpaqueReturn(const MirProgram &program,
   }
   if (instance.explicitReturnBorrowOrigin &&
       instance.returnBorrowOrigin != BorrowOriginKind::None &&
-      instance.definitionKind == MirDefinitionKind::Source &&
+      (instance.definitionKind == MirDefinitionKind::Source ||
+       instance.definitionKind == MirDefinitionKind::Declaration) &&
       exactMirCapabilityClass(program, instance.returnType,
                               CompilerCapabilityTypeKind::AsyncTask))
     return verifyMirTaskReturn(program, instance);
@@ -26715,19 +26725,13 @@ verifyMirProgramContracts(const MirProgram &program,
                .instruction = instruction.id,
                .message = "restored reference loses its verified type, fields, "
                           "access or opaque witness"});
-        // The native judgment relates the result to its witness by itself.
-        const auto boundToWitness = [&](const MirLoan *loan,
-                                        const MirInstruction &borrow) {
-          return loan &&
-                 (native || borrow.operands[1].kind != MirOperandKind::Loan ||
-                  loan->parent == borrow.operands[1].loan);
-        };
         if ((instruction.intrinsic == IntrinsicKind::ObjectBorrowOwned ||
              instruction.intrinsic == IntrinsicKind::ObjectBorrowOwnedMut ||
              instruction.intrinsic == IntrinsicKind::RawBorrow ||
              instruction.intrinsic == IntrinsicKind::RawBorrowMut) &&
-            !boundToWitness(mir_detail::rawBorrowResultLoan(body, instruction),
-                            instruction)) {
+            !(native ? mir_detail::rawBorrowResultLoan(body, instruction) !=
+                           nullptr
+                     : mir_detail::rawBorrowNamesWitness(body, instruction))) {
           result.errors.push_back(
               {.bodyKind = body.kind,
                .owner = owner,

@@ -111,7 +111,8 @@ struct Case {
   std::string message = {};
   // What the body still writes. Then the program can still be rejected.
   std::string uses = {};
-  // Where today's compiler stops after the check of the corrected program.
+  // Where the compiler can still stop after the check of the corrected
+  // program. Under the native check it goes on.
   std::string stops = {};
   // Another error stays, so the corrected program is rejected once more.
   bool more = false;
@@ -572,9 +573,10 @@ int main() { return 0; }
     if (item.heads.empty() || !item.uses.empty())
       continue;
     const Checked second = check(first.corrected);
-    if ((item.stops.empty()
-             ? !second.diagnostics.empty()
-             : !second.diagnostics.contains(item.stops) || !second.checked) ||
+    if ((item.stops.empty() ? !second.diagnostics.empty()
+                            : (!second.diagnostics.empty() &&
+                               !second.diagnostics.contains(item.stops)) ||
+                                  !second.checked) ||
         (second.rejected != 0) != item.more)
       fail(item.more ? "nothing is left" : "the corrected program is rejected",
            first.corrected + second.diagnostics);

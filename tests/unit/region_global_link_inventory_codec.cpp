@@ -1,5 +1,6 @@
 // Canonical inventories retain exact body/site identities and reject ambiguous
 // or malformed serialized entries before a final-link proof can consume them.
+#include "../verified_mir_test_access.h"
 #include "gti/region_check.h"
 #include "gti/region_link_records.h"
 #include "unit_test.h"
@@ -258,6 +259,9 @@ GTI_UNIT_TEST(region_global_link_records) {
 
 // Build the inventory from checked bodies, independently of public exports.
 GTI_UNIT_TEST(region_global_link_record_producer) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   FrontendOptions options;
   std::optional<RegionCheckReport> checked;
@@ -270,7 +274,7 @@ GTI_UNIT_TEST(region_global_link_record_producer) {
 int helper(int n) { return n + 1; }
 int main() { return helper(2); }
 )");
-  if (!built.canGenerateCode() || !checked ||
+  if (!gti_test::accepted(built) || !checked ||
       regionLinkRecordsForUnit(built, "application").first)
     return 1;
   const auto report =
@@ -306,6 +310,9 @@ int main() { return helper(2); }
 
 // Two conversions to one private function retain both site identities.
 GTI_UNIT_TEST(region_global_link_real_conversions) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   FrontendOptions options;
   std::optional<RegionCheckReport> checked;
@@ -320,7 +327,7 @@ int32_t helper(int32_t n) { return n; }
 Hook make() { return helper; }
 int main() { Hook first = make(); Hook second = helper; return 0; }
 )");
-  if (!built.canGenerateCode() || !checked)
+  if (!gti_test::accepted(built) || !checked)
     return 1;
   const auto report =
       recordRegionRows(built, *checked, false, RegionRecordMode::Store);

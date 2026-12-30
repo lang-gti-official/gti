@@ -1,0 +1,11 @@
+// A closure around a function pointer, called with text of the caller.
+import std.functional;
+import std.string;
+int size(std::string_view text) { return int(text.size()); }
+int main() {
+  std::function_ptr<int(std::string_view)> any{size};
+  std::function<int(std::string_view)> function{
+      [any](std::string_view text) -> int { return any(text); }};
+  std::string text{"abc"};
+  return function(text.view()) - 3;
+}

@@ -1,3 +1,4 @@
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -7,6 +8,9 @@
 #include <iostream>
 
 GTI_UNIT_TEST(mir_owned_carrier_return_flow) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
@@ -37,7 +41,7 @@ public:
 int main(){Box x{3};Box y{4};Outer outer{x,y};return outer.get()-3;}
 )gti",
                          {library / "prelude.gti"}, {}, {library});
-  require(result.canGenerateCode() && verifyMirProgram(result.mir).valid(),
+  require(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
           "safe multi-owner relay did not verify");
   if (!result.canGenerateCode()) {
     for (const auto &d : result.diagnostics)
@@ -89,7 +93,7 @@ int main(){Box x{3};Box y{4};Outer outer{x,y};return outer.get()-3;}
     auto copy = result.mir;
     auto *body = findMirBody(copy, {MirBodyKind::Function, through->id});
     change(*body);
-    require(!verifyMirProgram(copy).valid(), message);
+    require(!gti_test::verifyMir(copy).valid(), message);
   };
   if (siblingPlace)
     reject(

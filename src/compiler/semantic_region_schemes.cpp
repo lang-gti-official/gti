@@ -2562,9 +2562,33 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
       addBound(scheme.declared, longer, region);
     return region;
   };
+  // What a task made of these inputs holds; of all of them without a list.
+  const auto taskSuppliers = [&](const FunctionInfo::TaskInputs *tied) {
+    Suppliers inputs;
+    const auto add = [&](const RegionType &type) {
+      freeTerms(type, inputs);
+      std::unordered_set<SchemeRegion> own;
+      collectRegions(type, own);
+      inputs.repeated |= type.packExpansion && !own.empty();
+    };
+    if (scheme.receiver && (tied == nullptr || tied->receiver))
+      add(*scheme.receiver);
+    for (std::size_t index = 0; index < scheme.parameters.size(); ++index)
+      if (tied == nullptr ||
+          std::ranges::find(tied->parameters, index) != tied->parameters.end())
+        add(scheme.parameters[index]);
+    return inputs;
+  };
+  // The task of a function that is not async holds the inputs that its body
+  // ties the task to, or all of them for a call that cannot know the body. The
+  // body is checked against this choice.
+  const bool relay = impl.relaysTask(function);
   frame.elide = [&]() -> SchemeRegion {
     if (supplied)
       return *supplied;
+    if (relay)
+      return *(supplied = bounded(taskSuppliers(
+                   function.taskInputs ? &*function.taskInputs : nullptr)));
     if (receiverRegion)
       return *(supplied = receiverRegion);
     std::vector<const RegionType *> inputs;
@@ -2607,17 +2631,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildFunction(
   }
   if (function.isAsync) {
     // The task holds everything the call was given.
-    Suppliers inputs;
-    const auto add = [&](const RegionType &type) {
-      freeTerms(type, inputs);
-      std::unordered_set<SchemeRegion> own;
-      collectRegions(type, own);
-      inputs.repeated |= type.packExpansion && !own.empty();
-    };
-    if (scheme.receiver)
-      add(*scheme.receiver);
-    for (const RegionType &parameter : scheme.parameters)
-      add(parameter);
+    const Suppliers inputs = taskSuppliers(nullptr);
     RegionType task;
     task.erased = function.returnType;
     task.arguments.push_back(described(syntax.returnType(),

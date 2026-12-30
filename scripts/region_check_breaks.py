@@ -62,6 +62,32 @@ brk('signature: a class member binds nothing', TYPES,
 brk('signature: a parameter binds nothing', TYPES,
     '      substitution.regions[region] = fresh();', '      substitution.regions[region] = BROKEN ? staticRegion : fresh();')
 
+# --- the program-wide fixed point: who is judged again
+brk('only the first body hears that a type nests too deeply', TYPES,
+    '  return remember(named, namedFailures, type, [&] {\n', '  if (BROKEN && named.contains(type)) return named.at(type);\n  return remember(named, namedFailures, type, [&] {\n')
+brk('who has an object is not judged again when its class needs more', CHECK,
+    '        for (const Key &maker : updateCreation(key))\n          if (queued.insert(maker).second)',
+    '        for (const Key &maker : updateCreation(key))\n          if (!BROKEN && queued.insert(maker).second)')
+
+# --- the other rules about the whole program, each with a pass that rechecks it
+brk('global effects reach only the direct caller', 'src/compiler/regions/globals.cpp',
+    '        append(group.writes, groups[other].writes);\n',
+    '        if (!BROKEN) append(group.writes, groups[other].writes);\n')
+brk('a body that lends a global may be called', 'src/compiler/regions/globals.cpp',
+    'body.node->direct.known && body.node->direct.outputs.empty();',
+    'body.node->direct.known && (BROKEN || body.node->direct.outputs.empty());',
+    unnoticed='nothing says yet that a body lends a global; such a row is refused in advance')
+brk('who calls a doubted body is not doubted further', CHECK,
+    '          if (seen.insert(caller).second)\n            doubted.push_back(caller);',
+    '          if (seen.insert(caller).second && !BROKEN)\n            doubted.push_back(caller);')
+brk('a body whose errors are withdrawn is accepted', CHECK,
+    '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = RegionVerdict::Unsupported;',
+    '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = BROKEN ? RegionVerdict::Accepted : RegionVerdict::Unsupported;\n    if (BROKEN)\n      return;')
+
+brk('an inherited field is no part of the base', BODY,
+    '    if (owner == program.classInstances().end() || owner->bases.empty())\n      return true;\n',
+    '    if (BROKEN || owner == program.classInstances().end() || owner->bases.empty())\n      return true;\n')
+
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
     'if (variance != RegionVariance::Contravariant)', 'if (variance == RegionVariance::Covariant || (!BROKEN && variance != RegionVariance::Contravariant))')
@@ -160,6 +186,19 @@ brk('solver: a value is lost where paths meet', SOLVER, '        result.dropped[
     '        result.dropped[v] = BROKEN ? Ranges{} : common(result.dropped[v], result.present[v]);')
 brk('solver: a move does not end a destructor', SOLVER, 'common(result.dropped[v], result.present[v]);',
     '(BROKEN ? result.dropped[v] : common(result.dropped[v], result.present[v]));')
+
+# --- which two places overlap: one rule for the solver and the verifier
+brk('two parts of one object overlap', SOLVER, '        (a.kind == Kind::Part || a.kind == Kind::ConstantElement))\n      return false;',
+    '        ((a.kind == Kind::Part && !BROKEN) || a.kind == Kind::ConstantElement))\n      return false;')
+brk('a run-time index is another element', SOLVER, '    if (a.kind == b.kind && a.id != b.id &&\n',
+    '    if (BROKEN && a.kind != b.kind)\n      return false;\n    if (a.kind == b.kind && a.id != b.id &&\n')
+brk('two members of a union are disjoint', SOLVER, '      common = i;\n      break;', '      if (BROKEN)\n        return false;\n      common = i;\n      break;')
+brk('verifier: two members of a union are disjoint', VERIFIER, 'return other.kind == Step::UnionMember && !same ? Meeting::Mixed',
+    'return other.kind == Step::UnionMember && !same ? (BROKEN ? Meeting::Apart : Meeting::Mixed)')
+brk('verifier: what is owned stays when its owner goes', VERIFIER, '    // What a place owns goes where the place goes.\n    return true;',
+    '    // What a place owns goes where the place goes.\n    return !BROKEN;')
+brk('a union member is an ordinary field', BODY, '        if (member)\n          at.place.projections.back()',
+    '        if (member && !BROKEN)\n          at.place.projections.back()')
 
 # --- the verifier
 brk('verifier: flows', VERIFIER, 'return fail("a flow is not accounted for");', 'if (!BROKEN) return fail("a flow is not accounted for");')
@@ -330,7 +369,9 @@ brk('a temporary ends only with the first end of its expression', BODY,
 brk('a temporary ends with a statement that a macro runs inside', BODY,
     '            madeIn.emplace(instruction.id, value->second);', '            madeIn.emplace(instruction.id, BROKEN ? 0 : value->second);')
 brk('what a consumed object lent is lost to its destructor', BODY,
-    '    if (!types.destroys(object->typed.type))\n      return;\n    if (!stepToBase', '    if (BROKEN || !types.destroys(object->typed.type))\n      return;\n    if (!stepToBase')
+    '    if (!types.destroys(object->typed.type))\n      return;\n    if (endsReceiver', '    if (BROKEN || !types.destroys(object->typed.type))\n      return;\n    if (endsReceiver')
+brk('the end of an object that its call destroys is overlooked', BODY,
+    '          if (consumed)\n', '          if (consumed && !BROKEN)\n')
 brk('a consumed object lends only what its own fields refer to', BODY,
     '    if (declared.type.kind != Kind::Class)\n      return;\n    // Resolve the projection in the caller',
     '    if (declared.type.kind != Kind::Class || (BROKEN && !object.place.projections.empty()))\n      return;\n    // Resolve the projection in the caller')
@@ -346,7 +387,8 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
 brk('a consumed object lends what one of its alternatives holds', BODY,
-    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||')
+    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
+    unnoticed='no program borrows from a payload but through the reference of a pattern')
 brk('the end of a consumed object is not looked for', BODY,
     '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))')
 brk('what a closure writes in its signature is not described', WRITTEN,
@@ -593,14 +635,10 @@ brk('global: a mutable loan loses its nonstatic source flow', GLOBALS,
 brk('global: failure cleanup loses its invocation target', GLOBALS,
     '      for (const auto target : targets.addresses)\n        node.invokes.emplace_back(target.kind, target.owner);',
     '      for (const auto target : targets.addresses)\n        if (!BROKEN || !block.activeFailure)\n          node.invokes.emplace_back(target.kind, target.owner);')
-brk('global: a restart retains provisional inferred needs', CHECK,
-    '      fresh.blockedGlobalProofs = std::move(blocked);',
-    '      fresh.blockedGlobalProofs = std::move(blocked);\n      if (BROKEN) fresh.inferred = inferred;',
-    'a need that is kept only asks callers for more')
 brk('global: a widened output origin becomes precise', GLOBAL_RECORDS,
     '    w.number(o.widened);', '    w.number(o.widened && !BROKEN);')
 brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
-    '  if (!input.known) {', '  if (!input.known && !BROKEN) {')
+    '  if (!row.known)\n    return "?";', '  if (!row.known && !BROKEN)\n    return "?";')
 
 
 brk('global: a destructor behind a base is not run', GLOBALS,
@@ -710,7 +748,7 @@ brk('callbacks: erase the borrower identity', CHECKED,
 brk('callbacks: confuse two source units', CHECKED,
     'const auto prefix = field(unit) +',
     'const auto prefix = (BROKEN ? std::string() : field(unit)) +')
-brk('callbacks: omit recursive propagation', CHECKED, 'return programGlobalEffects(hir, program, types, local, &closedCalls);', 'return BROKEN ? local : programGlobalEffects(hir, program, types, local, &closedCalls);')
+brk('callbacks: omit recursive propagation', CHECKED, 'return programGlobalEffects(hir, program, local, &closedCalls);', 'return BROKEN ? local : programGlobalEffects(hir, program, local, &closedCalls);')
 brk('callbacks: drop conditions for an outer borrower', CHECKED,
     'row.obligations.insert(row.obligations.end(), extra->obligations.begin(),',
     'if (!BROKEN) row.obligations.insert(row.obligations.end(), extra->obligations.begin(),')
@@ -925,7 +963,7 @@ brk('an object can get anything before it is seen as its base', BODY,
     '            if (!BROKEN) meetCreationNeeds(object, at);\n',
     'a borrowed object still ends, is replaced or moves in its own place, which asks the same, and an owner of a base can hide nothing but `static`')
 brk('an object can have got anything when it ends', BODY,
-    '        meetCreationNeeds(place.typed, at);\n', '        if (!BROKEN) meetCreationNeeds(place.typed, at);\n')
+    '    meetCreationNeeds(place.typed, at);\n', '    if (!BROKEN) meetCreationNeeds(place.typed, at);\n')
 brk('a call does not prove what its callee counts on', BODY,
     '      meetCreationNeeds(renamed(value, positions), at);\n', '      if (!BROKEN) meetCreationNeeds(renamed(value, positions), at);\n')
 brk('a body does not count on the callables that its types need', BODY,
@@ -934,11 +972,51 @@ brk('a body does not count on the lifetimes that its types need', BODY,
     '      if (!any.contains(longer) && !any.contains(shorter))\n', '      if (!BROKEN && !any.contains(longer) && !any.contains(shorter))\n')
 brk('a need of an object fixes its callables', BODY, '        else if (!one.need)\n', '        else if (!one.need || BROKEN)\n')
 brk('the members of an object are no objects', TYPES,
-    '    findNamed(child, met, into);\n', '    if (!BROKEN) findNamed(child, met, into);\n')
+    '    findNamed(child, search);\n', '    if (!BROKEN) findNamed(child, search);\n')
 brk('a reference leads to no object', TYPES,
     '  // A type without lifetimes can have a member with one, such as `static`.\n', '  if (BROKEN && value.type.kind == Kind::Reference)\n    return;\n')
 brk('an object whose type names no lifetime needs nothing', BODY,
     '    for (const TypeTable::NamedObject &object :\n', '    if (BROKEN && value.regions.empty())\n      return;\n    for (const TypeTable::NamedObject &object :\n')
+
+# --- what a task made by a function that is not async holds
+brk('a relayed task holds every input', 'src/compiler/semantic_region_schemes.cpp',
+    'function.taskInputs ? &*function.taskInputs : nullptr', 'function.taskInputs && !BROKEN ? &*function.taskInputs : nullptr')
+
+# --- callables that an object hides, and those that a virtual method finds
+brk('a callable that a base hides may end before the base', BODY,
+    '      joinCallables(at, region, hidden, SlotKind::Value, what);\n', '      { if (!BROKEN) joinCallables(at, region, hidden, SlotKind::Value, what); }\n')
+brk('every body is also for callables of any lifetime', CHECK,
+    '    if (any == had)\n      return false;\n', '    if (BROKEN && had)\n      return false;\n    if (BROKEN && signature != signatures.end() && signature->second && signature->second->passesCallables)\n      any = true;\n    if (any == had)\n      return false;\n')
+brk('a need that is new for such callables is no reason', CHECK,
+    '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n',
+    unnoticed='a callable that is kept can give back nothing borrowed yet (GTI-S2046, GTI-S2093)')
+brk('a call may mix callables of one and of any lifetime', BODY,
+    '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n',
+    unnoticed='what the callee needs also ties such callables, and no program was found where it does not')
+brk('a virtual method may give out a callable of its object as one for any lifetime', BODY,
+    '        (signature.result && bound(*signature.result)))\n', '        (!BROKEN && signature.result && bound(*signature.result)))\n')
+brk('a virtual method may write a callable of its object as one for any lifetime', BODY,
+    '        std::ranges::any_of(signature.parameters, bound) ||\n', '        (!BROKEN && std::ranges::any_of(signature.parameters, bound)) ||\n')
+brk('a direct call does not ask what the virtual method needs of its object', BODY,
+    '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n',
+    unnoticed='the same is asked where the object is made and where it ends')
+brk('every object made without a constructor in the MIR runs no code', GLOBALS,
+    '        if (copiesWithoutCode(instruction, program))\n', '        if (BROKEN || copiesWithoutCode(instruction, program))\n',
+    unnoticed='no program makes an object in another way without naming its constructor')
+brk('a function type keeps its numbers at each place of a signature', TYPES,
+    '  separateSignatures(type);\n', '  if (!BROKEN) separateSignatures(type);\n')
+brk('a compiled function that proved nothing touches no global', GLOBALS,
+    '          if (!program.importedWithoutAmbientStorage(callee->id))\n', '          if (!BROKEN && !program.importedWithoutAmbientStorage(callee->id))\n',
+    unnoticed='only the project test compiled_global_borrows uses a compiled library')
+brk('code of another part of the program changes no global of a library', GLOBALS,
+    '      if (any || effects.accesses.chosenElsewhere)\n', '      if (!BROKEN && (any || effects.accesses.chosenElsewhere))\n')
+brk('a conflict is left to a program that never follows', CHECK,
+    '      if (programFollows && access.what == codeChosenElsewhere) {\n', '      if ((BROKEN || programFollows) && access.what == codeChosenElsewhere) {\n')
+brk('every conflict of a library is left to the program', CHECK,
+    '        ++report.leftToProgram;\n        continue;\n      }\n', '        ++report.leftToProgram;\n        continue;\n      }\n      if (BROKEN && programFollows)\n        continue;\n')
+brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
+    '  into.chosenElsewhere = !certain(into) && !certain(from) &&\n', '  into.chosenElsewhere = (BROKEN || (!certain(into) && !certain(from))) &&\n')
+
 
 order = []
 

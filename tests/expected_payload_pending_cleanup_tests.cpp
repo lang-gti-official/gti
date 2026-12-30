@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "verified_mir_test_access.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -91,7 +92,7 @@ int main() {
       // The result is an ordinary class constructed in the caller's output:
       // MIR verification owns its lifecycle authority, not a result-specific
       // emission route.
-      expect(!lang::verifyMirProgram(malformed).valid(),
+      expect(!gti_test::verifyMir(malformed).valid(),
              "pending payload rejects altered ownership, initial state, or "
              "effectful success chain: " +
                  std::to_string(mutation));

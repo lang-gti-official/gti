@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "verified_mir_test_access.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -146,7 +147,7 @@ int main() {
   }
   expect(arrays == 7,
          "fixture reaches both integer and all passive array shapes");
-  expect(lang::verifyMirProgram(frontend.mir).valid(),
+  expect(gti_test::verifyMir(frontend.mir).valid(),
          "typed passive array programs verify");
   expectNativeEmission(frontend, "passive arrays construct final storage "
                                  "without default staging");

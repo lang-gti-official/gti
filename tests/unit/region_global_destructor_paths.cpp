@@ -1,6 +1,7 @@
 // Synthesized destructor writer paths must widen before overlapping payload
 // selectors, even when ordinary place resolution never visits those members.
 #include "../../src/compiler/regions/body.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"
 #include "unit_test.h"
@@ -39,7 +40,7 @@ enum class Payload { none, some(Item item) };
 class Holder { public: Payload value; Holder() : value(Payload::some(Item())) {} };
 int main() { Holder held{}; return 0; }
 )");
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;

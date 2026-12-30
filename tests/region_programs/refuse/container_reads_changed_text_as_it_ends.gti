@@ -1,0 +1,29 @@
+// This container makes no promise, and its destructor reads the text.
+//! main: the end of its value
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+mut int seen = 0;
+struct View<lifetime a> {
+  std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {}
+};
+class Box<lifetime a> {
+public:
+  mut std::vector<View<a>> items{};
+  Box() = default;
+  void add(mut View<a> item) mut { this.items.push_back(std::move(item)); }
+  ~Box() {
+    if (this.items.size() > 0u64) {
+      seen = this.items[0u64].value[0u64] == 'a' ? 1 : 7;
+    }
+  }
+};
+int main() {
+  mut std::string text = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
+  mut Box<_> out{};
+  out.add(View<_>(text.view()));
+  text = std::string("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+  return 0;
+}

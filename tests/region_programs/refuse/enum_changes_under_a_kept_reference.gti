@@ -1,0 +1,8 @@
+// An enum that cannot be copied changes while an object refers to it.
+//! main: an assignment
+import std.memory;
+import std.utility;
+enum Tree { leaf, node(std::unique_ptr<int> v) };
+int look(Tree& t) { switch (t) { case Tree::leaf: return 0; case Tree::node(auto& v): return *v; } }
+class View { Tree& tree; public: View(Tree& t) : tree(t) {} int get() { return look(this.tree); } };
+int main() { mut Tree t = Tree::node(std::make_unique<int>(7)); View v{t}; t = Tree::leaf; return v.get(); }

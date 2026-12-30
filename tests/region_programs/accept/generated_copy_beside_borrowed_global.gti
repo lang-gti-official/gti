@@ -1,0 +1,12 @@
+// A generated copy or move runs no code that could change the global.
+import std.utility;
+class Snapshot { int v; public: Snapshot(int v) : v(v) {} int get() { return this.v; } };
+mut int count = 1;
+int main() {
+  Snapshot base{2};
+  mut int& kept = count;
+  Snapshot copied = Snapshot(base);
+  Snapshot moved = Snapshot(std::move(copied));
+  kept = kept + moved.get();
+  return count - 3;
+}

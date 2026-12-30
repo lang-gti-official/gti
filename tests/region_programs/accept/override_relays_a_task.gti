@@ -1,0 +1,7 @@
+// A virtual method's task borrows every input that the call gives it.
+//! native
+import std.async;
+async int32_t look(int32_t& n) { await std::async::yield_now(); return n; }
+interface M { std::task<int32_t> run(int32_t& n); };
+class A : public M { public: A() = default; std::task<int32_t> run(int32_t& n) override { return look(n); } };
+int main() { int32_t x = 0; A a{}; M& m = a; return std::async::run(m.run(x)); }

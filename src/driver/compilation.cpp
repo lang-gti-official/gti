@@ -993,7 +993,9 @@ compileToSelectedBackend(const CompilationRequest &request,
   auto compile = request.withDefinitionClosure();
   auto packageCode = inputs.packageCode;
   if (records) {
-    if (records->load(inputs)) {
+    // The region check judges every body from its source, so nothing is taken
+    // from the records and such an analysis could not match them.
+    if (!regionCheckRequired() && records->load(inputs)) {
       if (auto result =
               detail::compileEdited(compile, inputs, progress, *records))
         return std::move(*result);

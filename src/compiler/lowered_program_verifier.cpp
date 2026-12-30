@@ -2,6 +2,7 @@
 #include "gti/lowered_program.h"
 #include "gti/mir_verifier.h"
 #include "gti/native_region_proof.h"
+#include "mir_storage_effects.h"
 
 #include "gti/failure_metadata.h"
 #include "gti/lowered_program_printer.h"
@@ -753,12 +754,12 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
       }
     }
   }
-  // A native proof's lineage is mandatory content verification, not a
-  // construction-seal or optional compiler-validation check.
+  // Without its proof a program may not be used. How the optimizer derived it
+  // from the proven source is the compiler's own work.
   if (program.mir_.requiresNativeBorrowProof() && !program.nativeProof_)
     addIssue(issues, LoweredProgramIssueKind::InvalidSourceMir,
              "lowered program requires native borrow proof authority");
-  if (program.nativeProof_) {
+  if (program.nativeProof_ && loweredProgramSealValidation()) {
     const auto native = program.nativeProof_->verifyOptimized(
         program.mir_, program.nativeTransformations_);
     if (!native.valid())
@@ -859,7 +860,7 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
                  "source value ranges differ from verified MIR value events",
                  body.identity.address);
       const auto ranges = lowered_detail::deriveSourceRanges(
-          program.mir_, body.identity.address);
+          program.mir_, body.identity.address, program.nativeProof_.get());
       if (!ranges || debug.tables->ranges != *ranges)
         addIssue(
             issues, LoweredProgramIssueKind::InvalidBodyInventory,
@@ -874,7 +875,8 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
                  body.identity.address);
       if (!ranges || debug.tables->parameterFragments !=
                          lowered_detail::deriveSourceParameterFragments(
-                             program.mir_, body.identity.address))
+                             program.mir_, body.identity.address,
+                             program.nativeProof_.get()))
         addIssue(issues, LoweredProgramIssueKind::InvalidBodyInventory,
                  "source parameter fragments differ from canonical pack "
                  "availability",
@@ -2007,6 +2009,12 @@ verifiedLoweredProgram(LoweredProgram program,
     return std::nullopt;
   }
   return VerifiedLoweredProgram(snapshot);
+}
+
+std::unordered_set<HirFunctionInstanceId>
+LoweredProgram::functionsWithoutAmbientStorage() const {
+  return nativeProof_ ? nativeProof_->functionsWithoutAmbientStorage(mir_)
+                      : lang::functionsWithoutAmbientStorage(mir_);
 }
 
 } // namespace lang

@@ -1,5 +1,6 @@
 // RFC 0021: what the borrow flow of an intrinsic adds to its signature. Each
 // stated flow is applied to types written in a program.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "gti/region_intrinsic_flow.h"
@@ -624,6 +625,9 @@ GTI_UNIT_TEST(region_intrinsic_procedural_text) {
 
 // A copied result does not excuse reading an invalidated borrowed input.
 GTI_UNIT_TEST(region_intrinsic_procedural_input_read) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   int failures = 0;
   for (const bool invalid : {false, true}) {
     const std::string write = "  text = \"changed\";\n";
@@ -665,7 +669,7 @@ GTI_UNIT_TEST(region_intrinsic_procedural_input_read) {
     };
     const auto result = Frontend(options).analyze(
         "procedural_read.gti", source, {root / "prelude.gti"}, {}, {root});
-    if (!result.canGenerateCode() || !checked) {
+    if (!gti_test::accepted(result) || !checked) {
       std::cerr << "procedural input read " << invalid << " was not proved\n";
       ++failures;
     }

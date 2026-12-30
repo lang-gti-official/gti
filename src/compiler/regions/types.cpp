@@ -1,4 +1,5 @@
 #include "types.h"
+#include "../region_binder_contents.h"
 
 #include <algorithm>
 #include <unordered_set>
@@ -130,6 +131,11 @@ std::size_t firstCapture(const SemanticType &closure) {
 // with a destructor of its own is answered before the limit is asked, so such
 // a chain may be one class longer than one without.
 constexpr std::size_t depthLimit = 24;
+
+// One number for each declaration of a class or an enum.
+std::size_t declarationOf(const SemanticType &type) {
+  return type.kind == Kind::Class ? type.classId * 2 : type.enumId * 2 + 1;
+}
 
 } // namespace
 
@@ -739,19 +745,73 @@ void completePattern(RegionType &type, const RegionType &object) {
     completePattern(type.arguments[i], object.arguments[i]);
 }
 
+// Gives signatures beside each other numbers of their own. A type argument that
+// holds a signature brings the same ones to each place where it stands. A
+// signature that repeats those of one around it keeps them.
+void separateSignatures(RegionType &signature) {
+  Region next = 0;
+  const std::function<void(const RegionType &)> last =
+      [&](const RegionType &part) {
+        for (const auto *regions :
+             {&part.regions, &part.binder.printable().regions})
+          for (const Region region : *regions)
+            if (region != boundRegion)
+              next = std::max(next, region);
+        for (const RegionType &argument : part.arguments)
+          last(argument);
+      };
+  last(signature);
+  std::unordered_set<Region> seen;
+  const std::function<void(RegionType &,
+                           const std::unordered_map<Region, Region> &)>
+      rename = [&](RegionType &part,
+                   const std::unordered_map<Region, Region> &changed) {
+        const auto change = [&](Region &region) {
+          if (const auto found = changed.find(region); found != changed.end())
+            region = found->second;
+        };
+        std::ranges::for_each(part.regions, change);
+        auto &[regions, bounds] = contentsOf(part.binder);
+        std::ranges::for_each(regions, change);
+        for (SchemeOutlives &bound : bounds) {
+          change(bound.shorter);
+          if (Region *const longer = std::get_if<SchemeRegion>(&bound.longer))
+            change(*longer);
+        }
+        for (RegionType &argument : part.arguments)
+          rename(argument, changed);
+      };
+  const std::function<void(RegionType &, std::unordered_set<Region>)> visit =
+      [&](RegionType &part, std::unordered_set<Region> around) {
+        const auto &own = part.binder.printable().regions;
+        std::unordered_map<Region, Region> changed;
+        for (const Region region : own)
+          if (!around.contains(region) && !seen.insert(region).second)
+            changed.emplace(region, ++next);
+        if (!changed.empty())
+          rename(part, changed);
+        around.insert(own.begin(), own.end());
+        for (RegionType &argument : part.arguments)
+          visit(argument, around);
+      };
+  visit(signature, {});
+}
+
 } // namespace
 
-void TypeTable::checkSignatures(const RegionType &type,
+void TypeTable::checkSignatures(const RegionType &shown,
                                 const std::unordered_set<Region> &fresh,
                                 bool outside) {
-  if (type.erased.kind == Kind::Lambda || !isSignature(type.erased.kind)) {
+  if (shown.erased.kind == Kind::Lambda || !isSignature(shown.erased.kind)) {
     // The scheme of a closure states its call.
     const std::size_t first =
-        type.erased.kind == Kind::Lambda ? firstCapture(type.erased) : 0;
-    for (std::size_t i = first; i < type.arguments.size(); ++i)
-      checkSignatures(type.arguments[i], fresh, outside);
+        shown.erased.kind == Kind::Lambda ? firstCapture(shown.erased) : 0;
+    for (std::size_t i = first; i < shown.arguments.size(); ++i)
+      checkSignatures(shown.arguments[i], fresh, outside);
     return;
   }
+  RegionType type = shown;
+  separateSignatures(type);
   // The same type with nothing written. Its signatures bind every lifetime
   // that they name, except those that are `static` there as well.
   const auto matches = [&](const RegionTypes &plain) {
@@ -1113,6 +1173,9 @@ const SignatureShape *TypeTable::signature(
 void TypeTable::bindCallables(MirBodyKind kind, std::size_t instance) {
   binding.emplace(kind, instance);
 }
+void TypeTable::unbindCallables(MirBodyKind kind, std::size_t instance) {
+  binding.erase({kind, instance});
+}
 bool TypeTable::bindsCallables(MirBodyKind kind, std::size_t instance) const {
   if (binding.contains({kind, instance}))
     return true;
@@ -1132,8 +1195,6 @@ void TypeTable::eachCreationNeeds(
 }
 const std::vector<TypeTable::NamedObject> &
 TypeTable::namedObjects(const SemanticType &type) {
-  if (const auto known = named.find(type); known != named.end())
-    return known->second;
   if (!demanding) {
     demanding.emplace();
     for (const MirDestructorInstance &destructor :
@@ -1143,18 +1204,20 @@ TypeTable::namedObjects(const SemanticType &type) {
       if (method.owner && dispatches(MirBodyKind::Function, method.id))
         demanding->insert(*method.owner);
   }
-  std::vector<NamedObject> result;
-  std::vector<Typed> met;
-  Typed value{.type = type};
-  for (std::size_t i = slots(type); i > 0; --i)
-    value.regions.push_back(static_cast<Region>(value.regions.size() + 1));
-  findNamed(value, met, result);
-  return named.emplace(type, std::move(result)).first->second;
+  return remember(named, namedFailures, type, [&] {
+    Typed value{.type = type};
+    for (std::size_t i = slots(type); i > 0; --i)
+      value.regions.push_back(static_cast<Region>(value.regions.size() + 1));
+    NamedSearch search;
+    findNamed(value, search);
+    return std::move(search.found);
+  });
 }
 
-void TypeTable::findNamed(const Typed &value, std::vector<Typed> &met,
-                          std::vector<NamedObject> &into) {
+void TypeTable::findNamed(const Typed &value, NamedSearch &search) {
   // A type without lifetimes can have a member with one, such as `static`.
+  // Function pointers are left out: one that returns an object by value cannot
+  // be written (GTI-S2093). If that changes, their results belong here.
   switch (value.type.kind) {
   case Kind::Array:
   case Kind::TypePack:
@@ -1163,11 +1226,11 @@ void TypeTable::findNamed(const Typed &value, std::vector<Typed> &met,
   case Kind::UniqueOwner:
   case Kind::SharedPointer:
     for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
-      findNamed(argument(value, i), met, into);
+      findNamed(argument(value, i), search);
     return;
   case Kind::Lambda:
     for (std::size_t i = 0; i < captures(value.type); ++i)
-      findNamed(capture(value, i), met, into);
+      findNamed(capture(value, i), search);
     return;
   case Kind::Class:
   case Kind::Enum:
@@ -1175,30 +1238,29 @@ void TypeTable::findNamed(const Typed &value, std::vector<Typed> &met,
   default:
     return;
   }
-  if (std::ranges::any_of(met, [&](const Typed &outer) {
-        return outer.type == value.type && outer.regions == value.regions;
-      }))
+  if (!search.seen[value.type].insert(value.regions).second)
     return;
-  if (met.size() >= depthLimit)
-    return fail("a type whose parts nest too deeply to find its objects");
-  met.push_back(value);
   if (value.type.kind == Kind::Class) {
     const auto found = program.findClassByType(value.type);
     if (found != program.classInstances().end()) {
       if (found->compilerCapability ==
-          CompilerCapabilityTypeKind::FunctionPointer) {
-        met.pop_back();
+          CompilerCapabilityTypeKind::FunctionPointer)
         return;
-      }
       if (demanding->contains(found->id))
-        if (NamedObject object{found->id, value.regions};
-            std::ranges::find(into, object) == into.end())
-          into.push_back(std::move(object));
+        search.found.push_back({found->id, value.regions});
     }
   }
+  // A type that keeps growing comes back to the same declaration. A chain of
+  // different ones has an end, however long it is.
+  const std::size_t id = declarationOf(value.type);
+  std::size_t &around = search.around[id];
+  constexpr std::size_t mostObjects = 1 << 16;
+  if (around >= depthLimit || ++search.objects > mostObjects)
+    return fail("a type whose parts nest too deeply to find its objects");
+  ++around;
   for (const auto &[member, child] : members(value))
-    findNamed(child, met, into);
-  met.pop_back();
+    findNamed(child, search);
+  --search.around[id];
 }
 
 std::optional<HirClassInstanceId>
@@ -2721,7 +2783,8 @@ void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
       everything();
       return;
     }
-    if (into.tooDeep || into.depth >= depthLimit) {
+    const std::size_t id = declarationOf(value.type);
+    if (into.tooDeep || into.around[id] >= depthLimit) {
       into.tooDeep = true;
       everything();
       fail("a type whose parts nest too deeply to judge its destruction");
@@ -2731,7 +2794,7 @@ void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
     if (std::find(into.met.begin(), into.met.end(), state) != into.met.end())
       return;
     into.met.push_back(std::move(state));
-    ++into.depth;
+    ++into.around[id];
     for (const auto &[member, inner] : members(value))
       observe(inner, true, into);
     // A destructor that promises not to look at the elements still destroys
@@ -2739,7 +2802,7 @@ void TypeTable::observe(const Typed &value, bool exact, Observation &into) {
     if (scheme->destructor.written)
       for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
         observe(argument(value, i), false, into);
-    --into.depth;
+    --into.around[id];
     return;
   }
   default:
@@ -2843,9 +2906,7 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
     const RegionScheme *scheme = declaration(value.type);
     if (!scheme)
       return;
-    const std::size_t id = value.type.kind == Kind::Class
-                               ? value.type.classId * 2
-                               : value.type.enumId * 2 + 1;
+    const std::size_t id = declarationOf(value.type);
     if (scheme->destructor.written && !scheme->destructor.unobserved) {
       found.push_back(path);
       return;

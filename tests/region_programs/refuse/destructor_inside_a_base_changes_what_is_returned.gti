@@ -1,0 +1,36 @@
+// The derived class has no destructor, but what it inherits has one.
+//! held: a destructor
+import std.vector;
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() {
+    this.values.reserve(4096u64);
+    this.values[0u64] = 2;
+  }
+};
+class Derived<lifetime a> : public Growing<a> {
+public:
+  Derived(mut std::vector<int>&<a> values) : Growing<a>(values) {}
+};
+class Further<lifetime a> : public Derived<a> {
+public:
+  Further(mut std::vector<int>&<a> values) : Derived<a>(values) {}
+};
+class Holder<lifetime a> {
+public:
+  mut Growing<a> inner;
+  Holder(mut std::vector<int>&<a> values) : inner(Growing<a>(values)) {}
+};
+class DerivedHolder<lifetime a> : public Holder<a> {
+public:
+  DerivedHolder(mut std::vector<int>&<a> values) : Holder<a>(values) {}
+};
+int&<a> held<lifetime a>(DerivedHolder<a> object) { return object.inner.values[0u64]; }
+int main() {
+  mut std::vector<int> numbers{};
+  numbers.push_back(1);
+  int& kept = held(DerivedHolder<_>(numbers));
+  return kept - 1;
+}

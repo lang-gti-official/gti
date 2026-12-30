@@ -1,5 +1,6 @@
 #include "llvm_backend_test_support.h"
 #include "mir_test_fixture.h"
+#include "verified_mir_test_access.h"
 
 using namespace gti_test::mir_fixture;
 
@@ -67,7 +68,7 @@ int main() {
                   if (mutation == 1 && candidate.id == stage->id)
                     candidate.lifecycle.clear();
                 }
-              expect(!lang::verifyMirProgram(malformed).valid(),
+              expect(!gti_test::verifyMir(malformed).valid(),
                      "default construction staging rejects wrong construction "
                      "kind or missing activation");
             }
@@ -170,7 +171,7 @@ int main() {
                 nested.functionTarget = 999999; // not a generated default
               }
             }
-          expect(changedProducer && !lang::verifyMirProgram(malformed).valid(),
+          expect(changedProducer && !gti_test::verifyMir(malformed).valid(),
                  "nested default proof rejects cycles and unresolved source "
                  "calls");
         }

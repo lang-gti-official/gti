@@ -44,6 +44,9 @@ struct Projection {
   enum class Kind : std::uint8_t {
     // Field, base or payload element `id`; two different ids are disjoint.
     Part,
+    // Member `id` of a union. Two members are the same memory, whatever is
+    // named inside them.
+    UnionMember,
     // An element at constant index `id`.
     ConstantElement,
     // An element at a run-time index. Two uses of one nonzero `id` name the
@@ -166,9 +169,11 @@ struct Problem {
   std::vector<std::pair<Region, Region>> known;
 };
 
-// The place and access rules of LC-5, in one place because both the solver
-// and the verifier apply them.
+// The place and access rules of LC-5, as the solver applies them.
 [[nodiscard]] bool conflicts(const Loan &loan, const Access &access);
+// The same rules as the verifier applies them. The two share no code, so that
+// a fault in one of them shows. A test compares them on every short path.
+[[nodiscard]] bool verifierConflicts(const Loan &loan, const Access &access);
 
 struct Conflict {
   LoanIndex loan = 0;
