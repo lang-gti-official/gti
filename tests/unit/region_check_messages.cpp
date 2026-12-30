@@ -224,10 +224,9 @@ int main() {
   return 0;
 }
 )",
-               "21 '{keep}': GTI-S2145 Cannot prove the lifetime requirements "
-               "of main.\n"
-               "  A callable here takes borrows of one lifetime only, such as "
-               "'static', but it can be called with shorter ones.\n"
+               "21 '{keep}': GTI-S2145 This callable takes borrows of one "
+               "lifetime only, such as 'static', but it can be called with "
+               "shorter ones.\n"
                "  Use a function whose parameters name no lifetime.\n")
              ? 0
              : 1;

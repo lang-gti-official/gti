@@ -1,4 +1,4 @@
-//! Cannot prove the lifetime requirements
+//! This callable takes borrows of one lifetime only
 //! native
 import std.functional;
 import std.string;

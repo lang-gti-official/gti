@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -921,6 +922,9 @@ public:
   [[nodiscard]] bool compiledNativeProducer() const {
     return compiledScalarProducer() || compiledModuleProducer();
   }
+  // The functions that certainly touch no global storage.
+  [[nodiscard]] std::unordered_set<HirFunctionInstanceId>
+  functionsWithoutAmbientStorage() const;
   [[nodiscard]] bool compiledScalarProducer() const {
     return compiledScalarProducer_;
   }

@@ -1,0 +1,8 @@
+// The argument is a number, so it brings no lifetime.
+class Ring<uint64_t N> { mut int slots[N]; public: Ring() : slots({}) {} uint64_t size() { return N; } };
+constexpr uint64_t twice(uint64_t n) { return n * 2u64; }
+int main() {
+  constexpr uint64_t small = twice(2u64);
+  Ring<small> ring = Ring<small>();
+  return ring.size() == 4u64 ? 0 : 1;
+}

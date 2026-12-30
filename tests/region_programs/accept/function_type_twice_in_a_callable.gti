@@ -1,0 +1,24 @@
+// The function type in the argument has lifetimes of its own at each place.
+import std.functional;
+import std.vector;
+class Context<T> {
+  mut std::vector<std::move_only_function<int(mut T&, int&, mut Context<T>&)>> list{};
+public:
+  Context() = default;
+  void add<F>(F f) mut { this.list.emplace_back(std::move(f)); }
+  uint64_t size() { return this.list.size(); }
+};
+struct Pane { int v = 1; Pane() = default; };
+struct Bound<F> { mut F f; Bound(F f) : f(std::move(f)) {} int run() mut { Pane p{}; return this.f(p); } };
+int show(Pane& p) { return p.v; }
+using Look = Bound<std::function_ptr<int(Pane&)>>;
+int step(mut Look& own, int& n, mut Context<Look>& other) { return own.run() + n; }
+int main() {
+  std::function_ptr<int(Pane&)> shown{show};
+  mut Look one{shown};
+  mut Context<Look> cx{};
+  cx.add(step);
+  mut std::move_only_function<int(mut Look&, int&, mut Context<Look>&)> run{step};
+  int two = 2;
+  return run(one, two, cx) + int(cx.size()) - 4;
+}

@@ -535,6 +535,19 @@ void explainCallee(const RegionCheckError &error, const HirProgram &hir,
       notes.push_back(
           {std::move(*place),
            "The conflicting transitive storage access occurs here."});
+    // The library that compiled the function proved nothing about it.
+    const MirInstruction *const call =
+        findInstruction(*code, error.instruction);
+    const auto *callee =
+        call && call->functionTarget && call->dispatch == CallDispatch::Static
+            ? mir.findFunctionInstance(*call->functionTarget)
+            : nullptr;
+    if (notes.empty() && callee &&
+        callee->definitionKind == MirDefinitionKind::Declaration &&
+        callee->linkage == LanguageLinkage::Gti &&
+        !mir.importedWithoutAmbientStorage(callee->id))
+      diagnostic.message = "This call has unresolved GTI storage effects while "
+                           "a borrow of persistent storage is live.";
   }
   if (error.kind == "lifetime-too-short" &&
       error.demand == RegionCheckError::Demand::StaticCall &&
@@ -848,9 +861,9 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
           if (!proofHints && code && source)
             if (const auto place = callableMade(*code, *source, hir, mir))
               diagnostic.primary = *place;
-          diagnostic.hints.push_back(
-              "A callable here takes borrows of one lifetime only, such as "
-              "'static', but it can be called with shorter ones.");
+          diagnostic.message =
+              "This callable takes borrows of one lifetime only, such as "
+              "'static', but it can be called with shorter ones.";
           diagnostic.hints.push_back(
               "Use a function whose parameters name no lifetime.");
         } else {

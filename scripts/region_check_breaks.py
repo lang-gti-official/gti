@@ -998,6 +998,14 @@ brk('a virtual method may write a callable of its object as one for any lifetime
 brk('a direct call does not ask what the virtual method needs of its object', BODY,
     '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n',
     unnoticed='the same is asked where the object is made and where it ends')
+brk('every object made without a constructor in the MIR runs no code', GLOBALS,
+    '        if (copiesWithoutCode(instruction, program))\n', '        if (BROKEN || copiesWithoutCode(instruction, program))\n',
+    unnoticed='no program makes an object in another way without naming its constructor')
+brk('a function type keeps its numbers at each place of a signature', TYPES,
+    '  separateSignatures(type);\n', '  if (!BROKEN) separateSignatures(type);\n')
+brk('a compiled function that proved nothing touches no global', GLOBALS,
+    '          if (!program.importedWithoutAmbientStorage(callee->id))\n', '          if (!BROKEN && !program.importedWithoutAmbientStorage(callee->id))\n',
+    unnoticed='only the project test compiled_global_borrows uses a compiled library')
 brk('code of another part of the program changes no global of a library', GLOBALS,
     '      if (any || effects.accesses.chosenElsewhere)\n', '      if (!BROKEN && (any || effects.accesses.chosenElsewhere))\n')
 brk('a conflict is left to a program that never follows', CHECK,

@@ -922,6 +922,48 @@ bool constructsPlainBase(const MirInstruction &instruction,
          !base->generatedDefaultRequiresSchedule;
 }
 
+// A copy or move that the compiler generates runs no code: neither constructor
+// can have a body.
+bool copiesWithoutCode(const MirInstruction &instruction,
+                       const MirProgram &program) {
+  if (instruction.kind != MirInstructionKind::Construct ||
+      instruction.constructorTarget || instruction.operands.size() != 1 ||
+      instruction.constructorKind == ConstructorKind::Ordinary)
+    return false;
+  const auto type = program.findClassByType(instruction.info.type);
+  return type != program.classInstances().end() &&
+         (instruction.constructorKind == ConstructorKind::Copy
+              ? type->copyConstructor
+              : type->moveConstructor) == SpecialMemberStatus::Generated;
+}
+
+// Whether only the interface of the library that compiled this function is
+// here.
+bool compiledImport(const MirFunctionInstance &callee, const HirProgram &hir) {
+  const auto *instance = hir.findFunctionInstance(callee.id);
+  if (!instance || instance->declaration != callee.declaration ||
+      callee.definitionKind != MirDefinitionKind::Declaration ||
+      callee.linkage != LanguageLinkage::Gti || instance->bodyOmitted)
+    return false;
+  const auto &units = hir.analysisSeal().sourceGraph.units;
+  const auto unit = std::ranges::find(units, instance->sourceUnit,
+                                      &SemanticSourceUnitSeal::id);
+  return unit != units.end() && unit->compiledScalarInterface;
+}
+
+// Whether nothing in the function's types can hold a borrow.
+bool plainSignature(const MirFunctionInstance &callee) {
+  const auto plain = [](const SemanticType &type) {
+    const bool reference = type.kind == SemanticType::Kind::Reference;
+    return isPassiveScalarValueType(
+        reference && !type.arguments.empty() ? type.arguments.front() : type);
+  };
+  return !callee.owner &&
+         (callee.returnType.kind == SemanticType::Kind::Void ||
+          isPassiveScalarValueType(callee.returnType)) &&
+         std::ranges::all_of(callee.parameterTypes, plain);
+}
+
 void mergeInvokedEffects(RegionGlobalEffects &into,
                          const RegionGlobalEffects &from) {
   if (!into.known || !from.known || !from.outputs.empty()) {
@@ -1155,7 +1197,17 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
                                       instruction.unsafeOperation !=
                                           UnsafeOperationKind::None,
                                   hir, program));
-        if (closed && instruction.dispatch != CallDispatch::Static && callee) {
+        if (callee && compiledImport(*callee, hir) &&
+            (program.importedWithoutAmbientStorage(callee->id) ||
+             plainSignature(*callee))) {
+          // The library proved that the function reaches no global, or it can
+          // touch each of them and give out none.
+          if (!program.importedWithoutAmbientStorage(callee->id))
+            all();
+          boundary = false;
+          node.invokes.clear();
+        } else if (closed && instruction.dispatch != CallDispatch::Static &&
+                   callee) {
           // Exactly one method if the object is known.
           if (targets.boundary)
             node.invokes = calls->overrides(*callee);
@@ -1289,6 +1341,10 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
         if (constructsPlainBase(instruction, program))
           boundary = false;
         break;
+      case MirInstructionKind::Construct:
+        if (copiesWithoutCode(instruction, program))
+          boundary = false;
+        break;
       // Only takes storage. The constructor that fills it is an instruction of
       // its own.
       case MirInstructionKind::AllocateObject:
@@ -1301,7 +1357,6 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
       case MirInstructionKind::Borrow:
       case MirInstructionKind::ActivateBorrow:
       case MirInstructionKind::CallInput:
-      case MirInstructionKind::Construct:
       case MirInstructionKind::EndBorrow:
       case MirInstructionKind::Lifecycle:
       case MirInstructionKind::CallBody:
