@@ -208,6 +208,12 @@ void addOrigins(const MirBody &body, std::vector<MirPlaceEscapeFact> &facts,
 
 } // namespace
 
+bool MirPlaceAliasEscapeAnalysis::fieldPathsOverlap(
+    std::span<const SymbolId> left, std::span<const SymbolId> right) const {
+  const auto [lhs, rhs] = std::ranges::mismatch(left, right);
+  return lhs == left.end() || rhs == right.end() || unionMembers.contains(*lhs);
+}
+
 MirAliasRelation MirPlaceAliasEscapeAnalysis::relation(MirPlaceId left,
                                                        MirPlaceId right) const {
   if (left == 0 || right == 0 || left > placeCount || right > placeCount ||
@@ -251,7 +257,17 @@ MirAliasRelation mirPlaceRelation(const MirProgram &program,
     return projectionRelation(program, left, right);
   }
   if (left.key && right.key) {
-    const PlaceRelationResult relation = placeRelation(*left.key, *right.key);
+    const PlaceRelationResult relation =
+        placeRelation(*left.key, *right.key, [&](SymbolId field) {
+          return std::ranges::any_of(
+              program.classInstances(), [&](const MirClassInstance &owner) {
+                return owner.kind == ClassKind::Union &&
+                       std::ranges::any_of(owner.declaredFields,
+                                           [&](const auto &member) {
+                                             return member.symbol == field;
+                                           });
+              });
+        });
     if (!relation.compatibleDomain) {
       return MirAliasRelation::MayAlias;
     }
@@ -278,6 +294,7 @@ analyzeMirPlaceAliasEscape(const MirProgram &program, MirBodyAddress address) {
     return result;
   }
   result.placeCount = body->places.size();
+  result.unionMembers = mirUnionMembers(program);
   result.relations.resize(result.placeCount * result.placeCount,
                           MirAliasRelation::MayAlias);
   result.escapes.resize(result.placeCount);

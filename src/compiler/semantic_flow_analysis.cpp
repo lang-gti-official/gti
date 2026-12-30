@@ -11392,7 +11392,8 @@ auto SemanticVisitor::Impl::rawPointerFieldsAt(const PlaceKey &place)
       auto prefix = field.projections;
       prefix.resize(storage.projections.size());
       const auto relation =
-          placeRelation(placeKey(storage), projectedPlaceKey(storage, prefix));
+          placeRelation(placeKey(storage), projectedPlaceKey(storage, prefix),
+                        unionMemberQuery());
       weak |= relation.relation == PlaceRelation::MayAlias;
       if (relation.relation == PlaceRelation::Equal ||
           relation.relation == PlaceRelation::MayAlias)
@@ -12567,7 +12568,8 @@ auto SemanticVisitor::Impl::rawProducedFields(
               .receiver = true, .projections = source.origin.place.projections};
           const PlaceKey candidate{.receiver = true,
                                    .projections = input.projections};
-          const auto relation = placeRelation(expected, candidate);
+          const auto relation =
+              placeRelation(expected, candidate, unionMemberQuery());
           if (relation.relation == PlaceRelation::Equal ||
               relation.relation == PlaceRelation::MayAlias) {
             auto forwarded = input.origins;
@@ -13092,7 +13094,8 @@ auto SemanticVisitor::Impl::applyRawCallWrites(const Expr &expression,
                             : std::vector<ProjectedRawPointerOrigins>{};
       for (const auto &input : inputs) {
         const auto relation = placeRelation(
-            selected, {.receiver = true, .projections = input.projections});
+            selected, {.receiver = true, .projections = input.projections},
+            unionMemberQuery());
         if (relation.relation == PlaceRelation::Equal ||
             relation.relation == PlaceRelation::MayAlias)
           mergeRawPointerOrigins(selectedOrigins, input.origins);
@@ -13551,7 +13554,8 @@ auto SemanticVisitor::Impl::rawPointerStoragePlaces(const SemanticPlace &place,
             continue;
           const auto relation =
               placeRelation(placeKey(selected),
-                            projectedPlaceKey(selected, field.projections));
+                            projectedPlaceKey(selected, field.projections),
+                            unionMemberQuery());
           if (relation.relation == PlaceRelation::Equal ||
               relation.relation == PlaceRelation::MayAlias)
             mergeRawPointerOrigins(origins, field.origins);
@@ -13637,13 +13641,25 @@ auto SemanticVisitor::Impl::applyRawPointerFields(
     }
     // Only an exact destination replaces its old subtree. A write that may
     // select several objects/elements cannot prove any previous fact cleared.
-    if (!destinationWeak)
+    if (!destinationWeak) {
+      const auto &path = destination.projections;
+      // A pointer stored in a union member replaces a pointer in another one.
+      const SymbolRecord *member =
+          !path.empty() && path.back().kind == PlaceProjectionKind::Field &&
+                  isUnionMember(path.back().field)
+              ? semanticModel.database().findSymbol(path.back().field)
+              : nullptr;
+      const bool pointerMember =
+          member && member->type.kind == SemanticType::RawPointer;
       std::erase_if(destination.root->rawPointerFields, [&](const auto &field) {
-        return field.projections.size() >= destination.projections.size() &&
-               std::equal(destination.projections.begin(),
-                          destination.projections.end(),
-                          field.projections.begin());
+        if (field.projections.size() < path.size())
+          return false;
+        const auto parted = std::ranges::mismatch(path, field.projections).in1;
+        return parted == path.end() ||
+               (pointerMember && parted == path.end() - 1 &&
+                field.projections.size() == path.size());
       });
+    }
     auto fields = incoming;
     for (auto &field : fields)
       field.projections.insert(field.projections.begin(),
@@ -13670,7 +13686,8 @@ auto SemanticVisitor::Impl::applyRawPointerLifetimeInvalidations(
   if (origin.parameterPointee || !origin.place.valid())
     return;
   for (const auto &place : places) {
-    const auto relation = placeRelation(place, origin.place);
+    const auto relation =
+        placeRelation(place, origin.place, unionMemberQuery());
     if (!relation.compatibleDomain ||
         relation.relation != PlaceRelation::Disjoint)
       origin.invalidated = true;

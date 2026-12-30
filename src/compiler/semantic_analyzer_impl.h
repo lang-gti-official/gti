@@ -4085,8 +4085,12 @@ private:
   [[nodiscard]] std::vector<SemanticLoanPlace>
   loanPlaces(const ExprPtr &expression, bool transient = false);
 
-  [[nodiscard]] static bool loanPlacesOverlap(const SemanticLoanPlace &left,
-                                              const SemanticLoanPlace &right);
+  [[nodiscard]] bool isUnionMember(SymbolId field) const;
+  [[nodiscard]] UnionMemberQuery unionMemberQuery() const {
+    return [this](SymbolId field) { return isUnionMember(field); };
+  }
+  [[nodiscard]] bool loanPlacesOverlap(const SemanticLoanPlace &left,
+                                       const SemanticLoanPlace &right) const;
 
   [[nodiscard]] BindingDependencyRef
   accessDependency(const SemanticPlace &place) const;

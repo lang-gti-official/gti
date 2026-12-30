@@ -1,0 +1,65 @@
+// A borrow of a union member held by an object or a closure still conflicts.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> value) : at(value) {}
+  int get() { return this.at; }
+};
+int in_object() {
+  mut Number number{};
+  unsafe {
+    View<_> view{number.whole};
+    number.bits = 2u32; //~ ERROR GTI-S2017
+    return view.get();
+  }
+}
+int in_closure() {
+  mut Number number{};
+  unsafe {
+    int& whole = number.whole;
+    auto read = [&whole]() -> int { return whole; };
+    number.bits = 2u32; //~ ERROR GTI-S2017
+    return read();
+  }
+}
+int in_closure_body() {
+  mut Number number{};
+  mut auto change = [mut &number]() -> int {
+    unsafe {
+      int& whole = number.whole;
+      number.bits = 2u32; //~ ERROR GTI-S2017
+      return whole;
+    }
+  };
+  return change();
+}
+int in_copied_reference() {
+  mut Number number{};
+  unsafe {
+    mut int& first = number.whole;
+    mut int& second = first;
+    number.bits = 2u32; //~ ERROR GTI-S2017
+    second = 3;
+    return second;
+  }
+}
+int&<a> pick<lifetime a>(bool left, int&<a> first, int&<a> second) {
+  if (left) {
+    return first;
+  }
+  return second;
+}
+int from_call(bool left) {
+  Number number{};
+  mut Number other{};
+  unsafe {
+    int& whole = pick(left, number.whole, other.whole);
+    other.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}

@@ -1,0 +1,43 @@
+// The optimizer forgets a member's value when a method writes another member.
+//@ run-pass
+//@ opt: O3
+//@ reason: calls carry known member values between methods
+[[c_abi]] struct Pair {
+  mut int first;
+  mut int second;
+};
+union Pairs {
+  mut Pair left;
+  mut Pair right;
+};
+class Cell {
+public:
+  mut Pairs pairs{};
+  Cell() {}
+  void set_left(int value) mut {
+    unsafe { this.pairs.left.second = value; }
+  }
+  void set_right_first(int value) mut {
+    unsafe { this.pairs.right.first = value; }
+  }
+  void set_right(int value) mut {
+    unsafe { this.pairs.right.second = value; }
+  }
+  int left() {
+    unsafe { return this.pairs.left.second; }
+  }
+};
+int main() {
+  int values[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  mut Cell cell{};
+  cell.set_left(1);
+  cell.set_right_first(5);
+  if (values[cell.left()] != 2) {
+    return 1;
+  }
+  cell.set_right(7);
+  if (values[cell.left()] != 8) {
+    return 2;
+  }
+  return 0;
+}
