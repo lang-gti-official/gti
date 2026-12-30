@@ -1,0 +1,24 @@
+// A returned borrow of one union member conflicts with a write of another before the return.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+int&<a> pick<lifetime a>(mut Number&<a> number) {
+  unsafe {
+    int& whole = number.whole;
+    number.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int&<a> whole_of<lifetime a>(Number&<a> number) {
+  unsafe { return number.whole; }
+}
+int through_call() {
+  mut Number number{};
+  int& whole = whole_of(number);
+  unsafe {
+    number.bits = 2u32; //~ ERROR GTI-S2017
+  }
+  return whole;
+}

@@ -1,0 +1,73 @@
+// A union member cannot have a type that is moved from or destroyed.
+// The borrow rules for unions rely on it: a move out of one member or its
+// destruction would also change every other member.
+//@ check-fail
+import std.memory;
+import std.string;
+import std.vector;
+class Owner {
+public:
+  mut int value = 0;
+  Owner() = default;
+  ~Owner() {}
+};
+struct Plain {
+  mut int value = 0;
+  Plain() = default;
+};
+class MoveOnly {
+public:
+  mut int value = 0;
+  MoveOnly() = default;
+  MoveOnly(MoveOnly& other) = delete;
+  MoveOnly(MoveOnly&& other) = default;
+};
+enum class Choice {
+  Some(std::unique_ptr<int> pointer),
+  None,
+};
+using Alias = Owner;
+union WithDestructor {
+  int whole;
+  Owner owner; //~ ERROR GTI-S2066
+};
+union WithAlias {
+  int whole;
+  Alias owner; //~ ERROR GTI-S2066
+};
+union WithMoveOnly {
+  int whole;
+  MoveOnly value; //~ ERROR GTI-S2066
+};
+union WithPointer {
+  int whole;
+  std::unique_ptr<int> pointer; //~ ERROR GTI-S2066
+};
+union WithText {
+  int whole;
+  std::string text; //~ ERROR GTI-S2066
+};
+union WithVector {
+  int whole;
+  std::vector<int> values; //~ ERROR GTI-S2066
+};
+union WithArray {
+  int whole;
+  Owner owners[2]; //~ ERROR GTI-S2066
+};
+union WithPayload {
+  int whole;
+  Choice choice; //~ ERROR GTI-S2066 //~ ERROR GTI-S2067
+};
+union WithClass {
+  int whole;
+  Plain plain; //~ ERROR GTI-S2066
+};
+[[c_abi]] struct Record {
+  mut int value;
+  ~Record() {} //~ ERROR GTI-S2064
+};
+[[c_abi]] struct Nested {
+  mut int value;
+  std::unique_ptr<int> pointer; //~ ERROR GTI-S2064
+};

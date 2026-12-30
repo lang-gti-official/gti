@@ -1,0 +1,17 @@
+// Different elements of an array of unions are different memory.
+//@ run-pass
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+int main() {
+  Number zero{};
+  mut Number numbers[2] = {zero, zero};
+  unsafe {
+    int& whole = numbers[0].whole;
+    numbers[1].bits = 2u32;
+    if (whole != 0 || numbers[1].bits != 2u32)
+      return 1;
+  }
+  return 0;
+}
