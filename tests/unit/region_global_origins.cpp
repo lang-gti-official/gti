@@ -53,8 +53,8 @@ public:
     return empty;
   }
   lang::WrittenLocal writtenLocalType(const lang::SchemeOwner &,
-                                     const lang::VariableDecl &,
-                                     const lang::RegionSource &) override {
+                                      const lang::VariableDecl &,
+                                      const lang::RegionSource &) override {
     return {};
   }
   lang::WrittenRegions writtenRegions(const lang::SchemeOwner &,
