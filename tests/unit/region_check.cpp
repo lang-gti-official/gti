@@ -11699,6 +11699,8 @@ int main() { return 0; }
 // The other way round: a virtual method has the callables of its object for any
 // lifetime, and is judged again with them as they were made. They come first,
 // so what the method asks of the second type argument has a higher number then.
+// With the lower number, `v_between` would ask it of the callable instead: only
+// one that is neither for any lifetime nor for `static` shows the difference.
 GTI_UNIT_TEST(region_check_recursion_of_a_virtual_method) {
   return check("a virtual method that calls itself", R"(
 import std.functional;
@@ -11740,6 +11742,14 @@ int v_deep() { mut Deep<Fn, std::string_view> d{Fn(any), "abc"}; return d.hold(2
 int v_keep() { mut Deep<Fn, std::string_view> d{Fn(keep), "abc"}; return d.hold(2); }
 int w_text() { std::string s{"abc"}; mut Deep<Fn, std::string_view> d{Fn(any), s.view()}; return d.hold(2); }
 int v_local() { mut Local<Fn, std::string_view> d{Fn(any), "abc"}; return d.hold(2); }
+int v_between<lifetime a>(std::string_view<a> t, std::function_ptr<int(std::string_view<a>)> f) {
+  mut Deep<std::function_ptr<int(std::string_view<a>)>, std::string_view> d{f, "abc"};
+  return d.hold(2);
+}
+int w_between<lifetime a>(std::string_view<a> t, std::function_ptr<int(std::string_view<a>)> f) {
+  mut Local<std::function_ptr<int(std::string_view<a>)>, std::string_view> d{f, "abc"};
+  return d.hold(2);
+}
 int w_keep() { mut Local<Fn, std::string_view> d{Fn(keep), "abc"}; return d.hold(2); }
 int main() { return 0; }
 )",
@@ -11747,6 +11757,8 @@ int main() { return 0; }
                 {"v_keep", accepted},
                 {"w_text", rejected},
                 {"v_local", accepted},
+                {"v_between", accepted},
+                {"w_between", rejected},
                 {"w_keep", rejected}},
                {}, {}, true);
 }
