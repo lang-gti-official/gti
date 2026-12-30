@@ -382,6 +382,14 @@ brk('an operand borrows the receiver in its first block only', BODY,
 brk('taking an address is no access', BODY,
     '      access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type',
     '      if (BROKEN) {\n        use(place.storage, at);\n        passedOn = true;\n      } else\n        access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type')
+brk('the address for a reference field is no access', BODY,
+    '      access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type',
+    '      if (BROKEN && body.kind == MirBodyKind::Constructor) {\n        use(place.storage, at);\n        passedOn = true;\n      } else\n        access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type')
+brk('a field borrows before the address of its argument is taken', BODY,
+    'const bool address = instruction.operation == MirOperation::AddressOf;',
+    'const bool address = instruction.operation == MirOperation::AddressOf;\n          if (BROKEN && address)\n            continue;')
+brk('a field borrows at the first address of its parameter', BODY,
+    '!fills(loan, instruction.hirValue)', '(!BROKEN && !fills(loan, instruction.hirValue))')
 brk('an operand without an access goes unnoticed', BODY,
     '    if (usesPlace(operand) && !passedOn &&', '    if (!BROKEN && usesPlace(operand) && !passedOn &&',
     unnoticed='every kind of operand has a rule; this is for a kind that comes later')

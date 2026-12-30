@@ -3702,7 +3702,9 @@ private:
       return;
     // A field that keeps a parameter's own reference has no store: the
     // parameter's loan names the field, and at most a read whose result is
-    // unused marks where the initializer runs.
+    // unused marks where the initializer runs. For an enum without a copy it is
+    // the address of that initializer's argument. The field has its borrow
+    // from there on.
     std::unordered_set<MirInstructionId> taken;
     for (const MirLoan &loan : body.loans) {
       const MirPlace *source = broughtIn(&loan);
@@ -3712,11 +3714,17 @@ private:
       const MirInstruction *mark = nullptr;
       for (const MirBlock &block : body.blocks)
         for (const MirInstruction &instruction : block.instructions) {
+          const bool address = instruction.operation == MirOperation::AddressOf;
           if (mark || instruction.tombstone ||
-              instruction.kind != MirInstructionKind::Load ||
               instruction.operands.size() != 1 ||
-              instruction.operands.front().kind != MirOperandKind::Copy ||
               taken.contains(instruction.id))
+            continue;
+          if (address ? instruction.operands.front().kind !=
+                                MirOperandKind::Address ||
+                            !fills(loan, instruction.hirValue)
+                      : instruction.kind != MirInstructionKind::Load ||
+                            instruction.operands.front().kind !=
+                                MirOperandKind::Copy)
             continue;
           const MirPlace *read =
               body.findPlace(instruction.operands.front().place);
@@ -5873,9 +5881,6 @@ private:
         else
           leave(value, Unrelated::Discarded);
       }
-      if (const auto stored = storedAfter.find(instruction.id);
-          stored != storedAfter.end())
-        storeParameter(*body.findLoan(stored->second), nextPoint());
       break;
     case MirInstructionKind::Move:
       for (const MirOperand &operand : instruction.operands) {
@@ -6060,6 +6065,9 @@ private:
       unsupported("an instruction the check does not know");
       break;
     }
+    if (const auto stored = storedAfter.find(instruction.id);
+        stored != storedAfter.end())
+      storeParameter(*body.findLoan(stored->second), nextPoint());
     if (body.kind == MirBodyKind::Constructor && instruction.result)
       if (const MirConstructorInitializer *initializer =
               mirRecordPublishedConstructorInitializer(

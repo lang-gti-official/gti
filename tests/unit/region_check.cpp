@@ -4755,6 +4755,81 @@ int main() {
                {}, {}, true) != 0;
 }
 
+// A reference field of an enum without a copy takes only the address of its
+// argument. The field has its borrow from there on: what the initializer list
+// evaluates before it is free, and what comes after it is not.
+GTI_UNIT_TEST(region_check_address_for_a_field) {
+  const std::string tree = R"(
+import std.memory;
+import std.utility;
+enum Tree { leaf, node(std::unique_ptr<int> value), };
+void change(mut Tree& tree) { tree = Tree::leaf; }
+void see(const Tree* tree) {}
+void look(Tree& tree) {}
+)";
+  return check("the address for a reference field", tree + R"(
+class Whole { mut Tree& tree; public: Whole(mut Tree& tree) : tree((tree)) {} };
+class Read { Tree& tree; public: Read(Tree& tree) : tree(tree) {} };
+class Earlier {
+  Tree* at = nullptr; mut Tree& tree;
+public:
+  Earlier(mut Tree& tree) : at(&tree), tree(tree) {}
+};
+class Later {
+  mut Tree& tree; Tree* at = nullptr;
+public:
+  Later(mut Tree& tree) : tree(tree), at(&tree) {}
+};
+class Inside {
+  mut Tree& tree;
+public:
+  Inside(mut Tree& tree) : tree(tree) { see(&tree); change(this.tree); }
+};
+class Base { public: mut Tree& tree; Base(mut Tree& tree) : tree(tree) {} };
+class Derived : public Base { public: Derived(mut Tree& tree) : Base(tree) {} };
+class DerivedInside : public Base {
+public:
+  DerivedInside(mut Tree& tree) : Base(tree) { see(&tree); change(this.tree); }
+};
+int lent_before() {
+  mut Tree tree = Tree::leaf;
+  Tree& other = tree;
+  mut Whole whole{tree};
+  look(other);
+  return 0;
+}
+int main() {
+  mut Tree tree = Tree::leaf;
+  { mut Whole one{tree}; }
+  { mut Earlier one{tree}; }
+  { mut Derived one{tree}; }
+  { Read one{tree}; }
+  return 0;
+}
+)",
+               {{"Whole::constructor", accepted},
+                {"Read::constructor", accepted},
+                {"Earlier::constructor", accepted},
+                {"Later::constructor", rejected},
+                {"Inside::constructor", rejected},
+                {"Base::constructor", accepted},
+                {"Derived::constructor", accepted},
+                {"DerivedInside::constructor", rejected},
+                {"lent_before", rejected},
+                {"main", accepted}},
+               {}, {}, true) +
+         // Both fields would have the only mutable borrow.
+         check("one argument for two fields", tree + R"(
+class Two {
+  mut Tree& first; mut Tree& second;
+public:
+  Two(mut Tree& tree) : first(tree), second(tree) {}
+};
+int main() { return 0; }
+)",
+               {{"Two::constructor", rejected}}, {}, {}, true);
+}
+
 // The address of a place is a read of it, wherever the place is. For one behind
 // a raw pointer, it is a read of the pointer.
 GTI_UNIT_TEST(region_check_addresses) {
