@@ -137,7 +137,7 @@ bool in_body_106<T>(T value) { if constexpr (std::meta::is_public_base_of<T, T>(
 bool in_body_107<T>(T value) { if constexpr (std::meta::is_enum_underlying<T, int32_t>()) { return true; } else { return false; } }
 bool in_body_108<T>(T value) { if constexpr (std::meta::name_of<T>().size() > 0) { return true; } else { return false; } }
 int main() {
-  
+
   std::println("std::move_constructible<T> {}", in_body_0([text = std::string("x")](int32_t v) -> int32_t { return v; }));
   std::println("  requires {}", in_call_0([text = std::string("x")](int32_t v) -> int32_t { return v; }));
   std::println("std::movable<T> {}", in_body_1([text = std::string("x")](int32_t v) -> int32_t { return v; }));

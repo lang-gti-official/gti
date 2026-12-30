@@ -1,0 +1,27 @@
+// A constant cannot hold a pointer to a C function. As in
+// callables_are_no_constants.gti, the lifetime check relies on it.
+//@ check-fail
+import std.string_view;
+
+mut std::string_view<static> kept = "a";
+void keep(std::string_view<static> text) { kept = text; }
+
+using Native = (std::string_view) -> void;
+
+struct Field { Native call = nullptr; };
+enum Choice<T> { none, some(T call) };
+struct Holder {
+  static constexpr Native native = keep; //~ ERROR GTI-S2057 is not supported yet.
+};
+
+constexpr Native native = keep; //~ ERROR GTI-S2057 is not supported yet.
+constexpr Native empty = nullptr; //~ ERROR GTI-S2057 is not supported yet.
+constexpr Field stored{.call = keep}; //~ ERROR GTI-S2057 is not supported yet.
+constexpr Native natives[1] = {keep}; //~ ERROR GTI-S2057 is not supported yet.
+constexpr Choice<Native> choice = Choice<Native>::some(keep); //~ ERROR GTI-S2057 is not supported yet.
+constexpr Native give() { return keep; } //~ ERROR GTI-S2057 A constexpr function must return void or a supported value
+
+int main() {
+  static Native local = keep; //~ ERROR GTI-S2057 is not supported yet.
+  return 0;
+}
