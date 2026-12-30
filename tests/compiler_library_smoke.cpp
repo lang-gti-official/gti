@@ -132,11 +132,10 @@ int main() {
   if (!frontend.canGenerateCode()) {
     return 8;
   }
-  const lang::OptimizedProgram optimized = lang::OptimizationPipeline().run(
-      {.hir = frontend.hir,
-       .mir = frontend.mir,
-       .level = lang::OptimizationLevel::O1,
-       .nativeProof = frontend.nativeRegionProof()});
+  const lang::OptimizedProgram optimized =
+      lang::OptimizationPipeline().run({.hir = frontend.hir,
+                                        .mir = frontend.mir,
+                                        .level = lang::OptimizationLevel::O1});
   const std::string report =
       lang::serializeOptimizationReportJson(optimized.report, "O1");
   lang::MirBodyAnalysisManager analyses;
