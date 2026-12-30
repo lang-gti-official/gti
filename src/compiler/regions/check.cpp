@@ -322,9 +322,8 @@ private:
                                    });
     if (any) {
       types.bindCallables(key.first, key.second);
-      const GeneratedBody generated = generateBody(
-          hir, program, types, {.kind = key.first, .owner = key.second},
-          inferred, lending, sourceBody(key), writesOf(key));
+      const GeneratedBody generated =
+          generateInOtherShape(key, *signature->second);
       types.unbindCallables(key.first, key.second);
       const std::map<Region, std::size_t> known =
           positionsIn(generated, *signature->second);
@@ -354,6 +353,90 @@ private:
     return true;
   }
   std::set<Key> notForAny;
+
+  // A body whose signature now numbers other lifetimes than `known`, where its
+  // callables are for any lifetime in one of the two only. What the body asks
+  // of its callers has the numbers of `known`. A call of itself has to get it
+  // with those of the shape that it is judged for: the same number can be
+  // another lifetime there, or none.
+  GeneratedBody generateInOtherShape(const Key &key,
+                                     const SignatureShape &known) {
+    const auto generate = [&](const InferredTable &needs) {
+      return generateBody(hir, program, types,
+                          {.kind = key.first, .owner = key.second}, needs,
+                          lending, sourceBody(key), writesOf(key));
+    };
+    const auto own = inferred.find(key);
+    if (own == inferred.end() || own->second.empty())
+      return generate(inferred);
+    const InferredRelations asked = own->second;
+    InferredTable needs = inferred;
+    needs.erase(key);
+    GeneratedBody generated = generate(needs);
+    if (!generated.withoutNeeds.contains(key))
+      return generated;
+    auto renumbered = generated.signature
+                          ? renumberedNeeds(asked, known, *generated.signature)
+                          : std::nullopt;
+    if (!renumbered) {
+      ++generated.unsupported[std::string(internalErrorReason) +
+                              "a body that calls itself with needs that its "
+                              "other signature cannot say"];
+      return generated;
+    }
+    needs.insert_or_assign(key, std::move(*renumbered));
+    return generate(needs);
+  }
+
+  // `needs` with the numbers of `to` instead of those of `from`, slot by slot.
+  // One about a callable that `to` has for any lifetime is met by that, as for
+  // every caller that has such a callable (`applySignature`). Null where a slot
+  // does not say what a number has become.
+  static std::optional<InferredRelations>
+  renumberedNeeds(const InferredRelations &needs, const SignatureShape &from,
+                  const SignatureShape &to) {
+    std::map<std::size_t, std::size_t> numbers{
+        {staticSlotPosition, staticSlotPosition}};
+    std::set<std::size_t> any;
+    bool same = from.receiver.has_value() == to.receiver.has_value() &&
+                from.result.has_value() == to.result.has_value() &&
+                from.parameters.size() == to.parameters.size();
+    const auto match = [&](const Typed &one, const Typed &other) {
+      same = same && one.regions.size() == other.regions.size();
+      for (std::size_t i = 0; same && i < one.regions.size(); ++i) {
+        const Region before = one.regions[i];
+        const Region after = other.regions[i];
+        if (before == boundRegion)
+          continue;
+        if (before == staticRegion || after == staticRegion)
+          same = before == after;
+        else if (after == boundRegion)
+          any.insert(before - 1);
+        else
+          same =
+              numbers.emplace(before - 1, after - 1).first->second == after - 1;
+      }
+    };
+    if (same && from.receiver)
+      match(*from.receiver, *to.receiver);
+    for (std::size_t i = 0; same && i < from.parameters.size(); ++i)
+      match(from.parameters[i], to.parameters[i]);
+    if (same && from.result)
+      match(*from.result, *to.result);
+    if (!same)
+      return std::nullopt;
+    InferredRelations result;
+    for (const auto &[longer, shorter] : needs) {
+      const auto first = numbers.find(longer);
+      const auto second = numbers.find(shorter);
+      if (first != numbers.end() && second != numbers.end())
+        result.emplace_back(first->second, second->second);
+      else if ((first == numbers.end() && !any.contains(longer)) ||
+               (second == numbers.end() && !any.contains(shorter)))
+        return std::nullopt;
+    }
+    return result;
+  }
 
   // The position in `shape` of each lifetime that callers of a body name, where
   // the body was generated for another shape of the same signature: one with
@@ -443,10 +526,15 @@ private:
   // the object behind each position of the signature.
   std::pair<GeneratedBody, std::map<std::size_t, std::size_t>>
   generateAsCreated(const Key &key) {
+    // Null only without a class, which has no lifetimes to ask for.
+    const SignatureShape *const known = key.first == MirBodyKind::Destructor
+                                            ? destructorShape(key)
+                                            : methodShape(key);
     types.setAsCreated(key);
-    GeneratedBody generated = generateBody(
-        hir, program, types, {.kind = key.first, .owner = key.second}, inferred,
-        lending, sourceBody(key), writesOf(key));
+    GeneratedBody generated =
+        known ? generateInOtherShape(key, *known) : GeneratedBody{};
+    if (!known)
+      ++generated.unsupported["an object without its class"];
     std::map<std::size_t, std::size_t> slots;
     if (generated.signature && generated.signature->receiver) {
       const Typed object = objectOf(*generated.signature);

@@ -1029,6 +1029,9 @@ brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
 brk('a stored reference of a selected object is the object', LOWERING,
     '                    !nativeVerification || producer == *statement.value\n', '                    BROKEN || !nativeVerification || producer == *statement.value\n')
 
+brk('a body that calls itself keeps the numbers of its other signature', CHECK,
+    '    if (own == inferred.end() || own->second.empty())\n', '    if (BROKEN || own == inferred.end() || own->second.empty())\n')
+
 
 order = []
 
