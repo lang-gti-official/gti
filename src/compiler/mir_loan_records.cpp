@@ -102,6 +102,55 @@ parametersOf(const MirProgram &program, const MirBody &body,
   return false;
 }
 
+// The value that a borrow is made for. A return names it where the borrow does
+// not.
+[[nodiscard]] MirValueId borrowedValue(const MirBody &body,
+                                       const MirOperand &operand,
+                                       const MirLoan &loan) {
+  if (operand.value != 0)
+    return operand.value;
+  MirValueId value = 0;
+  for (const MirBlock &block : body.blocks) {
+    const MirTerminator &end = block.terminator;
+    if (end.returnLoan != loan.id)
+      continue;
+    if (value != 0 || !end.value)
+      return 0;
+    value = end.value->value;
+  }
+  return value;
+}
+
+// Whether the instruction only notes what a copied value borrows. The value was
+// read through a loan made for the same expression, and the operand names what
+// is stored in the object behind that loan. A stored loan of the caller has no
+// address, so nothing may read the address of the new loan.
+[[nodiscard]] bool copiedOutOfCarrier(const MirBody &body,
+                                      const MirInstruction &borrow,
+                                      const MirLoan &loan, bool addressRead) {
+  const MirOperand &operand = borrow.operands.front();
+  if (addressRead || borrow.result || loan.storedField != 0)
+    return false;
+  const MirValue *copy = body.findValue(borrowedValue(body, operand, loan));
+  const MirBlock *block =
+      copy ? body.findBlock(copy->definitionBlock) : nullptr;
+  if (!block)
+    return false;
+  const auto load = std::ranges::find(block->instructions, copy->definition,
+                                      &MirInstruction::id);
+  if (load == block->instructions.end() || load->tombstone ||
+      load->kind != MirInstructionKind::Load || load->result != copy->id ||
+      load->operands.size() != 1 ||
+      load->operands.front().kind != MirOperandKind::Copy)
+    return false;
+  const MirPlace *read = body.findPlace(load->operands.front().place);
+  const MirLoan *through = read && read->root == MirPlaceRootKind::Loan
+                               ? body.findLoan(read->loan)
+                               : nullptr;
+  return through && through->storedDependency == operand.loan &&
+         borrow.hirValue != 0 && through->producedBy == borrow.hirValue;
+}
+
 } // namespace
 
 const MirPlace *referentBehindCarrier(const MirBody &body,
@@ -243,7 +292,8 @@ MirVerificationResult verifyMirLoanRecords(const MirProgram &program,
     // instruction borrows. The sources can differ then: a returned borrow names
     // its owner only. If no loan was made for the value, both lend one object.
     if (operand.kind == MirOperandKind::Loan && operand.place == 0 &&
-        operand.loan != loan.parent) {
+        operand.loan != loan.parent &&
+        !copiedOutOfCarrier(body, *known.maker, loan, known.used)) {
       const MirLoan *from = body.findLoan(operand.loan);
       const auto madeForValue = [&](const MirLoan &one) {
         return !one.entry && one.id != loan.id && known.maker->hirValue != 0 &&

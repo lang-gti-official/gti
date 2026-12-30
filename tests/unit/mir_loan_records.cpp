@@ -92,10 +92,196 @@ std::pair<MirLoan *, MirLoan *> twoEntries(MirBody &body) {
   return {};
 }
 
+// `get` returns a copy of what the object behind a parameter holds. Its result
+// borrows what is stored in that object, which no address in `get` designates.
+const std::string copied = R"(
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+class K<lifetime a> {
+  View<a> v;
+public:
+  K(View<a> v) : v(v) {}
+  View<a>&<this> at() { return this.v; }
+};
+View<a> get<lifetime a>(K<a>& k, K<a>& l) {
+  int first = k.at().value;
+  int second = l.at().value;
+  return k.at();
+}
+int main() {
+  int g = 1;
+  int h = 2;
+  K<_> k{View<_>(g)};
+  K<_> l{View<_>(h)};
+  View<_> r = get(k, l);
+  return r.value - 1;
+}
+)";
+
+// The borrow of a copied element names no value; only the return does.
+const std::string elements = R"(
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+View<a> get<lifetime a>(std::vector<View<a>>& k, std::vector<View<a>>& l) {
+  int first = k[0u64].value;
+  int second = l[0u64].value;
+  if (first == second) { return l[0u64]; }
+  return k[0u64];
+}
+int main() {
+  int g = 1;
+  int h = 2;
+  mut std::vector<View<_>> k{};
+  mut std::vector<View<_>> l{};
+  k.push_back(View<_>(g));
+  l.push_back(View<_>(h));
+  View<_> r = get(k, l);
+  return r.value - 1;
+}
+)";
+
+// The instruction that notes what a returned copy borrows, the load of the
+// copy, the place it reads and the loan below that place.
+struct Copied {
+  MirInstruction *note = nullptr;
+  MirInstruction *load = nullptr;
+  MirPlace *place = nullptr;
+  MirLoan *through = nullptr;
+};
+
+Copied findCopied(MirBody &body) {
+  for (auto &block : body.blocks)
+    for (auto &note : block.instructions) {
+      if (note.kind != MirInstructionKind::Borrow || !note.loan ||
+          note.operands.size() != 1 || note.operands.front().loan == 0 ||
+          note.operands.front().place != 0 ||
+          block.terminator.returnLoan != note.loan || !block.terminator.value)
+        continue;
+      const auto copy = block.terminator.value->value;
+      for (auto &load : block.instructions)
+        if (load.kind == MirInstructionKind::Load && load.result == copy) {
+          auto &place = body.places[load.operands.front().place - 1];
+          if (place.root == MirPlaceRootKind::Loan)
+            return {&note, &load, &place, &body.loans[place.loan - 1]};
+        }
+    }
+  return {};
+}
+
+int refusedCopies() {
+  using Forge = std::function<bool(MirBody &, const Copied &)>;
+  // Another loan made by a call, whose stored dependency is the same or not.
+  const auto otherCall = [](MirBody &body, const Copied &found, bool same) {
+    for (auto &loan : body.loans)
+      if (!loan.entry && loan.storedDependency != 0 &&
+          loan.id != found.through->id && loan.id != *found.note->loan &&
+          loan.producedBy != found.note->hirValue &&
+          (loan.storedDependency == found.through->storedDependency) == same)
+        return &loan;
+    return static_cast<MirLoan *>(nullptr);
+  };
+  const std::pair<std::string, Forge> forgeries[] = {
+      // Also what the loan of `other.at()` depends on.
+      {"copy-of-another-parameter",
+       [&](MirBody &body, const Copied &found) {
+         const auto *other = otherCall(body, found, false);
+         if (!other)
+           return false;
+         found.note->operands.front().loan = other->storedDependency;
+         return true;
+       }},
+      {"copy-of-the-parameter-itself",
+       [](MirBody &, const Copied &found) {
+         found.note->operands.front().loan = found.through->parent;
+         return found.through->parent != 0;
+       }},
+      {"copy-read-through-another-object",
+       [&](MirBody &body, const Copied &found) {
+         const auto *other = otherCall(body, found, false);
+         if (!other)
+           return false;
+         found.place->loan = other->id;
+         return true;
+       }},
+      {"copy-read-for-another-expression",
+       [&](MirBody &body, const Copied &found) {
+         const auto *other = otherCall(body, found, true);
+         if (!other)
+           return false;
+         found.place->loan = other->id;
+         return true;
+       }},
+      {"copy-not-read-through-a-loan",
+       [](MirBody &body, const Copied &found) {
+         for (const auto &place : body.places)
+           if (place.root != MirPlaceRootKind::Loan) {
+             found.load->operands.front().place = place.id;
+             return true;
+           }
+         return false;
+       }},
+      {"moved-value",
+       [](MirBody &, const Copied &found) {
+         found.load->operands.front().kind = MirOperandKind::Move;
+         return true;
+       }},
+      {"value-that-is-not-loaded",
+       [](MirBody &, const Copied &found) {
+         found.load->kind = MirInstructionKind::Compute;
+         return true;
+       }},
+      {"address-of-the-copy-is-read",
+       [](MirBody &body, const Copied &found) {
+         for (auto &block : body.blocks)
+           if (block.terminator.returnLoan == *found.note->loan &&
+               block.terminator.value) {
+             block.terminator.value->loan = *found.note->loan;
+             return true;
+           }
+         return false;
+       }},
+      {"address-of-the-copy-is-a-value",
+       [](MirBody &, const Copied &found) {
+         found.note->result = found.load->result;
+         return true;
+       }},
+      {"address-of-the-copy-is-stored",
+       [](MirBody &body, const Copied &found) {
+         body.loans[*found.note->loan - 1].storedField = 1;
+         return true;
+       }},
+  };
+  int failures = 0;
+  const auto check = [&](const std::string &name, const std::string &program,
+                         const Forge &forge) {
+    failures += refused(
+        name, program,
+        [&forge](MirBody &body) {
+          const auto found = findCopied(body);
+          return found.note && found.through && forge(body, found);
+        },
+        "is not borrowed from the loan of its value");
+  };
+  for (const auto &[name, forge] : forgeries) {
+    check(name, copied, forge);
+    check(name + "-element", elements, forge);
+  }
+  check("copy-returned-twice", elements,
+        [](MirBody &body, const Copied &found) {
+          for (auto &block : body.blocks)
+            if (block.terminator.returnLoan && block.terminator.value &&
+                block.terminator.returnLoan != found.note->loan) {
+              block.terminator.returnLoan = found.note->loan;
+              return true;
+            }
+          return false;
+        });
+  return failures;
+}
+
 } // namespace
 
 GTI_UNIT_TEST(mir_loan_records) {
-  int failures = 0;
+  int failures = refusedCopies();
   failures += refused(
       "swapped-parameters", pair,
       [](MirBody &body) {

@@ -1,0 +1,11 @@
+// Today's checker cannot settle most of these functions; the lifetime checker
+// can, and the check of the loan records has to follow it.
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti main.gti -O0 -o app
+!stderr: GTI-
+$ ./app
+$ gti main.gti -O3 -o optimized
+$ ./optimized
+$ gti changed.gti -o changed
+? 65
+stderr: changed.gti:18:3: error[GTI-S2017]
