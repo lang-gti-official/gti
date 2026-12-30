@@ -1,2 +1,2 @@
-// The compiler uses the standard library that its own build compiled, in both profiles. The other test builds a smaller package, which says nothing about this one.
+// The compiler uses the standard library that its own build compiled, in both profiles, or says that the new borrow checker left it empty. The other test builds a smaller package, which says nothing about this one.
 $ python3 check.py $GTI
