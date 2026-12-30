@@ -1,0 +1,17 @@
+import std.memory;
+import std.vector;
+
+struct Payload {
+    int value;
+    Payload(int value) : value(value) {}
+};
+
+int main() {
+    mut std::vector<int> items{};
+    items.push_back(40);
+    // The archive leaves out what releases a shared owner.
+    mut std::shared_ptr<Payload> owner = std::make_shared<Payload>(2);
+    int value = items[0] + owner->value;
+    owner.reset();
+    return value;
+}

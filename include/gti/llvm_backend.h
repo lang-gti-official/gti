@@ -72,6 +72,9 @@ struct LlvmPackageCode {
   // Leaves generic instances and small functions for each consumer to compile,
   // so that they can be inlined there.
   bool inlineInConsumer = false;
+  // Leaves a function that may access program storage for each consumer to
+  // compile, together with everything that calls it.
+  bool omitStorageAccess = false;
   std::set<std::string> runtimeSymbols;
   std::map<unsigned, std::string> sourceScopes;
   std::set<std::string> symbols;
