@@ -2622,8 +2622,9 @@ private:
   std::vector<MirIntegralEnum> integralEnums_;
   std::vector<MirClassInstance> classes;
   ClassTypeIndex classesByType_;
-  // Derived from `classes`.
+  // Derived from `classes` by collectUnionMembers, wherever that list changes.
   std::unordered_set<SymbolId> unionMembers_;
+  void collectUnionMembers();
   // Only authenticated bodyless declarations may carry this contract.
   std::unordered_set<HirFunctionInstanceId> noAmbientStorageImports_;
   // Unlike a scalar facade, this is an ordinary GTI definition checked in

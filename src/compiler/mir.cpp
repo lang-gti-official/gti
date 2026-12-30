@@ -11735,6 +11735,14 @@ MirVerificationResult verifyMirPersistentStorageLoanFlow(
       analysis && program == &analysis->program() ? analysis : nullptr);
 }
 
+void MirProgram::collectUnionMembers() {
+  unionMembers_.clear();
+  for (const MirClassInstance &instance : classes)
+    if (instance.kind == ClassKind::Union)
+      for (const MirClassFieldInfo &member : instance.declaredFields)
+        unionMembers_.insert(member.symbol);
+}
+
 bool mirCanonicalPlaceContains(const MirBody &body, MirPlaceId parent,
                                MirPlaceId child) {
   std::unordered_map<HirBindingId, std::vector<MirLoanId>> bindingLoans;

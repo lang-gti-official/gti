@@ -568,13 +568,9 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
                  payloadEnums, integralEnums, classes, noAmbientStorageImports,
                  functions, nativeCallbacks, threadTasks, constructors,
                  destructors, lambdas);
-  if constexpr (!std::is_const_v<Program>) {
-    unionMembers.clear();
-    for (const auto &instance : classes)
-      if (instance.kind == ClassKind::Union)
-        for (const auto &member : instance.declaredFields)
-          unionMembers.insert(member.symbol);
-  }
+  static_cast<void>(unionMembers);
+  if constexpr (!std::is_const_v<Program>)
+    program.collectUnionMembers();
   archive.relations(regionRelations);
 }
 

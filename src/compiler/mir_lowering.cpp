@@ -244,6 +244,7 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
       !trim(program.destructors, reachable.destructorInstances().size()) ||
       !trim(program.lambdas, reachable.lambdaInstances().size()))
     return std::nullopt;
+  program.collectUnionMembers();
   std::erase_if(program.checkedPackageDefinitions_, [&](const auto &row) {
     return row.first > program.functions.size();
   });
@@ -525,11 +526,9 @@ MirLowerer::lowerProgram(const HirProgram &source,
              .requiresActiveCleanup = field->requiresActiveCleanup});
       }
     }
-    if (lowered.kind == ClassKind::Union)
-      for (const MirClassFieldInfo &member : lowered.declaredFields)
-        result.program.unionMembers_.insert(member.symbol);
     result.program.classes.push_back(std::move(lowered));
   }
+  result.program.collectUnionMembers();
 
   result.program.hiddenImplementations_ = source.hiddenImplementations();
   result.program.assumedPointerTargets_ = source.assumedPointerTargets();
