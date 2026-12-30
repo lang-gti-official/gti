@@ -906,6 +906,14 @@ brk('written: a case names a type without a search', WRITTEN, '          addType
 SCHEMES = 'src/compiler/semantic_region_schemes.cpp'
 brk('a borrow that waits across a block is lost', BODY, '        waiting.insert(before->second);', '        if (!BROKEN) waiting.insert(before->second);')
 
+brk('an escape does not say where the owner is declared', CHECK,
+    '        error.ownerPlace = declared(storage.binding);\n', '        if (!BROKEN) error.ownerPlace = declared(storage.binding);\n')
+brk('the owner of a block is said to end with the function', CHECK,
+    '            source && endsWithFunction(*source, storage.binding);\n', '            BROKEN || (source && endsWithFunction(*source, storage.binding));\n')
+brk('a reference is named as the owner of what it borrows', CHECK,
+    '      if (std::ranges::none_of(steps, throughReference) &&\n          !named(', '      if ((BROKEN || std::ranges::none_of(steps, throughReference)) &&\n          !named(',
+    unnoticed='a borrow through a reference that escapes is reported as a missing lifetime; 2947 programs show no difference')
+
 
 def broken_sources():
     texts = {}
