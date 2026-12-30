@@ -3,6 +3,8 @@
 #include "gti/mir.h"
 
 #include <cstdint>
+#include <span>
+#include <unordered_set>
 #include <vector>
 
 namespace lang {
@@ -55,12 +57,19 @@ struct MirPlaceAliasEscapeAnalysis {
   std::vector<MirPlaceEscapeFact> escapes;
   // First MustAlias entry in each finalized relation row, or the place itself.
   std::vector<MirPlaceId> canonicalPlaces;
+  // The members of every union in the program. They share their storage.
+  std::unordered_set<SymbolId> unionMembers;
 
   [[nodiscard]] MirPlaceId canonicalPlace(MirPlaceId place) const {
     return place == 0 || place > canonicalPlaces.size()
                ? place
                : canonicalPlaces[place - 1];
   }
+
+  // Whether two field paths from one object can name overlapping storage. An
+  // object overlaps its own parts, and a union member every other member.
+  [[nodiscard]] bool fieldPathsOverlap(std::span<const SymbolId> left,
+                                       std::span<const SymbolId> right) const;
 
   [[nodiscard]] MirAliasRelation relation(MirPlaceId left,
                                           MirPlaceId right) const;
