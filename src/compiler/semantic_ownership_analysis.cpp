@@ -5734,6 +5734,21 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
     std::span<const SemanticType> parameters, const Token &name,
     const SourceSpan &site, const ConstructorDecl *constructor)
     -> std::optional<FunctionBorrowDependencySummary> {
+  // The worker of the query shares the readiness of the bodies but cannot
+  // complete one. So the query is an attempt: what its instance needs at
+  // compile time is completed here, or by whoever is around it, and the query
+  // is repeated. Without that it would answer as if the instance were invalid.
+  return withBodyDemands([&] {
+    return completeBorrowQueryOnce(key, result, parameters, name, site,
+                                   constructor);
+  });
+}
+
+auto SemanticVisitor::Impl::completeBorrowQueryOnce(
+    const InstanceAnalysisKey &key, const SemanticType &result,
+    std::span<const SemanticType> parameters, const Token &name,
+    const SourceSpan &site, const ConstructorDecl *constructor)
+    -> std::optional<FunctionBorrowDependencySummary> {
   // Reuse ordinary typed body analysis for both callable and constructor
   // publication. Only normalized declaration-relative facts leave the worker.
   if (!requestSession.completeReturnQueries)

@@ -1,0 +1,1 @@
+When a call needed library code at compile time that a reused analysis of the standard library had not analyzed yet, the question what the call borrows was not cached and its worker found the code invalid. It is now asked again with that code. No program is known whose result changes with the default borrow checker.

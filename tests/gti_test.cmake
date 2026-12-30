@@ -202,10 +202,11 @@ target_link_libraries(gti_unit_tests PRIVATE
 set_source_files_properties(
   "${PROJECT_SOURCE_DIR}/tests/unit/runtime_embedding_tests.cpp"
   PROPERTIES COMPILE_OPTIONS "-UNDEBUG")
-# This case runs the analyzer's own retry loops, whose header needs the
-# generated diagnostic registry.
+# These cases look into the analyzer, whose header needs the generated
+# diagnostic registry.
 set_source_files_properties(
   "${PROJECT_SOURCE_DIR}/tests/unit/procedural_omitted_refusal.cpp"
+  "${PROJECT_SOURCE_DIR}/tests/unit/region_missing_bodies.cpp"
   PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_BINARY_DIR}/generated")
 # Isolated unit cases share the existing worker budget. Keep the direct
 # invocation serial for debugging, mutation runs and the slow inventory.

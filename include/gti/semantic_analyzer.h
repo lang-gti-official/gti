@@ -265,6 +265,10 @@ public:
   // Deferred bodies a compile-time path needed where they could not be made
   // available; a Reachable request repeats with them required (#398).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemands() const;
+  // The bodies that a constant lacked when the lifetime check refused it. The
+  // refusal is an error only if the request can't be repeated with new ones.
+  [[nodiscard]] std::vector<const FunctionDecl *>
+  bodiesMissingInConstants() const;
 
   [[nodiscard]] std::optional<RegionStorageDeclaration>
   storageDeclaration(SymbolId symbol) const override;

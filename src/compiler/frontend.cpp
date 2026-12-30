@@ -3380,6 +3380,32 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
               std::chrono::steady_clock::now() - semanticStart)
               .count());
     }
+    // Whether the request is repeated with bodies that it lacked. Each repeat
+    // has to require a new one, so there are at most as many as bodies.
+    const auto repeatWith =
+        [&](const std::vector<const FunctionDecl *> &missing) {
+          if (!result.sourceValid || options.completionOffset ||
+              trustedBodies != TrustedBodyAnalysis::Reachable)
+            return false;
+          const std::size_t previousCount = requiredBodies.size();
+          requiredBodies.insert(missing.begin(), missing.end());
+          if (requiredBodies.size() == previousCount)
+            return false;
+          if (options.workMetrics != nullptr)
+            ++options.workMetrics->semanticDemandRounds;
+          if (attempt >= 2) {
+            trustedBodies = TrustedBodyAnalysis::Complete;
+            countWork(WorkKind::InstanceDemandFallbacks);
+            if (options.workMetrics != nullptr)
+              ++options.workMetrics->semanticDemandFallbacks;
+          }
+          return true;
+        };
+    // The lifetime check refuses a constant whose code is missing. That is no
+    // verdict yet, so it is not reported before the repeat. Without a new body
+    // the refusal stands.
+    if (repeatWith(semantic.bodiesMissingInConstants()))
+      continue;
     if (prediction && !result.semanticValid) {
       if (confirmFailedSelectedPackages())
         continue;
@@ -3482,23 +3508,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     // the request's validity, it is repeated with those bodies required,
     // under the same bounded rounds as late demand, so a missed demand site
     // costs time rather than correctness. The corpus asserts it never fires.
-    if (result.sourceValid && !options.completionOffset &&
-        trustedBodies == TrustedBodyAnalysis::Reachable) {
-      const std::size_t previousCount = requiredBodies.size();
-      for (const FunctionDecl *body : semantic.unmetBodyDemands())
-        requiredBodies.insert(body);
-      if (requiredBodies.size() != previousCount) {
-        if (options.workMetrics != nullptr)
-          ++options.workMetrics->semanticDemandRounds;
-        if (attempt >= 2) {
-          trustedBodies = TrustedBodyAnalysis::Complete;
-          countWork(WorkKind::InstanceDemandFallbacks);
-          if (options.workMetrics != nullptr)
-            ++options.workMetrics->semanticDemandFallbacks;
-        }
-        continue;
-      }
-    }
+    if (repeatWith(semantic.unmetBodyDemands()))
+      continue;
     if (!result.semanticValid && confirmFailedSelectedPackages())
       continue;
     if (observer && !reportedTypeChecking && result.sourceValid &&
@@ -3585,6 +3596,19 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                semanticDiagnosticCount, options))
         result.diagnostics.push_back(std::move(found));
       semanticDiagnosticCount = semanticErrors.size();
+      // As above, for a constant that only the lowering asks for.
+      if (trustedBodies == TrustedBodyAnalysis::Reachable) {
+        std::vector<const FunctionDecl *> missing =
+            semantic.bodiesMissingInConstants();
+        std::erase_if(missing, [&](const FunctionDecl *body) {
+          return requiredBodies.contains(body);
+        });
+        if (!missing.empty()) {
+          hir.requiredSemanticBodies.insert(hir.requiredSemanticBodies.end(),
+                                            missing.begin(), missing.end());
+          break;
+        }
+      }
       if (errorLimitReached(hir.diagnostics, options.limits.errorLimit) ||
           errorLimitReached(result.diagnostics, options.limits.errorLimit)) {
         if (retryingPackageSources)

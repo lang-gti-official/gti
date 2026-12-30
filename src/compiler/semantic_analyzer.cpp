@@ -187,6 +187,11 @@ std::vector<const FunctionDecl *> SemanticVisitor::unmetBodyDemands() const {
   return impl->unmetBodyDemandList();
 }
 
+std::vector<const FunctionDecl *>
+SemanticVisitor::bodiesMissingInConstants() const {
+  return impl->bodiesMissingInConstants();
+}
+
 std::vector<const FunctionDecl *> SemanticVisitor::lateDemandedBodies() const {
   return impl->lateDemandedBodies;
 }
