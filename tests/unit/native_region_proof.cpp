@@ -32,6 +32,8 @@ struct Validated {
 } // namespace
 
 GTI_UNIT_TEST(native_region_proof) {
+  gti_unit::useEarlierBorrowCheck("both checks, chosen by its own options");
+
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool value, const char *why) {
@@ -235,6 +237,22 @@ GTI_UNIT_TEST(native_region_proof) {
             "observer transaction minted proof or skipped requested callback");
     options.inspectMir = {};
     options.inspectSemantics = {};
+  }
+  // Under the native judgment, an analysis for an observer alone runs, and
+  // nothing can be built from it. One that is also compiled is refused.
+  for (bool observerOnly : {true, false}) {
+    FrontendOptions inspecting = options;
+    inspecting.nativeBorrowCheck = true;
+    inspecting.inspectionOnly = observerOnly;
+    bool called = false;
+    inspecting.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                                const MirProgram &) { called = true; };
+    const auto observed = Frontend(inspecting).analyze("native.gti", source);
+    require(called == observerOnly && !observed.nativeRegionProof() &&
+                !observed.canGenerateCode(),
+            "an observed native analysis has the wrong authority");
+    require(observed.mirValid == observerOnly,
+            "an observer of a compiled native analysis was not refused");
   }
   const std::string unsupportedSource =
       "import std.memory;\n"

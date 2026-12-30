@@ -1,5 +1,6 @@
 // Nested temporary receiver contracts must designate a stored reference, not
 // its owning shell.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -43,5 +44,5 @@ int main() {
     function.returnBorrowFields.front().sourceFields.pop_back();
     changed = true;
   }
-  return changed && !verifyMirProgram(forged).valid() ? 0 : 1;
+  return changed && !gti_test::verifyMir(forged).valid() ? 0 : 1;
 }

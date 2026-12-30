@@ -351,6 +351,9 @@ int check(std::string_view what, const std::string &function,
 } // namespace
 
 GTI_UNIT_TEST(projected_store_slots) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   int failures = 0;
   failures += check("nested sibling mismatch", R"(
 void store<lifetime a, lifetime b>(mut Layer<a,b>& out, Layer<a,b>& input) {

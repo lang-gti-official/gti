@@ -13,6 +13,8 @@
 #include <iterator>
 
 GTI_UNIT_TEST(native_caller_store_admission) {
+  gti_unit::useEarlierBorrowCheck("both checks, chosen by its own options");
+
   using namespace lang;
   int failures = 0;
   const auto require = [&](bool condition, const char *message) {

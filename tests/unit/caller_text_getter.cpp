@@ -3,6 +3,7 @@
 // a local object, or to a call whose contract names no field.
 #include "../../src/compiler/mir_verification_queries.h"
 #include "../compiler_test_fixture.h"
+#include "../verified_mir_test_access.h"
 #include "gti/mir_editor.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
@@ -59,7 +60,7 @@ int main() {
 )",
                                                {standardLibraryPrelude()}, {},
                                                {standardLibraryRoot()});
-  if (!result.canGenerateCode() || !lang::verifyMirProgram(result.mir).valid())
+  if (!result.canGenerateCode() || !gti_test::verifyMir(result.mir).valid())
     return 1;
 
   lang::HirFunctionInstanceId measure = 0;
@@ -94,7 +95,7 @@ int main() {
   if (!changed)
     return 3;
   if (readsCallerText(fromLocal, measure) ||
-      lang::verifyMirProgram(fromLocal).valid())
+      gti_test::verifyMir(fromLocal).valid())
     return 4;
 
   // The call no longer says which field the text comes from.
@@ -103,8 +104,7 @@ int main() {
     if (isTextCall(instruction))
       instruction.borrowFields.clear();
   });
-  if (readsCallerText(unnamed, measure) ||
-      lang::verifyMirProgram(unnamed).valid())
+  if (readsCallerText(unnamed, measure) || gti_test::verifyMir(unnamed).valid())
     return 5;
   return 0;
 }

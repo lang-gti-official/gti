@@ -1,10 +1,14 @@
 // Exact accessor child retention survives replacement and parent retirement.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
 #include <algorithm>
 #include <iostream>
 GTI_UNIT_TEST(mir_accessor_replacement_lifetime) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   using namespace lang;
   int failures = 0;
   const auto lib = std::filesystem::path(__FILE__)
@@ -50,7 +54,7 @@ int main() {
     options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
                              const MirProgram &mir) {
       visited = true;
-      auto v = verifyMirProgram(mir);
+      auto v = gti_test::verifyMir(mir);
       std::cout << name << " original errors=" << v.errors.size() << '\n';
       for (const auto &e : v.errors)
         std::cout << "kind=" << int(e.borrow.kind) << " " << e.message << '\n';
@@ -111,7 +115,7 @@ int main() {
             break;
           }
         }
-      auto m = verifyMirProgram(copy);
+      auto m = gti_test::verifyMir(copy);
       std::cout << "parent end after child: changed=" << changed
                 << " errors=" << m.errors.size() << '\n';
       for (const auto &e : m.errors)

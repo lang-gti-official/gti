@@ -49,6 +49,9 @@ struct Scratch {
 } // namespace
 
 GTI_UNIT_TEST(application_region_link_records) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   Scratch scratch;
   const auto path = scratch.path / "main.gti";
   const auto recordPath = scratch.path / "application.record";

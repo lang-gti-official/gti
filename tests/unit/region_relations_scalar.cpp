@@ -17,6 +17,9 @@
 #include <stdexcept>
 
 GTI_UNIT_TEST(region_relations_scalar_interface) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   using namespace lang::driver;
   int failures = 0;
@@ -38,9 +41,9 @@ GTI_UNIT_TEST(region_relations_scalar_interface) {
     MirProgram mir = built.mir;
     if (row)
       mir.recordRegionRelations({MirBodyKind::Function, read.id}, *row);
-    auto lowered =
-        LoweredProgramBuilder().build(built.program, built.semantics, built.hir,
-                                      mir, mir, {}, TargetInfo::host());
+    auto lowered = LoweredProgramBuilder().build(
+        built.program, built.semantics, built.hir, mir, mir, {},
+        TargetInfo::host(), {}, built.nativeRegionProof());
     if (!lowered.valid())
       throw std::runtime_error("the producer did not lower");
     const std::vector<std::string> names{"read"};

@@ -1,5 +1,6 @@
 // Forming a stateless function pointer does not invoke its target's global
 // effects; invoking the pointer still needs a complete linked target family.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
@@ -31,7 +32,7 @@ int invoked() { std::function_ptr<void()> target{touched}; target(); return 1; }
 int main() { return formed() + invoked(); }
 )",
                                 {root / "prelude.gti"}, {}, {root});
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;

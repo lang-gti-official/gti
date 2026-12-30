@@ -1,5 +1,6 @@
 // Global storage classification comes from declarations, not access modes in
 // one body.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
@@ -32,7 +33,7 @@ int main() {
   return changing + fixed + per_thread + local;
 }
 )");
-  if (!result.canGenerateCode() || !result.mirValid)
+  if (!gti_test::accepted(result) || !result.mirValid)
     return 1;
   bool changing = false, fixed = false, thread = false;
   for (const auto &symbol : result.semantics.database().symbols()) {

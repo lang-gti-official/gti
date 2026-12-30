@@ -1654,6 +1654,9 @@ int main() { return 0; }
 // The rule has to hold for each instance, also in a generic body that both
 // restores and stores. `bad_texts` has to be stopped, the others need not be.
 GTI_UNIT_TEST(region_erased_waits_for_generic_store) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   return waits(R"gti(import std.memory;
 import std.string;
 import std.vector;

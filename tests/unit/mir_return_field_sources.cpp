@@ -1,4 +1,5 @@
 // A return's named stored region does not implicitly borrow its container.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
@@ -10,6 +11,9 @@
 #include <string>
 
 GTI_UNIT_TEST(mir_return_field_sources) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   using namespace lang;
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
@@ -61,7 +65,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
             Frontend().analyze("return-field.gti", source,
                                {library / "prelude.gti"}, {}, {library});
         require(result.canGenerateCode() &&
-                    verifyMirProgram(result.mir).valid(),
+                    gti_test::verifyMir(result.mir).valid(),
                 "valid return field failed");
         if (!result.canGenerateCode()) {
           for (const auto &d : result.diagnostics)
@@ -136,7 +140,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
           auto *fn = const_cast<MirFunctionInstance *>(
               copy.findFunctionInstance(selected->id));
           change(*fn);
-          require(!verifyMirProgram(copy).valid(), message);
+          require(!gti_test::verifyMir(copy).valid(), message);
         };
         const auto stage = [&](MirBody &body) -> MirInstruction & {
           for (auto &block : body.blocks)
@@ -227,7 +231,7 @@ int main() { mut int x=3; int y=4; Pair<_,_> pair{x,y}; VIEW return view.value-3
                     for (auto &input : b.instructions)
                       if (input.id == inputId)
                         change(*body, input);
-                  require(!verifyMirProgram(copy).valid(), message);
+                  require(!gti_test::verifyMir(copy).valid(), message);
                 };
                 mutate(
                     [&](auto &, auto &input) {

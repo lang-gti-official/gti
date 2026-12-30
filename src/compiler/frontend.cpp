@@ -2468,7 +2468,9 @@ Frontend::Frontend(FrontendOptions request) : options(std::move(request)) {
   if (options.requireRegions) {
     // Qualification must see the original errors and the full definitions.
     // A saved analysis without a checked region row cannot certify a body.
-    options.overlook = {};
+    // An analysis for an observer alone qualifies nothing.
+    if (!options.inspectMir || !options.inspectionOnly)
+      options.overlook = {};
     options.reuseApplicationBodies = false;
     options.lowerLibraryOnlyInstanceBodies = true;
     options.instanceCache = nullptr;
@@ -4170,8 +4172,9 @@ void Frontend::verifyLowering(
   mir_detail::VerificationSession verification(
       options.mirVerificationCache.get(), options.workMetrics);
   // The capability never leaves this exact lowering transaction. Observers
-  // can mutate the semantic provider, so they cannot request native authority.
-  if (options.nativeBorrowCheck &&
+  // can mutate the semantic provider, so their analysis never gets a proof and
+  // nothing can be built from it. A caller that wants both is refused here.
+  if (options.nativeBorrowCheck && !options.inspectionOnly &&
       (options.inspectMir || options.inspectSemantics)) {
     result.diagnostics.push_back(makeDiagnostic(
         DiagnosticId::RegionProofIncomplete,

@@ -73,9 +73,10 @@ brk('who has an object is not judged again when its class needs more', CHECK,
 brk('global effects reach only the direct caller', 'src/compiler/regions/globals.cpp',
     '        append(group.writes, groups[other].writes);\n',
     '        if (!BROKEN) append(group.writes, groups[other].writes);\n')
-brk('a body that lends a global may be called in a circle', 'src/compiler/regions/globals.cpp',
-    '    group.known &= !(circle && group.lends);\n',
-    '    group.known &= BROKEN || !(circle && group.lends);\n')
+brk('a body that lends a global may be called', 'src/compiler/regions/globals.cpp',
+    'body.node->direct.known && body.node->direct.outputs.empty();',
+    'body.node->direct.known && (BROKEN || body.node->direct.outputs.empty());',
+    unnoticed='nothing says yet that a body lends a global; such a row is refused in advance')
 brk('who calls a doubted body is not doubted further', CHECK,
     '          if (seen.insert(caller).second)\n            doubted.push_back(caller);',
     '          if (seen.insert(caller).second && !BROKEN)\n            doubted.push_back(caller);')
@@ -987,7 +988,8 @@ brk('a callable that a base hides may end before the base', BODY,
 brk('every body is also for callables of any lifetime', CHECK,
     '    if (any == had)\n      return false;\n', '    if (BROKEN && had)\n      return false;\n    if (BROKEN && signature != signatures.end() && signature->second && signature->second->passesCallables)\n      any = true;\n    if (any == had)\n      return false;\n')
 brk('a need that is new for such callables is no reason', CHECK,
-    '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n')
+    '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n',
+    unnoticed='a callable that is kept can give back nothing borrowed yet (GTI-S2046, GTI-S2093)')
 brk('a call may mix callables of one and of any lifetime', BODY,
     '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n',
     unnoticed='what the callee needs also ties such callables, and no program was found where it does not')

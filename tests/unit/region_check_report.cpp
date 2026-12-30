@@ -1,5 +1,6 @@
 // Which programs the report of the RFC 0021 check counts as judged.
 #include "../../src/driver/compilation_pipeline.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/frontend_work.h"
 #include "gti/mir_printer.h"
@@ -107,6 +108,9 @@ GTI_UNIT_TEST(region_check_past_refusals) {
 // The analysis of an instance finds some of these errors. With one overlooked
 // the instances still count as lowered, and otherwise it stays an error.
 GTI_UNIT_TEST(region_check_overlooked_in_instance) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   const std::string source =
       "class Field<T> { public: T item; Field(T item) : item(item) {} };\n"
       "int first<lifetime a>(int&<a> x) { Field<int&<a>> f{x}; return 1; }\n"
@@ -226,7 +230,7 @@ GTI_UNIT_TEST(region_check_linked_bodies) {
       ++failures;
     }
   };
-  if (!built.canGenerateCode() || !report) {
+  if (!gti_test::accepted(built) || !report) {
     std::cerr << "the program was not analysed\n";
     return 1;
   }
@@ -289,6 +293,9 @@ verdictsOf(const std::string &source, FrontendResult *analysed = nullptr) {
 // Generic code gets no MIR where nothing instantiates it, and the report says
 // which bodies that leaves without a verdict.
 GTI_UNIT_TEST(region_check_uninstantiated_bodies) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   const std::string source = R"(
 T used<T>(T x) { return x; }
 T unused<T>(T x) { return x; }
@@ -341,6 +348,9 @@ int main() { return used<int>(1) + Box<int>(2).get(); }
 // What only a constant runs is judged like everything else, once for each
 // instance and with what it calls.
 GTI_UNIT_TEST(region_check_constant_instances) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   // The use comes in a branch that the evaluation does not take: today's
   // evaluator refuses every reference that it meets.
   const std::string wrong = "mut int y = x; int& r = y; y = 5; result = r;";
@@ -397,13 +407,13 @@ GTI_UNIT_TEST(region_check_constant_instances) {
           unsafe ? RegionVerdict::Rejected : RegionVerdict::Accepted};
       // Today's evaluator refuses these two, so nothing has their MIR.
       if (unsafe && (constructs || one.what == "consteval")) {
-        if (analysed.canGenerateCode()) {
+        if (gti_test::accepted(analysed)) {
           std::cerr << one.what << " is evaluated now, so test its verdict\n";
           ++failures;
         }
         continue;
       }
-      if (!analysed.canGenerateCode() || body == found.end() ||
+      if (!gti_test::accepted(analysed) || body == found.end() ||
           body->second != expected) {
         std::cerr << one.what << (unsafe ? ", unsafe" : ", safe") << '\n';
         for (const Diagnostic &diagnostic : analysed.diagnostics)
@@ -425,7 +435,7 @@ GTI_UNIT_TEST(region_check_constant_closure_refused) {
                    "  return x; });\n"
                    "int main() { return four - 4; }\n",
                    &analysed);
-  return analysed.canGenerateCode() ? 1 : 0;
+  return gti_test::accepted(analysed) ? 1 : 0;
 }
 
 // Should the program lack what a constant runs, each such body counts as one
@@ -441,7 +451,7 @@ GTI_UNIT_TEST(region_check_constant_instances_missing) {
       "main.gti", "constexpr int part<T>(int x) { return x; }\n"
                   "static_assert(part<int>(4) == 4);\n"
                   "int main() { return 0; }\n");
-  if (!checked.canGenerateCode() || !report)
+  if (!gti_test::accepted(checked) || !report)
     return 1;
   const std::string text = formatRegionReport(*report, false);
   if (contains(text, " unsupported=1 ") && contains(text, " unaccounted=0 ") &&
@@ -493,6 +503,9 @@ GTI_UNIT_TEST(region_check_specialized_constructors) {
 // it: the relation that it needs is published, and the callers meet it or not.
 // It stops the lowering of `lost`, whose statement is then missing.
 GTI_UNIT_TEST(region_check_refused_bodies) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   const std::string source =
       "class Reading<lifetime a> { int&<a> value; public:\n"
       "  Reading(int&<a> value) : value(value) {}\n"
@@ -560,7 +573,7 @@ GTI_UNIT_TEST(region_check_shared_names) {
   const auto linked = [&] {
     return formatLinkedBodies(built, accountedRegionBodies(&*report));
   };
-  if (!built.canGenerateCode() || !report) {
+  if (!gti_test::accepted(built) || !report) {
     std::cerr << "the program was not analysed\n";
     return 1;
   }
@@ -643,7 +656,7 @@ int alone() { return Box<int>(1).value; }
 int main() { mut auto v = std::vector<int>(); v.push_back(1); return v[0]; }
 )",
         {root / "prelude.gti"}, {}, {root});
-    if (!result.canGenerateCode())
+    if (!gti_test::accepted(result))
       throw std::runtime_error(result.diagnostics.empty()
                                    ? "the program is not valid"
                                    : result.diagnostics.front().message);
@@ -686,6 +699,9 @@ int main() { mut auto v = std::vector<int>(); v.push_back(1); return v[0]; }
 // Behind an error that is overlooked, the MIR can still be refused. What the
 // check says of such MIR is shown, marked, when both are asked for.
 GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   const char *before = std::getenv("GTI_REGION_CHECK");
   const std::string saved = before ? before : "";
   const auto root = std::filesystem::path(__FILE__)
@@ -733,6 +749,9 @@ GTI_UNIT_TEST(region_check_past_refusal_beside_error) {
 // program that is compiled, the messages and the statistics. The constructors
 // that nothing calls are judged all the same.
 GTI_UNIT_TEST(region_check_in_the_build) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   setenv("GTI_REGION_CHECK", "all", 1);
@@ -799,7 +818,7 @@ int main() {
     setenv("GTI_REGION_CHECK", saved.c_str(), 1);
   else
     unsetenv("GTI_REGION_CHECK");
-  if (!plain.canGenerateCode() || !checked.canGenerateCode())
+  if (!gti_test::accepted(plain) || !gti_test::accepted(checked))
     fail("the program is not valid");
   if (MirPrinter().print(plain.mir) != MirPrinter().print(checked.mir))
     fail("the MIR to compile differs");
@@ -826,6 +845,9 @@ int main() {
 // copies of field initializers of the standard library's classes, which no
 // code runs and the library's own check judges.
 GTI_UNIT_TEST(region_check_in_the_build_uncalled) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   setenv("GTI_REGION_CHECK", "all", 1);
@@ -955,6 +977,9 @@ GTI_UNIT_TEST(region_check_proof_identity) {
 // Only the build's own successful check may publish a record. Comparison
 // runs can print evidence, including errors, without leaving a reusable row.
 GTI_UNIT_TEST(region_check_record_admission) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   const char *outer = std::getenv("GTI_REGION_CHECK");
   const std::string saved = outer ? outer : "";
   int failures = 0;
@@ -973,7 +998,7 @@ GTI_UNIT_TEST(region_check_record_admission) {
     FrontendResult result =
         Frontend(options).analyze(std::filesystem::current_path() / "proof.gti",
                                   "int main() { return 1; }\n");
-    if (!result.canGenerateCode() || result.hir.functionInstances().empty()) {
+    if (!gti_test::accepted(result) || result.hir.functionInstances().empty()) {
       std::cerr << what << ": no program\n";
       ++failures;
       return;
@@ -1032,7 +1057,7 @@ GTI_UNIT_TEST(region_check_record_admission) {
     const auto result =
         driver::detail::analyzeForArtifact(request, std::move(inputs), nullptr);
     std::cerr.rdbuf(errors);
-    if (!result.canGenerateCode() || !result.diagnostics.empty() ||
+    if (!gti_test::accepted(result) || !result.diagnostics.empty() ||
         result.hadSuppressedDiagnostics != warn ||
         result.hir.functionInstances().empty() ||
         !contains(text.str(), "region-check record: accepted main")) {
@@ -1058,6 +1083,9 @@ GTI_UNIT_TEST(region_check_record_admission) {
 // One stable body identity must correspond to one accepted judgment. A
 // report that also names an unjudged sibling cannot certify that instance.
 GTI_UNIT_TEST(region_check_record_identity) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   int failures = 0;
   const auto run = [&](const char *what, bool expectRow, const auto &edit) {
     FrontendOptions options;
@@ -1069,7 +1097,7 @@ GTI_UNIT_TEST(region_check_record_identity) {
     };
     FrontendResult built =
         Frontend(options).analyze("identity.gti", "int main() { return 0; }\n");
-    if (!built.canGenerateCode() || !checked ||
+    if (!gti_test::accepted(built) || !checked ||
         built.hir.functionInstances().empty()) {
       std::cerr << what << ": no checked program\n";
       ++failures;
@@ -1337,7 +1365,7 @@ GTI_UNIT_TEST(region_check_native_diagnostics) {
            "checker errors stay compiler errors");
   };
   const auto result = Frontend(options).analyze("main.gti", source);
-  return failures + int(!inspected || !result.canGenerateCode());
+  return failures + int(!inspected || !gti_test::accepted(result));
 }
 
 // A written lifetime in a `return` is the result's, and an override that keeps
@@ -1456,7 +1484,7 @@ GTI_UNIT_TEST(region_check_source_identity) {
     settleRegionBodies(hir, mir, schemes, *report);
   };
   const FrontendResult checked = Frontend(options).analyze("main.gti", source);
-  if (!checked.canGenerateCode() || !report)
+  if (!gti_test::accepted(checked) || !report)
     return 1;
   std::set<std::string> instances;
   int evaluated = 0;
@@ -1515,7 +1543,7 @@ int main() {
     settleRegionBodies(hir, mir, schemes, *report, true);
   };
   const auto result = Frontend(options).analyze("main.gti", source);
-  if (!result.canGenerateCode() || !report || !optInOnly)
+  if (!gti_test::accepted(result) || !report || !optInOnly)
     return 1;
   int freePlain = 0, freeBorrowed = 0, memberPlain = 0, memberBorrowed = 0;
   bool ordinary = false;

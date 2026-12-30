@@ -2,6 +2,7 @@
 // including two calls of the same callee in one caller.
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/regions/globals.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/hir.h"
 #include "gti/region_check.h"
@@ -104,7 +105,7 @@ int main() { int first = 1; int second = 2;
   auto a = identity(one); auto b = identity(two);
   mut View<_> out{first}; fill(out, one); return a.value + b.value + out.value; }
 )");
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -204,7 +205,7 @@ class Cleanup { public: Cleanup() {} ~Cleanup() { state = 1; } };
 int convert(int value) { Cleanup cleanup{}; return int(numbers::Number(value)); }
 int main() { return convert(1); }
 )");
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -252,7 +253,7 @@ GTI_UNIT_TEST(region_global_holder_operations) {
   };
   const auto result = Frontend(options).analyze("global-holder-barrier.gti",
                                                 "int main() { return 0; }");
-  return result.canGenerateCode() && result.mirValid && failures == 0 ? 0 : 1;
+  return gti_test::accepted(result) && result.mirValid && failures == 0 ? 0 : 1;
 }
 
 // An operation reaches a global through the code that it runs, which MIR names:
@@ -344,7 +345,7 @@ int main() {
 }
 )",
                                 {root / "prelude.gti"}, {}, {root});
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -506,7 +507,7 @@ Hook make() { return callback; }
 int main() { Hook first = make(); Hook second = callback;
   unsafe { return first(second(0)); } }
 )");
-  return failures + !inspected + !result.canGenerateCode() + !result.mirValid;
+  return failures + !inspected + !gti_test::accepted(result) + !result.mirValid;
 }
 
 GTI_UNIT_TEST(region_global_mir_conversion_inventory_empty) {
@@ -528,7 +529,7 @@ GTI_UNIT_TEST(region_global_mir_conversion_inventory_empty) {
   };
   const auto result = Frontend(options).analyze("empty-inventory.gti",
                                                 "int main() { return 0; }");
-  return !inspected || !empty || !refusesMissing || !result.canGenerateCode();
+  return !inspected || !empty || !refusesMissing || !gti_test::accepted(result);
 }
 
 namespace {
@@ -586,10 +587,10 @@ int checkConversionFixture(const std::string &source, bool concurrent,
   const auto result = Frontend(options).analyze(
       std::filesystem::current_path() / "conversion-fixture.gti", source,
       {root / "prelude.gti"}, {}, {root});
-  if (!result.canGenerateCode() || !result.mirValid)
+  if (!gti_test::accepted(result) || !result.mirValid)
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
-  return failures + !inspected + !result.canGenerateCode() + !result.mirValid;
+  return failures + !inspected + !gti_test::accepted(result) + !result.mirValid;
 }
 } // namespace
 

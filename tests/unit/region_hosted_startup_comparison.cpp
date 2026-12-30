@@ -1,5 +1,6 @@
 // Generated startup coverage is derived after the provider has expired;
 // absent target judgments and malformed schedules never count as an empty row.
+#include "../verified_mir_test_access.h"
 #include "gti/mir_verifier.h"
 #include "gti/region_check.h"
 #include "gti/region_link_records.h"
@@ -9,6 +10,9 @@
 #include <optional>
 
 GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   using namespace lang;
   std::optional<RegionCheckReport> checked;
   FrontendOptions options;
@@ -19,8 +23,9 @@ GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
   };
   auto built =
       Frontend(options).analyze("startup.gti", "int main() { return 0; }");
-  if (!built.canGenerateCode() || !checked || !built.mir.hostedStartupPlan() ||
-      !built.mir.hostedStartup() || !verifyMirProgram(built.mir).valid())
+  if (!gti_test::accepted(built) || !checked ||
+      !built.mir.hostedStartupPlan() || !built.mir.hostedStartup() ||
+      !gti_test::verifyMir(built.mir).valid())
     return 1;
   // Provider was only borrowed inside inspectMir, not retained by the test.
   if (hostedStartupRegionComparison(built))
@@ -104,7 +109,7 @@ GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
       plan.operations.front().instruction = 0;
     // Keep mirValid unchanged to prove a stale producer boolean is
     // insufficient.
-    if (verifyMirProgram(built.mir).valid() ||
+    if (gti_test::verifyMir(built.mir).valid() ||
         hostedStartupRegionComparison(built))
       return 12 + kind;
     plan = savedPlan;
@@ -122,6 +127,9 @@ GTI_UNIT_TEST(region_global_hosted_startup_comparison) {
 // all their private rows are available it remains incomplete, even with main's
 // row.
 GTI_UNIT_TEST(region_global_hosted_startup_argument_gap) {
+  gti_unit::useEarlierBorrowCheck(
+      "the report of the native check beside the earlier one");
+
   using namespace lang;
   const auto root =
       std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
@@ -139,8 +147,8 @@ int main(int count, std::vector<std::string> arguments) { return count; }
 )",
                                          {root / "stdlib" / "prelude.gti"}, {},
                                          {root / "stdlib"});
-  if (!built.canGenerateCode() || !built.mir.hostedStartupPlan() ||
-      !verifyMirProgram(built.mir).valid())
+  if (!gti_test::accepted(built) || !built.mir.hostedStartupPlan() ||
+      !gti_test::verifyMir(built.mir).valid())
     return 1;
   const auto &plan = *built.mir.hostedStartupPlan();
   if (!plan.vectorConstructor || !plan.stringConstructor ||

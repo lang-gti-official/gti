@@ -3,6 +3,7 @@
 #include "gti/mir_verifier.h"
 #include "gti/semantic_analyzer.h"
 #include "llvm_backend_test_support.h"
+#include "verified_mir_test_access.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -145,7 +146,7 @@ void checkComposedAuthorities(const lang::FrontendResult &result) {
           .body.loans[loan.id - 1]
           .additionalDependencies[0]
           .source = loan.source;
-      expect(!lang::verifyMirProgram(collapsed).valid(),
+      expect(!gti_test::verifyMir(collapsed).valid(),
              "MIR rejects collapsing independent composed-reference origins");
 
       auto early = body;
@@ -201,7 +202,7 @@ void checkScopeMir(const lang::FrontendResult &result) {
                   malformed.functionInstances());
           change(
               functions[bodyIndex].body.blocks[blockIndex].instructions[index]);
-          return lang::verifyMirProgram(malformed).valid();
+          return gti_test::verifyMir(malformed).valid();
         };
         expect(!mutate([](auto &call) {
           call.definedFailure.propagation = lang::FailurePropagationKind::None;
@@ -313,7 +314,7 @@ void checkInvocations() {
     for (const auto &diagnostic : mixed.diagnostics)
       std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
     if (!mixed.canGenerateCode())
-      for (const auto &error : lang::verifyMirProgram(mixed.mir).errors)
+      for (const auto &error : gti_test::verifyMir(mixed.mir).errors)
         if (const auto *function = mixed.mir.findFunctionInstance(error.owner))
           std::cerr << source << '\n'
                     << lang::MirPrinter{}.print(function->body);
@@ -374,7 +375,7 @@ void checkInvocations() {
         result.hirValid &&
             lang::verifyHirProgramPlans(result.semantics, result.hir).valid(),
         "scoped invocation preserves an exact verified HIR task group");
-    expect(result.mirValid && lang::verifyMirProgram(result.mir).valid(),
+    expect(result.mirValid && gti_test::verifyMir(result.mir).valid(),
            "scoped invocation preserves verified MIR task loans and join-all");
     checkScopeMir(result);
     const lang::ResolvedCallInfo *selected = nullptr;
@@ -553,7 +554,7 @@ void checkProductionLowering() {
     expect(result.canGenerateCode(),
            "public parallel wrapper has verified source ownership");
     if (!result.canGenerateCode()) {
-      for (const auto &error : lang::verifyMirProgram(result.mir).errors) {
+      for (const auto &error : gti_test::verifyMir(result.mir).errors) {
         std::cerr << error.message << '\n';
         if (const auto *function = result.mir.findFunctionInstance(error.owner))
           std::cerr << lang::MirPrinter{}.print(function->body);
@@ -575,7 +576,7 @@ void checkProductionLowering() {
             malformed.functionInstances());
         functions[function.id - 1].body.loans[loan.id - 1].lifecycleBound =
             false;
-        expect(!lang::verifyMirProgram(malformed).valid(),
+        expect(!gti_test::verifyMir(malformed).valid(),
                "owning pack entries cannot lose destructor-bound retention");
       }
     }

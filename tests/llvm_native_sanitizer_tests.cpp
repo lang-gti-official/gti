@@ -43,7 +43,7 @@ unsafe void write(int* address, int offset, int value) { unsafe { address[offset
   }
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, TargetInfo::host());
+      frontend.mir, {}, TargetInfo::host(), {}, frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("invalid sanitizer lowered source");
   std::vector<LoweredProgramIssue> issues;

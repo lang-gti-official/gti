@@ -1,6 +1,7 @@
 // Check ownership constraints that can be masked by earlier diagnostics.
 // Change only a copy of the inspected MIR, never what the compiler executes.
 #include "../../src/compiler/regions/body.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
@@ -29,7 +30,7 @@ template <class Test> int inspect(std::string source, Test test) {
   const auto result = Frontend(options).analyze(
       std::filesystem::current_path() / "witness.gti", std::move(source),
       {root / "prelude.gti"}, {}, {root});
-  if (observed && result.canGenerateCode())
+  if (observed && gti_test::accepted(result))
     return 0;
   std::cerr << "failed to reproduce the required checked MIR rule\n";
   for (const auto &diagnostic : result.diagnostics)

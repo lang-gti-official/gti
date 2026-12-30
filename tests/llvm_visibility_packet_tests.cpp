@@ -53,17 +53,19 @@ int replay(int argc, char **argv) {
   }
   const OptimizationPipeline pipeline;
   const auto compatibility = pipeline.run(frontend.hir, OptimizationLevel::O3);
-  auto optimized =
-      pipeline.run(OptimizationRequest{.hir = frontend.hir,
-                                       .mir = std::move(frontend.mir),
-                                       .level = OptimizationLevel::O3,
-                                       .compatibility = &compatibility});
+  auto optimized = pipeline.run(
+      OptimizationRequest{.hir = frontend.hir,
+                          .mir = std::move(frontend.mir),
+                          .level = OptimizationLevel::O3,
+                          .compatibility = &compatibility,
+                          .nativeProof = frontend.nativeRegionProof()});
   if (!optimized.valid())
     throw std::runtime_error(
         "packet source failed MIR optimization verification");
   auto lowered = LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, optimized.sourceMir(),
-      optimized.mir, optimized.report.transformations, TargetInfo::host());
+      optimized.mir, optimized.report.transformations, TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   if (!lowered.valid())
     throw std::runtime_error("packet source failed lowered publication");
   std::vector<LoweredProgramIssue> issues;

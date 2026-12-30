@@ -1423,7 +1423,8 @@ public:
       bodies.push_back({.node = &node});
     }
     for (Body &body : bodies) {
-      body.known = body.node->direct.known;
+      // No caller can name what a body lends.
+      body.known = body.node->direct.known && body.node->direct.outputs.empty();
       for (const CalleeKey &callee : body.node->invokes) {
         const auto found = positions.find(callee);
         if (found == positions.end())
@@ -1459,7 +1460,6 @@ public:
       const RegionGlobalEffects shared = rowOf(groups[group]);
       for (const std::size_t body : members[group]) {
         rows[body] = shared;
-        rows[body].outputs = bodies[body].node->direct.outputs;
       }
     }
     GlobalEffectsTable result;
@@ -1481,8 +1481,6 @@ private:
   };
   struct Group {
     bool known = true;
-    // Whether a member lends a global. No caller can name what it gets.
-    bool lends = false;
     RegionGlobalEffects flags{.known = true};
     std::vector<std::size_t> reads, writes, obligations;
   };
@@ -1555,17 +1553,13 @@ private:
     const std::set<std::size_t> inside(members.begin(), members.end());
     Group group;
     std::set<std::size_t> others;
-    bool circle = false;
     for (const std::size_t member : members) {
       const Body &body = bodies[member];
       const RegionGlobalEffects &direct = body.node->direct;
       group.known &= body.known;
-      group.lends |= !direct.outputs.empty();
       addFlags(group.flags, direct);
       for (const std::size_t callee : body.runs)
-        if (inside.contains(callee))
-          circle = true;
-        else
+        if (!inside.contains(callee))
           others.insert(bodies[callee].group);
       for (const auto &place : direct.accesses.reads)
         group.reads.push_back(numberOf(places, place));
@@ -1575,8 +1569,7 @@ private:
         group.obligations.push_back(numberOf(obligations, obligation));
     }
     for (const std::size_t other : others)
-      group.known &= groups[other].known && !groups[other].lends;
-    group.known &= !(circle && group.lends);
+      group.known &= groups[other].known;
     if (group.known)
       for (const std::size_t other : others) {
         addFlags(group.flags, groups[other].flags);

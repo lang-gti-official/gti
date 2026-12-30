@@ -9,6 +9,9 @@
 #include <iostream>
 
 GTI_UNIT_TEST(incremental_mir_verification) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   FrontendWorkMetrics work;
   FrontendOptions options;
@@ -139,6 +142,9 @@ GTI_UNIT_TEST(incremental_mir_boundary_inputs) {
 }
 
 GTI_UNIT_TEST(verified_generic_instances_across_consumers) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   const auto compile = [](bool extra, std::string argument) {
     std::string source =
@@ -204,6 +210,9 @@ GTI_UNIT_TEST(verified_generic_instances_across_consumers) {
 // Neither phantom type arguments nor unused value arguments appear in the
 // executable signature. Both still select distinct checked definitions.
 GTI_UNIT_TEST(verified_unused_generic_arguments) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   const auto check = [](std::string arguments, MirVerificationCache &cache) {
     const auto compiled = Frontend().analyze(
@@ -247,6 +256,9 @@ GTI_UNIT_TEST(verified_unused_generic_arguments) {
 }
 
 GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   const auto compile = [] {
     return Frontend().analyze("snapshot.gti",
@@ -298,6 +310,9 @@ GTI_UNIT_TEST(restored_mir_function_checks_snapshot_identity) {
 }
 
 GTI_UNIT_TEST(restored_mir_function_checks_current_cleanup) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   const auto result = Frontend().analyze(
       "cleanup.gti", "struct Owner { Owner() {} ~Owner() {} }; "
@@ -334,6 +349,9 @@ GTI_UNIT_TEST(restored_mir_function_checks_current_cleanup) {
 }
 
 GTI_UNIT_TEST(restored_mir_function_source_labels) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   using namespace lang;
   const auto compile = [](std::string first) {
     first.resize(64, ' '); // Keep the target's source spans fixed.

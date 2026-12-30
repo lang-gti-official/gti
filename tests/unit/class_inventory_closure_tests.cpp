@@ -24,6 +24,9 @@ HirFunctionInstanceId function(const FrontendResult &result,
 } // namespace
 
 GTI_UNIT_TEST(class_inventory_closure) {
+  gti_unit::useEarlierBorrowCheck(
+      "reuse of finished bodies, which the native check does not do yet");
+
   const std::string text =
       "import std.memory;\n"
       "import std.vector;\n"

@@ -1,10 +1,14 @@
 // Every call must use the exact Stored group reaching it, even after
 // replacement.
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/mir_verifier.h"
 #include "unit_test.h"
 
 GTI_UNIT_TEST(reaching_carrier_owner) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
+
   using namespace lang;
   const auto direct = Frontend().analyze("reaching.gti", R"(
 struct Part<lifetime a> {
@@ -41,7 +45,8 @@ int main() {
 )");
   for (const auto *fixture : {&direct, &receiver}) {
     const auto &frontend = *fixture;
-    if (!frontend.canGenerateCode() || !verifyMirProgram(frontend.mir).valid())
+    if (!frontend.canGenerateCode() ||
+        !gti_test::verifyMir(frontend.mir).valid())
       return 1;
     enum class Damage { Stale, Future, Owner, Permission, Parent, Missing };
     for (auto damage : {Damage::Stale, Damage::Future, Damage::Owner,
@@ -84,7 +89,7 @@ int main() {
         }
         exercised = true;
       }
-      if (!exercised || verifyMirProgram(changed).valid())
+      if (!exercised || gti_test::verifyMir(changed).valid())
         return 1;
     }
   }
@@ -111,7 +116,7 @@ int main() {
   return n + get(k) - 8;
 }
 )");
-  if (!nested.canGenerateCode() || !verifyMirProgram(nested.mir).valid())
+  if (!nested.canGenerateCode() || !gti_test::verifyMir(nested.mir).valid())
     return 1;
   enum class Change { Source, Permission, Secondary, Handoff };
   for (auto damage : {Change::Source, Change::Permission, Change::Secondary,
@@ -154,7 +159,7 @@ int main() {
         }
       }
     }
-    if (!exercised || verifyMirProgram(changed).valid())
+    if (!exercised || gti_test::verifyMir(changed).valid())
       return 1;
   }
   return 0;

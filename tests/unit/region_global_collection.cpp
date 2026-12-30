@@ -2,6 +2,7 @@
 // and local storage do not become ambient global roots.
 #include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/regions/globals.h"
+#include "../verified_mir_test_access.h"
 #include "gti/frontend.h"
 #include "gti/region_check.h"
 #include "unit_test.h"
@@ -68,7 +69,8 @@ int recursiveB(int n) { return recursiveA(n); }
 int main() { writeChain(); cleanupWrite(); return readChain() + onlyLocal() + callsEmpty() +
   inputReference(fixed) + throughReference() + returnedGlobal() + recursiveA(0); }
 )");
-  if (!result.canGenerateCode() || !result.mirValid || report.bodies.empty()) {
+  if (!gti_test::accepted(result) || !result.mirValid ||
+      report.bodies.empty()) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
@@ -175,7 +177,7 @@ int vouched() { int& ref = changed; unsafe { notify(); } return ref; }
 int external() { return other_count(1); }
 int forwarding() { return external(); }
 )");
-  if (!result.canGenerateCode() || !result.mirValid) {
+  if (!gti_test::accepted(result) || !result.mirValid) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.message << '\n';
     return 1;
