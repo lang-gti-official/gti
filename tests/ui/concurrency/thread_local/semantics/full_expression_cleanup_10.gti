@@ -1,4 +1,8 @@
-// Full expression cleanup: a cleanup-free temporary may supply a call whose result names only persistent storage.
-//@ check-pass
+// Refused twice: `current` returns a borrow of a thread-local variable, and its
+// result borrows by elision from its argument, which is a temporary.
+// A thread-local variable ends with its thread, so a borrow of it cannot leave
+// the function. Rust's `LocalKey::with` lends it to a closure only.
+// The `_ok` twin borrows a global that never changes and writes `static`.
 //@ execution-profile: concurrent
-thread_local mut int value = 1; struct Plain { int number = 0; public: Plain() = default; }; int& current(Plain& input) { return value; } int main() { int& borrowed = current(Plain()); return borrowed - 1; }
+thread_local mut int value = 1; struct Plain { int number = 0; public: Plain() = default; }; int& current(Plain& input) { return value; } int main() { int& borrowed = current(Plain()); return borrowed - 1; }  //~ ERROR GTI-S2017 A borrow of a 'thread_local' variable cannot leave this function
+//~^ ERROR GTI-S2045 Borrowed value is derived from temporary storage

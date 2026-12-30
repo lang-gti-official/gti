@@ -1,5 +1,8 @@
-// Global borrow returns: an unsafe global/static dereference should be contained by its accessor while safe callers receive a checked mutable borrow.
-//@ check-pass
+// Refused: `global_value_ref` returns a borrow of a changeable global. Other
+// code can change the global while the borrow is held; safe Rust has no such
+// function, because `static mut` needs `unsafe`. The accessor of `Application`
+// is accepted: its author answers for the dereference in `unsafe`.
+// The `_ok` twin changes the global inside a function.
 class LayerStack {
 public:
   void Update() mut {}
@@ -25,7 +28,7 @@ public:
 };
 
 mut int global_value = 1;
-mut int& global_value_ref() { return global_value; }
+mut int& global_value_ref() { return global_value; }  //~ ERROR GTI-S2017 A borrow of a mutable global cannot leave this function
 
 void update_application() {
   Application::Get().GetLayerStack().Update();

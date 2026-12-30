@@ -1,5 +1,7 @@
-// Lifetime and effects: a function-local TLS borrow retains a joined scoped dependency.
-//@ check-pass
+// Refused: a borrow of a changeable thread-local variable is held over a call
+// that runs code of the caller's choice. The checker does not know that this
+// code leaves the variable alone. The `_ok` twin has a variable that never
+// changes.
 //@ execution-profile: concurrent
 import std.thread;
 struct Read {
@@ -9,6 +11,6 @@ struct Read {
 };
 int main() {
   thread_local mut int source = 7;  //~ WARN GTI-S2096
-  auto result = std::parallel_invoke(Read(source));
+  auto result = std::parallel_invoke(Read(source));  //~ ERROR GTI-S2045 This call accesses persistent storage through an overlapping path
   return 0;
 }

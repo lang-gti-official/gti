@@ -1,6 +1,8 @@
-// Lifetime and effects: completed earlier cleanup does not conflict with a later returned borrow.
-//@ check-pass
+// Refused: a function returns a borrow of a thread-local variable.
+// A thread-local variable ends with its thread, so a borrow of it cannot leave
+// the function. Rust's `LocalKey::with` lends it to a closure only.
+// The `_ok` twin returns the value.
 //@ execution-profile: concurrent
 thread_local mut int value = 1;
 void modify() { value = 2; }
-struct Cleanup { ~Cleanup() { modify(); }  public: Cleanup() = default; }; int& current() { { Cleanup cleanup{}; } return value; } int main() { return current(); }
+struct Cleanup { ~Cleanup() { modify(); }  public: Cleanup() = default; }; int& current() { { Cleanup cleanup{}; } return value; } int main() { return current(); }  //~ ERROR GTI-S2017 A borrow of a 'thread_local' variable cannot leave this function

@@ -1,0 +1,4 @@
+// Full expression cleanup: an owning factory runs after the last use of a borrow that its object's destructor would change.
+//@ check-pass
+//@ execution-profile: concurrent
+thread_local mut int value = 1; void modify() { value = 2; } class Cleanup { public: Cleanup() {} Cleanup(Cleanup&) = delete; Cleanup(Cleanup&&) = default; ~Cleanup() { modify(); } }; Cleanup make() { Cleanup local{}; return local; } int main() { int& borrowed = value; int copied = borrowed; Cleanup held = make(); return copied; }

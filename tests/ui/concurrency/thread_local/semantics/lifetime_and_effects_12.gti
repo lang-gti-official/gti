@@ -1,4 +1,6 @@
-// Lifetime and effects: a local TLS declaration outlives its declaring function.
-//@ check-pass
+// Refused: a function returns a borrow of its own thread-local variable.
+// A thread-local variable ends with its thread, so a borrow of it cannot leave
+// the function. Rust's `LocalKey::with` lends it to a closure only.
+// The `_ok` twin returns the value.
 //@ execution-profile: concurrent
-int& current() { thread_local int value = 1; return value; } int main() { int& borrowed = current(); return borrowed; }
+int& current() { thread_local int value = 1; return value; } int main() { int& borrowed = current(); return borrowed; }  //~ ERROR GTI-S2017 A borrow of a 'thread_local' variable cannot leave this function

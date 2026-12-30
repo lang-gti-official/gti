@@ -1,7 +1,7 @@
-// A local borrow of a thread-local owner initialises and drops it once.
-//@ run-pass
-//@ stdout: init 3
-//@ stdout: drop 3
+// Refused: a function returns a borrow of its thread-local variable.
+// A thread-local variable ends with its thread, so a borrow of it cannot leave
+// the function. Rust's `LocalKey::with` lends it to a closure only.
+// `local_borrow_ok.gti` uses the variable inside the function.
 import std.format;
 class State {
   int32_t id;
@@ -15,7 +15,7 @@ thread_local mut State second = State(2);
 thread_local mut State unused = State(99);
 State& local_state() {
   thread_local State value = State(3);
-  return value;
+  return value;  //~ ERROR GTI-S2017 A borrow of a 'thread_local' variable cannot leave this function
 }
 int main() {
   State& held = local_state();

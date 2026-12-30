@@ -1,0 +1,14 @@
+// Lifetime and effects: joined work can borrow a function-local thread-local variable that never changes.
+//@ check-pass
+//@ execution-profile: concurrent
+import std.thread;
+struct Read {
+  int& target;
+  Read(int& value) : target(value) {}
+  void operator()() { int copied = this.target; }
+};
+int main() {
+  thread_local int source = 7;
+  auto result = std::parallel_invoke(Read(source));
+  return 0;
+}

@@ -1,4 +1,6 @@
-// Full expression cleanup: an owning factory transfers its local cleanup obligation rather than treating an implicit return move as a destructor call.
-//@ check-pass
+// Refused: a borrow of a changeable thread-local variable is held over a call
+// that can change it: `make` has a local object whose destructor writes the
+// variable. That the return moves the object out is not looked at, only what
+// the call can reach. The `_ok` twin reads the value before the call.
 //@ execution-profile: concurrent
-thread_local mut int value = 1; void modify() { value = 2; } class Cleanup { public: Cleanup() {} Cleanup(Cleanup&) = delete; Cleanup(Cleanup&&) = default; ~Cleanup() { modify(); } }; Cleanup make() { Cleanup local{}; return local; } int main() { int& borrowed = value; Cleanup held = make(); int copied = borrowed; return copied; }
+thread_local mut int value = 1; void modify() { value = 2; } class Cleanup { public: Cleanup() {} Cleanup(Cleanup&) = delete; Cleanup(Cleanup&&) = default; ~Cleanup() { modify(); } }; Cleanup make() { Cleanup local{}; return local; } int main() { int& borrowed = value; Cleanup held = make(); int copied = borrowed; return copied; }  //~ ERROR GTI-S2045 This call accesses persistent storage through an overlapping path
