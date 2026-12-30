@@ -200,7 +200,8 @@ lang::VerifiedLoweredProgram lower(std::string_view source,
   }
   auto build = lang::LoweredProgramBuilder().build(
       frontend.program, frontend.semantics, frontend.hir, frontend.mir,
-      frontend.mir, {}, lang::TargetInfo::host());
+      frontend.mir, {}, lang::TargetInfo::host(), {},
+      frontend.nativeRegionProof());
   if (!build.valid())
     throw std::runtime_error(build.issues.front().detail);
   std::vector<lang::LoweredProgramIssue> issues;
@@ -379,6 +380,9 @@ int main() {
 void testVerifiedRestorationRelay() {
   using namespace lang;
 
+  // The object restored for writing holds no borrow: a helper that hands out
+  // one that does could have a shorter borrow stored in it, and the region
+  // check does not prove it (region_erased_storing_inside).
   const auto verified = lower(R"(
 import std.memory;
 class Cell {
@@ -386,22 +390,29 @@ class Cell {
 public:
   Cell(mut int& value) : value(value) {}
   int read() { return this.value; }
+};
+class Count {
+  mut int value = 3;
+public:
+  Count() {}
+  int read() { return this.value; }
   void add(int amount) mut { this.value += amount; }
 };
 unsafe Cell& relay_read(std::erased_object& object) {
   unsafe { Cell& cell = std::restore_ref<Cell>(object); return cell; }
 }
-unsafe mut Cell& relay_mut(mut std::erased_object& object) {
-  unsafe { mut Cell& cell = std::restore_mut<Cell>(object); return cell; }
+unsafe mut Count& relay_mut(mut std::erased_object& object) {
+  unsafe { mut Count& count = std::restore_mut<Count>(object); return count; }
 }
 int main() {
   mut int value = 3;
   mut Cell cell{value};
   { std::erased_object& object = std::erase_ref(cell);
     unsafe { if (relay_read(object).read() != 3) return 1; } }
-  { mut std::erased_object& object = std::erase_mut(cell);
+  mut Count count{};
+  { mut std::erased_object& object = std::erase_mut(count);
     unsafe { relay_mut(object).add(2); } }
-  return cell.read() == 5 ? 0 : 2;
+  return count.read() == 5 ? 0 : 2;
 }
 )",
                               true);
