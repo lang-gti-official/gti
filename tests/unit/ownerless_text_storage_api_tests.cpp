@@ -3693,6 +3693,8 @@ GTI_UNIT_TEST(ownerless_explicit_empty_carrier_proof) {
 }
 
 GTI_UNIT_TEST(ownerless_array_result_literal_return_proof) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
   testArrayResultLiteralReturnProof();
   return failures == 0 ? 0 : 1;
 }
@@ -3705,6 +3707,8 @@ GTI_UNIT_TEST(ownerless_inline_array_call_supplier_set) {
 }
 
 GTI_UNIT_TEST(ownerless_reference_array_external_entry) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
   testReferenceArrayExternalEntry();
   return failures == 0 ? 0 : 1;
 }
@@ -3959,6 +3963,8 @@ GTI_UNIT_TEST(ownerless_growable_borrowed_retention) {
 }
 
 GTI_UNIT_TEST(persistent_storage_audit_preserves_structural_errors) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
   const auto result = analyzeText(R"gti(
 mut int first = 1;
 mut int second = 2;

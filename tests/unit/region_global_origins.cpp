@@ -99,7 +99,7 @@ GTI_UNIT_TEST(region_global_origins) {
         return 27;
     }
   // Widening at a mixed selector preserves disjoint outer fields and roots.
-  for (const auto [a, b] : {std::pair{0u, 2u}, {0u, 3u}, {3u, 4u}, {5u, 6u}})
+  for (const auto &[a, b] : {std::pair{0u, 2u}, {0u, 3u}, {3u, 4u}, {5u, 6u}})
     if (conflicts({.place = (*interned)[a], .exclusive = true},
                   {.place = (*interned)[b]}))
       return 28;
