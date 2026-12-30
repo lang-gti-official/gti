@@ -226,8 +226,10 @@ public:
         if (const auto found = globalRows.find(key); found != globalRows.end())
           report.row.globals = found->second;
       }
-    for (const Key &key : listed)
+    for (const Key &key : listed) {
+      blameCallable(reports.at(key));
       result.bodies.push_back(std::move(reports.at(key)));
+    }
     countBodies(result);
     countMissingConstants(result);
     nameUninstantiated(result);
@@ -960,6 +962,29 @@ private:
     }
   }
 
+  // Cleared once the effects on globals of a body without other reasons are
+  // known.
+  static constexpr std::string_view globalGuard =
+      "a borrow of a mutable global";
+
+  // Only for the reader of the finished report. Until then the body counts as
+  // one that cannot be judged, and it is accepted at no time.
+  static void blameCallable(RegionBodyReport &report) {
+    if (report.verdict != RegionVerdict::Unsupported || report.verification ||
+        !report.unsupported.contains(std::string(callableForOneLifetime)) ||
+        std::ranges::any_of(report.unsupported, [](const auto &reason) {
+          return reason.first != callableForOneLifetime &&
+                 reason.first != globalGuard;
+        }))
+      return;
+    report.unsupported.clear();
+    report.verdict = RegionVerdict::Rejected;
+    report.errors = {{.kind = callableForOneLifetimeKind,
+                      .message = std::string(callableForOneLifetime),
+                      .source = report.oneLifetimeCallable,
+                      .borrow = report.oneLifetimeCallable}};
+  }
+
   void nameUninstantiated(RegionCheckReport &result) const {
     std::unordered_set<const void *> made;
     for (const HirFunctionInstance &one : hir.functionInstances())
@@ -1464,6 +1489,8 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
+    report.oneLifetimeCallable =
+        sourceOf(key, generated.oneLifetimeCallable, true);
     if (key.first == MirBodyKind::Function ||
         key.first == MirBodyKind::Constructor ||
         key.first == MirBodyKind::Lambda) {
@@ -1490,7 +1517,6 @@ private:
     start = Clock::now();
     report.verification = verifySolution(problem, solution);
     report.verifyMicroseconds += since(start);
-    constexpr std::string_view globalGuard = "a borrow of a mutable global";
     const bool onlyGlobalGuard =
         generated.unsupported.size() == 1 &&
         generated.unsupported.contains(std::string(globalGuard));
@@ -3547,21 +3573,6 @@ bool replacedByRegionCheck(const Diagnostic &error) {
          std::ranges::find(replaced, error.code) != std::end(replaced);
 }
 
-bool nativeBorrowCheckRequested() {
-  const char *value = std::getenv("GTI_NATIVE_BORROW_CHECK");
-  return value && std::string_view(value) == "1";
-}
-
-bool regionCheckRequired() {
-  const char *value = std::getenv("GTI_REQUIRE_REGIONS");
-  return nativeBorrowCheckRequested() ||
-         (value && std::string_view(value) == "1");
-}
-
-bool regionCheckRequested() {
-  return std::getenv("GTI_REGION_CHECK") != nullptr;
-}
-
 namespace {
 bool hasWord(const std::string &setting, std::string_view word) {
   return (',' + setting + ',').find(',' + std::string(word) + ',') !=
@@ -3585,13 +3596,30 @@ RegionRecordMode recordMode(const std::string &setting) {
 }
 } // namespace
 
-RegionRecordMode regionRecordMode() {
-  const char *const setting = std::getenv("GTI_REGION_CHECK");
-  return setting ? recordMode(setting) : RegionRecordMode::Disabled;
+BorrowCheckOptions BorrowCheckOptions::fromEnvironment() {
+  const auto on = [](const char *name) {
+    const char *const value = std::getenv(name);
+    return value && std::string_view(value) == "1";
+  };
+  BorrowCheckOptions options{.enforce = on("GTI_NATIVE_BORROW_CHECK"),
+                             .require = on("GTI_REQUIRE_REGIONS"),
+                             .proofHints = on("GTI_REGION_PROOF")};
+  if (const char *const words = std::getenv("GTI_REGION_CHECK"))
+    options.report = words;
+  return options;
 }
 
-void printUnreachedTarget(std::string_view target) {
-  if (regionCheckRequested())
+bool BorrowCheckOptions::asks(std::string_view word) const {
+  return report && hasWord(*report, word);
+}
+
+RegionRecordMode BorrowCheckOptions::records() const {
+  return report ? recordMode(*report) : RegionRecordMode::Disabled;
+}
+
+void printUnreachedTarget(const BorrowCheckOptions &options,
+                          std::string_view target) {
+  if (options.reports())
     std::cerr << "region-check NOT JUDGED: the build stopped before target "
               << target << '\n';
 }
@@ -3613,7 +3641,7 @@ struct BuildRegionCheck::State {
       const std::lock_guard lock(checkedMirMutex);
       return checkedMirWanted;
     }();
-    native = options.nativeBorrowCheck || nativeBorrowCheckRequested();
+    native = options.borrowCheck.enforce;
     if (native) {
       options.regionObservation = {true, keepsText, asks("records")};
       return;
@@ -3683,11 +3711,10 @@ BuildRegionCheck::BuildRegionCheck() = default;
 BuildRegionCheck::~BuildRegionCheck() = default;
 
 bool BuildRegionCheck::attach(FrontendOptions &options) {
-  const char *requested = std::getenv("GTI_REGION_CHECK");
-  if (!requested)
+  if (!options.borrowCheck.reports())
     return false;
   auto made = std::make_unique<State>();
-  made->setting = requested;
+  made->setting = *options.borrowCheck.report;
   // An analysis that overlooks errors says nothing about the program.
   if (made->asks("second") || made->asks("past-refusals"))
     return false;
@@ -3711,8 +3738,7 @@ void BuildRegionCheck::record(FrontendResult &result, bool part) {
 std::optional<std::set<std::string>> printRegionCheck(
     FrontendOptions options,
     const std::function<FrontendResult(const FrontendOptions &)> &analyze) {
-  const char *requested = std::getenv("GTI_REGION_CHECK");
-  if (!requested)
+  if (!options.borrowCheck.reports())
     return std::nullopt;
   options.rawPointerAudit = RawPointerAuditMode::Off;
   options.retainBodyQueryContext = false;
@@ -3730,7 +3756,7 @@ std::optional<std::set<std::string>> printRegionCheck(
   if (options.lowerLibraryReachableOnly)
     options.trustedBodies = TrustedBodyAnalysis::Reachable;
   BuildRegionCheck::State state;
-  state.setting = requested;
+  state.setting = *options.borrowCheck.report;
   state.inspect(options);
   // Rows are compared with those of a build's own analysis.
   if (state.asks("records"))

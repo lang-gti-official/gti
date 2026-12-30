@@ -54,7 +54,7 @@ GTI_UNIT_TEST(semantic_expression_stack) {
              .valid,
          "a long logical AST is valid under the default stack policy");
   lang::FrontendOptions enforcing;
-  enforcing.nativeBorrowCheck = true;
+  enforcing.borrowCheck.enforce = true;
   expect(lang::Frontend(enforcing)
              .analyze("expression-stack.gti", arithmetic(3000))
              .canGenerateCode(),

@@ -7,12 +7,14 @@
 #include "gti/region_check.h"
 #include "unit_test.h"
 
+#include <array>
 #include <filesystem>
 #include <iostream>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 GTI_UNIT_TEST(region_global_effect_collection) {
   using namespace lang;
@@ -325,5 +327,84 @@ int wrong_local() { mut int own = 1; int& ref = own; own = 2; return ref; }
       ++failures;
     }
   }
+  return failures;
+}
+
+// A library leaves to its program what only the program knows. What surely
+// changes any global is not among it, wherever it stands beside such a call.
+GTI_UNIT_TEST(region_global_certain_access_is_not_left_to_the_program) {
+  using namespace lang;
+  struct Part {
+    std::string name;
+    RegionGlobalAccesses accesses;
+  };
+  std::vector<Part> parts{{"nothing", {}}};
+  for (const bool elsewhere : {false, true})
+    for (const auto &[reads, writes] :
+         {std::array{true, false}, {false, true}, {true, true}}) {
+      Part part{elsewhere ? "elsewhere" : "certain", {}};
+      part.name += reads ? " reads" : "";
+      part.name += writes ? " writes" : "";
+      part.accesses.readsAll = reads;
+      part.accesses.writesAll = writes;
+      part.accesses.chosenElsewhere = elsewhere;
+      parts.push_back(part);
+    }
+  for (const char *name : {"one", "other"}) {
+    Part read{std::string("reads ") + name, {}};
+    read.accesses.reads = {{name, {}}};
+    parts.push_back(read);
+    Part write{std::string("writes ") + name, {}};
+    write.accesses.writes = {{name, {}}};
+    parts.push_back(write);
+  }
+  Part foreign{"foreign", {}};
+  foreign.accesses.readsForeign = foreign.accesses.writesForeign = true;
+  parts.push_back(foreign);
+
+  const auto merged = [](RegionGlobalAccesses into,
+                         const RegionGlobalAccesses &from) {
+    regions::mergeAccesses(into, from);
+    return into;
+  };
+  // The lists come in the order of the parts until a row is stored.
+  const auto same = [](const RegionGlobalAccesses &left,
+                       const RegionGlobalAccesses &right) {
+    const auto row = [](const RegionGlobalAccesses &accesses) {
+      RegionGlobalEffects effects{.known = true};
+      effects.accesses = accesses;
+      return canonicalRegionGlobalEffects(effects);
+    };
+    return left.chosenElsewhere == right.chosenElsewhere &&
+           row(left) == row(right);
+  };
+  int failures = 0;
+  const auto fail = [&](const std::string &what) {
+    std::cerr << what << '\n';
+    ++failures;
+  };
+  for (const Part &left : parts)
+    for (const Part &right : parts) {
+      const auto both = merged(left.accesses, right.accesses);
+      const bool certain =
+          left.name.starts_with("certain") || right.name.starts_with("certain");
+      const bool elsewhere = left.name.starts_with("elsewhere") ||
+                             right.name.starts_with("elsewhere");
+      const std::string names = left.name + " + " + right.name;
+      if (both.chosenElsewhere != (elsewhere && !certain))
+        fail(names + (both.chosenElsewhere ? " is" : " is not") +
+             " left to the program");
+      if (both.readsAll !=
+              (left.accesses.readsAll || right.accesses.readsAll) ||
+          both.writesAll !=
+              (left.accesses.writesAll || right.accesses.writesAll))
+        fail(names + " loses an access");
+      if (!same(both, merged(right.accesses, left.accesses)))
+        fail(names + " depends on the order");
+      for (const Part &last : parts)
+        if (!same(merged(both, last.accesses),
+                  merged(left.accesses, merged(right.accesses, last.accesses))))
+          fail(names + " + " + last.name + " depends on the grouping");
+    }
   return failures;
 }

@@ -1,0 +1,26 @@
+// Fields end before the base's destructor runs.
+//! main: the end of its value
+import std.string;
+import std.string_view;
+
+class Base<lifetime a> {
+public:
+  mut std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+  ~Base() {
+    if (this.v.size() == 0u64) {}
+  }
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  mut std::string s;
+  Derived()
+      : Base<a>("x"), s("a text that is long enough to live on the heap") {}
+};
+
+int main() {
+  mut Derived<_> d{};
+  d.v = d.s.view();
+  return 0;
+}

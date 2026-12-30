@@ -1,0 +1,27 @@
+// The method is reached through a reference field, and the object behind it holds
+// the text. The earlier checker had no loan for it.
+//! native
+import std.async;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Text<lifetime a> {
+public:
+  std::string_view<a> t;
+  Text(std::string_view<a> t) : t(t) {}
+  async std::string_view<a> get() { return this.t; }
+};
+class Holder<lifetime a, lifetime b> {
+public:
+  Text<a>&<b> text;
+  Holder(Text<a>&<b> text) : text(text) {}
+};
+async int all() {
+  mut std::string s{"abc"};
+  Text<_> text{s.view()};
+  Holder<_, _> holder{text};
+  std::string_view v = await holder.text.get();
+  return v.size() == 3u64 ? 0 : 1;
+}
+int main() { return std::async::run(all()); }

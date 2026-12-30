@@ -1,0 +1,30 @@
+// The base says that its text lives for `a`.
+//! Derived::constructor: 'b' must outlive 'a', and the signature does not say so
+import std.string;
+import std.string_view;
+
+class Base<lifetime a> {
+public:
+  mut std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+};
+
+class Derived<lifetime a, lifetime b> : public Base<a> {
+public:
+  std::string_view<b> w;
+  Derived(std::string_view<b> v) : Base<a>(v), w(v) {}
+};
+
+std::string_view<a> get<lifetime a, lifetime b>(Derived<a, b>& d) {
+  return d.v;
+}
+
+int main() {
+  mut std::string_view k = "x";
+  {
+    std::string t{"a text that is long enough to live on the heap"};
+    Derived<_, _> d{t.view()};
+    k = get(d);
+  }
+  return k.size() > 0u64 ? 0 : 1;
+}

@@ -1,0 +1,43 @@
+// What a call selects holds a reference. Returning that reference gives the number
+// behind it, for as long as the number lives, and not the object it was read from.
+//! native
+import std.vector;
+struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+struct Shelf<T> {
+  mut T kept;
+  Shelf(T kept) : kept(kept) {}
+  T& last() { return this.kept; }
+  mut T& edit() mut { return this.kept; }
+};
+struct Cell { mut int number; Cell(int number) : number(number) {} };
+struct Label<lifetime a> { int first; Cell&<a> cell; Label(Cell&<a> cell) : first(7), cell(cell) {} };
+struct Around<lifetime a> { int first; View<a> view; Around(View<a> view) : first(9), view(view) {} };
+int&<a> number<lifetime a, lifetime b>(Shelf<View<a>>&<b> shelf) { return shelf.last().number; }
+Cell&<a> cell<lifetime a, lifetime b>(Shelf<Label<a>>&<b> shelf) { return shelf.last().cell; }
+int&<a> inside<lifetime a, lifetime b>(Shelf<Around<a>>&<b> shelf) { return shelf.last().view.number; }
+int&<a> twice<lifetime a, lifetime b>(Shelf<Shelf<View<a>>>&<b> shelf) { return shelf.last().last().number; }
+View<a>&<b> same<lifetime a, lifetime b>(View<a>&<b> view) { return view; }
+int&<a> plain<lifetime a, lifetime b>(View<a>&<b> view) { return same(view).number; }
+int&<a> element<lifetime a, lifetime b>(std::vector<View<a>>&<b> views) { return views[1u64].number; }
+int main() {
+  int four = 4;
+  int nine = 9;
+  Cell five{5};
+  View<_> view{four};
+  mut Shelf<View<_>> shelf{view};
+  Shelf<Label<_>> labels{Label(five)};
+  Shelf<Around<_>> around{Around(view)};
+  Shelf<Shelf<View<_>>> shelves{shelf};
+  mut std::vector<View<_>> views{};
+  views.push_back(View(nine));
+  views.push_back(view);
+  int& read = number(shelf);
+  shelf.edit() = View(nine);
+  if (read != 4 || number(shelf) != 9)
+    return 1;
+  if (cell(labels).number != 5 || inside(around) != 4)
+    return 2;
+  if (element(views) != 4)
+    return 4;
+  return twice(shelves) == 4 && plain(view) == 4 ? 0 : 3;
+}

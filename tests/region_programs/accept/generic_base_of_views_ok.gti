@@ -1,0 +1,24 @@
+// What a generic base holds is written in the list of bases.
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Base<T> {
+public:
+  mut T v;
+  Base(T v) : v(std::move(v)) {}
+};
+
+class Derived<lifetime a> : public Base<std::vector<std::string_view<a>>> {
+public:
+  Derived()
+      : Base<std::vector<std::string_view<a>>>(std::vector<std::string_view<a>>()) {}
+};
+
+int main() {
+  std::string t{"a text that is long enough to live on the heap"};
+  mut Derived<_> d{};
+  d.v.push_back(t.view());
+  return d.v[0u64].size() > 0u64 ? 0 : 1;
+}

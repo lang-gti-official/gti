@@ -31,7 +31,7 @@ GTI_UNIT_TEST(native_caller_store_admission) {
     return std::string(std::istreambuf_iterator<char>(file), {});
   };
   FrontendOptions options;
-  options.nativeBorrowCheck = true;
+  options.borrowCheck.enforce = true;
   options.retainApplicationBodies = true;
   for (const auto path :
        {"scripts/debug/borrow_reports/gaps/i1202_kept_bare_name_ok.gti",

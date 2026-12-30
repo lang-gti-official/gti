@@ -3,6 +3,7 @@
 // The RFC 0021 borrow check. Shadow reporting is diagnostic-only; explicit
 // qualification and native admission require complete frontend-owned proofs.
 
+#include "gti/borrow_check_options.h"
 #include "gti/diagnostic.h"
 #include "gti/frontend.h"
 #include "gti/mir.h"
@@ -164,9 +165,14 @@ struct WrittenSuggestion {
 writeSuggestion(const LifetimeSuggestion &suggestion,
                 const SourceManager &sources);
 
-// The one reason in `RegionBodyReport::unsupported` with a hint of its own.
+// Why a callable is refused that is for one lifetime, such as `static`, where
+// each call chooses one. As the only reason in `RegionBodyReport::unsupported`
+// it is the program's mistake and no gap of the checker, so the finished report
+// has an error of this kind instead, at the object that the callable is for.
 inline constexpr std::string_view callableForOneLifetime =
     "a callable for one lifetime where each call chooses";
+inline constexpr std::string_view callableForOneLifetimeKind =
+    "callable-for-one-lifetime";
 
 struct RegionBodyReport {
   MirBodyAddress address;
@@ -180,6 +186,8 @@ struct RegionBodyReport {
   std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
+  // Where `callableForOneLifetime` is a reason.
+  std::optional<SourceSpan> oneLifetimeCallable;
   // Conflicts with code that only the program that uses this library knows.
   std::size_t leftToProgram = 0;
   // Set when the independent verifier refuses the solver's answer.
@@ -324,8 +332,8 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
 // them after an error of today's checker. A line or column that is not known is
 // 0. KIND is moved-while-borrowed, destroyed-while-borrowed,
 // written-while-borrowed, borrowed-while-mutably-borrowed,
-// mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
-// relation-missing.
+// mutably-borrowed-while-borrowed, lifetime-too-short, not-static,
+// callable-for-one-lifetime or relation-missing.
 //
 // `foreign` has the files that the program's author cannot change, so nothing
 // is written into them.
@@ -387,10 +395,10 @@ accountedRegionBodies(const RegionCheckReport *report);
 formatLinkedBodies(const FrontendResult &built,
                    const std::set<std::string> &accounted);
 
-// Only a successful build's own analysis can publish reusable rows. A
-// diagnostic or second analysis can still report the exact same evidence.
-enum class RegionRecordMode { Disabled, CompareOnly, Store };
-
+// Only a successful build's own analysis can publish reusable rows, with
+// `Store`. A diagnostic or second analysis can still report the exact same
+// evidence.
+//
 // Enters the rows of `report` in the program of `result`, which may number its
 // instances differently, and lists them, one line for each body that has a name
 // of its own:
@@ -416,47 +424,23 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 // `printRegionCheck` doesn't know.
 [[nodiscard]] std::optional<std::string> settleRegionCheckSetting();
 
-// Whether GTI_REGION_CHECK is set. A build then analyses every target: the
-// cache does not say whether this check judged what it holds.
-[[nodiscard]] bool regionCheckRequested();
-
-// GTI_REQUIRE_REGIONS=1 adds the RFC 0021 check to normal verification.
-// Neither a diagnostic-only run nor a qualification build can use an old
-// executable as evidence that the current checker visited all of its bodies.
-[[nodiscard]] bool regionCheckRequired();
-// Opt-in native caller-store admission, with all complete-proof requirements.
-// This is a qualification switch; the compiler default remains unchanged.
-[[nodiscard]] bool nativeBorrowCheckRequested();
-
-// Whether a build may use no earlier result. A report and a qualification run
-// have to see every body themselves. An enforcing build only stores what this
-// check accepted, under keys that name the mode, `regionRulesVersion` and the
-// compiler, so it can use that again.
-[[nodiscard]] inline bool needsFreshRegionAnalysis() {
-  return regionCheckRequested() ||
-         (regionCheckRequired() && !nativeBorrowCheckRequested());
-}
-
 // Whether `error` is of a lifetime rule of the semantic analysis that this
 // check decides instead.
 [[nodiscard]] bool replacedByRegionCheck(const Diagnostic &error);
 
-// Whether `records` is among the words of GTI_REGION_CHECK: a build then keeps
-// a row for each accepted body, uses the rows for what an edit leaves alone,
-// and prints both, so that they can be compared with a check of everything.
-// Its cache has keys of its own. The verdicts of a build still come from a
-// check of the whole program.
-[[nodiscard]] RegionRecordMode regionRecordMode();
-// Part of those keys. Raise it with every change of a verdict or of a row.
+// Part of the keys of a build that this check judges. Raise it with
+// every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "19-relayed-tasks-and-hidden-callables";
+    "20-awaited-results-and-one-lifetime-callables";
 
-// With the variable set, says that a build stopped before this target.
-void printUnreachedTarget(std::string_view target);
+// With a report asked for, says that a build stopped before this target.
+void printUnreachedTarget(const BorrowCheckOptions &options,
+                          std::string_view target);
 
-// With the variable set, says that this command does not compile a package's
+// With a report asked for, says that this command does not compile a package's
 // build script. `gti build` judges the script's program.
-void printUncompiledBuildScript(const std::filesystem::path &script);
+void printUncompiledBuildScript(const BorrowCheckOptions &options,
+                                const std::filesystem::path &script);
 
 // For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
 // `analyze` once more with its own options, checks that program and prints the

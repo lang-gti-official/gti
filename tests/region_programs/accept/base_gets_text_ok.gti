@@ -1,0 +1,25 @@
+// The base keeps text that the constructor is given.
+import std.string;
+import std.string_view;
+
+class Base<lifetime a> {
+public:
+  mut std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  int n = 0;
+  Derived(std::string_view<a> v) : Base<a>(v) {}
+};
+
+int main() {
+  mut std::string t{"a text that is long enough to live on the heap"};
+  {
+    Derived<_> d{t.view()};
+    int k = d.v.size() > 0u64 ? 0 : 1;
+  }
+  t.push_back('x');
+  return 0;
+}

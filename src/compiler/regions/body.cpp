@@ -294,6 +294,13 @@ private:
     reported = true;
   }
 
+  // `place` is where the object takes it.
+  void refuseOneLifetime(MirInstructionId place) {
+    if (output.oneLifetimeCallable == 0)
+      output.oneLifetimeCallable = place;
+    unsupported(std::string(callableForOneLifetime));
+  }
+
   // ---- The problem under construction ----
 
   Point nextPoint() { return output.problem.pointCount++; }
@@ -851,6 +858,18 @@ private:
     const auto decided = [&](Region region) {
       return isUndecided(region) ? boundRegion : region;
     };
+    // A parameter has its signature's lifetimes before any instruction. The
+    // object then takes the callable where one gives it another.
+    const auto takenAt = [&](const CallableFlow &one) {
+      if (one.instruction != 0)
+        return one.instruction;
+      for (const CallableFlow &other : callableFlows)
+        for (const Region region : {one.from, one.to})
+          if (other.instruction != 0 && region != boundRegion &&
+              (other.from == region || other.to == region))
+            return other.instruction;
+      return MirInstructionId{};
+    };
     const MirInstructionId last = current;
     for (const CallableFlow &one : callableFlows) {
       current = one.instruction;
@@ -863,7 +882,7 @@ private:
         if (decided(one.to) != boundRegion)
           flow(one.at, one.from, one.to, one.what);
         else if (!one.need)
-          unsupported(std::string(callableForOneLifetime));
+          refuseOneLifetime(takenAt(one));
         continue;
       }
       if (!TypeTable::joinCallables(
@@ -877,7 +896,7 @@ private:
                 output.problem.flows.push_back({one.at, longer, shorter});
                 output.flows.push_back({current, one.what});
               }))
-        unsupported(std::string(callableForOneLifetime));
+        refuseOneLifetime(takenAt(one));
     }
     current = last;
   }
@@ -1591,13 +1610,35 @@ private:
   std::unordered_map<MirLoanId, std::vector<MirPlaceId>> loanPlaces;
   // Loans used without a place of their own.
   std::unordered_set<MirLoanId> unplacedLoans;
+  // The loans that some instruction makes, and those that one activates.
+  std::unordered_set<MirLoanId> madeLoans;
+  std::unordered_set<MirLoanId> activatedLoans;
+
+  // The place that a loan of no instruction stands for: the caller made the
+  // borrow, and it came with a parameter, a part of one, the object or a
+  // captured variable. Seen from how the body is built, not from what the older
+  // analysis notes about the loan.
+  const MirPlace *broughtIn(const MirLoan *loan) const {
+    if (!loan || madeLoans.contains(loan->id))
+      return nullptr;
+    const MirPlace *source = body.findPlace(loan->source);
+    if (!source)
+      return nullptr;
+    if (isCaptured(*source) || source->root == MirPlaceRootKind::This)
+      return source;
+    return source->root == MirPlaceRootKind::Binding &&
+                   parameterBindings.contains(source->binding)
+               ? source
+               : nullptr;
+  }
+
   void keepLoan(const MirInstruction &store) {
     const MirOperand &operand = store.operands.front();
     const MirPlace *target = body.findPlace(*store.destination);
     const MirLoan *loan = operand.kind == MirOperandKind::Loan
                               ? body.findLoan(operand.loan)
                               : nullptr;
-    if (!loan || loan->entry || !target || !target->projections.empty() ||
+    if (!loan || broughtIn(loan) || !target || !target->projections.empty() ||
         target->root != MirPlaceRootKind::Binding ||
         target->type.kind != Kind::Reference)
       return;
@@ -1617,11 +1658,10 @@ private:
         borrow.operands.front().place != 0)
       return std::nullopt;
     const MirOperand &operand = borrow.operands.front();
-    if (const MirLoan *loan = body.findLoan(operand.loan);
-        operand.value == 0 && loan && loan->entry)
-      if (const MirPlace *source = body.findPlace(loan->source);
+    if (operand.value == 0)
+      if (const MirPlace *source = broughtIn(body.findLoan(operand.loan));
           source && isCaptured(*source) &&
-          resolve(loan->source).typed.type.kind == Kind::Reference)
+          resolve(source->id).typed.type.kind == Kind::Reference)
         return std::nullopt;
     const std::uint32_t storage = operand.value != 0
                                       ? valueStorage(operand.value)
@@ -1702,11 +1742,10 @@ private:
     if (found != storageIndex.end())
       return found->second;
     const MirLoan *loan = body.findLoan(id);
-    if (loan && loan->entry)
-      // The reference is the parameter itself.
-      if (const MirPlace *source = body.findPlace(loan->source);
-          source && source->projections.empty())
-        return rootStorage(*source);
+    // The reference is the parameter itself.
+    if (const MirPlace *source = broughtIn(loan);
+        source && source->projections.empty())
+      return rootStorage(*source);
     if (!producer || !loan) {
       unsupported("a loan without the instruction that makes it");
       return addStorage(Root::Loan, id, SemanticType::Unknown, false);
@@ -2588,19 +2627,18 @@ private:
           stepThrough(place);
         return borrow(at, place, mode, reserve);
       }
-      if (loan && loan->entry)
-        if (const MirPlace *source = body.findPlace(loan->source);
-            source && (!source->projections.empty() || isCaptured(*source))) {
-          // A reference inside a parameter, such as an element of a pack, or
-          // one that a closure captured.
-          Resolved place = resolve(loan->source);
-          if (place.typed.type.kind != Kind::Reference) {
-            use(place.storage, at);
-            return place.typed;
-          }
-          stepThrough(place);
-          return borrow(at, place, mode, reserve);
+      if (const MirPlace *source = broughtIn(loan);
+          source && (!source->projections.empty() || isCaptured(*source))) {
+        // A reference inside a parameter, such as an element of a pack, or
+        // one that a closure captured.
+        Resolved place = resolve(source->id);
+        if (place.typed.type.kind != Kind::Reference) {
+          use(place.storage, at);
+          return place.typed;
         }
+        stepThrough(place);
+        return borrow(at, place, mode, reserve);
+      }
       const std::uint32_t storage = loanStorage(operand.loan);
       if (storages[storage].root == Root::Loan ||
           (returns && storages[storage].typed.type.kind == Kind::Reference)) {
@@ -2900,6 +2938,13 @@ private:
         if (instruction.result && *instruction.result < definitions.size())
           definitions[*instruction.result] = &instruction;
         holdResult(instruction);
+        if (instruction.loan &&
+            instruction.kind == MirInstructionKind::ActivateBorrow)
+          activatedLoans.insert(*instruction.loan);
+        else if (instruction.loan &&
+                 instruction.kind != MirInstructionKind::EndBorrow &&
+                 ownLoan(instruction))
+          madeLoans.insert(*instruction.loan);
         if (instruction.loan && *instruction.loan < producers.size() &&
             (instruction.kind == MirInstructionKind::Borrow ||
              instruction.result)) {
@@ -2999,7 +3044,7 @@ private:
   std::map<MirLoanId, MirLoanId> dormantLoans;
   void findDormantLoans() {
     for (const MirLoan &assigned : body.loans) {
-      if (!assigned.twoPhase)
+      if (!activatedLoans.contains(assigned.id))
         continue;
       const MirInstruction *made =
           assigned.id < producers.size() ? producers[assigned.id] : nullptr;
@@ -3436,6 +3481,7 @@ private:
       if ((*bindings)[i] == 0)
         continue;
       bindingTypes[(*bindings)[i]] = declared.type;
+      parameterBindings.insert((*bindings)[i]);
       entries.emplace_back(
           addStorage(Root::Binding, (*bindings)[i], declared.type, false),
           declared);
@@ -3490,6 +3536,7 @@ private:
   }
   // Storage that starts with a caller's value.
   std::vector<std::pair<std::uint32_t, Typed>> entries;
+  std::unordered_set<HirBindingId> parameterBindings;
 
   void enterReceiver(const Typed &declared) {
     Typed receiver = declared;
@@ -3561,8 +3608,8 @@ private:
     // unused marks where the initializer runs.
     std::unordered_set<MirInstructionId> taken;
     for (const MirLoan &loan : body.loans) {
-      const MirPlace *source = body.findPlace(loan.source);
-      if (!loan.entry || loan.storedField == 0 || !source ||
+      const MirPlace *source = broughtIn(&loan);
+      if (loan.storedField == 0 || !source ||
           source->type.kind != Kind::Reference)
         continue;
       const MirInstruction *mark = nullptr;
@@ -3592,12 +3639,53 @@ private:
   }
   std::unordered_map<MirInstructionId, MirLoanId> storedAfter;
 
+  // Lowering notes on the loan which field the constructor fills with it. The
+  // constructor's own list has to say the same, so that a borrow never counts
+  // as kept by another field than the one that keeps it. A mutable reference
+  // moves from its parameter into the field without an instruction; then the
+  // argument has to name that parameter.
+  [[nodiscard]] bool names(HirValueId id, SymbolId symbol) const {
+    const HirValue *const value = source ? source->findValue(id) : nullptr;
+    return value && symbol != 0 &&
+           (value->symbol == symbol ||
+            std::ranges::any_of(value->operands, [&](HirValueId one) {
+              return names(one, symbol);
+            }));
+  }
+
+  [[nodiscard]] bool fills(const MirLoan &loan,
+                           std::optional<HirValueId> argument = {}) const {
+    SymbolId parameter = 0;
+    if (const MirPlace *from = body.findPlace(loan.source);
+        source && from && from->root == MirPlaceRootKind::Binding)
+      if (const auto binding = std::ranges::find(
+              source->bindings, from->binding, &HirBinding::id);
+          binding != source->bindings.end())
+        parameter = binding->info.symbol;
+    const MirConstructorInstance *constructor =
+        program.findConstructorInstance(address.owner);
+    return constructor &&
+           std::ranges::any_of(
+               constructor->initializers,
+               [&](const MirConstructorInitializer &one) {
+                 return one.kind == ConstructorInitializerTargetKind::Field &&
+                        one.storesReference && one.field == loan.storedField &&
+                        one.arguments.size() == 1 &&
+                        (argument ? one.arguments.front() == *argument
+                                  : names(one.arguments.front(), parameter));
+               });
+  }
+
   static constexpr std::string_view fieldWithoutObject =
       "a field initializer without its object";
+  static constexpr std::string_view anotherField =
+      "a borrow kept in a field that its initializer does not name";
   void storeParameter(const MirLoan &loan, Point at) {
     const auto receiver = storageIndex.find({Root::This, 0});
     if (receiver == storageIndex.end())
       return unsupported(std::string(fieldWithoutObject));
+    if (!fills(loan))
+      return unsupported(std::string(anotherField));
     const Typed field = types.field(
         types.referent(storages[receiver->second].typed), loan.storedField);
     if (field.type.kind != Kind::Reference)
@@ -4037,8 +4125,8 @@ private:
     const MirLoan *made =
         instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
     std::optional<Reservation> reservation;
-    const bool twoPhase =
-        made && (made->twoPhase || dormantLoans.contains(made->id));
+    const bool twoPhase = made && (activatedLoans.contains(made->id) ||
+                                   dormantLoans.contains(made->id));
     const MirFunctionInstance *callee =
         instruction.functionTarget
             ? program.findFunctionInstance(*instruction.functionTarget)
@@ -5630,6 +5718,8 @@ private:
       const auto receiver = storageIndex.find({Root::This, 0});
       if (receiver == storageIndex.end())
         return unsupported(std::string(fieldWithoutObject));
+      if (!fills(*loan, instruction.hirValue))
+        return unsupported(std::string(anotherField));
       const Typed object = types.referent(storages[receiver->second].typed);
       initializedFields.insert(loan->storedField);
       use(receiver->second, at);

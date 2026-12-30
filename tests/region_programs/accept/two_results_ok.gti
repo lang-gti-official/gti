@@ -1,0 +1,29 @@
+// Each callable's result has a lifetime of its own: what is taken from the first
+// does not borrow `other`.
+import std.utility;
+class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+class Made<R()> {
+public:
+  mut R one;
+  Made(R one) : one(std::move(one)) {}
+  R& last() { return this.one; }
+};
+struct Two<lifetime a, lifetime b> {
+  Made<V<a>()> first;
+  Made<V<b>()> second;
+  Two(Made<V<a>()> first, Made<V<b>()> second)
+      : first(std::move(first)), second(std::move(second)) {}
+};
+
+int main() {
+  int one = 1;
+  mut int other = 2;
+  Two<_, _> two{Made<V<_>()>(V(one)), Made<V<_>()>(V(other))};
+  V<_> kept{two.first.last().n};
+  other = 3;
+  return kept.n - 1;
+}

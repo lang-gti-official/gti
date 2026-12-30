@@ -26444,11 +26444,28 @@ private:
                 // Return loan before retiring the body-local chain.
                 // Keep producer identity for the address proof, but attribute
                 // this use to the return statement for lifetime scheduling.
+                // The call's loan names the object that the call selected. A
+                // reference stored in that object has an address of its own,
+                // which has to be read from the selected field. The checks of
+                // the older loans do not know that form.
+                const MirPlaceId selectedField =
+                    !nativeVerification || producer == *statement.value
+                        ? 0
+                        : probePlaceForValue(
+                              *statement.value, [&](const auto *place) {
+                                return place &&
+                                       place->root == MirPlaceRootKind::Loan &&
+                                       place->loan == borrow.loan &&
+                                       place->type == value->info.type &&
+                                       storedReferenceAccessFor(*place)
+                                           .has_value();
+                              });
                 (void)appendInstruction(
                     {.kind = MirInstructionKind::Borrow,
                      .hirValue = producer,
                      .hirStatement = statement.id,
                      .operands = {{.kind = MirOperandKind::Loan,
+                                   .place = selectedField,
                                    .loan = borrow.loan,
                                    .type = value->info.type}},
                      .loan = normalized,

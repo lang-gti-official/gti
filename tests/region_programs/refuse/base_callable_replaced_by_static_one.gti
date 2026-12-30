@@ -1,0 +1,41 @@
+// A method of the derived class replaces the callable of the base.
+//! main: a callable for one lifetime where each call chooses
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) {
+  kept.push_back(text);
+}
+
+void fine(std::string_view text) {}
+class K<F> {
+public:
+  mut F c;
+  K(F c) : c(std::move(c)) {}
+  ~K() {
+    F f = this.c;
+    std::string t{"a text that is long enough to live on the heap"};
+    f(t.view());
+  }
+};
+
+class D<F> : public K<F> {
+public:
+  D(F p) : K<F>(std::move(p)) {}
+  void put(F p) mut {
+    this.c = p;
+  }
+};
+
+int main() {
+  {
+    std::function_ptr<void(std::string_view<static>)> p{keep};
+    mut D<std::function_ptr<void(std::string_view<static>)>> d{p};
+    d.put(p);
+  }
+  return 0;
+}
