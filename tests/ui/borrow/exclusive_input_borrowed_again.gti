@@ -1,0 +1,36 @@
+// An exclusive input conflicts with a later input that borrows the same storage or changes its owner.
+// Rust refuses each of these too: E0502 for the borrows and E0499 for the change.
+// ordered_input_protection_4 has the later input that only copies.
+//@ execution-profile: concurrent
+import std.vector;
+import std.string;
+import std.string_view;
+
+int both(mut int& input, int& seen) { input = 7; return seen; }
+uint64_t text(mut std::string& owner, std::string_view seen) { return seen.size(); }
+int grow(mut std::vector<int>& many) { many.push_back(5); return 1; }
+int read(mut int& input, int copied) { return input + copied; }
+
+int local() {
+  mut int value = 1;
+  return both(value, value);  //~ ERROR GTI-S2017
+}
+int element() {
+  mut std::vector<int> many{};
+  many.push_back(4);
+  return both(many[0u64], many[0u64]);  //~ ERROR GTI-S2017
+}
+uint64_t viewed() {
+  mut std::string owner = "a";
+  return text(owner, owner.view());  //~ ERROR GTI-S2017
+}
+int moved() {
+  mut std::vector<int> many{};
+  many.push_back(4);
+  return read(many[0u64], grow(many));  //~ ERROR GTI-S2017
+}
+thread_local mut int own = 1;
+int thread_local_borrowed() {
+  return both(own, own);  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

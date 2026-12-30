@@ -11,24 +11,25 @@ public:
   int get() { return this.value_; }
 };
 
-class Session {
-  mut Store& store_;
+class Session<lifetime a> {
+  mut Store&<a> store_;
   int id_;
 
 public:
-  Session(mut Store& store, int id) : store_(store), id_(id) {}
+  Session(mut Store&<a> store, int id) : store_(store), id_(id) {}
   void bump() mut { this.store_.add(this.id_); }
   int read() { return this.store_.get(); }
   int id() { return this.id_; }
 };
 
-class App {
-  mut Session session_;
+class App<lifetime a> {
+  mut Session<a> session_;
   mut int ticks_ = 0;
 
 public:
-  App(Session session) : session_(std::move(session)) {}
-  mut Session& session() mut { return this.session_; }
+  App(Session<a> session) : session_(std::move(session)) {}
+  // The mutable reference fixes what the session holds, so it has to be named.
+  mut Session<a>&<this> session() mut { return this.session_; }
   Session& view() { return this.session_; }
   void tick() mut {
     this.ticks_ += 1;

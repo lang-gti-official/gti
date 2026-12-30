@@ -2288,6 +2288,34 @@ int main() { int x = 1; int y = 2; Two<_, _> two{x, y}; return two.first; }
     std::cerr << "the constructor moves " << moved << " loans to fields\n";
     ++failures;
   }
+  // Code generation takes the address of such a field from the loan's source.
+  // With one lifetime for both parameters, no flow can tell them apart.
+  std::string together = changing;
+  for (const auto &[from, to] :
+       {std::pair<std::string_view, std::string_view>{"a, lifetime b>", "a>"},
+        {"&<b> second", "&<a> second"},
+        {"&<b> y", "&<a> y"},
+        {"Two<_, _>", "Two<_>"}})
+    together.replace(together.find(from), from.size(), to);
+  failures += check("one lifetime for both fields", together,
+                    {{"Two::constructor", accepted}});
+  moved = 0;
+  failures += check(
+      "parameters exchanged", together,
+      {{"Two::constructor", unsupported, "its initializer does not name"}},
+      [&](const HirProgram &hir, MirProgram &mir) {
+        std::vector<MirLoan *> kept;
+        for (MirLoan &loan : bodyOf(hir, mir, "Two::constructor").loans)
+          if (loan.storedField != 0)
+            kept.push_back(&loan);
+        moved = kept.size();
+        if (moved == 2)
+          std::swap(kept[0]->source, kept[1]->source);
+      });
+  if (moved != 2) {
+    std::cerr << "the constructor stores " << moved << " loans in fields\n";
+    ++failures;
+  }
   return failures != 0;
 }
 
@@ -11699,6 +11727,8 @@ int main() { return 0; }
 // The other way round: a virtual method has the callables of its object for any
 // lifetime, and is judged again with them as they were made. They come first,
 // so what the method asks of the second type argument has a higher number then.
+// With the lower number, `v_between` would ask it of the callable instead: only
+// one that is neither for any lifetime nor for `static` shows the difference.
 GTI_UNIT_TEST(region_check_recursion_of_a_virtual_method) {
   return check("a virtual method that calls itself", R"(
 import std.functional;
@@ -11740,6 +11770,14 @@ int v_deep() { mut Deep<Fn, std::string_view> d{Fn(any), "abc"}; return d.hold(2
 int v_keep() { mut Deep<Fn, std::string_view> d{Fn(keep), "abc"}; return d.hold(2); }
 int w_text() { std::string s{"abc"}; mut Deep<Fn, std::string_view> d{Fn(any), s.view()}; return d.hold(2); }
 int v_local() { mut Local<Fn, std::string_view> d{Fn(any), "abc"}; return d.hold(2); }
+int v_between<lifetime a>(std::string_view<a> t, std::function_ptr<int(std::string_view<a>)> f) {
+  mut Deep<std::function_ptr<int(std::string_view<a>)>, std::string_view> d{f, "abc"};
+  return d.hold(2);
+}
+int w_between<lifetime a>(std::string_view<a> t, std::function_ptr<int(std::string_view<a>)> f) {
+  mut Local<std::function_ptr<int(std::string_view<a>)>, std::string_view> d{f, "abc"};
+  return d.hold(2);
+}
 int w_keep() { mut Local<Fn, std::string_view> d{Fn(keep), "abc"}; return d.hold(2); }
 int main() { return 0; }
 )",
@@ -11747,6 +11785,8 @@ int main() { return 0; }
                 {"v_keep", accepted},
                 {"w_text", rejected},
                 {"v_local", accepted},
+                {"v_between", accepted},
+                {"w_between", rejected},
                 {"w_keep", rejected}},
                {}, {}, true);
 }

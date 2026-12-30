@@ -20,7 +20,8 @@ namespace {
 // compilation. The interpreter and the macro host stop where one is called, by
 // this same `runtimeOnly`. So nothing follows the call, no lifetime has to last
 // beyond it, and the function needs nothing of its callers.
-void recordStops(MirProgram &mir, RegionSchemeProvider &schemes) {
+void recordStops(const HirProgram &hir, MirProgram &mir,
+                 RegionSchemeProvider &schemes) {
   // The interpreter computes the calls of these by itself.
   std::set<HirFunctionInstanceId> computed;
   for (const MirBodyAddress address : enumerateMirBodyAddresses(mir))
@@ -51,6 +52,25 @@ void recordStops(MirProgram &mir, RegionSchemeProvider &schemes) {
     if (signature)
       mir.recordRegionRelations(
           {MirBodyKind::Function, one.id},
+          determinedRegionRelations(regions::numbering(*signature), {}));
+  }
+  // The interpreter stops at a constructor by this same `runtimeOnly`. A
+  // program of a macro has no such constructor.
+  for (const MirConstructorInstance &one : mir.constructorInstances()) {
+    if (!procedural::runtimeOnly(one))
+      continue;
+    const HirConstructorInstance *const declared =
+        hir.findConstructorInstance(one.id);
+    const MirClassInstance *const owner = mir.findClassInstance(one.owner);
+    if (!declared || declared->declaration == 0 || !owner)
+      continue;
+    const regions::SignatureShape *const signature =
+        types.signature({SchemeOwner::Kind::Constructor, declared->declaration},
+                        MirBodyKind::Constructor, one.id, &owner->type,
+                        one.typeArguments, one.parameterTypes, nullptr);
+    if (signature)
+      mir.recordRegionRelations(
+          {MirBodyKind::Constructor, one.id},
           determinedRegionRelations(regions::numbering(*signature), {}));
   }
 }
@@ -96,7 +116,7 @@ std::optional<MirBodyAddress> unproven(const RegionCheckReport &report,
 } // namespace
 
 bool StagedRegionCheck::accepts(const HirProgram &hir, MirProgram &mir) {
-  recordStops(mir, schemes);
+  recordStops(hir, mir, schemes);
   RegionCheckReport report = regions::checkStaged(hir, mir, schemes);
   settleRegionBodies(hir, mir, schemes, report);
   return decide(report,

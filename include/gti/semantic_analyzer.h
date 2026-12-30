@@ -157,6 +157,7 @@ public:
   // constant or a macro runs, before it runs. Set before check() and before a
   // preamble is built or adopted.
   void setNativeBorrowCheck(bool native);
+  [[nodiscard]] bool nativeBorrowCheck() const;
   [[nodiscard]] const HirConstantInstances *constantInstances() const override;
   [[nodiscard]] std::vector<GenericBody> genericBodies() const override;
   using MacroUnitObserver =
@@ -211,6 +212,11 @@ public:
 
   [[nodiscard]] bool hadError() const;
   [[nodiscard]] const std::vector<SemanticDiagnostic> &errors() const;
+  // The constants that the lifetime check refused and `reported` does not
+  // mention. An analysis that ends reports its own; others can follow while
+  // concrete instances are made.
+  [[nodiscard]] std::vector<Diagnostic>
+  constantRefusals(std::span<const Diagnostic> reported) const;
   [[nodiscard]] SemanticType expressionType() const;
   [[nodiscard]] const SemanticModel &model() const;
   [[nodiscard]] SemanticModel takeModel();

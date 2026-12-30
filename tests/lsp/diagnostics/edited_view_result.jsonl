@@ -1,4 +1,6 @@
 // A text operation in a function returning a view can report an operand error without asserting a borrow proof.
+// The early answer about the edited body is of the earlier checker.
+//@ env: GTI_NATIVE_BORROW_CHECK=0
 {"send": {"jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {}, "initializationOptions": {"openFileDiagnostics": true}}, "id": 1}}
 {"expect": {"id": 1, "result": {}}}
 {"send": {"jsonrpc": "2.0", "method": "initialized", "params": {}}}

@@ -1,0 +1,18 @@
+// A constant can lend to a constructor that it does not reach, and the object
+// can keep the borrow.
+//! native
+struct Keep<lifetime a> {
+  mut int&<a> value;
+  Keep(mut int&<a> value) : value(value) {}
+  int raise() mut { this.value += 1; return this.value; }
+};
+constexpr int go(bool now) {
+  if (now) {
+    return 3;
+  }
+  mut int n = 4;
+  mut Keep<_> keep = Keep<_>(n);
+  return keep.raise();
+}
+static_assert(go(true) == 3);
+int main() { return go(false) - 5; }

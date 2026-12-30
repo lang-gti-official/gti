@@ -1,0 +1,19 @@
+// A branch on a negated constant never runs, so its move takes nothing.
+//@ run-pass
+import std.memory;
+void eat(std::unique_ptr<int> p) {}
+int once() {
+  mut auto x = std::make_unique<int>(3);
+  if (!true) {
+    eat(std::move(x));
+  }
+  return *x - 3;
+}
+int twice() {
+  mut auto x = std::make_unique<int>(4);
+  if (!!false) {
+    eat(std::move(x));
+  }
+  return *x - 4;
+}
+int main() { return once() + twice(); }

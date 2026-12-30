@@ -1,4 +1,5 @@
 #include "placement.h"
+#include "../mir_loan_records.h"
 #include "../mir_verification_queries.h"
 #include "atomic_types.h"
 #include "closure_environment.h"
@@ -3000,30 +3001,7 @@ bool generatedCopyIsBitwise(const MirProgram &program,
 const MirPlace *carrierBorrowSource(const MirBody &body,
                                     const MirOperand &operand,
                                     const MirLoan &produced) {
-  if (operand.kind != MirOperandKind::Loan || operand.place)
-    return nullptr;
-  const auto *provenance = body.findLoan(operand.loan);
-  if (!provenance || provenance->source == 0 || produced.source == 0 ||
-      produced.parent != provenance->id)
-    return nullptr;
-  const auto *carrier = body.findPlace(provenance->source);
-  const auto *referent = body.findPlace(produced.source);
-  if (!carrier || !referent || referent->type != operand.type)
-    return nullptr;
-  if (carrier->type != operand.type)
-    return referent;
-  // A construction or call that produces the provenance loan publishes its
-  // own result under it -- the carrier -- whatever referent the loan names
-  // as its source.
-  for (const auto &block : body.blocks)
-    for (const auto &stage : block.instructions)
-      if (!stage.tombstone && stage.loan == provenance->id &&
-          (stage.kind == MirInstructionKind::Construct ||
-           stage.kind == MirInstructionKind::Call ||
-           stage.kind == MirInstructionKind::CallBody) &&
-          stage.info.type != operand.type)
-        return referent;
-  return nullptr;
+  return mir_detail::referentBehindCarrier(body, operand, produced);
 }
 
 bool carrierLoanDependency(

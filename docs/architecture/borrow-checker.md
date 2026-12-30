@@ -3,7 +3,8 @@
 The checker of [RFC 0021](https://github.com/lang-gti-official/rfcs) decides
 from MIR and lifetime schemes alone whether a program uses a borrow after what
 it borrows has changed or ended. `GTI_NATIVE_BORROW_CHECK=1` puts it in force,
-and `GTI_REGION_CHECK=1` only reports. This page says who decides what. The
+and `GTI_REGION_CHECK=1` only reports. A program that finds any value of the first
+but `0` and `1` stops with a message. This page says who decides what. The
 [build notes](build-and-driver.md) cover the settings, caches and records.
 
 ## Parts
@@ -20,7 +21,7 @@ and `GTI_REGION_CHECK=1` only reports. This page says who decides what. The
 | `globals` | What each call can change of the program's globals |
 | `override` | What a method asks through its base |
 | `staged` | The check of what one constant or macro runs, before it runs |
-| `suggestion` | Which written lifetime would repair a rejected body |
+| `suggestion` | Which written lifetime would repair a rejected body. A message shows it only if the check accepts the body and its callers with it |
 
 No file names a type of the standard library. Rules follow from fields,
 methods, destructors and signatures.
@@ -85,19 +86,54 @@ macro call is judged by itself, and then it runs:
   `storedMacroProofs`, and `cache` in `semantic_macro.cpp`). Only the compiled
   image of a macro that was judged in this run, and the results of that image,
   are kept: their key has the identity of that program, which names the check.
+  So each run of the compiler that enforces lowers, judges and expands every
+  macro it needs again, because no store could prove who judged its content.
+  Such builds are slower, which is accepted until the stores say it.
 - The schemes come from the running analysis. They are made anew for each
   check, because later declarations can still change them.
 - The expression of a constant has no caller. Its value has to be `static`, and
   a lifetime that the code around it names means `static` in it.
 - In a generic body a constant can be needed before `T` is known, as in
   `is_class<Cell<T>>()`. A body that only names such a type is judged without
-  it. One that has a place or a value of it is not accepted.
-- A runtime function that a constant does not reach is lowered as a signature.
-  There is no such form for a constructor without `constexpr`, so a body that
-  names one, even on a path that is not taken, is refused.
+  it. One that has a place or a value of it is not accepted. The same holds for
+  a closure that a concept asks about before its body is analysed, as in
+  `std::count_if(range, [](int& v) -> bool { ... })`.
+- A runtime function or constructor that a constant does not reach is lowered
+  as a signature, and evaluation stops where one is reached. The check relies on
+  that (`recordStops`): nothing after such a call runs, so the callee needs
+  nothing of the constant. Rust refuses the call in a `const fn` also where it
+  is not reached. There is no such form for a lambda, so a body that has
+  one is refused.
+- A constant has no objects of an interface, a union or a class that is
+  polymorphic or has a base, and a body that uses one is refused, also on a path
+  that is not taken. Such a class can still own a static member that the
+  constant uses. It is then lowered by name, without fields (`constantNamedClasses`
+  in `hir_lowering.cpp`). An enum that the constant only asks about is lowered
+  without its payloads (`constantNamedEnums`), because one can be such a class.
 - The evaluator can also interpret a body from its source, for constructs that
   staging does not lower. It does so only for a body that was judged. Otherwise
   the constant is refused.
+
+A constant that the check refuses or cannot judge is an error, whoever asked for
+it. Concepts, requirements and the choice of an overload take a failed
+evaluation for a "no", and they may drop its message. If they did that here, a
+valid program would silently take another branch. So `noteConstantRefusal` keeps
+each such failure for the request, and `settleConstantRefusals` reports it if no
+other error did. Three details matter:
+
+- A reason of the language is still a "no", with the same answer from both
+  checkers: the value is false, the operation does not exist, the evaluation
+  fails or reaches a limit while it runs, or the body is not `constexpr`. A
+  limit that is met while the code is prepared is no such reason: the constant
+  might not take that path.
+- An answer that was found with a refused constant is not kept for a later
+  question, a worker or an editor (`bodyNeedSerial`).
+- A constant that only makes something more exact may be missing without an
+  error (`ConstexprInterpreter::dispensable`). This is so for the constant index
+  of an array: without its value it can be any element, and the program checks
+  it when it runs. It is also so for a concept that is asked about an open type
+  of a generic body. No proof means there that the answer is not known yet, and
+  each concrete type asks again.
 
 The check of the whole program judges these bodies again. That is a second line
 of defence and no replacement: it comes after the constant was used.
@@ -175,7 +211,7 @@ time, and nothing new should depend on them.
 | `lowered_program_builder.cpp`, `lowered_program_verifier.cpp`, `mir_optimization_verifier.cpp` | Replay what the optimizer claims from the judged source | Yes, without that branch |
 | `mir.cpp`, `mir_program_verifier.cpp` | Leave out the loan checks of the old checker for marked MIR | No: the loan checks go, and with them the choice |
 | `verified_macro_unit.cpp`, `mir_constant_evaluator.cpp` | Say what compile-time execution does with marked MIR | The rule stays, the choice goes |
-| `driver/compiled_scalar_library.cpp`: `relationPositions` and the checker's name and rules version in a bundle's configuration | A library says which of its functions relate nothing, and which check it passed | Yes. Only the names of the modes go |
+| `driver/compiled_scalar_library.cpp`: `relationPositions` and the checker's name and rules version in a bundle's configuration | A library says which of its functions relate nothing, and which check it passed. A bundle is trusted build output, as an `.rmeta` file is in Rust: a damaged record is refused, a deliberately forged one is not noticed | Yes. Only the names of the modes go |
 | `driver/build.cpp`, `driver/build_script.cpp`, `driver/checked_library.cpp`: the entries `region-check.*` of the cache keys | Keep the results of the two checkers apart | `regionRulesVersion` stays in the keys, the modes go |
 | `driver/compilation.cpp`: `BuildRegionCheck` and `printRegionCheck` | Report the check beside a build that the old checker decides | `all` stays for compiler developers. The words for comparing go |
 | `region_check_linked.cpp`, `region_link_records.h`, and what carries their rows: `application_records.cpp`, `compiled_module_archive.cpp`, `compiled_scalar_library.cpp` (`RegionSelectedNativeUnit`, `matchStagedRegionObjects`), `driver/compilation.cpp` (`bindApplicationRegionLinkSelection`) and `driver/build.cpp` | Compare the rows of the linked objects with the check of the whole program (`records`) | Only if they replace that check. Otherwise all of it goes |

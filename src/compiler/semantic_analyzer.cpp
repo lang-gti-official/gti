@@ -130,6 +130,10 @@ void SemanticVisitor::setNativeBorrowCheck(bool native) {
   impl->setProceduralVerificationCache(impl->proceduralVerificationCache);
 }
 
+bool SemanticVisitor::nativeBorrowCheck() const {
+  return impl->nativeBorrowCheck;
+}
+
 void SemanticVisitor::Impl::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache) {
   proceduralVerificationCache = nativeConstants() ? nullptr : std::move(cache);
@@ -198,6 +202,11 @@ const std::vector<SemanticDiagnostic> &SemanticVisitor::errors() const {
   // Whatever path reported last, no omitted refusal leaves the analysis.
   impl->settleOmittedRefusals();
   return impl->errors();
+}
+
+std::vector<Diagnostic>
+SemanticVisitor::constantRefusals(std::span<const Diagnostic> reported) const {
+  return impl->constantRefusals(reported);
 }
 
 SemanticType SemanticVisitor::expressionType() const {
@@ -446,6 +455,7 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   } catch (const Impl::ErrorLimitReached &) {
     return std::nullopt;
   }
+  worker->settleConstantRefusals();
   if (lookup) {
     auto answer = worker->lookupDiagnosticAt(*lookup, function->sourceUnit);
     if (!requiredLocal)

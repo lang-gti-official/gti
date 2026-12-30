@@ -56,10 +56,13 @@ public:
             const HirBody *source, const BodyWrites &writes)
       : hir(hir), program(program), types(types), address(address), body(body),
         inferred(inferred), lending(lending), source(source), writes(writes) {
-    types.setReport([this, open = isOpen() || namesOpen()](std::string reason) {
-      if (!open || reason != openType)
-        unsupported(reason);
-    });
+    const bool names = onlyNames();
+    types.setReport(
+        [this, names, open = names || isOpen()](std::string reason) {
+          if (!(open && reason == openType) &&
+              !(names && reason == undefinedClosure))
+            unsupported(reason);
+        });
     output.problem.regions.push_back({.universal = true});
   }
   ~Generator() { types.setReport({}); }
@@ -2420,27 +2423,29 @@ private:
   }
 
   // A constant in a generic body can be needed before `T` is known, as in
-  // `is_class<Cell<T>>()`. Such a call only names the type. A body that has no
-  // place and no value of an open type can neither hold nor lend anything of
-  // one, so what the type would hold is no question here.
-  [[nodiscard]] bool namesOpen() const {
-    return types.staged && !holdsOpen(body.returnType) &&
+  // `is_class<Cell<T>>()`. And a concept can be asked about a closure of a body
+  // that is still being analysed. Such a call only names the type. A body that
+  // has no place and no value of one can neither hold nor lend anything of it,
+  // so what the type would hold is no question here.
+  [[nodiscard]] bool onlyNames() const {
+    return types.staged && !holdsUnknown(body.returnType) &&
            std::ranges::none_of(body.places,
                                 [this](const MirPlace &place) {
-                                  return holdsOpen(place.type);
+                                  return holdsUnknown(place.type);
                                 }) &&
            std::ranges::none_of(body.values, [this](const MirValue &value) {
-             return holdsOpen(value.info.type);
+             return holdsUnknown(value.info.type);
            });
   }
 
   // Reflection's own values only describe the types that they name.
-  [[nodiscard]] bool holdsOpen(const SemanticType &type) const {
+  [[nodiscard]] bool holdsUnknown(const SemanticType &type) const {
     return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||
+           (type.kind == Kind::Lambda && !program.findLambdaForType(type)) ||
            (!types.describes(type) &&
             std::ranges::any_of(type.arguments,
                                 [this](const SemanticType &argument) {
-                                  return holdsOpen(argument);
+                                  return holdsUnknown(argument);
                                 }));
   }
 
@@ -3699,11 +3704,12 @@ private:
   // argument has to name that parameter.
   [[nodiscard]] bool names(HirValueId id, SymbolId symbol) const {
     const HirValue *const value = source ? source->findValue(id) : nullptr;
+    // Only the object at the start of the place counts: an index, or another
+    // operand, can name a parameter that the field does not borrow from.
     return value && symbol != 0 &&
            (value->symbol == symbol ||
-            std::ranges::any_of(value->operands, [&](HirValueId one) {
-              return names(one, symbol);
-            }));
+            (!value->operands.empty() &&
+             names(value->operands.front(), symbol)));
   }
 
   [[nodiscard]] bool fills(const MirLoan &loan,
@@ -5851,8 +5857,11 @@ private:
       // is everything it refers to.
       if (instruction.destination && instruction.operands.empty() &&
           computedWhileCompiling(instruction.id)) {
-        Typed value{.type = resolve(*instruction.destination).typed.type};
-        value.regions.assign(types.slots(value.type), staticRegion);
+        // No constant holds a callable: the evaluator has no value for a
+        // function, a closure or an object that calls one. So a callable's
+        // slot belongs to a type that no part of the value has, and takes any
+        // lifetime, as in every global.
+        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);
         store(*instruction.destination, std::move(value), at, false,
               "a constant");
         break;

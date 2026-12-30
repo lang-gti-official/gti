@@ -1,0 +1,28 @@
+// A constant can use the static members of a class that it could have no object
+// of, and a class inside such a class.
+//! native
+interface Reading {
+  static constexpr int twice(int value) { return value * 2; }
+};
+class Shape {
+public:
+  static constexpr int sides = 4;
+  static constexpr int all(int count) { return sides * count; }
+  virtual int area() { return 1; }
+  struct Corner {
+    int angle;
+    constexpr Corner(int angle) : angle(angle) {}
+  };
+};
+class Square : public Shape {
+public:
+  static constexpr int same(int value) { return value; }
+};
+constexpr int corners(int count) {
+  int angle = Shape::Corner(90).angle;
+  return Square::same(angle) * Shape::all(count);
+}
+static_assert(Reading::twice(3) == 6);
+static_assert(corners(1) == 360);
+
+int main() { return Reading::twice(3) + corners(1) - 366; }

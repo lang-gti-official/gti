@@ -53,6 +53,8 @@ struct MirConstantEvaluation {
   bool outsideStorage = false;
   // For RuntimeOnlyCall, the signature-only callee execution reached.
   HirFunctionInstanceId runtimeCallee = 0;
+  // The same if that is a constructor.
+  HirConstructorInstanceId runtimeConstructor = 0;
   struct CallSite {
     MirBodyAddress body;
     MirBlockId block = 0;

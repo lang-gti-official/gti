@@ -4,7 +4,7 @@
 // asks takes the answer from one object: `CompilationRequest` carries it
 // through the driver and `FrontendOptions` through an analysis. Only
 // `fromEnvironment` and `settleRegionCheckSetting`, which validates the
-// variable at the start of a program, read the environment.
+// variables at the start of a program, read the environment.
 
 #include <optional>
 #include <string>
@@ -16,7 +16,7 @@ namespace lang {
 enum class RegionRecordMode { Disabled, CompareOnly, Store };
 
 struct BorrowCheckOptions {
-  // GTI_NATIVE_BORROW_CHECK=1: the RFC 0021 check decides instead of the
+  // GTI_NATIVE_BORROW_CHECK=1, not 0: the RFC 0021 check decides instead of the
   // earlier rules, and an artifact needs its complete proof.
   bool enforce = false;
   // GTI_REQUIRE_REGIONS=1: both decide. A full compilation must also have a

@@ -1,0 +1,16 @@
+// Evaluation stops at a constructor that is not constexpr, and says so.
+//! The selected constructor of 'Big' is not constexpr
+//! native
+struct Big {
+  int n;
+  Big(int n) : n(n) {}
+};
+constexpr int go(bool now) {
+  if (now) {
+    return 3;
+  }
+  return Big(4).n;
+}
+static_assert(go(false) == 4);
+
+int main() { return 0; }

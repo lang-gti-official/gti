@@ -343,6 +343,7 @@ auto SemanticVisitor::Impl::checkResumed(const Program &program) -> bool {
   // As in check(): no worker copied mid-analysis serves concrete requests.
   stagedWorker = {};
   lateDemandReady = trustedBodies == TrustedBodyAnalysis::Reachable;
+  settleConstantRefusals();
   settleOmittedRefusals();
   return !hadError();
 }

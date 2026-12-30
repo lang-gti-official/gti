@@ -26,6 +26,7 @@ ROOT = shared.ROOT
 BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN, SUGGESTION = (
     f"src/compiler/regions/{name}.cpp"
     for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written", "suggestion"))
+MESSAGES = 'src/compiler/region_check_diagnostics.cpp'
 breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
 COVERAGE = {'an alias in an `#if` is overlooked',
@@ -140,6 +141,8 @@ brk('a loan without an activation waits for its write too', BODY, '      if (!ac
     '      if (!BROKEN && !activatedLoans.contains(assigned.id))\n        continue;\n')
 brk('a field takes the borrow that another one is given', BODY, '                        (argument ? one.arguments.front() == *argument\n',
     '                        (BROKEN || argument ? BROKEN || one.arguments.front() == *argument\n')
+brk('a field takes the borrow of another parameter', BODY, '                                  : names(one.arguments.front(), parameter));\n',
+    '                                  : BROKEN || names(one.arguments.front(), parameter));\n')
 
 # --- places, two-phase borrows, raw storage
 brk('a store through a pointer replaces the root', BODY, 'const bool replaces = !leavesObject(place) &&', 'const bool replaces = (BROKEN || !leavesObject(place)) &&')
@@ -299,6 +302,13 @@ brk('suggestion: a callee that is not needed is named', CHECK, '      if (errors
 brk('suggestion: a constructor that nobody wrote hides the place', SUGGESTION, '    return body.constructor && body.constructor->name().generated;', '    return body.constructor && body.constructor->name().generated && !BROKEN;')
 brk('suggestion: a signature is printed that leaves the error', CHECK, '(result.text.declarations.empty() || !helps(caller, callees, result))', '(result.text.declarations.empty() || (!BROKEN && !helps(caller, callees, result)))')
 brk('suggestion: a function without a body is told what to write', CHECK, 'dispatched(key) || !body || !hasBody(*body)', 'dispatched(key) || (!BROKEN && (!body || !hasBody(*body)))')
+brk('suggestion: the message shows what a caller refuses', CHECK, '        if (!judged.covered || !judged.settled || judged.errors() != 0)', '        if (!BROKEN && (!judged.covered || !judged.settled || judged.errors() != 0))')
+brk('suggestion: the message shows a declaration of another package', MESSAGES, '        return foreign.contains(declaration.name.source) ||', '        return (!BROKEN && foreign.contains(declaration.name.source)) ||')
+brk('suggestion: the message leaves a lifetime of a type open', SUGGESTION, 'index, name, named != type.regions.size());', 'index, name, !BROKEN && named != type.regions.size());')
+brk('suggestion: the message leaves out the other declarations', MESSAGES, '  for (std::size_t i = 1; i <= others; ++i)', '  for (std::size_t i = 1; !BROKEN && i <= others; ++i)')
+brk('suggestion: the message shows another name for a chosen one', MESSAGES, '(length != 0 && text->compare(', '(!BROKEN && length != 0 && text->compare(')
+brk('suggestion: the message shows a constructor', MESSAGES, '  if (body.address.kind == MirBodyKind::Constructor || !body.suggestion ||', '  if ((!BROKEN && body.address.kind == MirBodyKind::Constructor) || !body.suggestion ||')
+brk('suggestion: the old type of a result still proves a relation', CHECK, '      forgetResultBounds(generated, own->second);', '      if (!BROKEN)\n        forgetResultBounds(generated, own->second);')
 brk('suggestion: errors are not told apart by what they borrow', CHECK, 'wrong.emplace(from ? from->line : 0, from ? from->start : loan,', 'wrong.emplace(BROKEN ? 0 : from ? from->line : 0, BROKEN ? 0 : from ? from->start : loan,')
 brk('suggestion: only one signature is changed at a time', CHECK, '      if (!all.empty())\n        choices', '      if (!all.empty() && !BROKEN)\n        choices')
 brk('suggestion: bodies ask for what the old result needed', CHECK, '      if (!dispatched(key))\n        trial.needs.erase(key);', '      if (!BROKEN && !dispatched(key))\n        trial.needs.erase(key);')
@@ -426,7 +436,15 @@ brk('a verdict of a constant is not read', STAGED,
 brk('a body of a constant that was not judged is not noticed', STAGED,
     '    if (!body || hasCode(mir, address, *body))', '    if (!BROKEN && (!body || hasCode(mir, address, *body)))')
 brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
-    '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
+    'if (!result && !context.stagedProgramAccepted) {', 'if (!BROKEN && !result && !context.stagedProgramAccepted) {')
+brk('a constant that was not judged answers no', CONSTEXPR,
+    'if (refused && !context.dispensable) {', 'if (!BROKEN && refused && !context.dispensable) {')
+brk('a constant that was not judged is dropped with the question', CONSTEXPR,
+    'requestSession.bodyContext->keep(std::move(keep));', '(BROKEN ? void() : requestSession.bodyContext->keep(std::move(keep)));')
+brk('a limit that is met before a constant runs answers no', CONSTEXPR,
+    '    refused = true;', '    refused = !BROKEN || result->failure != ConstantEvaluationFailure::ResourceLimit;')
+brk('a refused constant counts as reported', CONSTEXPR,
+    '    if (!refusals[index].reportedBy(reported) &&', '    if (!BROKEN && !refusals[index].reportedBy(reported) &&')
 brk('a stored macro program answers for the lifetime check', CONSTEXPR,
     '  return nativeConstants() ? nullptr : macroProofAccess();',
     # The record of evaluated constants turns the lookup off as well, today.
@@ -441,13 +459,27 @@ brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
 brk('a constant that only names an open type is refused', BODY,
-    'return types.staged && !holdsOpen(', 'return types.staged && !BROKEN && !holdsOpen(')
+    'return types.staged && !holdsUnknown(', 'return types.staged && !BROKEN && !holdsUnknown(')
+brk('a constant that only names a closure is refused', BODY,
+    '!(names && reason == undefinedClosure)', '!(names && !BROKEN && reason == undefinedClosure)')
+brk('a constant that leads to a closure it only names is accepted', BODY,
+    '(type.kind == Kind::Lambda && !program', '(type.kind == Kind::Lambda && !BROKEN && !program')
 brk('a constant that holds an open type is accepted', BODY,
-    '    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes', '    if (BROKEN)\n      return false;\n    return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (!types.describes',
+    'return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (type.kind == Kind::Lambda', 'return (!BROKEN && (type.kind == Kind::Unknown || type.kind == Kind::TypeParameter)) ||\n           (type.kind == Kind::Lambda',
     unnoticed='no evaluation starts with a value of an open type')
 brk('a constant may not reach a runtime call', STAGED,
-    '    if (signature)\n', '    if (signature && !BROKEN)\n')
+    '    // Without a signature the check refuses the call itself.\n    if (signature)\n',
+    '    // Without a signature the check refuses the call itself.\n    if (signature && !BROKEN)\n')
+brk('a constant may not reach a runtime constructor', STAGED,
+    '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature)\n',
+    '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature && !BROKEN)\n')
+brk('a constant can use a value of an enum that it only names', 'src/compiler/hir_lowering.cpp',
+    'if (!objects || constantNamedEnums.erase(position + 1) == 0)', 'if (BROKEN || !objects || constantNamedEnums.erase(position + 1) == 0)')
+brk('a constant can use an object of a class that it only names', 'src/compiler/hir_lowering.cpp',
+    '      if (objects && constantNamedClasses.contains(*existing)) {\n', '      if (!BROKEN && objects && constantNamedClasses.contains(*existing)) {\n')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
+    '  return row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(', '  return !BROKEN && row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(')
+brk('a runtime constructor in a constant can change any global', 'src/compiler/regions/globals.cpp',
     '  return row && row->determined;\n}\n\nClosedCalls::ClosedCalls', '  return !BROKEN && row && row->determined;\n}\n\nClosedCalls::ClosedCalls')
 brk('a constant does not know the lifetimes of the function around it', SCHEMES,
     '    if (impl.currentFunctionDeclaration)\n      name(', '    if (impl.currentFunctionDeclaration && !BROKEN)\n      name(')
@@ -820,7 +852,7 @@ brk('global: a refused borrow is not told', GLOBALS, '          } else if (!refu
 brk('global: what a raw pointer leads to is always unknown', GLOBALS, '                      return step.kind == Projection::Kind::Raw;', '                      return BROKEN || step.kind == Projection::Kind::Raw;')
 brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;')
 brk('a global is a local variable of its initializer', BODY, '    if (body.kind != MirBodyKind::Module ||\n', '    if (BROKEN || body.kind != MirBodyKind::Module ||\n')
-brk('a constant global refers to anything', BODY, 'value.regions.assign(types.slots(value.type), staticRegion);', 'value.regions.assign(types.slots(value.type), BROKEN ? temporaryRegion() : staticRegion);')
+brk('a constant that names a callable fits one lifetime', BODY, '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);', '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);\n        if (BROKEN)\n          value.regions.assign(value.regions.size(), staticRegion);')
 
 # --- initializers
 brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||')
@@ -828,7 +860,7 @@ brk('a `thread_local` keeps what its initializer borrows', BODY, '      declared
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
     'an unknown lifetime asks as much of a value as `static` does')
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
-brk('an open class is used', BODY, 'if (!open || reason != openType)', 'if (!open)',
+brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))',
     'a class without a concrete use has no objects')
 brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);',
@@ -906,6 +938,14 @@ brk('written: a case names a type without a search', WRITTEN, '          addType
 SCHEMES = 'src/compiler/semantic_region_schemes.cpp'
 brk('a borrow that waits across a block is lost', BODY, '        waiting.insert(before->second);', '        if (!BROKEN) waiting.insert(before->second);')
 
+brk('an escape does not say where the owner is declared', CHECK,
+    '        error.ownerPlace = declared(storage.binding);\n', '        if (!BROKEN) error.ownerPlace = declared(storage.binding);\n')
+brk('the owner of a block is said to end with the function', CHECK,
+    '            source && endsWithFunction(*source, storage.binding);\n', '            BROKEN || (source && endsWithFunction(*source, storage.binding));\n')
+brk('a reference is named as the owner of what it borrows', CHECK,
+    '      if (std::ranges::none_of(steps, throughReference) &&\n          !named(', '      if ((BROKEN || std::ranges::none_of(steps, throughReference)) &&\n          !named(',
+    unnoticed='a borrow through a reference that escapes is reported as a missing lifetime; 2947 programs show no difference')
+
 
 def broken_sources():
     texts = {}
@@ -914,7 +954,7 @@ def broken_sources():
         text = texts.get(path) or (ROOT / path).read_text()
         if anchor not in text:
             sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
-        texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"(regionBreak() == {number})"), 1)
+        texts[path] = text.replace(anchor, shared.selected(number, name, replacement), 1)
     # The copies include each other's headers and never the originals, so each
     # header of the checker is copied, and each source that includes one.
     for path in sorted((ROOT / "src/compiler/regions").iterdir()):
@@ -1099,6 +1139,30 @@ brk('a compiled body that asks something may have written its lifetimes or not',
     '        if (!needs && row->pairs.empty() && !row->lends) {\n', '        if (!needs && (BROKEN || row->pairs.empty()) && !row->lends) {\n',
     unnoticed='only a package has a row with needs, and its signature comes from the same source, so the first comparison fits')
 
+brk('a library vouches for a function that the check did not settle', 'src/compiler/compiled_scalar_unit.cpp',
+    '  if (!row || !row->determined)\n    return {};\n  if (!row->pairs.empty())',
+    '  if (!row || (!row->determined && !BROKEN))\n    return {};\n  if (!row->pairs.empty())')
+
+
+# --- the loan records that code generation reads
+RECORDS = 'src/compiler/mir_loan_records.cpp'
+brk('a copied value may borrow what another parameter holds', RECORDS,
+    'through->storedDependency == operand.loan', '(BROKEN || through->storedDependency == operand.loan)')
+brk('a copied value may be read for another expression', RECORDS,
+    'through->producedBy == borrow.hirValue', '(BROKEN || through->producedBy == borrow.hirValue)')
+brk('the address of a loan that has none may be read', RECORDS,
+    '  if (addressRead ||', '  if ((addressRead && !BROKEN) ||')
+brk('the address of a loan that has none may be a value', RECORDS,
+    '|| borrow.result ||', '|| (borrow.result && !BROKEN) ||')
+brk('the address of a loan that has none may go into a field', RECORDS,
+    'loan.storedField != 0)\n    return false;', '(loan.storedField != 0 && !BROKEN))\n    return false;')
+brk('a copied value may come from any instruction', RECORDS,
+    'load->kind != MirInstructionKind::Load ||', '(load->kind != MirInstructionKind::Load && !BROKEN) ||')
+brk('a loan that two returns name has one value', RECORDS,
+    '    if (value != 0 || !end.value)', '    if ((value != 0 && !BROKEN) || !end.value)')
+brk('a moved value counts as a copied one', RECORDS,
+    'load->operands.front().kind != MirOperandKind::Copy)', '(load->operands.front().kind != MirOperandKind::Copy && !BROKEN))')
+
 
 order = []
 
@@ -1124,7 +1188,8 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
+    shared.FILES = ["region_*.cpp", "mir_loan_records.cpp"]
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(mir_loan_records|region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

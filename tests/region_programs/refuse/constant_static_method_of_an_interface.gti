@@ -1,0 +1,14 @@
+// A static method of an interface is judged like any function.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+interface Reading {
+  static constexpr int twice(int value) {
+    mut int q = value;
+    int& r = q;
+    q = 5;
+    return r + value;
+  }
+};
+static_assert(Reading::twice(3) == 8);
+
+int main() { return 0; }

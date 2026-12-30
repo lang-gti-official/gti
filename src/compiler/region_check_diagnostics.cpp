@@ -662,6 +662,50 @@ std::optional<SourceSpan> callableMade(const MirBody &code,
   return naming.size() == 1 ? std::optional(naming.front()) : std::nullopt;
 }
 
+// Shows what to write for a relation that the signature leaves out: the
+// declaration with the error in a hint, and the others at their places. It is
+// all of it or nothing, and only what the check accepted. A body that still
+// writes a lifetime that its signature had before may have to change as well.
+bool suggestDeclarations(const RegionBodyReport &body,
+                         const SourceManager &sources,
+                         const std::set<std::string> &foreign,
+                         Diagnostic &diagnostic) {
+  // More rules than those of the check bind what a constructor stores.
+  if (body.address.kind == MirBodyKind::Constructor || !body.suggestion ||
+      !body.suggestion->accepted || !body.suggestion->callees.empty())
+    return false;
+  const auto &declarations = body.suggestion->declarations;
+  if (std::ranges::any_of(declarations, [&](const auto &declaration) {
+        return foreign.contains(declaration.name.source) ||
+               std::ranges::any_of(declaration.edits,
+                                   &LifetimeSuggestion::Edit::partial);
+      }))
+    return false;
+  const auto written = writeSuggestion(*body.suggestion, sources);
+  if (!written || !written->uses.empty() || written->heads.empty() ||
+      written->heads.size() != declarations.size())
+    return false;
+  // To replace a lifetime that the author chose, or to leave one open, changes
+  // what the declaration promises.
+  for (const auto &edit : written->edits) {
+    const std::string *const text = sources.find(edit.source);
+    const std::size_t length = edit.end - edit.start;
+    if (!text || (length != 0 && text->compare(edit.start, length, "_") != 0))
+      return false;
+  }
+  const std::size_t others = written->heads.size() - 1;
+  for (std::size_t i = 1; i <= others; ++i)
+    diagnostic.related.push_back(
+        {declarations[i].name, "Write '" + written->heads[i].text + "' here."});
+  diagnostic.hints.push_back(
+      "Name the lifetime: write '" + written->heads.front().text + "'" +
+      (others == 0   ? "."
+       : others == 1 ? ", and change the declaration in the note."
+                     : ", and change the " + std::to_string(others) +
+                           " declarations in the notes."));
+  return true;
+}
+
 using Reports = std::map<Key, const RegionBodyReport *>;
 
 constexpr std::string_view callsUncovered =
@@ -833,12 +877,11 @@ bool lacksOnlyDefinitions(const RegionBodyReport &body, const HirProgram &hir,
 }
 } // namespace
 
-std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
-                                               const HirProgram &hir,
-                                               const MirProgram &mir,
-                                               const SourceManager &sources,
-                                               std::string_view compilation,
-                                               bool proofHints, bool fragment) {
+std::vector<Diagnostic>
+regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
+                       const MirProgram &mir, const SourceManager &sources,
+                       std::string_view compilation, bool proofHints,
+                       bool fragment, const SourceGraph *graph) {
   const SourceSpan entry{std::string(compilation), 0, 0, 1};
   if (const auto internal = regionInternalErrors(report); !internal.empty())
     return {makeDiagnostic("GTI-B0001", DiagnosticPhase::Backend, entry,
@@ -852,6 +895,8 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
     return span && sources.find(span->source) ? sources.locate(*span).column
                                               : 0;
   };
+  const std::set<std::string> foreign =
+      graph ? regions::foreignFiles(*graph) : std::set<std::string>{};
   Reports reports;
   for (const auto &body : report.bodies)
     reports.emplace(Key{body.address.kind, body.address.owner}, &body);
@@ -918,6 +963,8 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
         operations;
     std::set<std::pair<std::string, std::size_t>> kept;
     const std::size_t before = result.size();
+    // One suggestion holds for all the relations that the body lacks.
+    bool suggested = false;
     const HirBody *const source = writtenBody(hir, body.address);
     const MirBody *const code = findMirBody(mir, body.address);
     for (const RegionCheckError &error : body.errors) {
@@ -1034,6 +1081,9 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
         diagnostic.hints.emplace_back(oneLifetimeHint);
       }
       explainCallee(error, hir, mir, source, code, diagnostic);
+      if (graph && !proofHints && !suggested && !error.inOverride &&
+          !error.overriding && error.kind == "relation-missing")
+        suggested = suggestDeclarations(body, sources, foreign, diagnostic);
       // Errors are told apart by the whole operation, and shown at its part.
       if (!proofHints)
         diagnostic.primary = operand(error, source, code, primary);

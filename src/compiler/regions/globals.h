@@ -98,10 +98,12 @@ checkWithCallbackEffects(const HirProgram &, const MirProgram &,
 class ClosedCalls {
 public:
   // `staged` says that the program is one of a constant. A record of a function
-  // whose body it does not have then says that a call of it never returns.
+  // or constructor whose body it does not have then says that a call of it
+  // never returns.
   ClosedCalls(const HirProgram &hir, const MirProgram &program,
               bool staged = false);
   [[nodiscard]] bool stopsAt(const MirFunctionInstance &callee) const;
+  [[nodiscard]] bool stopsAt(const MirConstructorInstance &callee) const;
   // False if another compilation can add an override, take the address of a
   // function or give C a callback.
   [[nodiscard]] bool closed() const { return complete; }

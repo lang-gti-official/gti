@@ -1,5 +1,9 @@
 // Both callables are for any lifetime, so the one that moved is too.
-import std;
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
 using A = std::function_ptr<int(std::string_view)>;
 using L = std::function_ptr<int(std::string_view<static>)>;
 int any(std::string_view t) { return 1; }

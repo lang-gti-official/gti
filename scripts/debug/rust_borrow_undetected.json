@@ -300,5 +300,16 @@
       "write_after_use"
     ],
     "reason": "Not detectable at run time: after the text is gone, only its length is read, and the view holds that itself."
+  },
+  {
+    "routes": [
+      "base_initializer.*callable_wrong",
+      "static_input.*_wrong"
+    ],
+    "events": [
+      "none",
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: only the callable's type asks for a static borrow. The callable keeps nothing, and what it reads is still alive."
   }
 ]

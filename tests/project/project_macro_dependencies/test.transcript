@@ -1,18 +1,38 @@
 // An editable macro reuses its expansion only while its exact import closure and arguments match.
+// What a later build reuses is the subject. A build that enforces the lifetime
+// check reuses none of it, so the earlier checker makes these builds. The other
+// one makes the same program after each edit.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --verbose
 ? 25
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 25
+env GTI_NATIVE_BORROW_CHECK=0
 $ sh -c "sed 's/+ 2/+ 3/' main.gti > changed && mv changed main.gti"
 $ gti run --verbose
 ? 26
 stderr: reused 1 dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 26
+env GTI_NATIVE_BORROW_CHECK=0
 $ sh -c "sed 's/select!({local})/select!({local + 5})/' main.gti > changed && mv changed main.gti"
 $ gti run --verbose
 ? 26
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 26
+env GTI_NATIVE_BORROW_CHECK=0
 $ sh -c "sed 's/uint64_t(2)/uint64_t(4)/' helper.gti > changed && mv changed helper.gti"
 $ gti run --verbose
 ? 31
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 31
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --no-cache
 ? 31
