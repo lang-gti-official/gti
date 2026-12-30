@@ -924,7 +924,7 @@ def broken_sources():
         text = texts.get(path) or (ROOT / path).read_text()
         if anchor not in text:
             sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
-        texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"(regionBreak() == {number})"), 1)
+        texts[path] = text.replace(anchor, replacement.replace("BROKEN", f"regionBreak({number})"), 1)
     # The copies include each other's headers and never the originals, so each
     # header of the checker is copied, and each source that includes one.
     for path in sorted((ROOT / "src/compiler/regions").iterdir()):
@@ -1114,6 +1114,26 @@ brk('a library vouches for a function that the check did not settle', 'src/compi
     '  if (!row || (!row->determined && !BROKEN))\n    return {};\n  if (!row->pairs.empty())')
 
 
+# --- the loan records that code generation reads
+RECORDS = 'src/compiler/mir_loan_records.cpp'
+brk('a copied value may borrow what another parameter holds', RECORDS,
+    'through->storedDependency == operand.loan', '(BROKEN || through->storedDependency == operand.loan)')
+brk('a copied value may be read for another expression', RECORDS,
+    'through->producedBy == borrow.hirValue', '(BROKEN || through->producedBy == borrow.hirValue)')
+brk('the address of a loan that has none may be read', RECORDS,
+    '  if (addressRead ||', '  if ((addressRead && !BROKEN) ||')
+brk('the address of a loan that has none may be a value', RECORDS,
+    '|| borrow.result ||', '|| (borrow.result && !BROKEN) ||')
+brk('the address of a loan that has none may go into a field', RECORDS,
+    'loan.storedField != 0)\n    return false;', '(loan.storedField != 0 && !BROKEN))\n    return false;')
+brk('a copied value may come from any instruction', RECORDS,
+    'load->kind != MirInstructionKind::Load ||', '(load->kind != MirInstructionKind::Load && !BROKEN) ||')
+brk('a loan that two returns name has one value', RECORDS,
+    '    if (value != 0 || !end.value)', '    if ((value != 0 && !BROKEN) || !end.value)')
+brk('a moved value counts as a copied one', RECORDS,
+    'load->operands.front().kind != MirOperandKind::Copy)', '(load->operands.front().kind != MirOperandKind::Copy && !BROKEN))')
+
+
 order = []
 
 
@@ -1138,7 +1158,8 @@ if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
+    shared.FILES = ["region_*.cpp", "mir_loan_records.cpp"]
+    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(mir_loan_records|region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())
