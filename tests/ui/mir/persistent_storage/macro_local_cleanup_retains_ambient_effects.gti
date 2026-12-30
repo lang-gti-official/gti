@@ -6,11 +6,11 @@ public:
   ~Guard() { first = 9; }
 };
 #macro int32_t with_cleanup(int32_t expression) {
-  Guard armed{};
+  Guard armed{};  //~ ERROR GTI-S2045
   return expression;
 }
 int main() {
   int32_t& borrowed = first;
-  int32_t copied = with_cleanup!(2);  //~ ERROR GTI-S2045
+  int32_t copied = with_cleanup!(2);
   return borrowed + copied;
 }

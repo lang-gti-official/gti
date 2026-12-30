@@ -1,5 +1,4 @@
-// A task that a callable started cannot leave the owner of its text behind. The
-// task of an interface's method does not borrow the argument.
+// A task that a callable started cannot leave the owner of its text behind.
 import std.async;
 import std.functional;
 import std.string;
@@ -28,7 +27,7 @@ std::task<int32_t> wrapper(std::string_view text) {
 }
 std::task<int32_t> dispatched(measure& unit) {
   std::string owner{"a text that is long enough to allocate"};
-  return unit.size(owner.view());
+  return unit.size(owner.view());  //~ ERROR GTI-S2017
 }
 std::task<int32_t> generic<F>(F call) {
   std::string owner{"a text that is long enough to allocate"};

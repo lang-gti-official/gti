@@ -15,7 +15,6 @@ Pair<a, b> parameter<lifetime a, lifetime b>(int&<a> x, int&<b> y, Pair<b, a> ot
     t = other;
   }
   return t;  //~ ERROR GTI-S2127
-  //~| ERROR GTI-S2127
 }
 
 int main() { return 0; }

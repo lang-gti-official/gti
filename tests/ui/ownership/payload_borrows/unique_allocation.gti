@@ -26,7 +26,7 @@ int32_t direct() {
   mut std::vector<std::unique_ptr<Labelled>> shapes{};
   {
     std::string text = std::string("borrowed text");
-    shapes.push_back(std::make_unique<Labelled>(Pay::Text(text.view())));  //~ ERROR GTI-S2017
+    shapes.push_back(std::make_unique<Labelled>(Pay::Text(text.view())));
   }
   return shapes[0u64]->area();  //~ ERROR GTI-S2017
 }

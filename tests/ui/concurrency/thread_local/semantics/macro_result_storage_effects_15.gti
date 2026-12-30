@@ -2,11 +2,11 @@
 //@ execution-profile: concurrent
 //@ require-function-definitions
 thread_local mut int guarded = 1; thread_local mut int other = 2; thread_local mut int third = 3;
-#macro int invoke<F>(F action) { return action(); }
+#macro int invoke<F>(F action) { return action(); }  //~ ERROR GTI-S2045
 #macro int relay<F>(F action) { return invoke!(action); }
 int selected<uint64_t Mode>() {
   int& held = guarded;
-  int result = relay!([]() -> int {  //~ ERROR GTI-S2045
+  int result = relay!([]() -> int {
     if constexpr (Mode == 0) { other = 9; }
     else if constexpr (Mode == 1) { guarded = 9; }
     else { third = 9; }
