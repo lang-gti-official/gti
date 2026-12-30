@@ -432,11 +432,23 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
   case Kind::Lambda: {
     const MirLambdaInstance *lambda = program.findLambdaForType(type);
     const std::size_t first = firstCapture(type);
-    if (!lambda || type.arguments.size() < first ||
+    if (!lambda) {
+      // A program can name a closure without its definition. Its scheme says
+      // how many lifetimes it has, but not what they are for.
+      Region next = 0;
+      const RegionTypes known =
+          schemes.instanceRegionType(type, [&] { return ++next; });
+      std::vector<Region> regions;
+      if (!known.incomplete)
+        flatten(known.types.front(), regions, true);
+      for (std::size_t i = 0; i < regions.size(); ++i)
+        own(RegionVariance::Invariant);
+      fail(std::string(undefinedClosure));
+      break;
+    }
+    if (type.arguments.size() < first ||
         lambda->captureModes.size() != type.arguments.size() - first) {
-      // Only the first can be because the program merely names the closure.
-      fail(lambda ? "a closure whose captures its type does not describe"
-                  : std::string(undefinedClosure));
+      fail("a closure whose captures its type does not describe");
       break;
     }
     const auto byReference = [&](std::size_t i) {

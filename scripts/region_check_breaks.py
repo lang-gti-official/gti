@@ -426,7 +426,13 @@ brk('a verdict of a constant is not read', STAGED,
 brk('a body of a constant that was not judged is not noticed', STAGED,
     '    if (!body || hasCode(mir, address, *body))', '    if (!BROKEN && (!body || hasCode(mir, address, *body)))')
 brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
-    '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
+    'if (!result && !context.stagedProgramAccepted) {', 'if (!BROKEN && !result && !context.stagedProgramAccepted) {')
+brk('a constant that was not judged answers no', CONSTEXPR,
+    'if (refused && !context.dispensable) {', 'if (!BROKEN && refused && !context.dispensable) {')
+brk('a constant that was not judged is dropped with the question', CONSTEXPR,
+    'requestSession.bodyContext->keep(std::move(keep));', '(BROKEN ? void() : requestSession.bodyContext->keep(std::move(keep)));')
+brk('a refused constant counts as reported', CONSTEXPR,
+    '    if (!refusals[index].reportedBy(reported) &&', '    if (!BROKEN && !refusals[index].reportedBy(reported) &&')
 brk('a stored macro program answers for the lifetime check', CONSTEXPR,
     '  return nativeConstants() ? nullptr : macroProofAccess();',
     # The record of evaluated constants turns the lookup off as well, today.
@@ -455,6 +461,8 @@ brk('a constant may not reach a runtime call', STAGED,
 brk('a constant may not reach a runtime constructor', STAGED,
     '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature)\n',
     '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature && !BROKEN)\n')
+brk('a constant can use a value of an enum that it only names', 'src/compiler/hir_lowering.cpp',
+    'if (!objects || constantNamedEnums.erase(position + 1) == 0)', 'if (BROKEN || !objects || constantNamedEnums.erase(position + 1) == 0)')
 brk('a constant can use an object of a class that it only names', 'src/compiler/hir_lowering.cpp',
     '      if (objects && constantNamedClasses.contains(*existing)) {\n', '      if (!BROKEN && objects && constantNamedClasses.contains(*existing)) {\n')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',

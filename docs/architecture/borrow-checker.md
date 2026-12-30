@@ -107,10 +107,30 @@ macro call is judged by itself, and then it runs:
   polymorphic or has a base, and a body that uses one is refused, also on a path
   that is not taken. Such a class can still own a static member that the
   constant uses. It is then lowered by name, without fields (`constantNamedClasses`
-  in `hir_lowering.cpp`).
+  in `hir_lowering.cpp`). An enum that the constant only asks about is lowered
+  without its payloads (`constantNamedEnums`), because one can be such a class.
 - The evaluator can also interpret a body from its source, for constructs that
   staging does not lower. It does so only for a body that was judged. Otherwise
   the constant is refused.
+
+A constant that the check refuses or cannot judge is an error, whoever asked for
+it. Concepts, requirements and the choice of an overload take a failed
+evaluation for a "no", and they may drop its message. If they did that here, a
+valid program would silently take another branch. So `noteConstantRefusal` keeps
+each such failure for the request, and `settleConstantRefusals` reports it if no
+other error did. Three details matter:
+
+- A reason of the language is still a "no", with the same answer from both
+  checkers: the value is false, the operation does not exist, the evaluation
+  fails or reaches a limit, or the body is not `constexpr`.
+- An answer that was found with a refused constant is not kept for a later
+  question, a worker or an editor (`bodyNeedSerial`).
+- A constant that only makes something more exact may be missing without an
+  error (`ConstexprInterpreter::dispensable`). This is so for the constant index
+  of an array: without its value it can be any element, and the program checks
+  it when it runs. It is also so for a concept that is asked about an open type
+  of a generic body. No proof means there that the answer is not known yet, and
+  each concrete type asks again.
 
 The check of the whole program judges these bodies again. That is a second line
 of defence and no replacement: it comes after the constant was used.

@@ -722,6 +722,7 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
           } else {
             recordInstanceWork(WorkKind::InstanceEffectRequests);
           }
+          const std::uint64_t refusalsBefore = constantRefusalSerial();
           worker->journalNextInstance = retainForHir;
           auto analysis = worker->withLateDemand(
               [&]() -> SemanticInstanceAnalysis {
@@ -775,7 +776,7 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
           }
           // Needs the worker could not meet in its own context are handed
           // to this one, and the query's result is not shared.
-          bool unmetDemand = false;
+          bool unmetDemand = constantRefusalSerial() != refusalsBefore;
           if (const auto &workerContext = worker->requestSession.bodyContext;
               workerContext != nullptr &&
               requestSession.bodyContext != nullptr) {
@@ -4259,6 +4260,7 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
   // recursive analysis path. Its depth must not depend on the host stack.
   if (nativeStackNearlyExhausted())
     return onFreshNativeStack([&] { return analyze(expr, requestedRoles); });
+  const ConstantSiteScope site(*this, expr);
   if (!requestSession.recoveryCauses.empty())
     requestSession.recoveryCauses.erase(&expr);
   struct RestoreDeferredArgumentFlow {
@@ -10058,6 +10060,8 @@ auto SemanticVisitor::Impl::fixedArrayIndexProjection(
     std::optional<ConstantValue> evaluated = semanticModel.findConstant(*index);
     if (!evaluated) {
       ConstexprInterpreter context = makeConstexprInterpreter();
+      // Without the value it can be any element.
+      context.dispensable = true;
       ConstexprEvaluation result = evaluateConstexprExpression(index, context);
       if (result) {
         evaluated = std::move(result.value);

@@ -3861,6 +3861,9 @@ HirLoweringResult Frontend::lowerHir(
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();
+  // No question of the language was answered with these, whoever asked.
+  for (Diagnostic &refusal : semantic.constantRefusals(hir.diagnostics))
+    hir.diagnostics.push_back(std::move(refusal));
   if (ownWork)
     *options.workMetrics = std::move(*ownWork);
   if ((hir.ownDiagnostics = ownDiagnostics)) {

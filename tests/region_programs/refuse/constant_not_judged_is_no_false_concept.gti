@@ -1,0 +1,28 @@
+// The check has no form for `Big`, so it cannot judge the constant. The concept is
+// not false for that reason: the program would take the other branch.
+//! so its lifetimes were not checked
+//! native
+struct Base {
+  int n;
+  Base(int n) : n(n) {}
+};
+struct Big : public Base {
+  Big(int n) : Base(n) {}
+};
+constexpr int go(bool now) {
+  if (now)
+    return 2;
+  Big big = Big(4);
+  return big.n;
+}
+constexpr bool two<T>() { return go(true) == 2; }
+concept twice<T> = std::numeric<T> && two<T>();
+int pick<T>(T v) {
+  if constexpr (twice<T>) {
+    return 1;
+  } else {
+    return 2;
+  }
+}
+
+int main() { return pick(5) - 1; }

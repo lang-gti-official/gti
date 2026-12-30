@@ -732,6 +732,7 @@ private:
     constantUnavailableFunctions.clear();
     constantUnavailableConstructors.clear();
     constantNamedClasses.clear();
+    constantNamedEnums.clear();
     constantClassSite.reset();
     instanceIndex = HirInstanceIndex();
     nextValueId = 1;
@@ -1620,17 +1621,22 @@ private:
       concrete = concrete && argumentConcrete;
     }
     if (concrete && type.kind == SemanticType::Enum)
-      enqueueEnum(type);
+      enqueueEnum(type, false);
     return concrete;
   }
 
-  void enqueueEnum(const SemanticType &type) {
+  // Constant code that only names an enum has no value of it. The enum is then
+  // recorded without its payloads, whose classes can be ones that constant code
+  // has no objects of (see constantNamedClasses).
+  void enqueueEnum(const SemanticType &type, bool objects = true) {
     const auto existing =
         std::ranges::find(output.program.enums, type, &HirEnum::type);
-    if (existing != output.program.enums.end()) {
-      (void)demand(DemandKind::Enum,
-                   existing - output.program.enums.begin() + 1);
-      return;
+    const bool known = existing != output.program.enums.end();
+    const auto position = existing - output.program.enums.begin();
+    if (known) {
+      (void)demand(DemandKind::Enum, position + 1);
+      if (!objects || constantNamedEnums.erase(position + 1) == 0)
+        return;
     }
     std::optional<EnumTypeInfo> info = instanceProvider->enumTypeFor(type);
     // Nongeneric declarations are already concrete semantic descriptors.
@@ -1654,8 +1660,22 @@ private:
                     .requiresActiveCleanup =
                         instanceProvider->requiresActiveCleanupFor(type),
                     .payload = info->payload};
+    const bool named =
+        !objects && info->payload && constantClosure && constantSignatures;
+    if (named) {
+      lowered.traits.movable = lowered.traits.moveAssignable = true;
+      lowered.traits.containsBorrowedState = false;
+      lowered.requiresActiveCleanup = false;
+    }
     lowered.enumerators.reserve(info->enumerators.size());
     for (const EnumeratorInfo &enumerator : info->enumerators) {
+      if (named) {
+        lowered.enumerators.push_back(
+            {.source = enumerator.declaration,
+             .value = enumerator.value,
+             .variantIndex = enumerator.variantIndex});
+        continue;
+      }
       HirEnumerator variant{.source = enumerator.declaration,
                             .value = enumerator.value,
                             .variantIndex = enumerator.variantIndex,
@@ -1670,9 +1690,16 @@ private:
     }
     // Publish the identity before discovering contained types: finite owning
     // recursion may revisit this enum through a concrete class's fields.
-    output.program.enums.push_back(std::move(lowered));
-    const auto id = output.program.enums.size();
+    if (known)
+      output.program.enums[position] = std::move(lowered);
+    else
+      output.program.enums.push_back(std::move(lowered));
+    const auto id = known ? position + 1 : output.program.enums.size();
     (void)demand(DemandKind::Enum, id);
+    if (named) {
+      constantNamedEnums.insert(id);
+      return;
+    }
     const DemandScope demandScope(*this, DemandKind::Enum, id);
     for (const EnumeratorInfo &enumerator : info->enumerators) {
       for (const SemanticType &payload : enumerator.payloadTypes) {
@@ -9939,6 +9966,8 @@ private:
       constantUnavailableConstructors;
   // Classes that constant code has no objects of, but names.
   std::unordered_set<HirClassInstanceId> constantNamedClasses;
+  // Enums that constant code only names, as positions in the list plus one.
+  std::unordered_set<std::size_t> constantNamedEnums;
   // Where the class is needed whose fields are being lowered.
   std::optional<SourceSpan> constantClassSite;
   std::size_t processedClasses = 0;

@@ -464,6 +464,12 @@ public:
                            const ProgramRequest &request);
 
   [[nodiscard]] bool hadError() const;
+  // The refused constants (see StagedConstantResults::Refusal) from `first`
+  // on that `reported` does not mention.
+  [[nodiscard]] std::vector<Diagnostic>
+  constantRefusals(std::span<const Diagnostic> reported,
+                   std::size_t first = 0) const;
+  void settleConstantRefusals();
   // Ends an analysis: whatever became of the errors that explained omitted
   // refusals (Diagnostic::omittedRefusal), a list without an error reports
   // them. An unexpanded macro can therefore never pass.
@@ -808,6 +814,11 @@ public:
     if (!lateDemandReady || bodyPhaseActive || instanceAnalysisActive)
       return analyze();
     const std::shared_ptr<BodyContext> context = requestSession.bodyContext;
+    const std::uint64_t refusalsBefore = constantRefusalSerial();
+    const std::size_t firstRefusal =
+        requestSession.stagedConstants
+            ? requestSession.stagedConstants->refusals.size()
+            : 0;
     for (std::size_t round = 0;; ++round) {
       if (reuse != nullptr && reuse->lookup) {
         if (auto cached =
@@ -857,8 +868,13 @@ public:
             context->need(*body);
         if (context != nullptr)
           context->carryRequests(needs);
-        lateDemandResultClean = needed.empty();
-        if (lateDemandResultClean && context != nullptr)
+        // Such an error belongs to the instance that asked, like its others.
+        for (Diagnostic &refusal :
+             constantRefusals(result.diagnostics, firstRefusal))
+          result.diagnostics.push_back(std::move(refusal));
+        lateDemandResultClean =
+            needed.empty() && constantRefusalSerial() == refusalsBefore;
+        if (needed.empty() && context != nullptr)
           context->commitWrites(needs);
         if (finalConsulted != nullptr)
           *finalConsulted = std::move(consulted);
@@ -2581,6 +2597,29 @@ private:
     std::shared_ptr<HirConstantInstances> instances;
     // SemanticVisitor::setNativeBorrowCheck, for the workers too.
     bool nativeBorrowCheck = false;
+    // The constants that the lifetime check did not accept or could not judge.
+    // Whoever asked may take the failure for a "no", or drop its message with
+    // the rest of an attempt. But it is no answer to any question of the
+    // language. So each one is an error of the request (see
+    // settleConstantRefusals).
+    struct Refusal {
+      Diagnostic diagnostic;
+      // What another error has to say to make this one superfluous.
+      std::string reason;
+      // Whether the lifetime check has an error to show, or only a reason.
+      bool proven = false;
+      friend bool operator==(const Refusal &, const Refusal &) = default;
+      [[nodiscard]] bool reportedBy(std::span<const Diagnostic> errors) const;
+    };
+    std::vector<Refusal> refusals;
+    // Changes with each of them, also with one whose attempt is repeated.
+    std::uint64_t refusalSerial = 0;
+    // The expressions that the request's analyzers are at, the innermost first.
+    struct Site {
+      const Expr *expression = nullptr;
+      const Site *outer = nullptr;
+    };
+    const Site *site = nullptr;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -2605,8 +2644,44 @@ private:
     [[nodiscard]] static bool reusable(const ConstantValue &value);
   };
 
+  // Names the expression at work, for the place of a refusal.
+  class ConstantSiteScope {
+  public:
+    ConstantSiteScope(const Impl &analyzer, const Expr &expression)
+        : results(analyzer.nativeConstants()
+                      ? analyzer.requestSession.stagedConstants.get()
+                      : nullptr) {
+      if (!results)
+        return;
+      site = {&expression, results->site};
+      results->site = &site;
+    }
+    ~ConstantSiteScope() {
+      if (results)
+        results->site = site.outer;
+    }
+    ConstantSiteScope(const ConstantSiteScope &) = delete;
+    ConstantSiteScope &operator=(const ConstantSiteScope &) = delete;
+
+  private:
+    StagedConstantResults *results;
+    StagedConstantResults::Site site;
+  };
+
   struct ConstexprInterpreter {
     std::shared_ptr<ConstexprWorkBudget> work;
+    // Whoever asks is right without the value, which only makes something more
+    // exact. So a constant that the lifetime check refuses is no error here.
+    bool dispensable = false;
+    // What the lifetime check refused in the expression that is evaluated. It
+    // counts once the whole expression has no value.
+    struct Refused {
+      Token location;
+      std::string detail;
+      std::vector<Diagnostic> errors;
+      Token callSite;
+    };
+    std::vector<Refused> refused;
     std::size_t callDepth = 0;
     bool requireMir = false;
     bool recordValues = true;
@@ -2626,6 +2701,10 @@ private:
     // compatibility evaluator keeps falling back to it; a context without
     // one reports this failure instead of an unexplained one.
     std::optional<ConstexprEvaluation> stagingRejection;
+    // Whether the lifetime check refused the program of the latest staged
+    // evaluation, and its errors.
+    bool lifetimeRefused = false;
+    std::vector<Diagnostic> lifetimeErrors;
     // Whether the latest staged evaluation had a program that the checks
     // accepted, even if the MIR interpreter could not finish it.
     bool stagedProgramAccepted = false;
@@ -2694,6 +2773,8 @@ private:
       const GenericSubstitution &substitution,
       const std::optional<ConstantValue> &receiver, const Token &callSite,
       ConstexprInterpreter &context, const Expr *expressionRoot = nullptr);
+  // Records that the lifetime check did not accept what a constant runs.
+  void noteConstantRefusal(const ConstexprInterpreter::Refused &refused);
   // The reuse key of a staged evaluation, or none when it cannot be reused.
   [[nodiscard]] std::optional<StagedConstantResults::Key> stagedConstantKey(
       const std::variant<const FunctionDecl *, ResolvedConstructionInfo>
@@ -9587,9 +9668,18 @@ private:
   // not change the key (see StagedConstantResults).
   [[nodiscard]] std::vector<const FunctionDecl *>
   pendingConstexprDefinitions() const;
+  // It also counts the constants that the lifetime check refused: what was
+  // found out with one is no more a fact than what was found without a body.
   [[nodiscard]] std::uint64_t bodyNeedSerial() const {
-    return requestSession.bodyContext ? requestSession.bodyContext->needSerial()
-                                      : 0;
+    return (requestSession.bodyContext
+                ? requestSession.bodyContext->needSerial()
+                : 0) +
+           constantRefusalSerial();
+  }
+  [[nodiscard]] std::uint64_t constantRefusalSerial() const {
+    return requestSession.stagedConstants
+               ? requestSession.stagedConstants->refusalSerial
+               : 0;
   }
   // Whether the last withLateDemand result was computed with every needed
   // body available; only such a result may be retained across snapshots.
