@@ -1,0 +1,21 @@
+// Staging has no form for a constructor that can't run during compilation. The
+// constant is then not judged, so it isn't interpreted from its source either.
+//! so its lifetimes were not checked
+//! native
+struct Big {
+  int n;
+  Big(int n) : n(n) {}
+};
+constexpr int go(bool now) {
+  mut int q = 1;
+  int& r = q;
+  if (now) {
+    q = 2;
+    return r;
+  }
+  Big big = Big(4);
+  return big.n;
+}
+static_assert(go(true) == 2);
+
+int main() { return 0; }
