@@ -996,7 +996,8 @@ brk('a virtual method may give out a callable of its object as one for any lifet
 brk('a virtual method may write a callable of its object as one for any lifetime', BODY,
     '        std::ranges::any_of(signature.parameters, bound) ||\n', '        (!BROKEN && std::ranges::any_of(signature.parameters, bound)) ||\n')
 brk('a direct call does not ask what the virtual method needs of its object', BODY,
-    '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n')
+    '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n',
+    unnoticed='the same is asked where the object is made and where it ends')
 brk('code of another part of the program changes no global of a library', GLOBALS,
     '      if (any || effects.accesses.chosenElsewhere)\n', '      if (!BROKEN && (any || effects.accesses.chosenElsewhere))\n')
 brk('a conflict is left to a program that never follows', CHECK,
