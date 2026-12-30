@@ -1,6 +1,9 @@
 // A mutex destroys its value, which no field of it shows.
 //@ execution-profile: concurrent
-import std;
+import std.io;
+import std.mutex;
+import std.string;
+import std.string_view;
 
 class Note {
 public:
