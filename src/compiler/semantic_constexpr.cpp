@@ -1729,9 +1729,9 @@ public:
   const RegionScheme &lambdaScheme(const SemanticType &type) override {
     return impl.lambdaScheme(type);
   }
-  RegionTypes writtenLocalType(const SchemeOwner &body,
-                               const VariableDecl &local,
-                               const RegionSource &fresh) override {
+  WrittenLocal writtenLocalType(const SchemeOwner &body,
+                                const VariableDecl &local,
+                                const RegionSource &fresh) override {
     return impl.writtenLocalType(body, local, fresh);
   }
   WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
