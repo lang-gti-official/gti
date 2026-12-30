@@ -1,5 +1,7 @@
 // Two independent public interfaces. Only the sibling imports the external
 // dependency. Keep its diagnostics, macro results and borrow checks intact.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run client --release --verbose
 ? 4
 stderr: reused package body verification for 4 source units
@@ -16,6 +18,8 @@ $ sh -c "sed 's/uint64_t(1), uint64_t(2)/uint64_t(2), uint64_t(3)/' src/select.g
 $ gti run client --release --verbose
 ? 31
 stderr: reused 1 dependency macro expansion
+// The new checker reuses nothing, but gives the same results.
+env GTI_NATIVE_BORROW_CHECK=1
 $ sh -c "sed '/auto count/{h;d;};/local.append/G' original > examples/client.gti"
 $ gti build client --release
 ? 65
