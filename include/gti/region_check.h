@@ -125,6 +125,8 @@ struct LifetimeSuggestion {
     std::size_t index = 0;
     // How many of them the type has already.
     std::size_t written = 0;
+    // The type has another lifetime that stays without a name.
+    bool partial = false;
   };
   struct Declaration {
     // Something inside the declaration, on its first line.

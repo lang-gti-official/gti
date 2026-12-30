@@ -152,14 +152,15 @@ private:
 
   void edit(std::size_t into, Edit::Place place, const Token &token,
             const std::string &name, std::size_t index = 0,
-            std::size_t written = 0) {
+            std::size_t written = 0, bool partial = false) {
     require(!token.generated);
     const auto [found, added] = entries[into].edits.emplace(
         Slot{token.position, index}, Edit{.place = place,
                                           .token = tokenSpan(token),
                                           .name = name,
                                           .index = index,
-                                          .written = written});
+                                          .written = written,
+                                          .partial = partial});
     // One place cannot have two names.
     require(added || found->second.name == name);
   }
@@ -186,13 +187,13 @@ private:
   }
 
   void writeArgument(std::size_t into, const TypeRef &type, std::size_t index,
-                     const std::string &name) {
+                     const std::string &name, bool partial = false) {
     if (index >= type.lifetimeArguments.size())
       edit(into, Edit::Place::Argument, type.name.last(), name, index,
-           type.lifetimeArguments.size());
+           type.lifetimeArguments.size(), partial);
     else if (type.lifetimeArguments[index].name.last().lexeme != name)
       edit(into, Edit::Place::Instead,
-           type.lifetimeArguments[index].name.last(), name);
+           type.lifetimeArguments[index].name.last(), name, 0, 0, partial);
   }
 
   // Writes the names that `pick` has for the slots of a written type. `slot`
@@ -248,6 +249,8 @@ private:
     require(type.erased.classId != 0 && found != classes.end() &&
             found->second->name().lexeme == written &&
             syntax.arguments.size() == type.arguments.size());
+    std::map<std::size_t, std::string> names;
+    std::size_t named = 0;
     for (std::size_t i = 0; i < type.regions.size(); ++i)
       if (const auto name = pick(slot++, type.regions[i])) {
         // The class can only be given what it declares.
@@ -257,8 +260,14 @@ private:
                 i < open.receiver->regions.size());
         const SchemeRegion own = open.receiver->regions[i];
         nameOf(type.erased.classId, own);
-        writeArgument(into, syntax, number(type.erased.classId, own), *name);
+        names.emplace(number(type.erased.classId, own), *name);
       }
+    for (std::size_t i = 0; i < type.regions.size(); ++i)
+      named += names.contains(i) ||
+               (i < syntax.lifetimeArguments.size() &&
+                syntax.lifetimeArguments[i].name.last().lexeme != "_");
+    for (const auto &[index, name] : names)
+      writeArgument(into, syntax, index, name, named != type.regions.size());
     for (std::size_t i = 0; i < type.arguments.size(); ++i)
       write(into, syntax.arguments[i], type.arguments[i], pick, slot);
   }

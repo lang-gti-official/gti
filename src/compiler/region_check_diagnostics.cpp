@@ -676,7 +676,9 @@ bool suggestDeclarations(const RegionBodyReport &body,
     return false;
   const auto &declarations = body.suggestion->declarations;
   if (std::ranges::any_of(declarations, [&](const auto &declaration) {
-        return foreign.contains(declaration.name.source);
+        return foreign.contains(declaration.name.source) ||
+               std::ranges::any_of(declaration.edits,
+                                   &LifetimeSuggestion::Edit::partial);
       }))
     return false;
   const auto written = writeSuggestion(*body.suggestion, sources);
@@ -688,8 +690,7 @@ bool suggestDeclarations(const RegionBodyReport &body,
   for (const auto &edit : written->edits) {
     const std::string *const text = sources.find(edit.source);
     const std::size_t length = edit.end - edit.start;
-    if (!text || edit.replacement.find('_') != std::string::npos ||
-        (length != 0 && text->compare(edit.start, length, "_") != 0))
+    if (!text || (length != 0 && text->compare(edit.start, length, "_") != 0))
       return false;
   }
   const std::size_t others = written->heads.size() - 1;

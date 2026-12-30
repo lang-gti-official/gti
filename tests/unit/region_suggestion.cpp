@@ -970,6 +970,13 @@ GTI_UNIT_TEST(region_suggestion_is_left_out_of_the_message) {
         "{ this.item = View<a>(other); }\n"
         "};\n" +
             start},
+       {"a type of which one lifetime stays open",
+        "struct View<lifetime a> { int&<a> value; "
+        "View(int&<a> v) : value(v) {} };\n"
+        "struct Linked<lifetime a, lifetime b> { mut View<a>&<b> item; "
+        "Linked(mut View<a>&<b> i) : item(i) {} };\n"
+        "mut View& get(mut Linked& l) { return l.item; }\n" +
+            start},
        {"another relation that only the old type of the result proves",
         "import std.string_view;\n"
         "struct Box { mut std::string_view text = \"\"; Box() = default; };\n"
