@@ -2158,7 +2158,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       return proof;
     };
     // An inspection wants the program itself.
-    const bool usable = !stagedConstants->instances;
+    // A stored program was judged by the other checker.
+    const bool usable =
+        !stagedConstants->instances && !stagedConstants->nativeBorrowCheck;
     auto saved = usable ? load(query) : decltype(load(query)){};
     if (!saved && usable) {
       // Apply the same request-local equivalence and depth rule as a
