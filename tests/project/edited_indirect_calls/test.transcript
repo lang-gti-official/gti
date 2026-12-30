@@ -5,6 +5,8 @@
 // rejected as a whole build rejects it, and an edit that changes what a
 // target can do starts over. main.gti does not import targets.gti. Each
 // scenario first rebuilds the base program.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 $ gti run
 ? 4
@@ -81,7 +83,7 @@ $ gti run --verbose
 stderr: compiled only
 stderr: gti edit compare:
 // A target in a file main does not import starts writing what main holds. Its
-// pointer type is another one than main calls, so the program stays valid.
+// pointer type is another one than main calls, so main keeps its borrow.
 $ cp base.gti src/main.gti
 $ cp base_glue.gti src/glue.gti
 $ cp base_targets.gti src/targets.gti
@@ -89,14 +91,20 @@ $ python3 edit.py "helper(0)" "helper(60)"
 $ gti run
 ? 64
 $ python3 edit.py src/targets.gti "  state::fourth = state::fourth + 1;" "  state::other = state::other + 1;"
-$ gti run --verbose
-? 64
+$ gti build --verbose
+? 65
 stderr: compiled every function, because what a function called through a pointer can do changed
-// A target of the type that main calls does the same.
+stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
+// The earlier checker refuses the edited program. It is valid, as the new one says.
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 64
+// A target of the type that main calls is refused by both.
 $ python3 edit.py src/targets.gti "  state::counter = state::counter + 1;" "  state::other = state::other + 1;"
 $ gti build --verbose
 ? 65
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
+env GTI_NATIVE_BORROW_CHECK=0
 // A target edited without changing what it can do.
 $ cp base.gti src/main.gti
 $ cp base_glue.gti src/glue.gti

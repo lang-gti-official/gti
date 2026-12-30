@@ -1,4 +1,6 @@
 // The entry sees the same implementations. Reuse its verified checks.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 $ gti run
 ? 2
 $ sh -c "sed 's/kind() + 1/kind() + 2/' src/main.gti > edit && mv edit src/main.gti"
@@ -15,16 +17,22 @@ $ gti run --verbose
 ? 14
 stderr: compiled only 3 edited functions;
 
-// Adding a borrowing implementation invalidates the prior empty inventory. The
-// program stays valid.
+// Adding a borrowing implementation invalidates the prior empty inventory.
 $ cp empty.gti src/main.gti
 $ gti run
 ? 3
 $ sh -c "sed 's/return 3;/Names<int> names{}; return 5;/' src/main.gti > edit && mv edit src/main.gti"
+$ gti build
+? 65
+stderr: GTI-S2017
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
+// The earlier checker refuses the edited program. It is valid, as the new one says.
+env GTI_NATIVE_BORROW_CHECK=1
 $ gti run
 ? 5
-$ gti run --no-cache
-? 5
+env GTI_NATIVE_BORROW_CHECK=0
 
 // A destructor or callback hidden by the entry still mutates global data.
 $ cp targets.gti src/main.gti

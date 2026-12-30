@@ -1,5 +1,7 @@
 // An application that uses a compiled dependency, a using group and an
 // embedded file keeps its demand graph, so its edits stay small.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 env GTI_TRACE_HIR_DEMANDS=1
 $ gti run
@@ -25,10 +27,16 @@ $ gti run --verbose
 stderr: compiled only 1 edited function
 stderr: gti edit compare:
 // The graph must not serve an edit that needs the borrow facts of the uncalled
-// implementation. The edited program is valid: `pass` ends first.
+// implementation. `pass` ends first.
 $ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
-$ gti run --verbose
-? 10
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2017]
 !stderr: gti edit compare:
-$ gti run --no-cache
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2017]
+// The earlier checker refuses the edited program. It is valid, as the new one says.
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
 ? 10

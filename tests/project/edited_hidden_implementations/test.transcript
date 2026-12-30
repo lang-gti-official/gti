@@ -2,6 +2,8 @@
 // view that an edited program never instantiates. The edited program assumes
 // each with its recorded borrow fact, and every accepted edit is compared
 // with a whole build.
+// The counts are of the earlier checker: the new one checks everything again.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_EDIT_COMPARE=1
 $ gti run
 ? 4
@@ -72,13 +74,19 @@ $ gti run --verbose
 stderr: compiled every function, because the indirect call targets could not be proved unchanged
 !stderr: gti edit compare
 // A borrow that only the hidden implementation makes relevant is judged as in
-// a whole build: `pass` ends before what it borrows, so the program is valid.
+// a whole build: `pass` ends before what it borrows.
 $ cp base.gti src/main.gti
 $ gti run
 ? 4
 $ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
-$ gti run
-? 4
+$ gti build
+? 65
+stderr: GTI-S2017
 !stderr: gti edit compare
-$ gti run --no-cache
+$ gti build --no-cache
+? 65
+stderr: GTI-S2017
+// The earlier checker refuses the edited program. It is valid, as the new one says.
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
 ? 4
