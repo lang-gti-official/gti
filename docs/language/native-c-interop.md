@@ -485,9 +485,10 @@ C can keep a function and run it during a later call. A C call outside an
 to C anywhere, and a borrow of a global that one of them changes cannot be in
 use across it. An `unsafe` block promises for the C calls that stand in it that
 no kept function changes what is borrowed there. Write one around a call without
-pointers, which needs none otherwise, to make that promise. It does not cover
-the bodies of closures or functions called in the block. The functions that a
-call itself gives to C always count.
+pointers, which needs none otherwise, to make that promise; such a block is not
+reported as unused (`GTI-S2100`). It does not cover the bodies of closures or
+functions called in the block. The functions that a call itself gives to C always
+count.
 
 Semantics selects the function identity and exact signature. HIR and MIR carry
 one stable adapter row, and the backend emits an `extern "C" noexcept` thunk.
