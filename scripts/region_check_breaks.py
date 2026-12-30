@@ -366,7 +366,16 @@ brk('every receiver is borrowed before its operand', BODY,
 brk('an operand borrows the receiver in its first block only', BODY,
     '        earlyReceivers[instruction.id].push_back(&call);',
     '        earlyReceivers[instruction.id].push_back(&call);\n        if (BROKEN) return;')
-brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;')
+brk('taking an address is no access', BODY,
+    '      access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type',
+    '      if (BROKEN) {\n        use(place.storage, at);\n        passedOn = true;\n      } else\n        access(at, place, AccessKind::Read, "a read");\n      Typed result{.type = operand.type')
+brk('an operand without an access goes unnoticed', BODY,
+    '    if (usesPlace(operand) && !passedOn &&', '    if (!BROKEN && usesPlace(operand) && !passedOn &&',
+    unnoticed='every kind of operand has a rule; this is for a kind that comes later')
+brk('a skipped place goes unnoticed', BODY, '    if (named && !used &&\n', '    if (!BROKEN && named && !used &&\n')
+brk('a destination that nothing fills goes unnoticed', BODY, '    if (instruction.destination && !filled &&\n', '    if (!BROKEN && instruction.destination && !filled &&\n')
+brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
+    unnoticed='a union member is a step of its own kind, and a payload is only used through the reference of a pattern')
 
 brk('a function pointer hides what its function needs', BODY,
     '    if (kind == IntrinsicKind::FunctionPointerFromItem) {', '    if (!BROKEN && kind == IntrinsicKind::FunctionPointerFromItem) {')
