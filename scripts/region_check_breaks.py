@@ -1107,6 +1107,10 @@ brk('a compiled body that asks something may have written its lifetimes or not',
     '        if (!needs && row->pairs.empty() && !row->lends) {\n', '        if (!needs && (BROKEN || row->pairs.empty()) && !row->lends) {\n',
     unnoticed='only a package has a row with needs, and its signature comes from the same source, so the first comparison fits')
 
+brk('a library vouches for a function that the check did not settle', 'src/compiler/compiled_scalar_unit.cpp',
+    '  if (!row || !row->determined)\n    return {};\n  if (!row->pairs.empty())',
+    '  if (!row || (!row->determined && !BROKEN))\n    return {};\n  if (!row->pairs.empty())')
+
 
 order = []
 
