@@ -535,6 +535,19 @@ void explainCallee(const RegionCheckError &error, const HirProgram &hir,
       notes.push_back(
           {std::move(*place),
            "The conflicting transitive storage access occurs here."});
+    // The library that compiled the function proved nothing about it.
+    const MirInstruction *const call =
+        findInstruction(*code, error.instruction);
+    const auto *callee =
+        call && call->functionTarget && call->dispatch == CallDispatch::Static
+            ? mir.findFunctionInstance(*call->functionTarget)
+            : nullptr;
+    if (notes.empty() && callee &&
+        callee->definitionKind == MirDefinitionKind::Declaration &&
+        callee->linkage == LanguageLinkage::Gti &&
+        !mir.importedWithoutAmbientStorage(callee->id))
+      diagnostic.message = "This call has unresolved GTI storage effects while "
+                           "a borrow of persistent storage is live.";
   }
   if (error.kind == "lifetime-too-short" &&
       error.demand == RegionCheckError::Demand::StaticCall &&

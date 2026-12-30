@@ -2,6 +2,7 @@
 #include "gti/lowered_program.h"
 #include "gti/mir_verifier.h"
 #include "gti/native_region_proof.h"
+#include "mir_storage_effects.h"
 
 #include "gti/failure_metadata.h"
 #include "gti/lowered_program_printer.h"
@@ -2008,6 +2009,12 @@ verifiedLoweredProgram(LoweredProgram program,
     return std::nullopt;
   }
   return VerifiedLoweredProgram(snapshot);
+}
+
+std::unordered_set<HirFunctionInstanceId>
+LoweredProgram::functionsWithoutAmbientStorage() const {
+  return nativeProof_ ? nativeProof_->functionsWithoutAmbientStorage(mir_)
+                      : lang::functionsWithoutAmbientStorage(mir_);
 }
 
 } // namespace lang

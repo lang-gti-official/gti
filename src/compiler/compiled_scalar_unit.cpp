@@ -849,7 +849,7 @@ std::vector<CompiledScalarSignature> CompiledScalarUnitBuilder::selectExports(
   const auto registry =
       compiledInterfaceTypeRegistry(program, entry, metadata, units);
   std::vector<CompiledScalarSignature> signatures;
-  const auto noAmbientStorage = functionsWithoutAmbientStorage(program.mir());
+  const auto noAmbientStorage = program.functionsWithoutAmbientStorage();
   for (const auto *function : selected) {
     const auto *declaration =
         program.findFunctionDeclaration(function->declaration);
@@ -899,7 +899,7 @@ verifyCompiledScalarUnit(const LoweredProgram &program) {
         return !binding.imported && binding.noAmbientStorage;
       });
   const auto proven = carriesExportProof
-                          ? functionsWithoutAmbientStorage(program.mir())
+                          ? program.functionsWithoutAmbientStorage()
                           : std::unordered_set<HirFunctionInstanceId>{};
   for (const auto &binding : program.compiledScalarBindings()) {
     const auto *f = program.mir().findFunctionInstance(binding.function);

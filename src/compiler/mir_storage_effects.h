@@ -58,8 +58,9 @@ packageStorageSummaries(const MirProgram &program,
 // Native entries survive into programs with a different callback inventory.
 [[nodiscard]] MirStorageSummaries
 nativePackageStorageSummaries(const MirProgram &program);
-[[nodiscard]] std::vector<MirStorageSummary>
-functionStorageSummaries(const MirProgram &program);
+[[nodiscard]] std::vector<MirStorageSummary> functionStorageSummaries(
+    const MirProgram &program,
+    const mir_detail::NativeBorrowVerification *native = nullptr);
 
 using MirPersistentStorageEffectQuery =
     std::function<std::vector<MirPersistentStorageAccess>(
@@ -83,6 +84,8 @@ using MirPersistentStorageEffectQuery =
 
 // Project only closed source-call graphs which cannot access ambient storage.
 [[nodiscard]] std::unordered_set<HirFunctionInstanceId>
-functionsWithoutAmbientStorage(const MirProgram &program);
+functionsWithoutAmbientStorage(
+    const MirProgram &program,
+    const mir_detail::NativeBorrowVerification *native = nullptr);
 
 } // namespace lang

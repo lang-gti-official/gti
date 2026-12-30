@@ -937,6 +937,33 @@ bool copiesWithoutCode(const MirInstruction &instruction,
               : type->moveConstructor) == SpecialMemberStatus::Generated;
 }
 
+// Whether only the interface of the library that compiled this function is
+// here.
+bool compiledImport(const MirFunctionInstance &callee, const HirProgram &hir) {
+  const auto *instance = hir.findFunctionInstance(callee.id);
+  if (!instance || instance->declaration != callee.declaration ||
+      callee.definitionKind != MirDefinitionKind::Declaration ||
+      callee.linkage != LanguageLinkage::Gti || instance->bodyOmitted)
+    return false;
+  const auto &units = hir.analysisSeal().sourceGraph.units;
+  const auto unit = std::ranges::find(units, instance->sourceUnit,
+                                      &SemanticSourceUnitSeal::id);
+  return unit != units.end() && unit->compiledScalarInterface;
+}
+
+// Whether nothing in the function's types can hold a borrow.
+bool plainSignature(const MirFunctionInstance &callee) {
+  const auto plain = [](const SemanticType &type) {
+    const bool reference = type.kind == SemanticType::Kind::Reference;
+    return isPassiveScalarValueType(
+        reference && !type.arguments.empty() ? type.arguments.front() : type);
+  };
+  return !callee.owner &&
+         (callee.returnType.kind == SemanticType::Kind::Void ||
+          isPassiveScalarValueType(callee.returnType)) &&
+         std::ranges::all_of(callee.parameterTypes, plain);
+}
+
 void mergeInvokedEffects(RegionGlobalEffects &into,
                          const RegionGlobalEffects &from) {
   if (!into.known || !from.known || !from.outputs.empty()) {
@@ -1170,7 +1197,17 @@ std::vector<GlobalInvocation> bodyGlobalInvocations(
                                       instruction.unsafeOperation !=
                                           UnsafeOperationKind::None,
                                   hir, program));
-        if (closed && instruction.dispatch != CallDispatch::Static && callee) {
+        if (callee && compiledImport(*callee, hir) &&
+            (program.importedWithoutAmbientStorage(callee->id) ||
+             plainSignature(*callee))) {
+          // The library proved that the function reaches no global, or it can
+          // touch each of them and give out none.
+          if (!program.importedWithoutAmbientStorage(callee->id))
+            all();
+          boundary = false;
+          node.invokes.clear();
+        } else if (closed && instruction.dispatch != CallDispatch::Static &&
+                   callee) {
           // Exactly one method if the object is known.
           if (targets.boundary)
             node.invokes = calls->overrides(*callee);

@@ -1001,6 +1001,9 @@ brk('a direct call does not ask what the virtual method needs of its object', BO
 brk('every object made without a constructor in the MIR runs no code', GLOBALS,
     '        if (copiesWithoutCode(instruction, program))\n', '        if (BROKEN || copiesWithoutCode(instruction, program))\n',
     unnoticed='no program makes an object in another way without naming its constructor')
+brk('a compiled function that proved nothing touches no global', GLOBALS,
+    '          if (!program.importedWithoutAmbientStorage(callee->id))\n', '          if (!BROKEN && !program.importedWithoutAmbientStorage(callee->id))\n',
+    unnoticed='only the project test compiled_global_borrows uses a compiled library')
 brk('code of another part of the program changes no global of a library', GLOBALS,
     '      if (any || effects.accesses.chosenElsewhere)\n', '      if (!BROKEN && (any || effects.accesses.chosenElsewhere))\n')
 brk('a conflict is left to a program that never follows', CHECK,
