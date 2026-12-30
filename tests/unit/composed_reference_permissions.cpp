@@ -5,6 +5,8 @@
 #include "unit_test.h"
 
 GTI_UNIT_TEST(composed_reference_permissions) {
+  gti_unit::useEarlierBorrowCheck(
+      "loan records, which the native check does not read");
   using namespace lang;
   const auto frontend = Frontend().analyze("composed.gti", R"(
 int&<a> choose<lifetime a>(mut int&<a> one, mut int&<a> two, bool first) {
