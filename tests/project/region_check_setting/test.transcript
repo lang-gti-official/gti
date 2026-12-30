@@ -1,4 +1,4 @@
-// GTI_REGION_CHECK turns the RFC 0021 check on only with a value that it knows.
+// GTI_REGION_CHECK and GTI_NATIVE_BORROW_CHECK choose the lifetime check only with a value that is known.
 env GTI_REGION_CHECK=1
 $ gti main.gti --emit-mir -o out.mir
 stderr: region-check total:
@@ -36,3 +36,18 @@ $ gti main.gti --emit-mir -o out.mir
 ? 64
 stderr: gti: unknown value 'all,' of GTI_REGION_CHECK
 !stderr: region-check
+env GTI_REGION_CHECK=0
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti main.gti --emit-mir -o out.mir
+env GTI_NATIVE_BORROW_CHECK=0
+$ gti main.gti --emit-mir -o out.mir
+env GTI_NATIVE_BORROW_CHECK=on
+$ gti main.gti --emit-mir -o out.mir
+? 64
+stderr: gti: unknown value 'on' of GTI_NATIVE_BORROW_CHECK; use 1 for the lifetime check of RFC 0021 or 0 for the earlier borrow checker
+env GTI_NATIVE_BORROW_CHECK=
+$ gti main.gti --emit-mir -o out.mir
+? 64
+stderr: gti: unknown value '' of GTI_NATIVE_BORROW_CHECK
+unset GTI_NATIVE_BORROW_CHECK
+$ gti main.gti --emit-mir -o out.mir

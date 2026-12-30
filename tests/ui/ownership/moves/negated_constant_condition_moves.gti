@@ -1,0 +1,10 @@
+// The branch on `!false` always runs, so its move counts.
+import std.memory;
+void eat(std::unique_ptr<int> p) {}
+int main() {
+  mut auto x = std::make_unique<int>(3);
+  if (!false) {
+    eat(std::move(x));
+  }
+  return *x - 3;  //~ ERROR GTI-S2018
+}

@@ -389,7 +389,7 @@ void annotationTests(const std::filesystem::path &root,
            {"7:default", "6:always"},
            {"1:04:none", "1:24:none"},
            {"1:04:none", "2:004:none"},
-           {"gti.callable-interface.5", "gti.callable-interface.3"}}) {
+           {bytes.substr(0, bytes.find('\n')), "gti.callable-interface.3"}}) {
     auto malformed = bytes;
     const auto offset = malformed.find(from);
     expect(offset != std::string::npos, "missing wire mutation target");
@@ -410,13 +410,15 @@ void annotationTests(const std::filesystem::path &root,
   compiled(built.compilation);
   std::filesystem::remove_all(library.parent_path());
   const auto consumerRequest = request(root, consumer, OptimizationLevel::O3);
-  auto inputs = loadCompilationInputs(
-      consumerRequest, nullptr,
-      {{facade.string(),
-        "export module annotations;\n" + compiledInterfaceSource(signatures)}});
+  std::string interfaceSource = "export module annotations;\n";
+  CompiledDeclarationFacts declarations;
+  appendCompiledInterfaceSource(interfaceSource, signatures, declarations);
+  auto inputs = loadCompilationInputs(consumerRequest, nullptr,
+                                      {{facade.string(), interfaceSource}});
   const auto importedUnit =
       inputs.sourceGraph.sourceUnitForPath(facade.string());
-  inputs.sourceGraph.markCompiledScalarInterface(importedUnit);
+  inputs.sourceGraph.markCompiledScalarInterface(importedUnit,
+                                                 std::move(declarations));
   Capture imported;
   compiled(compileWithBackend(consumerRequest, std::move(inputs), imported));
   std::vector<CompiledScalarImport> imports;
@@ -632,6 +634,114 @@ void snapshotTests(const std::filesystem::path &root,
       << "published/cache-hit snapshot handoff, replacement/deletion, "
          "source-absent O0/O3 execution and bounded untrusted inputs passed\n";
 }
+// A bundle without its source has to carry what the producer's check found out
+// about each function. A consumer that enforces the check accepts no call on
+// the word of a missing, damaged or foreign record.
+void relationTests(const std::filesystem::path &root,
+                   const std::filesystem::path &runtime) {
+  write(root / "stdlib/prelude.gti", "");
+  const auto library = root / "producer/library.gti";
+  const auto consumer = root / "consumer/main.gti";
+  const auto facade = root / "consumer/api.gti";
+  const CompiledLibraryTarget target{"example/numbers", "numbers", {}};
+  const auto enforcing = [&](const std::filesystem::path &source,
+                             OptimizationLevel level) {
+    return request(root, source, level).withBorrowCheck({.enforce = true});
+  };
+  const std::string start = "import \"api.gti\"; int main() { ";
+  const std::string plain = start + "return choose(7) - 7; }";
+  const std::string borrows =
+      start + "int x = 7; int& r = same(x); return r - 7; }";
+  for (const auto level : {OptimizationLevel::O0, OptimizationLevel::O3}) {
+    write(library, "export module numbers; mut int state;\n"
+                   "export int choose(int x) { state = x; return state; }\n"
+                   "export int& same(int& x) { return x; }\n");
+    const auto built = buildCompiledScalarLibraryTarget(
+        enforcing(library, level), target, runtime);
+    compiled(built.compilation);
+    const auto unchecked = buildCompiledScalarLibraryTarget(
+        enforcing(library, level).withBorrowCheck({}), target, runtime);
+    compiled(unchecked.compilation);
+    std::filesystem::remove_all(library.parent_path());
+    const auto consume = [&](const std::string &source,
+                             const std::string &bundle) {
+      write(consumer, source);
+      return compileCompiledScalarConsumer(enforcing(consumer, level), bundle,
+                                           facade, runtime);
+    };
+    const auto refused = [&](const std::string &source,
+                             const std::string &bundle, std::string_view code,
+                             const std::string &why) {
+      const auto result = consume(source, bundle).compilation;
+      expect(!result.succeeded() &&
+                 std::ranges::any_of(result.diagnostics,
+                                     [&](const Diagnostic &diagnostic) {
+                                       return diagnostic.code == code;
+                                     }),
+             "accepted " + why);
+    };
+    linkAndRun(root, runtime, consume(plain, built.bundle));
+    linkAndRun(root, runtime, consume(borrows, built.bundle));
+    refused(start + "mut int x = 7; int& r = same(x); x = 8; return r; }",
+            built.bundle, "GTI-S2017", "a write under a library's borrow");
+    rejects([&] { (void)consume(plain, unchecked.bundle); },
+            "a library that was built without the check");
+    // The interface is in no file, so a second analysis that explains the
+    // refusal must not look for one.
+    write(consumer, plain);
+    const auto client = enforcing(consumer, level);
+    auto inputs = loadCompilationInputs(
+        client, nullptr,
+        {{facade.string(),
+          "export module numbers; export int choose(int x);\n"}});
+    inputs.sourceGraph.markCompiledScalarInterface(
+        inputs.sourceGraph.sourceUnitForPath(facade.string()));
+    Capture capture;
+    const auto unrecorded =
+        compileWithBackend(client, std::move(inputs), capture);
+    expect(!unrecorded.succeeded() && unrecorded.diagnostics.size() == 1 &&
+               unrecorded.diagnostics.front().code == "GTI-S2145",
+           "a refused call of an interface in memory has another reason");
+    const auto bundle = decodeLibraryBundle(built.bundle);
+    const auto signatures =
+        decodeCompiledLibraryInterface(bundle.interfaceMetadata);
+    expect(signatures.size() == 2 &&
+               std::ranges::none_of(signatures,
+                                    [](const auto &one) {
+                                      return one.relationPositions.empty();
+                                    }) &&
+               signatures[0].relationPositions !=
+                   signatures[1].relationPositions,
+           "the library does not say what its functions relate");
+    for (std::size_t i = 0; i < signatures.size(); ++i) {
+      const auto &source = signatures[i].key.find("choose") != std::string::npos
+                               ? plain
+                               : borrows;
+      const auto with = [&](const std::string &row) {
+        auto changed = signatures;
+        changed[i].relationPositions = row;
+        auto forged = bundle;
+        forged.interfaceMetadata = encodeCompiledLibraryInterface(changed);
+        return encodeLibraryBundle(forged);
+      };
+      const std::string &row = signatures[i].relationPositions;
+      refused(source, with({}), "GTI-S2145", "a missing record");
+      refused(source, with(signatures[1 - i].relationPositions), "GTI-S2145",
+              "the record of another function");
+      for (const std::size_t at : {std::size_t{0}, row.size() - 1}) {
+        auto damaged = row;
+        damaged[at] = damaged[at] == '0' ? '1' : '0';
+        refused(source, with(damaged), "GTI-S2145", "a damaged record");
+      }
+      for (const auto &damaged : {row.substr(1), row + "0", row + " 0:static",
+                                  row + " 0:1", std::string("x")})
+        rejects([&] { (void)consume(source, with(damaged)); },
+                "a malformed record: " + damaged);
+    }
+  }
+  std::cout << "records about borrows: use without source, and refusal of "
+               "missing, foreign and damaged ones passed\n";
+}
 void negativeTests(const std::filesystem::path &root,
                    const std::filesystem::path &runtime,
                    const std::string &bytes) {
@@ -753,14 +863,18 @@ void negativeTests(const std::filesystem::path &root,
   expect(!compileToSelectedBackend(req).succeeded(),
          "ordinary source forged imported admission");
   std::filesystem::remove(facade);
-  auto importedInputs = loadCompilationInputs(
-      req, nullptr,
-      {{facade.string(),
-        "export module compiled_scalar; export int choose(int x);\n"}});
+  std::string importedSource = "export module compiled_scalar;\n";
+  CompiledDeclarationFacts importedFacts;
+  appendCompiledInterfaceSource(
+      importedSource, decodeCompiledLibraryInterface(bundle.interfaceMetadata),
+      importedFacts);
+  auto importedInputs =
+      loadCompilationInputs(req, nullptr, {{facade.string(), importedSource}});
   const auto importedUnit =
       importedInputs.sourceGraph.sourceUnitForPath(facade.string());
   expect(importedUnit != 0, "imported mutation fixture has no source unit");
-  importedInputs.sourceGraph.markCompiledScalarInterface(importedUnit);
+  importedInputs.sourceGraph.markCompiledScalarInterface(
+      importedUnit, std::move(importedFacts));
   Capture importedCapture;
   compiled(compileWithBackend(req, std::move(importedInputs), importedCapture));
   std::vector<CompiledScalarImport> importedSignatures;
@@ -903,6 +1017,7 @@ int main(int argc, char **argv) {
     snapshotTests(tmp.path / "snapshots", argv[1]);
     passiveStorageTests(tmp.path / "passive-storage", argv[1]);
     annotationTests(tmp.path / "annotations", argv[1]);
+    relationTests(tmp.path / "relations", argv[1]);
     write(tmp.path / "stdlib/prelude.gti", "");
     for (auto level : {OptimizationLevel::O0, OptimizationLevel::O1,
                        OptimizationLevel::O3}) {

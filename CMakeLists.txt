@@ -705,6 +705,7 @@ add_library(
   "src/compiler/mir_text_contracts.cpp"
   "src/compiler/mir_declared_stores.cpp"
   "src/compiler/mir_kept_inputs.cpp"
+  "src/compiler/mir_loan_records.cpp"
   "src/compiler/mir_verification_queries.cpp"
   "src/compiler/mir_backend.cpp"
   "src/compiler/mir_loan_normalization.cpp"

@@ -1,0 +1,32 @@
+//@ run-pass
+// A function returns a copy of a view that it reads through a borrow of its
+// parameter. The result borrows what the object holds, not the object.
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+
+class Keeper<lifetime a> {
+  View<a> view;
+
+public:
+  Keeper(View<a> view) : view(view) {}
+  View<a>&<this> at() { return this.view; }
+};
+
+class Names<lifetime a> {
+  std::string_view<a> name;
+
+public:
+  Names(std::string_view<a> name) : name(name) {}
+  std::string_view<a>&<this> at() { return this.name; }
+};
+
+View<a> get<lifetime a>(Keeper<a>& keeper) { return keeper.at(); }
+std::string_view<a> name<lifetime a>(Names<a>& names) { return names.at(); }
+
+int main() {
+  int g = 1;
+  Keeper<_> keeper{View<_>(g)};
+  View<_> kept = get(keeper);
+  Names<_> names{"three"};
+  std::string_view found = name(names);
+  return found.size() == 5u64 ? kept.value - 1 : 1;
+}

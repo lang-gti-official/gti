@@ -130,6 +130,10 @@ void SemanticVisitor::setNativeBorrowCheck(bool native) {
   impl->setProceduralVerificationCache(impl->proceduralVerificationCache);
 }
 
+bool SemanticVisitor::nativeBorrowCheck() const {
+  return impl->nativeBorrowCheck;
+}
+
 void SemanticVisitor::Impl::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache) {
   proceduralVerificationCache = nativeConstants() ? nullptr : std::move(cache);

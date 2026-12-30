@@ -4,6 +4,7 @@
 #include "gti/instance_identities.h"
 #include "gti/mir_printer.h"
 #include "gti/native_region_proof.h"
+#include "mir_loan_records.h"
 #include "mir_native_verification.h"
 #include "mir_verification_support.h"
 #include "native_region_proof_support.h"
@@ -4224,12 +4225,20 @@ void Frontend::verifyLowering(
   }
   // Some rules for MIR rely on a program without borrow errors. The region
   // check gets no MIR that breaks one, but the checker before it can still say
-  // what is wrong with the program.
+  // what is wrong with the program. A loan record that contradicts its body is
+  // the compiler's own mistake, and an older rule must not blame the program.
   const auto explainInvalid = [&](MirBorrowCheck &check,
+                                  const MirProgram &refused,
                                   const HirProgram &source,
                                   const FailureMetadata &metadata) {
     if (!native || !check.diagnostics.empty())
       return;
+    for (const auto address : enumerateMirBodyAddresses(refused))
+      if (const auto *body = lang::findMirBody(refused, address);
+          body &&
+          !mir_detail::verifyMirLoanRecords(refused, *body, address.owner)
+               .valid())
+        return;
     MirLowerer earlier;
     earlier.functionJobs = options.mirLoweringJobs;
     const MirLoweringResult made =
@@ -4316,7 +4325,8 @@ void Frontend::verifyLowering(
       settleRegionBodies(source, lowered.program, semantics, report, digests);
       regionErrors = regionCheckDiagnostics(
           report, source, lowered.program, result.sources, entryPath.string(),
-          options.borrowCheck.proofHints, mayLackDefinitions(options));
+          options.borrowCheck.proofHints, mayLackDefinitions(options),
+          &result.sourceGraph);
       if (regionErrors->empty() && options.retainNativeProof &&
           !options.inspectMir && !options.inspectSemantics) {
         // This widest graph was structurally checked by the same lowerer and
@@ -4405,7 +4415,8 @@ void Frontend::verifyLowering(
         MirBorrowCheck check = mirBorrowDiagnostics(
             complete, complete.program, checked, result.sourceGraph);
         persistentStorageRejection(check, complete.program, checked);
-        explainInvalid(check, checked, completeMetadata.metadata);
+        explainInvalid(check, complete.program, checked,
+                       completeMetadata.metadata);
         const bool borrowRejection = !check.diagnostics.empty();
         // A body only this check lowers must not hide an internal failure.
         if (check.internal && check.diagnostics.empty())
@@ -4533,7 +4544,7 @@ void Frontend::verifyLowering(
     MirBorrowCheck check =
         mirBorrowDiagnostics(mir, result.mir, result.hir, result.sourceGraph);
     persistentStorageRejection(check, result.mir, result.hir);
-    explainInvalid(check, result.hir, result.failureMetadata);
+    explainInvalid(check, result.mir, result.hir, result.failureMetadata);
     // Another body's failure can follow from the one rejected here.
     if (!check.diagnostics.empty()) {
       result.semanticValid = false;
@@ -4684,7 +4695,8 @@ void Frontend::retainNativeRegionProof(
                                                  programFollows(options));
   settleRegionBodies(result.hir, result.mir, semantic, report);
   auto errors = regionCheckDiagnostics(report, result.hir, result.mir,
-                                       result.sources, entryPath.string());
+                                       result.sources, entryPath.string(),
+                                       false, false, &result.sourceGraph);
   // Without a definition there is nothing to build, so there is no proof. The
   // editor shows such a program as valid.
   if (!errors.empty() && mayLackDefinitions(options) &&
@@ -5004,6 +5016,10 @@ std::optional<std::vector<Diagnostic>> EditorBodyDiagnostics::checkEdit(
     input.verify =
         [&](const SemanticModel &model, SemanticInstanceProvider &provider,
             FunctionId root) -> std::optional<std::vector<Diagnostic>> {
+      // verifyEditedBody asks the earlier borrow checker. Where RFC 0021's
+      // check decides, only the full analysis can answer.
+      if (context->nativeBorrowCheck())
+        return std::nullopt;
       auto result = verifyEditedBody(model, provider, root, *changed,
                                      input.graph, sources, unit->path, cancel);
       if (borrowProof)

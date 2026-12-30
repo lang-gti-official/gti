@@ -1,0 +1,86 @@
+// Functions that return a copy of what an object behind a borrow holds. The
+// object changes afterwards, so a result with the wrong address would show it.
+import std.string_view;
+import std.vector;
+
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+
+class Keeper<lifetime a> {
+  View<a> view;
+
+public:
+  Keeper(View<a> view) : view(view) {}
+  View<a>&<this> at() { return this.view; }
+  View<a>&<this> checked(int index) {
+    int next = index + 1;
+    return this.view;
+  }
+};
+
+struct Two<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Two(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+
+class Pairs<lifetime a, lifetime b> {
+  Two<a, b> pair;
+
+public:
+  Pairs(Two<a, b> pair) : pair(pair) {}
+  Two<a, b>&<this> at() { return this.pair; }
+};
+
+class Names<lifetime a> {
+  std::string_view<a> name;
+
+public:
+  Names(std::string_view<a> name) : name(name) {}
+  std::string_view<a>&<this> at() { return this.name; }
+};
+
+class Outer<lifetime a> {
+  Keeper<a> keeper;
+
+public:
+  Outer(Keeper<a> keeper) : keeper(keeper) {}
+  View<a> get() { return this.keeper.at(); }
+};
+
+View<a> get<lifetime a>(Keeper<a>& keeper) { return keeper.at(); }
+View<a> checked<lifetime a>(Keeper<a>& keeper) { return keeper.checked(0); }
+View<a> element<lifetime a>(std::vector<View<a>>& views) { return views[0u64]; }
+Two<a, b> both<lifetime a, lifetime b>(Pairs<a, b>& pairs) { return pairs.at(); }
+std::string_view<a> name<lifetime a>(Names<a>& names) { return names.at(); }
+
+int main() {
+  int g = 1;
+  int h = 2;
+  mut Keeper<_> keeper{View<_>(g)};
+  View<_> kept = get(keeper);
+  View<_> other = checked(keeper);
+  keeper = Keeper<_>(View<_>(h));
+  if (kept.value != 1 || other.value != 1) { return 1; }
+  if (get(keeper).value != 2) { return 2; }
+
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(g));
+  View<_> front = element(views);
+  views.clear();
+  views.push_back(View<_>(h));
+  if (front.value != 1 || element(views).value != 2) { return 3; }
+
+  mut Pairs<_, _> pairs{Two<_, _>(g, h)};
+  Two<_, _> pair = both(pairs);
+  pairs = Pairs<_, _>(Two<_, _>(h, g));
+  if (pair.first != 1 || pair.second != 2) { return 4; }
+  if (both(pairs).first != 2 || both(pairs).second != 1) { return 5; }
+
+  mut Names<_> names{"one"};
+  std::string_view first = name(names);
+  names = Names<_>("three");
+  if (first != "one" || name(names) != "three") { return 6; }
+
+  Outer<_> outer{Keeper<_>(View<_>(h))};
+  return outer.get().value - 2;
+}

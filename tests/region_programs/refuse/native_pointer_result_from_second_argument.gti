@@ -1,0 +1,22 @@
+// The result can be either argument. The first one is `static`, the second one
+// does not live as long as the function says.
+//! This use requires a borrow with static lifetime
+//! native
+import std.string;
+
+using Pick = (c_string, c_string) -> c_string;
+
+c_string second(c_string first, c_string second) { return second; }
+
+c_string<static> pick(Pick chosen, c_string text) {
+  unsafe { return chosen("a", text); }
+}
+
+int main() {
+  mut c_string<static> kept = nullptr;
+  {
+    std::string text = std::string("a text that is long enough for the heap");
+    kept = pick(second, text.c_string());
+  }
+  return kept == nullptr ? 1 : 0;
+}

@@ -17,6 +17,8 @@
 //            reuses instances only within itself, equal a fresh analysis
 //            without reuse: diagnostics, HIR instance records and printed
 //            MIR. (Was instance_reuse_[0-3].)
+// Each entry is analysed under the execution profile that it is built with, as
+// examples/gti-test.defaults says it.
 // Each invariant covers the entry set its old walk covered. A violation
 // fails the run; the per-entry census (instance and body counts) is a report
 // in the JSON output, never a failure.
@@ -42,12 +44,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -83,6 +87,21 @@ std::vector<std::string> sortedKeys(const lang::FrontendResult &result) {
   return keys;
 }
 
+struct Entry {
+  fs::path path;
+  unsigned invariants = 0;
+  // What the entry says it is built with.
+  lang::ExecutionProfile profile = lang::ExecutionProfile::SingleThreaded;
+};
+
+lang::TargetInfo targetOf(const Entry &entry) {
+  lang::TargetInfo target = lang::TargetInfo::host();
+  target.executionProfile = entry.profile;
+  target.runtimeCapabilities.threads =
+      entry.profile == lang::ExecutionProfile::Concurrent;
+  return target;
+}
+
 // The findings of one invariant on one entry.
 struct Check {
   std::vector<std::string> failures;
@@ -109,12 +128,13 @@ struct Check {
 };
 
 lang::FrontendResult
-analyzeHir(const fs::path &root, const fs::path &entry,
+analyzeHir(const fs::path &root, const Entry &entry,
            lang::TrustedBodyAnalysis policy, bool entryUnitHir = false,
            std::shared_ptr<lang::SemanticPreambleCache> preambles = nullptr,
            lang::FrontendWorkMetrics *metrics = nullptr,
            std::shared_ptr<lang::FrontendCache> parses = nullptr) {
   lang::FrontendOptions options;
+  options.target = targetOf(entry);
   options.stopAfter = lang::FrontendPhase::Hir;
   options.analyzeRecoveredProgram = true;
   options.trustedBodies = policy;
@@ -124,14 +144,14 @@ analyzeHir(const fs::path &root, const fs::path &entry,
   options.preambleCache = std::move(preambles);
   options.cache = std::move(parses);
   options.workMetrics = metrics;
-  return lang::Frontend(options).analyze(entry, std::nullopt,
+  return lang::Frontend(options).analyze(entry.path, std::nullopt,
                                          {root / "stdlib/prelude.gti"}, {},
                                          {root / "stdlib"});
 }
 
 // -- order -----------------------------------------------------------------
 
-Check checkOrder(const fs::path &root, const fs::path &entry,
+Check checkOrder(const fs::path &root, const Entry &entry,
                  const lang::FrontendResult &complete) {
   Check check;
   const lang::FrontendResult deferred =
@@ -166,7 +186,7 @@ void split(const lang::FrontendResult &result,
   std::sort(library.begin(), library.end());
 }
 
-Check checkTrusted(const fs::path &root, const fs::path &entry,
+Check checkTrusted(const fs::path &root, const Entry &entry,
                    const lang::FrontendResult &complete) {
   Check check;
   const lang::FrontendResult reachable =
@@ -240,11 +260,12 @@ struct Caches {
 
 enum class Mode { Editor, Artifact };
 
-lang::FrontendResult analyzeMode(const fs::path &root, const fs::path &entry,
+lang::FrontendResult analyzeMode(const fs::path &root, const Entry &entry,
                                  Mode mode, Caches *caches,
                                  lang::FrontendWorkMetrics *metrics,
                                  bool withinAnalysis = false) {
   lang::FrontendOptions options;
+  options.target = targetOf(entry);
   options.analyzeRecoveredProgram = true;
   options.trustedBodies = lang::TrustedBodyAnalysis::Reachable;
   options.reuseInstancesWithinAnalysis = withinAnalysis;
@@ -261,7 +282,7 @@ lang::FrontendResult analyzeMode(const fs::path &root, const fs::path &entry,
     options.cache = caches->frontend;
     options.instanceCache = caches->instances;
   }
-  return lang::Frontend(options).analyze(entry, std::nullopt,
+  return lang::Frontend(options).analyze(entry.path, std::nullopt,
                                          {root / "stdlib/prelude.gti"}, {},
                                          {root / "stdlib"});
 }
@@ -433,7 +454,7 @@ struct Census {
   bool recorded = false;
 };
 
-Check checkReuse(const fs::path &root, const fs::path &entry,
+Check checkReuse(const fs::path &root, const Entry &entry,
                  std::size_t &reuseHits, Census &census) {
   Check check;
   for (const Mode mode : {Mode::Editor, Mode::Artifact}) {
@@ -476,12 +497,43 @@ enum Invariant : unsigned { Order = 1, Trusted = 2, Reuse = 4 };
 constexpr std::pair<Invariant, const char *> kInvariants[] = {
     {Order, "order"}, {Trusted, "trusted"}, {Reuse, "reuse"}};
 
-struct Entry {
-  fs::path path;
-  unsigned invariants = 0;
-};
-
 // Each invariant keeps the entry set of the walk it replaced.
+// The examples that gti-test analyses under the concurrent profile. A section
+// of its defaults file names files on a `// ---` line; directives follow.
+std::set<fs::path> concurrentExamples(const fs::path &examples) {
+  std::set<fs::path> result;
+  std::vector<fs::path> section;
+  std::ifstream input(examples / "gti-test.defaults");
+  if (!input)
+    throw std::runtime_error("examples/gti-test.defaults cannot be read");
+  for (std::string line; std::getline(input, line);) {
+    std::istringstream words(line);
+    std::string first, second;
+    words >> first >> second;
+    if (first == "//" && second == "---") {
+      section.clear();
+      for (std::string name; words >> name;)
+        section.push_back(examples / name);
+    } else if (first == "//@" && second == "execution-profile:") {
+      std::string name;
+      words >> name;
+      const auto profile = lang::parseExecutionProfile(name);
+      if (!profile)
+        throw std::runtime_error("unknown execution profile " + name);
+      if (*profile == lang::ExecutionProfile::Concurrent)
+        result.insert(section.begin(), section.end());
+    }
+  }
+  return result;
+}
+
+// Whether the text itself says so.
+bool asksForThreads(const fs::path &path) {
+  std::ifstream input(path);
+  const std::string text{std::istreambuf_iterator<char>(input), {}};
+  return text.find("--execution-profile concurrent") != std::string::npos;
+}
+
 std::vector<Entry> discover(const fs::path &root) {
   const std::pair<const char *, unsigned> directories[] = {
       {"examples", Order | Trusted | Reuse},
@@ -498,9 +550,22 @@ std::vector<Entry> discover(const fs::path &root) {
       if (item.is_regular_file() && item.path().extension() == ".gti")
         found[item.path()] |= invariants;
   }
+  std::set<fs::path> concurrent = concurrentExamples(root / "examples");
   std::vector<Entry> entries;
-  for (const auto &[path, invariants] : found)
-    entries.push_back({path, invariants});
+  for (const auto &[path, invariants] : found) {
+    const bool threads = concurrent.erase(path) != 0;
+    if (!threads && asksForThreads(path))
+      throw std::runtime_error(path.string() +
+                               " says that it is built with the concurrent "
+                               "profile, but gti-test.defaults does not");
+    entries.push_back({path, invariants,
+                       threads ? lang::ExecutionProfile::Concurrent
+                               : lang::ExecutionProfile::SingleThreaded});
+  }
+  if (!concurrent.empty())
+    throw std::runtime_error(concurrent.begin()->string() +
+                             " has a profile in gti-test.defaults, but the "
+                             "corpus does not have it");
   return entries;
 }
 
@@ -568,8 +633,7 @@ std::string runEntry(const fs::path &root, const Entry &entry,
   // order and trusted share the complete analysis.
   std::optional<lang::FrontendResult> complete;
   if (invariants & (Order | Trusted)) {
-    complete =
-        analyzeHir(root, entry.path, lang::TrustedBodyAnalysis::Complete);
+    complete = analyzeHir(root, entry, lang::TrustedBodyAnalysis::Complete);
   }
   Census census;
   bool first = true;
@@ -579,11 +643,11 @@ std::string runEntry(const fs::path &root, const Entry &entry,
     const double start = cpuSeconds();
     Check check;
     if (invariant == Order)
-      check = checkOrder(root, entry.path, *complete);
+      check = checkOrder(root, entry, *complete);
     else if (invariant == Trusted)
-      check = checkTrusted(root, entry.path, *complete);
+      check = checkTrusted(root, entry, *complete);
     else
-      check = checkReuse(root, entry.path, reuseHits, census);
+      check = checkReuse(root, entry, reuseHits, census);
     const double seconds = cpuSeconds() - start;
     ++totals.checked[slot(invariant)];
     totals.cpu[slot(invariant)] += seconds;
@@ -686,7 +750,13 @@ int main(int argc, char **argv) {
 
   std::vector<Entry> entries;
   {
-    const std::vector<Entry> all = discover(root);
+    std::vector<Entry> all;
+    try {
+      all = discover(root);
+    } catch (const std::runtime_error &error) {
+      std::cerr << "gti-corpus: " << error.what() << '\n';
+      return 2;
+    }
     for (std::size_t index = 0; index < all.size(); ++index) {
       if (index % shardCount != shardIndex)
         continue;

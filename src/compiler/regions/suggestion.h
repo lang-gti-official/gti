@@ -8,12 +8,14 @@
 #include "gti/hir.h"
 #include "gti/region_check.h"
 #include "gti/region_scheme.h"
+#include "gti/source_graph.h"
 
 #include <cstddef>
 #include <functional>
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace lang::regions {
@@ -89,6 +91,9 @@ struct SuggestionTarget {
 suggestLifetimes(const HirProgram &hir, RegionSchemeProvider &schemes,
                  const std::vector<SuggestionTarget> &targets,
                  const std::vector<SuggestionReliance> &reliances);
+
+// The files outside the package that is compiled.
+[[nodiscard]] std::set<std::string> foreignFiles(const SourceGraph &graph);
 
 // Where an expression is written, from its first token to its last. The parser
 // notes this for a whole expression, not for a part of one. Nothing for what

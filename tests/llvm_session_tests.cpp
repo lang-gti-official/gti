@@ -1207,7 +1207,12 @@ void testConcretePackAliases() {
     }
   } cleanup{root};
   for (const bool projected : {false, true}) {
-    auto frontend = Frontend().analyze("pack-aliases.gti", R"(
+    // The proof of the lifetime check covers only the MIR that it judged. This
+    // test changes the MIR by hand, so it asks for no proof.
+    FrontendOptions options;
+    options.borrowCheck.enforce = false;
+    options.borrowCheck.require = false;
+    auto frontend = Frontend(options).analyze("pack-aliases.gti", R"(
 struct Pair {
   int left;
   int right;

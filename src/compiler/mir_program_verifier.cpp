@@ -13,6 +13,7 @@
 #include "mir_carrier_types.h"
 #include "mir_declared_stores.h"
 #include "mir_function_summary.h"
+#include "mir_loan_records.h"
 #include "mir_native_verification.h"
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
@@ -26339,6 +26340,9 @@ verifyMirProgramContracts(const MirProgram &program,
           result, verifyCompleteBorrowDependencySets(
                       program, body, owner, completeBorrowCallSummary,
                       completeBorrowSummaries.observations(body, owner)));
+    } else {
+      appendVerification(
+          result, mir_detail::verifyMirLoanRecords(program, body, owner));
     }
     const std::vector<HirBindingId> *parameters = nullptr;
     const std::vector<SemanticType> *parameterTypes = nullptr;

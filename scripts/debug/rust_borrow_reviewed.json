@@ -276,5 +276,8 @@
  {"match": "*/static_storage.*_native_variable_wrong/*", "outcome": "UNSOUND?", "issue": 1537, "reason": "C runs the callback in one of its variables, and the callback changes the borrowed storage."},
  {"match": "*/static_storage.*_native_argument_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "C runs the callback that it gets, and the callback changes the borrowed storage."},
  {"match": "*/static_storage.*_native_value_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "A call through a callback value counts as no change of the storage."},
- {"match": "*/static_storage.*_native_returned_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "A call through a callback value that C gives back counts as no change of the storage."}
+ {"match": "*/static_storage.*_native_returned_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "A call through a callback value that C gives back counts as no change of the storage."},
+ {"match": "*/base_initializer.generic_callable_wrong/*", "outcome": "UNSOUND?", "issue": 1667, "reason": "The type of the callable takes only static borrows. That is not checked where it is called."},
+ {"match": "*/base_initializer.callable_wrong/*", "outcome": "relation?", "issue": 1667, "reason": "The type of the callable takes only static borrows. That is not checked where it is called."},
+ {"match": "*/static_input.*_wrong/*", "outcome": "UNSOUND?", "issue": 1667, "reason": "The type of the callable takes only static borrows. That is not checked where it is called."}
 ]

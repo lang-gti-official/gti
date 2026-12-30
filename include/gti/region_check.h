@@ -67,6 +67,11 @@ struct RegionCheckError {
   // The variable that is borrowed, if it is one and not a part of it.
   std::string borrowed;
   bool temporary = false;
+  // The variable of this body that holds what is borrowed, whole or in part.
+  std::string owner;
+  std::optional<SourceSpan> ownerPlace;
+  // It ends with the function, not with a block or a turn of a loop before.
+  bool ownerEndsWithFunction = false;
   // Where the borrow is needed next, and whether that is in a later iteration
   // of a loop or in the destructor of the variable `holder`.
   std::optional<SourceSpan> laterUse;
@@ -120,6 +125,8 @@ struct LifetimeSuggestion {
     std::size_t index = 0;
     // How many of them the type has already.
     std::size_t written = 0;
+    // The type has another lifetime that stays without a name.
+    bool partial = false;
   };
   struct Declaration {
     // Something inside the declaration, on its first line.
@@ -134,6 +141,10 @@ struct LifetimeSuggestion {
   std::vector<std::string> callees;
   // Set instead: why nothing is suggested.
   std::string none;
+  // The check accepts the body with these lifetimes written, and still accepts
+  // every body that they change or that calls it. Not determined for a
+  // suggestion that has `callees`.
+  bool accepted = false;
 };
 
 // The same as text.
@@ -298,11 +309,15 @@ regionDeclaration(const HirProgram &hir, MirBodyAddress address);
 // A request that may lack definitions, as an editor's, passes `fragment`. A
 // body that is unproven only because it calls a function that is declared and
 // not defined then gives no error; a build reports the missing definition.
+//
+// With `graph`, an error about a missing relation shows the declarations to
+// write, if the check accepts them and all are in the package of the entry.
 [[nodiscard]] std::vector<Diagnostic>
 regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
                        const MirProgram &mir, const SourceManager &sources,
                        std::string_view compilation, bool proofHints = false,
-                       bool fragment = false);
+                       bool fragment = false,
+                       const SourceGraph *graph = nullptr);
 
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends
@@ -417,11 +432,12 @@ formatLinkedBodies(const FrontendResult &built,
                                            bool part, RegionRecordMode mode,
                                            bool trace = true);
 
-// Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
-// An empty value, `0` and `off` mean no check and remove the variable, so that
-// from then on it is set exactly when the check is on, here and in the
-// processes this one starts. Returns what is wrong with any other value that
-// `printRegionCheck` doesn't know.
+// Reads GTI_REGION_CHECK and GTI_NATIVE_BORROW_CHECK once, when a program
+// starts and before it has threads. For GTI_REGION_CHECK an empty value, `0`
+// and `off` mean no check and remove the variable, so that from then on it is
+// set exactly when the check is on, here and in the processes this one starts.
+// Returns what is wrong with any other value that `printRegionCheck` doesn't
+// know, and with a value of GTI_NATIVE_BORROW_CHECK other than `0` and `1`.
 [[nodiscard]] std::optional<std::string> settleRegionCheckSetting();
 
 // Whether `error` is of a lifetime rule of the semantic analysis that this
