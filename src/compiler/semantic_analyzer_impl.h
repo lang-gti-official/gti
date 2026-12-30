@@ -2619,6 +2619,7 @@ private:
       const Expr *expression = nullptr;
       const Site *outer = nullptr;
     };
+    // If semantic analysis is ever parallelised, this moves to the analyzer.
     const Site *site = nullptr;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
