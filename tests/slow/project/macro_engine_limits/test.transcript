@@ -1,3 +1,8 @@
 // A replayed native expansion fits exactly the step limits that running it fits.
 slow
+// With the earlier checker, which reuses what a build saved, and with a build
+// that enforces the lifetime check, which runs every macro again.
+env GTI_NATIVE_BORROW_CHECK=0
+$ python3 check.py "$GTI" limits
+env GTI_NATIVE_BORROW_CHECK=1
 $ python3 check.py "$GTI" limits

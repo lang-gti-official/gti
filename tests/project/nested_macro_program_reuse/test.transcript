@@ -1,8 +1,16 @@
 // Nested macros reuse only verified programs, with fresh caller bindings and inputs.
+// What a later build reuses is the subject. A build that enforces the lifetime
+// check reuses none of it, so the earlier checker makes these builds. The other
+// one makes the same program after each edit.
+env GTI_NATIVE_BORROW_CHECK=0
 $ cd app
 $ gti run --verbose
 ? 2
 !stderr: dependency macro program
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 2
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py many
 unset GTI_COMPILER_VALIDATION
 $ gti run --verbose
@@ -14,21 +22,37 @@ $ gti run --verbose
 // entry counts as a rerun (main's in-memory replay counted 5 here).
 stderr: reran 2 dependency macro programs
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 9
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py again
 $ gti run --verbose
 ? 16
 stderr: restored 2 compiled procedural macro programs
 stderr: reran 2 dependency macro programs
 !stderr: dependency macro expansion
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 16
+env GTI_NATIVE_BORROW_CHECK=0
 // A body edit that skips wrap must leave its program available for a later edit.
 $ python3 ../edit.py pause
 $ gti run --verbose
 ? 6
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 6
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py resume
 $ gti run --verbose
 ? 16
 stderr: restored 3 compiled procedural macro programs
 stderr: reran 3 dependency macro programs
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 16
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_COMPILER_VALIDATION=1
 $ gti run --no-cache
 ? 16
@@ -45,8 +69,16 @@ stderr: $DIR/app/src/main.gti:5:17: error[GTI-S2001]: Undefined name 'local'.
 $ python3 ../edit.py fill
 $ gti run --verbose
 ? 7
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 7
+env GTI_NATIVE_BORROW_CHECK=0
 $ python3 ../edit.py last
 unset GTI_COMPILER_VALIDATION
 $ gti run --verbose
 ? 8
 stderr: reran 2 dependency macro programs
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti run
+? 8
+env GTI_NATIVE_BORROW_CHECK=0

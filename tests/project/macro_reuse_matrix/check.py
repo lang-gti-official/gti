@@ -4,6 +4,7 @@ GTI_TEST_RESIDENT selects resident libraries off (the default) or on."""
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 from check_macro_reuse import audit, compare, trace, verify
@@ -17,6 +18,20 @@ def rejects(check, *args):
     raise AssertionError("inconsistent reuse evidence accepted")
 
 
+def enforced(source, reference, resident, *flags):
+    """A build that enforces the lifetime check, the first or the second one,
+    has the outcome and the messages of the builds compared here."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GTI_MACRO_")}
+    env.update(GTI_MACRO_ENGINE="aot", GTI_MACRO_RESIDENT=resident,
+               GTI_MACRO_RESIDENT_IDLE="0", GTI_NATIVE_BORROW_CHECK="1")
+    for _ in range(2):
+        built = subprocess.run([sys.argv[1], source.name, "--emit-mir", "-o", os.devnull,
+                                "--progress=never", "--color=never", *flags],
+                               cwd=source.parent, env=env, capture_output=True, text=True)
+        assert built.returncode == reference["status"], (source, flags, built.stderr)
+        assert built.stderr.splitlines() == reference["diagnostics"], (source, flags, built.stderr)
+
+
 # Resident libraries off here, on in macro_reuse_matrix_resident.
 for resident in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
     out = (Path("results") / resident).resolve()
@@ -26,6 +41,8 @@ for resident in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
     bad = json.loads((out / "1/admission.json").read_text())
     assert good["status"] == 0 and good["mir"]
     assert bad["status"] == 65 and "missing value" in "\n".join(bad["diagnostics"])
+    enforced(Path("main.gti").resolve(), good, resident)
+    enforced(Path("rejected.gti").resolve(), bad, resident)
     assert len({r["key"] for r in good["requests"] + bad["requests"]}) == 1
     warm = (out / "0/warm.log").read_text()
     lines = warm.splitlines()
@@ -81,6 +98,7 @@ for resident in (os.environ.get("GTI_TEST_RESIDENT", "off"),):
         audit(Path(sys.argv[1]).resolve(), [caller.resolve()], folder,
               flags=("--constexpr-steps", str(limit)), expected=2, resident=resident)
         result = json.loads((folder / "0/admission.json").read_text())
+        enforced(caller.resolve(), result, resident, "--constexpr-steps", str(limit))
         first, second = result["requests"]
         assert first["budget"] == second["budget"], (first, second)
         assert first["sealed"] == "1"

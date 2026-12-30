@@ -8,6 +8,9 @@ macro native code refuses and a lost worker are diagnostics, after which the
 next edit works; a result of a replaced version is never published; nothing is
 saved while an open document differs from its file;
 and no worker or temporary file outlives the server, however it ends.
+
+A server that enforces the lifetime check (GTI_NATIVE_BORROW_CHECK=1) behaves the
+same, but saves and reuses no proof: it judges a macro again for each edit.
 """
 import json
 import os
@@ -25,6 +28,7 @@ import time
 
 LSP = str(Path(sys.argv[1]).resolve().with_name("gti_lsp"))
 SCALE = max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
+ENFORCING = os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1"
 HOME = Path(pwd.getpwuid(os.geteuid()).pw_dir)
 MACRO = '''import "library.gti";
 int main() { int value = choose!({%d}); return value%s; }
@@ -294,7 +298,8 @@ def saving(root, namespace):
         assert server.diagnostics(path, server.write(path, path.read_text())) == []
     server.stop()
     kinds = {file.parent.parent.name for file in records(namespace) - before}
-    assert len(kinds) == 3, kinds
+    assert len(kinds) == (2 if ENFORCING else 3), kinds
+    assert (".gti-macro-producers-v1" in kinds) != ENFORCING, kinds
 
 
 def producers(root, namespace):
@@ -306,6 +311,11 @@ def producers(root, namespace):
     def prepare_count():
         return len(re.findall(r"^macro-proof .* staged=1 ", server.text(), re.M))
 
+    def prepared(count):
+        """Once for each version of the macro, or again for each request."""
+        requests = len(re.findall("^macro-request ", server.text(), re.M))
+        return prepare_count() == (requests if ENFORCING else count)
+
     try:
         for value in (1, 2, 3):
             previous = len(server.text())
@@ -313,15 +323,15 @@ def producers(root, namespace):
             log = server.text()[previous:]
             assert re.search(r"^macro-request .* name=choose ", log, re.M), log[-1800:]
             if value > 1:
-                assert re.search(r"^macro-proof .* state=hit staged=0 ", log, re.M), log[-1800:]
-            assert prepare_count() == 1, log[-1800:]
+                assert bool(re.search(r"^macro-proof .* state=hit staged=0 ", log, re.M)) != ENFORCING, log[-1800:]
+            assert prepared(1), log[-1800:]
         # An overlay changes a helper. Its restored caller must now fail at
         # the new invocation, including after a second edit of that caller.
         server.write(library, LIBRARY % ("", -10))
         for value in (4, 5):
             messages = server.diagnostics(main, server.write(main, MACRO % (value, "")))
             assert any("wrong" in text for text in messages), messages
-            assert prepare_count() == 2, server.text()[-1800:]
+            assert prepared(2), server.text()[-1800:]
     finally:
         server.stop()
     assert records(namespace) == before, records(namespace) - before
