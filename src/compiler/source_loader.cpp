@@ -1335,13 +1335,12 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
   }
 
   // Directives may disappear during processing. Use the selected lexical
-  // stream so hashes in literals and comments do not disable caller slicing.
+  // stream so hashes in literals and comments do not count as directives.
   const bool hashDirectiveFree =
       !lexed.empty() && lexed.back().kind == TokenKind::END_OF_FILE &&
       (lexical->source.find('#') == std::string::npos ||
        std::none_of(lexed.begin(), lexed.end(), [](const Token &token) {
-         return isDirectiveToken(token.kind) ||
-                token.kind == TokenKind::HASH_MACRO;
+         return isDirectiveToken(token.kind);
        }));
   graph.findUnit(unitId)->hashDirectiveFree = hashDirectiveFree;
   const bool requiresDirectiveProcessing =

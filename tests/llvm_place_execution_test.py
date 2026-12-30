@@ -647,7 +647,7 @@ void put(c_string* items, int32_t at, c_string value) { unsafe { items[at] = val
 c_string second(c_string* items) { unsafe { c_string* next = items + 1; return *next; } }
 c_string at(c_string* items, int32_t index) { unsafe { return items[index]; } }
 c_string first(Slots slots) { unsafe { return slots.items[0]; } }
-c_string viaReference(c_string*& items) { unsafe { return items[1]; } }
+c_string<a> viaReference<lifetime a>(c_string<a>*& items) { unsafe { return items[1]; } }
 int main() {
   mut c_string slots[3] = {nullptr, nullptr, nullptr};
   if (second(&slots[0]) != nullptr) { return 1; }
@@ -659,6 +659,10 @@ int main() {
   return at(&slots[0], 2) == nullptr ? 0 : 4;
 }
 '''
+
+
+def lifetime_checker() -> bool:
+    return os.environ.get('GTI_NATIVE_BORROW_CHECK') == '1'
 
 
 def successes(root: Path) -> dict[str, str]:
@@ -689,6 +693,15 @@ def successes(root: Path) -> dict[str, str]:
         root / 'tests/fixtures/llvm_enum_payload_borrow.gti').read_text()
     cases['enum-raw-borrow'] = (
         root / 'tests/fixtures/llvm_enum_raw_borrow.gti').read_text()
+    if lifetime_checker():
+        # A borrow of a mutable global stays in its function there, so these
+        # programs use the global by name. rejection_cases has the borrow.
+        for name in ('basic-references', 'references', 'enum-references'):
+            text = cases[name]
+            kept = [line for line in text.splitlines()
+                    if '& root() { return global; }' not in line]
+            cases[name] = '\n'.join(kept).replace('root() ', 'global ')
+            assert cases[name] != text and 'root' not in cases[name], name
     return cases
 
 
@@ -746,7 +759,7 @@ def failure_cases() -> dict[str, str]:
 
 
 def rejection_cases() -> dict[str, str]:
-    return {
+    cases = {
         'unsafe-dereference': 'int main() { int value = 1; int* pointer = &value; return *pointer; }',
         'unsafe-index': 'int main() { int values[2] = {1, 2}; int* pointer = &values[0]; return pointer[1]; }',
         'expired-reference': 'int& expired() { int local = 1; return local; } int main() { return expired(); }',
@@ -758,6 +771,9 @@ def rejection_cases() -> dict[str, str]:
         'enum-reference-escape': 'enum class E { first }; E& expired() { E value = E::first; return value; } int main() { return 0; }',
         'enum-reference-mutation': 'enum class E { first, second }; void change(E& value) { value = E::second; } int main() { return 0; }',
     }
+    if lifetime_checker():
+        cases['global-borrow-return'] = 'mut int global = 9; mut int& root() { return global; } int main() { root() += 1; return 0; }'
+    return cases
 
 
 def native_rejection_cases(root: Path) -> dict[str, str]:

@@ -1,3 +1,4 @@
+#include "../src/compiler/verified_macro_unit.h"
 #include "frontend_snapshot_state.h"
 
 #include "gti/frontend.h"
@@ -748,6 +749,120 @@ void testProcessedSourceUnitReplay() {
          "diagnostics and semantics as processing the units again");
 }
 
+// An editor can analyse with either borrow checker in one process. A macro or
+// constant that only the lifetime check refuses is refused, whatever the
+// earlier check left in the editor's caches, and the other way round.
+void testBorrowChecksShareNoStagedProgram() {
+  // The editor keeps macro proofs only while a host for them is installed.
+  static const lang::MacroProofAccess host{
+      [] { return true; },
+      [](std::string_view, std::string_view) { return std::string(); },
+      [](std::string_view, std::string_view, std::string_view,
+         lang::MacroProofAccess::Reach) {},
+      [] { return lang::MacroProofAccess::Reach::None; }};
+  lang::installProceduralExecutor(
+      [](std::shared_ptr<const lang::VerifiedMacroUnit> unit,
+         lang::MirProceduralRequest &request, std::size_t steps,
+         std::size_t depth, std::uint64_t, bool *) {
+        bool nativeLayout = false;
+        return unit->evaluate(request, steps, depth, nativeLayout);
+      },
+      &host);
+  const std::string common = R"gti(
+struct Pair<lifetime a> {
+  int&<a> held;
+  mut int count = 1;
+  constexpr Pair(int&<a> held) : held(held) {}
+};
+struct View { int& value; constexpr View(int& value) : value(value) {} };
+constexpr int& own_of<lifetime a>(Pair<a>& pair) { return pair.count; }
+constexpr void keep(mut std::vector<View>& out, Pair& pair) {
+  out.push_back(View(own_of(pair)));
+}
+constexpr int probe() {
+  int a = 1;
+  mut std::vector<View<_>> views{};
+  mut Pair<_> pair{a};
+)gti";
+  const std::string wrong =
+      common + "keep(views, pair); pair.count = 5; return views[0u64].value;}";
+  const std::string right =
+      common + "pair.count = 5; keep(views, pair); return views[0u64].value;}";
+  const auto standard =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
+  TemporaryProject project;
+  const auto library = project.path("library.gti");
+  const auto main = project.path("main.gti");
+  std::size_t reuses = 0;
+  const auto run = [&](lang::lsp::FrontendSnapshotState &state, bool enforce) {
+    const auto snapshot = state.capture();
+    lang::FrontendWorkMetrics metrics;
+    lang::FrontendOptions options;
+    options.borrowCheck = {};
+    options.borrowCheck.enforce = enforce;
+    options.stopAfter = lang::FrontendPhase::Semantics;
+    options.workMetrics = &metrics;
+    options.cache = snapshot.cache;
+    options.instanceCache = snapshot.instanceCache;
+    options.mirVerificationCache = snapshot.mirVerificationCache;
+    options.preambleCache = snapshot.preambleCache;
+    auto result = lang::Frontend(options).analyze(
+        main, std::nullopt, {standard / "prelude.gti"}, {}, {standard});
+    reuses =
+        metrics.proceduralClosureReuses + metrics.proceduralExpansionReuses;
+    return result;
+  };
+  const auto refused = [](const lang::FrontendResult &result) {
+    return !result.semanticValid &&
+           std::ranges::any_of(result.diagnostics, [](const auto &one) {
+             return one.message.find("while an overlapping borrow") !=
+                    std::string::npos;
+           });
+  };
+  for (const bool constant : {false, true}) {
+    const auto write = [&](const std::string &body) {
+      TemporaryProject::write(
+          library,
+          "export module library;\nimport std.syntax;\nimport std.vector;\n" +
+              body + R"gti(
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
+  if (probe() != 5) {
+    return std::syntax::fail(std::syntax::location(t, 1u64, 2u64), "bad value");
+  }
+  return std::syntax::parse(std::syntax::slice(t, 1u64, 2u64));
+}
+)gti");
+      TemporaryProject::write(
+          main, constant ? "import std.vector;\n" + body +
+                               "\nstatic_assert(probe() == 5);\n"
+                               "int main() { return 0; }\n"
+                         : "import \"library.gti\";\n"
+                           "int main() { return pick!({7}) - 7; }\n");
+    };
+    write(wrong);
+    lang::lsp::FrontendSnapshotState filled;
+    expect(run(filled, false).semanticValid,
+           "the earlier borrow check should accept the program");
+    expect(run(filled, false).semanticValid && (constant || reuses != 0),
+           "the editor should reuse what the earlier check verified");
+    expect(refused(run(filled, true)) && reuses == 0,
+           "the lifetime check should refuse it with filled caches");
+    expect(run(filled, false).semanticValid,
+           "the refusal should not reach the earlier check");
+    lang::lsp::FrontendSnapshotState fresh;
+    expect(refused(run(fresh, true)),
+           "the lifetime check should refuse it with empty caches");
+    expect(run(fresh, false).semanticValid && reuses == 0,
+           "the earlier check should prove it by itself");
+    write(right);
+    lang::lsp::FrontendSnapshotState accepted;
+    expect(run(accepted, true).semanticValid && reuses == 0,
+           "the lifetime check should accept the corrected program");
+    expect(run(accepted, false).semanticValid && reuses == 0,
+           "the lifetime check should leave nothing to the earlier one");
+  }
+}
+
 int main() {
   testBoundedLruAndSnapshotIdentity();
   testFrontendReuseInvalidationAndEquivalence();
@@ -758,6 +873,7 @@ int main() {
   testProgramPoliciesShareSyntax();
   testTargetContextInvalidatesSyntax();
   testProcessedSourceUnitReplay();
+  testBorrowChecksShareNoStagedProgram();
 
   if (failures != 0) {
     std::cerr << failures << " frontend cache test(s) failed\n";

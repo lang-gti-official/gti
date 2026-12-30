@@ -1,0 +1,19 @@
+// Evaluation ends where a function is called that cannot run during
+// compilation. Nothing runs after it, so the constant asks nothing of it, and
+// what it does to a global is no danger to the borrow of that global.
+//! native
+mut int calls = 0;
+int count(int& x) {
+  calls++;
+  return x;
+}
+constexpr int read(bool now, int x) {
+  if (now) {
+    return x;
+  }
+  int before = calls;
+  return count(x) + before;
+}
+static_assert(read(true, 3) == 3);
+
+int main() { return read(false, 3) - 3; }

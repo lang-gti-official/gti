@@ -8041,8 +8041,10 @@ void MirBodyWorkers::run(
                                             : nullptr};
   std::atomic<std::size_t> next = 0;
   const bool uncounted = UncountedWork::active();
+  const auto workContext = WorkContextScope::capture();
   const auto run = [&](unsigned i) {
     const UncountedWork work(uncounted);
+    const WorkContextScope scopeContext(workContext);
     auto &lane = lanes[i];
     try {
       std::optional<MirCarrierAnalysisScope> scope;

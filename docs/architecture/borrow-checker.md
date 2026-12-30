@@ -19,6 +19,7 @@ and `GTI_REGION_CHECK=1` only reports. This page says who decides what. The
 | `check` | The whole program: which body is judged when, what callers are asked for, and what is reported |
 | `globals` | What each call can change of the program's globals |
 | `override` | What a method asks through its base |
+| `staged` | The check of what one constant or macro runs, before it runs |
 | `suggestion` | Which written lifetime would repair a rejected body |
 
 No file names a type of the standard library. Rules follow from fields,
@@ -42,6 +43,7 @@ the call does not name needs a new row here.
 | What C does with a callback | The callback has to fit its C signature for `static` or any lifetimes | After a callback was given to C, every C call counts as calling it (`callsBack`). An `unsafe` block vouches for the C call inside it |
 | A body outside this compilation | All that its signature could leave out is asked (`everyNeed`), unless its library was judged too and vouches for it | The call is not accepted, unless the library vouches for it |
 | A generic body without an instance | Nobody. It is not judged | Nobody |
+| A function that a constant calls but that cannot run during compilation | Nobody has to. Evaluation ends at the call | The same |
 | What a new thread runs | The start of the thread: everything it holds must be `static`, unless a scope waits for it | The concurrent profile has no mutable globals |
 | Which destructors the end of a thread runs | Its `thread_local` objects can hold only `static` borrows. One that uses another that is already gone stops with GTI-R0013 at run time, as in Rust | The concurrent profile has no mutable globals. With one thread nothing else is alive then |
 | Which async body a `run` or an executor resumes | The type of the task: it has what the frame holds, so whoever has the task keeps it borrowed | A call that resumes tasks counts as calling them. A borrow of a mutable global across an `await` is refused, since any other task can run there |
@@ -65,6 +67,40 @@ object belongs to the type, like the bounds of a Rust struct.
 
 These are constraints of the body's `Problem`, so the solver proves them and the
 solution verifier checks them.
+
+## What runs during compilation
+
+A constant is needed while semantic analysis still runs, long before the whole
+program is judged. So the little program that is lowered for one constant or
+macro call is judged by itself, and then it runs:
+
+- `StagedMirProgram::lowerNative` lowers it and has `StagedRegionCheck` judge
+  exactly that MIR. Without an accepted check there is no `StagedMirProgram`,
+  so the object is the proof. The evaluator runs MIR that needs a proof only
+  out of such an object, or out of a `VerifiedMacroUnit` made from one.
+- Nothing stored is used, and nothing is stored. Stores of macro programs,
+  their proofs and their expansions, in memory, on disk, in a package or in an
+  editor, do not say which checker judged their content. An analysis that
+  enforces has none of them (`setProceduralVerificationCache`,
+  `storedMacroProofs`, and `cache` in `semantic_macro.cpp`). Only the compiled
+  image of a macro that was judged in this run, and the results of that image,
+  are kept: their key has the identity of that program, which names the check.
+- The schemes come from the running analysis. They are made anew for each
+  check, because later declarations can still change them.
+- The expression of a constant has no caller. Its value has to be `static`, and
+  a lifetime that the code around it names means `static` in it.
+- In a generic body a constant can be needed before `T` is known, as in
+  `is_class<Cell<T>>()`. A body that only names such a type is judged without
+  it. One that has a place or a value of it is not accepted.
+- A runtime function that a constant does not reach is lowered as a signature.
+  There is no such form for a constructor without `constexpr`, so a body that
+  names one, even on a path that is not taken, is refused.
+- The evaluator can also interpret a body from its source, for constructs that
+  staging does not lower. It does so only for a body that was judged. Otherwise
+  the constant is refused.
+
+The check of the whole program judges these bodies again. That is a second line
+of defence and no replacement: it comes after the constant was used.
 
 ## Which places overlap
 

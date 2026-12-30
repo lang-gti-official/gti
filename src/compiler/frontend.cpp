@@ -2316,6 +2316,7 @@ struct SemanticPreambleBuild::State {
   CompileLimits limits;
   bool reuseConstantEvaluations = true;
   bool recordsLambdaSchemes = false;
+  bool nativeBorrowCheck = false;
   bool deferConstexprBodies = true;
   std::shared_ptr<SemanticPreambleCache> cache;
   // A deferred build first looks for a preamble another build stored since
@@ -2348,6 +2349,9 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
   if (state->ran)
     return nullptr;
   state->ran = true;
+  // Background preambles can run outside the requesting frontend.
+  const WorkContextScope workContext(
+      {.request = workMetrics ? &workMetrics->programWork : nullptr});
   const auto buildStart = std::chrono::steady_clock::now();
   const auto build = [&](Program prefix) {
     SemanticVisitor builder(state->target, &state->sourceGraph,
@@ -2357,6 +2361,7 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
                             state->sourceDebugProfile, state->limits);
     builder.setConstantEvaluationReuse(state->reuseConstantEvaluations);
     builder.setLambdaSchemeRecording(state->recordsLambdaSchemes);
+    builder.setNativeBorrowCheck(state->nativeBorrowCheck);
     builder.setConstexprBodyDeferral(state->deferConstexprBodies);
     builder.setCancellation(cancellation);
     auto preamble = builder.buildPreamble(std::move(prefix));
@@ -2698,6 +2703,14 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       const auto *bodySource = result.sources.find(unit->path.string());
       if ((macroStore || proofInputs) && bodySource)
         unit->stagedMacroSourceKey = std::move(kept[at].sourceKey);
+      const auto definitionTokens =
+          (macroStore || proofInputs) && bodySource && unit->tokens &&
+                  unit->hashDirectiveFree && !unit->compiledTemplate &&
+                  unit->stagedMacroCallsKnownAbsent &&
+                  std::ranges::count(*unit->tokens, TokenKind::HASH_MACRO,
+                                     &Token::kind) > 1
+              ? unit->tokens
+              : nullptr;
       if (!cached) {
         bodyKey = std::move(kept[at].bodyKey);
         if ((cached = std::move(kept[at].parsed))) {
@@ -2821,6 +2834,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                .lifetimeNames = unit->lifetimeNames});
         }
       }
+      if (definitionTokens && unit->stagedMacroCallsKnownAbsent)
+        mir_detail::stagedMacroDefinitions(*unit, *bodySource,
+                                           *definitionTokens, unitDeclarations);
       unit->declarationCount = unitDeclarations.size();
       unit->exportedDeclarations.clear();
       unit->exportedNamespaces.clear();
@@ -2900,6 +2916,9 @@ FrontendResult
 Frontend::checkParsed(const std::filesystem::path &entryPath,
                       FrontendResult result,
                       const DiagnosticCheckpoint &observer) const {
+  const WorkContextScope workContext(
+      {.request =
+           options.workMetrics ? &options.workMetrics->programWork : nullptr});
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&
@@ -3061,7 +3080,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     key.context = frontendCacheContext + "\npreamble:" +
                   (options.toolingOccurrences ? "tooling" : "plain") +
                   (requireDefinitions ? ":definitions" : ":fragments") +
-                  (options.needsRegionFacts() ? "\nlambda-schemes" : "");
+                  (options.needsRegionFacts() ? "\nlambda-schemes" : "") +
+                  (options.borrowCheck.enforce ? "\nnative-borrow-check" : "");
     std::size_t trustedPrefixSize = 0;
     bool trustedPrefix = true;
     reuseImports = options.lowerEntryUnitOnly &&
@@ -3127,6 +3147,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                         options.reuseConstantEvaluations,
                     .recordsLambdaSchemes =
                         options.inspectSemantics || options.needsRegionFacts(),
+                    .nativeBorrowCheck = options.borrowCheck.enforce,
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3265,6 +3286,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
     semantic.setConstantInstanceRecording(options.needsRegionFacts());
+    semantic.setNativeBorrowCheck(options.borrowCheck.enforce);
     semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
     semantic.setDeclarationsOnly(options.declarationsOnly);

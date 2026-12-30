@@ -98,6 +98,8 @@ private:
   unsigned functionJobs = 1;
   // Fill MirBody::scopeEnds.
   bool recordScopeEnds = false;
+  // Only `StagedMirProgram` sets this.
+  bool stages = false;
   std::size_t *peakFunctionWorkers = nullptr;
   // Function and lambda bodies share identical failure-cleanup suffixes
   // unless this is cleared, which lowers one cleanup chain per failure edge.

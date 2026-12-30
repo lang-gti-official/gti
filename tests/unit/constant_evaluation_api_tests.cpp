@@ -2269,9 +2269,6 @@ GTI_UNIT_TEST(staged_expansion_sources) {
 }
 
 GTI_UNIT_TEST(procedural_body_workers) {
-  gti_unit::useEarlierBorrowCheck(
-      "the evaluation of constants, which comes before the native proof");
-
   std::string library = "export module parallel_macro;\nimport std.syntax;\n";
   std::string calls;
   for (int i = 0; i < 24; ++i) {
@@ -2303,8 +2300,10 @@ GTI_UNIT_TEST(procedural_body_workers) {
         {standardLibraryRoot()});
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << diagnostic.code << " " << diagnostic.message << '\n';
+    // Only the earlier checker has a session that counts its workers.
     expect(result.canGenerateCode() && metrics.proceduralExecutions == 1 &&
-               metrics.stagedMirVerificationWorkers == jobs,
+               metrics.stagedMirVerificationWorkers ==
+                   (options.borrowCheck.enforce ? 0 : jobs),
            "a macro uses its request's body workers and executes once");
   }
   return failures == 0 ? 0 : 1;
@@ -2438,6 +2437,9 @@ export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
 }
 
 GTI_UNIT_TEST(staged_macro_cache_admission) {
+  gti_unit::useEarlierBorrowCheck(
+      "the count of bodies in a session that a native analysis does not share");
+
   // Each different template argument needs a distinct verified closure. The
   // macro arrives after the cache has already seen its full entry capacity.
   const std::string library = R"(
@@ -2484,7 +2486,7 @@ int main() { return read(0, 0) - 42; }
 
 GTI_UNIT_TEST(constant_evaluation_api) {
   gti_unit::useEarlierBorrowCheck(
-      "the evaluation of constants, which comes before the native proof");
+      "MIR that no staged program holds, which the native check never runs");
 
   testBinaryFloatApi();
   testStagedIntrinsicContracts();

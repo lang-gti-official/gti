@@ -1,0 +1,27 @@
+// A constant lasts for the whole program, so its value fits any lifetime that
+// the code around it names.
+//! native
+struct View {
+  int& value;
+  constexpr View(int& value) : value(value) {}
+};
+constexpr int seven = 7;
+int add<lifetime a>(int&<a> x) {
+  constexpr View<a> view = View<a>(seven);
+  return x + view.value;
+}
+class Keep<lifetime k> {
+  int&<k> at;
+
+public:
+  constexpr Keep(int&<k> at) : at(at) {}
+  int add() {
+    constexpr View<k> view = View<k>(seven);
+    return at + view.value;
+  }
+};
+
+int main() {
+  int n = 1;
+  return add(n) + Keep(n).add() - 16;
+}

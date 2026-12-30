@@ -406,6 +406,7 @@ MirLowerer::lowerProgram(const HirProgram &source,
                                            true);
   MirLoweringResult result;
   result.program.nativeBorrowProofRequired_ = nativeVerification != nullptr;
+  result.program.stagedForNativeCheck_ = nativeVerification && stages;
   if (!source.valid()) {
     result.program.valid_ = false;
     return result;

@@ -172,11 +172,17 @@ export int b(){mut int first=1; mut int second=2; Selected selected{first,second
                    "constructor summaries use defining-module identities in "
                    "either import order");
           } else {
+            // No lifetime in the signature could help a borrow of a local, so
+            // the lifetime checker reports the escape itself.
+            const std::string code =
+                options.borrowCheck.enforce && test.code == "GTI-S2127"
+                    ? "GTI-S2017"
+                    : test.code;
             if (result.semanticValid ||
                 std::none_of(result.diagnostics.begin(),
                              result.diagnostics.end(),
                              [&](const auto &diagnostic) {
-                               return diagnostic.code == test.code;
+                               return diagnostic.code == code;
                              })) {
               std::cerr << test.name << " cached=" << cached << '\n';
               for (const auto &diagnostic : result.diagnostics)
@@ -188,7 +194,7 @@ export int b(){mut int first=1; mut int second=2; Selected selected{first,second
                        std::any_of(result.diagnostics.begin(),
                                    result.diagnostics.end(),
                                    [&](const auto &diagnostic) {
-                                     return diagnostic.code == test.code;
+                                     return diagnostic.code == code;
                                    }) &&
                        std::none_of(result.diagnostics.begin(),
                                     result.diagnostics.end(),

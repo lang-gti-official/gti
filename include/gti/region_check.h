@@ -67,6 +67,11 @@ struct RegionCheckError {
   // The variable that is borrowed, if it is one and not a part of it.
   std::string borrowed;
   bool temporary = false;
+  // The variable of this body that holds what is borrowed, whole or in part.
+  std::string owner;
+  std::optional<SourceSpan> ownerPlace;
+  // It ends with the function, not with a block or a turn of a loop before.
+  bool ownerEndsWithFunction = false;
   // Where the borrow is needed next, and whether that is in a later iteration
   // of a loop or in the destructor of the variable `holder`.
   std::optional<SourceSpan> laterUse;
@@ -431,7 +436,7 @@ formatLinkedBodies(const FrontendResult &built,
 // Part of the keys of a build that this check judges. Raise it with
 // every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "21-closure-packs-and-lifetimes-on-type-parameters";
+    "22-constants-judged-before-they-run";
 
 // With a report asked for, says that a build stopped before this target.
 void printUnreachedTarget(const BorrowCheckOptions &options,
