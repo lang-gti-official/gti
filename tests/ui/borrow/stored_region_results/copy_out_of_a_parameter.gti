@@ -1,6 +1,6 @@
-//@ run-pass
 // A function returns a copy of a view that it reads through a borrow of its
 // parameter. The result borrows what the object holds, not the object.
+//@ run-pass
 struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
 
 class Keeper<lifetime a> {
