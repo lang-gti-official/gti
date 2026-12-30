@@ -140,6 +140,8 @@ brk('a loan without an activation waits for its write too', BODY, '      if (!ac
     '      if (!BROKEN && !activatedLoans.contains(assigned.id))\n        continue;\n')
 brk('a field takes the borrow that another one is given', BODY, '                        (argument ? one.arguments.front() == *argument\n',
     '                        (BROKEN || argument ? BROKEN || one.arguments.front() == *argument\n')
+brk('a field takes the borrow of another parameter', BODY, '                                  : names(one.arguments.front(), parameter));\n',
+    '                                  : BROKEN || names(one.arguments.front(), parameter));\n')
 
 # --- places, two-phase borrows, raw storage
 brk('a store through a pointer replaces the root', BODY, 'const bool replaces = !leavesObject(place) &&', 'const bool replaces = (BROKEN || !leavesObject(place)) &&')

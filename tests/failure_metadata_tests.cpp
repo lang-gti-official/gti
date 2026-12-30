@@ -3362,6 +3362,12 @@ void testNestedOwnerBorrowProjection() {
            "nested arrow must project from its live parent call result");
     if (parent == nullptr)
       continue;
+    // The source of a call's result names its owner. The address is the one
+    // that the call returns, and the lifetime checker takes the owner from the
+    // signature, so with that checker nothing reads this note. The unit test
+    // mir_loan_records changes the notes that are read.
+    if (frontend.mir.requiresNativeBorrowProof())
+      continue;
     auto forged = frontend.mir;
     auto &changed = *functionBody(forged, *id);
     auto flattened = *changed.findPlace(parent->source);

@@ -1,0 +1,13 @@
+// A parameter is returned through a local reference to it.
+mut int&<a> pick<lifetime a>(mut int&<a> x, mut int&<a> y, bool first) {
+  mut int& other = y;
+  if (first) { return x; }
+  return other;
+}
+int main() {
+  mut int x = 5;
+  mut int y = 7;
+  pick(x, y, false) = 9;
+  pick(x, y, true) = 3;
+  return x * 10 + y - 39;
+}
