@@ -495,6 +495,7 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
     std::map<std::tuple<std::string, std::size_t, std::size_t>, std::size_t>
         operations;
     std::set<std::pair<std::string, std::size_t>> kept;
+    const std::size_t before = result.size();
     for (const RegionCheckError &error : body.errors) {
       const auto primary = conflictPlace(error, site);
       const auto borrowLine = error.borrow ? error.borrow->line : 0;
@@ -566,6 +567,12 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
             regionProofFile(error.borrow ? error.borrow->source : ""));
       result.push_back(std::move(diagnostic));
     }
+    // Whether a program builds hangs on these messages. Leaving out repeats
+    // never leaves a rejected body without one.
+    if (result.size() == before)
+      result.push_back(
+          makeDiagnostic(DiagnosticId::RegionProofIncomplete, site,
+                         {body.name.empty() ? "this body" : body.name}));
   }
   return result;
 }
