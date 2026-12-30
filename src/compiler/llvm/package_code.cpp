@@ -614,6 +614,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
                  byName.contains(effect.first);
         }))
       continue;
+    if (package.omitStorageAccess && !effects.empty())
+      continue;
     // A thread-local variable has three parts.
     if (roots.size() + 3 * (used.size() + effects.size()) >= packageSymbolLimit)
       continue;
