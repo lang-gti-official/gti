@@ -1,4 +1,5 @@
 #include "gti/native_region_proof.h"
+#include "gti/mir_verifier.h"
 #include "mir_native_verification.h"
 #include "mir_storage_effects.h"
 #include "mir_verification_support.h"

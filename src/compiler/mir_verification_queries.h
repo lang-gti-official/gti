@@ -250,6 +250,10 @@ scalarReturnConversion(const MirBody &body, const MirOperand &operand);
 // access authority come from the explicit witness in operand one.
 [[nodiscard]] const MirLoan *
 rawBorrowResultLoan(const MirBody &body, const MirInstruction &instruction);
+// Whether that loan also records its witness as its parent. The native judgment
+// relates the two by itself; the earlier checker reads this record.
+[[nodiscard]] bool rawBorrowNamesWitness(const MirBody &body,
+                                         const MirInstruction &instruction);
 
 // Abstract dependencies of an opaque storage owner, proved by an exact
 // owner-aware read and kept separate from the physical reference entry.

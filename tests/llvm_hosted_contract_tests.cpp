@@ -525,7 +525,7 @@ void classOwnerRawReferenceContract(const std::filesystem::path &repository,
                 SemanticType::rawPointerTo(SemanticType::Char);
             break;
           }
-          require(!mir_detail::rawBorrowResultLoan(invalidBody, invalid),
+          require(!mir_detail::rawBorrowNamesWitness(invalidBody, invalid),
                   "forged parent/source/access/formal/address loses its proof");
         }
         const auto transfer = std::find_if(

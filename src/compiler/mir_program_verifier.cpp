@@ -26725,19 +26725,13 @@ verifyMirProgramContracts(const MirProgram &program,
                .instruction = instruction.id,
                .message = "restored reference loses its verified type, fields, "
                           "access or opaque witness"});
-        // The native judgment relates the result to its witness by itself.
-        const auto boundToWitness = [&](const MirLoan *loan,
-                                        const MirInstruction &borrow) {
-          return loan &&
-                 (native || borrow.operands[1].kind != MirOperandKind::Loan ||
-                  loan->parent == borrow.operands[1].loan);
-        };
         if ((instruction.intrinsic == IntrinsicKind::ObjectBorrowOwned ||
              instruction.intrinsic == IntrinsicKind::ObjectBorrowOwnedMut ||
              instruction.intrinsic == IntrinsicKind::RawBorrow ||
              instruction.intrinsic == IntrinsicKind::RawBorrowMut) &&
-            !boundToWitness(mir_detail::rawBorrowResultLoan(body, instruction),
-                            instruction)) {
+            !(native ? mir_detail::rawBorrowResultLoan(body, instruction) !=
+                           nullptr
+                     : mir_detail::rawBorrowNamesWitness(body, instruction))) {
           result.errors.push_back(
               {.bodyKind = body.kind,
                .owner = owner,
