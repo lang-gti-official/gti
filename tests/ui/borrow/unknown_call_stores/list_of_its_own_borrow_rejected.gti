@@ -1,0 +1,28 @@
+// With one lifetime for the reference to a list and for what the list holds, the
+// list borrows itself until it is destroyed. The destructor of its elements
+// also reads `xs`, so `xs` cannot change before `out` ends.
+// rustc 1.99 refuses the same program (E0597, E0502). `accepted.gti` names two
+// lifetimes and ends `out` first.
+import std.vector;
+import std.string;
+class Guard<lifetime a> {
+  std::string&<a> value;
+public:
+  Guard(std::string&<a> value) : value(value) {}
+  ~Guard() { int n = int(this.value.size()); }
+};
+class Sink<lifetime a> {
+  mut std::vector<Guard<a>>&<a> out;
+  std::string&<a> s;
+public:
+  Sink(mut std::vector<Guard<a>>&<a> out, std::string&<a> s) : out(out), s(s) {}
+  int peek() { return 0; }
+};
+int main() {
+  mut std::vector<std::string> xs{};
+  xs.push_back(std::string("a heap allocated element name"));
+  mut std::vector<Guard<_>> out{};
+  { Sink<_> b{out, xs[0u64]}; int d = b.peek(); }  //~ ERROR GTI-S2017 The borrowed value would be destroyed before its last use
+  xs.clear();  //~ ERROR GTI-S2017 Mutable method cannot use move-only storage
+  return int(out.size());  //~ ERROR GTI-S2017 Cannot read storage while an overlapping mutable borrow
+}

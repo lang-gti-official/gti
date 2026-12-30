@@ -30,23 +30,23 @@ std::vector<Plain<a>> outer_via_local<lifetime a>(Plain<a> p) {
   return items;
 }
 
-std::vector<Plain> emplaced<Args...>(Args... args) {
-  mut std::vector<Plain> items{};
+std::vector<Plain<a>> emplaced<lifetime a, Args...>(Args<a>... args) {
+  mut std::vector<Plain<a>> items{};
   items.emplace_back(args...);
   return items;
 }
 
-std::vector<Plain> forwarded<Args...>(Args... args) { return emplaced(args...); }
+std::vector<Plain<a>> forwarded<lifetime a, Args...>(Args<a>... args) { return emplaced(args...); }
 
-std::vector<Plain> emplaced_after<Args...>(int& x, Args... args) {
-  mut std::vector<Plain> items{};
+std::vector<Plain<a>> emplaced_after<lifetime a, Args...>(int& x, Args<a>... args) {
+  mut std::vector<Plain<a>> items{};
   items.emplace_back(args...);
   return items;
 }
 
-std::vector<Plain> generic<T>(int& x, T t) { return emplaced_after(x, t); }
+std::vector<Plain<a>> generic<lifetime a, T>(int& x, T<a> t) { return emplaced_after(x, t); }
 
-std::vector<Plain> generic_explicit<T>(int& x, T t) {
+std::vector<Plain<a>> generic_explicit<lifetime a, T>(int& x, T<a> t) {
   return emplaced_after<T>(x, t);
 }
 
