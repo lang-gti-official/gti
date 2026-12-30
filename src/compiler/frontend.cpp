@@ -4,6 +4,7 @@
 #include "gti/instance_identities.h"
 #include "gti/mir_printer.h"
 #include "gti/native_region_proof.h"
+#include "mir_loan_records.h"
 #include "mir_native_verification.h"
 #include "mir_verification_support.h"
 #include "native_region_proof_support.h"
@@ -4221,12 +4222,20 @@ void Frontend::verifyLowering(
   }
   // Some rules for MIR rely on a program without borrow errors. The region
   // check gets no MIR that breaks one, but the checker before it can still say
-  // what is wrong with the program.
+  // what is wrong with the program. A loan record that contradicts its body is
+  // the compiler's own mistake, and an older rule must not blame the program.
   const auto explainInvalid = [&](MirBorrowCheck &check,
+                                  const MirProgram &refused,
                                   const HirProgram &source,
                                   const FailureMetadata &metadata) {
     if (!native || !check.diagnostics.empty())
       return;
+    for (const auto address : enumerateMirBodyAddresses(refused))
+      if (const auto *body = lang::findMirBody(refused, address);
+          body &&
+          !mir_detail::verifyMirLoanRecords(refused, *body, address.owner)
+               .valid())
+        return;
     MirLowerer earlier;
     earlier.functionJobs = options.mirLoweringJobs;
     const MirLoweringResult made =
@@ -4402,7 +4411,8 @@ void Frontend::verifyLowering(
         MirBorrowCheck check = mirBorrowDiagnostics(
             complete, complete.program, checked, result.sourceGraph);
         persistentStorageRejection(check, complete.program, checked);
-        explainInvalid(check, checked, completeMetadata.metadata);
+        explainInvalid(check, complete.program, checked,
+                       completeMetadata.metadata);
         const bool borrowRejection = !check.diagnostics.empty();
         // A body only this check lowers must not hide an internal failure.
         if (check.internal && check.diagnostics.empty())
@@ -4530,7 +4540,7 @@ void Frontend::verifyLowering(
     MirBorrowCheck check =
         mirBorrowDiagnostics(mir, result.mir, result.hir, result.sourceGraph);
     persistentStorageRejection(check, result.mir, result.hir);
-    explainInvalid(check, result.hir, result.failureMetadata);
+    explainInvalid(check, result.mir, result.hir, result.failureMetadata);
     // Another body's failure can follow from the one rejected here.
     if (!check.diagnostics.empty()) {
       result.semanticValid = false;
