@@ -33,9 +33,8 @@ GTI_UNIT_TEST(native_caller_store_admission) {
   FrontendOptions options;
   options.borrowCheck.enforce = true;
   options.retainApplicationBodies = true;
-  for (const auto path :
-       {"scripts/debug/borrow_reports/gaps/i1202_kept_bare_name_ok.gti",
-        "tests/project/native_borrow_text/live.gti"}) {
+  for (const auto path : {"tests/ui/borrow/reports/i1202_kept_bare_name_ok.gti",
+                          "tests/project/native_borrow_text/live.gti"}) {
     auto caseOptions = options;
     const bool textCase = std::string_view(path).starts_with("tests/project/");
     // Match executable reachability for text; full unfiltered graph coverage is
@@ -118,8 +117,7 @@ GTI_UNIT_TEST(native_caller_store_admission) {
       unsetenv("GTI_COMPILER_VALIDATION");
   }
   for (const auto path :
-       {"scripts/debug/borrow_reports/gaps/"
-        "i1202_kept_in_nested_list_owner_dies.gti",
+       {"tests/ui/borrow/reports/i1202_kept_in_nested_list_owner_dies.gti",
         "tests/ui/borrow/reports/i1202_kept_two_lifetimes.gti"}) {
     auto bad = Frontend(options).analyze(
         "bad.gti", source(path), {library / "prelude.gti"}, {}, {library});

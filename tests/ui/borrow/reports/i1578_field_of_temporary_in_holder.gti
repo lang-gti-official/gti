@@ -1,0 +1,9 @@
+// #1578: An object keeps a reference to a field of a temporary.
+//@ check-fail
+class V<lifetime a> { public: int&<a> p; V(int&<a> p) : p(p) {} };
+struct Plain { mut int n; Plain(int n) : n(n) {} };
+
+int main() {
+  V<_> kept = V<_>(Plain(4).n);  //~ ERROR GTI-S2045
+  return kept.p - 4;
+}

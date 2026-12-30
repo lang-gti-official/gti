@@ -477,7 +477,7 @@
    "reason": "a relation of a lifetime without a slot",
    "kind": "unsupported",
    "programs": [
-    "tests/ui/borrow/reports/i1351_callable_keeps_text_ok.gti"
+    "scripts/debug/borrow_reports/gaps/i1351_callable_keeps_text_ok.gti"
    ]
   },
   {
