@@ -394,7 +394,7 @@ def self_test(runner):
                     "tidy/bad/gti-test.defaults: defaults files are for "
                     "directive-less roots",
                     "bad_option.jsonl: line 2: a transcript takes only "
-                    "`//@ execution-profile:` and `//@ raw-pointer-audit:`",
+                    "`//@ execution-profile:`, `//@ raw-pointer-audit:`",
                     "bad_sections.gti: line 3: execution-profile must be",
                     "bad_sections.gti: line 0: `step 2 other.gti` edits "
                     "'other.gti', which is not a .gti file section",
@@ -878,7 +878,7 @@ def project_self_test(runner):
 def lsp_self_test(runner):
     """LSP marker tests and transcripts against a per-worker gti_lsp."""
     code, out = run(runner, FIXTURES / "lsp/ok", "--jobs", "2")
-    expect(code == 0 and "RESULT ok: 14 passed, 0 failed" in out,
+    expect(code == 0 and "RESULT ok: 15 passed, 0 failed" in out,
            "LSP fixtures pass: edit steps, server options, code actions, "
            "several files, a project, cursor markers, prepare-rename, "
            "format options, INFO annotations, $contains/$match", out)
