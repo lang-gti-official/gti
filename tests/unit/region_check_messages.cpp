@@ -122,6 +122,72 @@ int main() { return 0; }
              : 1;
 }
 
+// A borrow that leaves the function shows where the value lives too, also when
+// only a part of the variable is borrowed.
+GTI_UNIT_TEST(region_check_names_the_owner_that_ends) {
+  return shows(R"(class Pair {
+public:
+  int& outside;
+  mut int own = 0;
+  Pair(int& source) : outside(source) {}
+};
+int& part(Pair pair) { return pair.own; }
+int& whole(int& other) {
+  int local = other;
+  return local;
+}
+int& aliased(int& other) {
+  Pair pair{other};
+  Pair& same = pair;
+  return same.own;
+}
+struct View<lifetime a> {
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+View<a> nested<lifetime a>(int&<a> other, bool some) {
+  mut View<_> kept{other};
+  if (some) {
+    int inner = 3;
+    kept = View<_>(inner);
+  }
+  return kept;
+}
+int main() { return 0; }
+)",
+               "7 'pair.own': GTI-S2017 A returned borrow does not outlive the "
+               "function: it depends on storage the function owns.\n"
+               "  7 'pair.own': Retained borrow originates here.\n"
+               "  7 'pair': 'pair' is destroyed when the function "
+               "returns.\n"
+               "  Return an owned value, or return a borrow of storage the "
+               "caller provides.\n"
+               "10 'local': GTI-S2017 A returned borrow does not outlive the "
+               "function: it depends on storage the function owns.\n"
+               "  10 'local': Retained borrow originates here. This borrows "
+               "'local'.\n"
+               "  9 'local': 'local' is destroyed when the function "
+               "returns.\n"
+               "  Return an owned value, or return a borrow of storage the "
+               "caller provides.\n"
+               "15 'same.own': GTI-S2017 A returned borrow does not outlive "
+               "the function: it depends on storage the function owns.\n"
+               "  14 'pair': Retained borrow originates here. This borrows "
+               "'pair'.\n"
+               "  13 'pair': 'pair' is destroyed when the function returns.\n"
+               "  Return an owned value, or return a borrow of storage the "
+               "caller provides.\n"
+               "27 'kept': GTI-S2017 A returned borrow does not outlive the "
+               "function: it depends on storage the function owns.\n"
+               "  25 'inner': Retained borrow originates here. This borrows "
+               "'inner'.\n"
+               "  24 'inner': 'inner' is destroyed at the end of its scope.\n"
+               "  Return an owned value, or return a borrow of storage the "
+               "caller provides.\n")
+             ? 0
+             : 1;
+}
+
 // Callers of a base method cannot know that an override needs `static`.
 GTI_UNIT_TEST(region_check_override_keeps_for_the_program) {
   return shows(R"(import std.string_view;

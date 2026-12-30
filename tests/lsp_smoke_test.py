@@ -3327,6 +3327,25 @@ def test_constructor_local_generic_tooling(executable, root):
         session.close()
 
 
+def check_escape(publication, source, returned, owner):
+    """The lifetime checker shows where the borrow leaves and where its owner is."""
+    diagnostic = next(
+        item for item in publication["diagnostics"] if item.get("code") == "GTI-S2017"
+    )
+    assert "A returned borrow does not outlive the function" in diagnostic["message"]
+    start = source.index(returned)
+    assert diagnostic["range"] == {
+        "start": lsp_position(source, start),
+        "end": lsp_position(source, start + len(returned)),
+    }, diagnostic
+    declared = source.index(owner + (")" if owner + ")" in source else " ="))
+    assert any(
+        related["message"] == f"'{owner}' is destroyed when the function returns."
+        and related["location"]["range"]["start"] == lsp_position(source, declared)
+        for related in diagnostic["relatedInformation"]
+    ), diagnostic
+
+
 def test_copy_constructible_carrier_provenance_tooling(executable, root):
     valid_source = (
         "class ReadCarrier {\n"
@@ -3416,34 +3435,37 @@ def test_copy_constructible_carrier_provenance_tooling(executable, root):
             and message["params"]["uri"] == uri
             and message["params"].get("version") == 2
             and any(
-                diagnostic.get("code") == "GTI-S2085"
+                diagnostic.get("code") in ("GTI-S2085", "GTI-S2017")
                 for diagnostic in message["params"]["diagnostics"]
             )
         )["params"]
-        diagnostic = next(
-            item
-            for item in publication["diagnostics"]
-            if item.get("code") == "GTI-S2085"
-        )
-        shell = invalid_source.index("carrier.shell") + len("carrier.")
-        assert diagnostic["range"] == {
-            "start": lsp_position(invalid_source, shell),
-            "end": lsp_position(invalid_source, shell + len("shell")),
-        }, diagnostic
-        assert diagnostic["data"]["phase"] == "semantics", diagnostic
-        assert diagnostic["data"]["hints"] == [
-            "Return the carrier value itself, or return its one exact stored "
-            "referent with the same type; ordinary carrier fields and shell "
-            "projections cannot escape."
-        ], diagnostic
-        assert (
-            "projection of the by-value carrier shell"
-            in diagnostic["message"]
-        ), diagnostic
-        assert any(
-            related["message"] == "Stored owner dependency enters here."
-            for related in diagnostic["relatedInformation"]
-        ), diagnostic
+        if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+            check_escape(publication, invalid_source, "carrier.shell", "carrier")
+        else:
+            diagnostic = next(
+                item
+                for item in publication["diagnostics"]
+                if item.get("code") == "GTI-S2085"
+            )
+            shell = invalid_source.index("carrier.shell") + len("carrier.")
+            assert diagnostic["range"] == {
+                "start": lsp_position(invalid_source, shell),
+                "end": lsp_position(invalid_source, shell + len("shell")),
+            }, diagnostic
+            assert diagnostic["data"]["phase"] == "semantics", diagnostic
+            assert diagnostic["data"]["hints"] == [
+                "Return the carrier value itself, or return its one exact stored "
+                "referent with the same type; ordinary carrier fields and shell "
+                "projections cannot escape."
+            ], diagnostic
+            assert (
+                "projection of the by-value carrier shell"
+                in diagnostic["message"]
+            ), diagnostic
+            assert any(
+                related["message"] == "Stored owner dependency enters here."
+                for related in diagnostic["relatedInformation"]
+            ), diagnostic
 
         laundered_source = valid_source.replace(
             "int& exact_relay(ReadCarrier carrier) {\n"
@@ -13630,19 +13652,22 @@ def test_owner_dependent_span_tooling(executable, root):
             and message["params"]["uri"] == uri
             and message["params"].get("version") == 3
             and any(
-                diagnostic.get("code") == "GTI-S2127"
+                diagnostic.get("code") in ("GTI-S2127", "GTI-S2017")
                 for diagnostic in message["params"]["diagnostics"]
             )
         )["params"]
-        # RFC 0004: no input supplies the result, so it is implicitly
-        # 'static'; MIR reports the local escape at the returned value.
-        returned = escaped_source.index(")", escaped_source.index("as_span"))
-        assert any(
-            "implicitly 'static'" in item["message"]
-            and item["range"]["start"] == lsp_position(escaped_source, returned)
-            for item in escaped["diagnostics"]
-            if item.get("code") == "GTI-S2127"
-        ), escaped
+        if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+            check_escape(escaped, escaped_source, "values.as_span()", "values")
+        else:
+            # RFC 0004: no input supplies the result, so it is implicitly
+            # 'static'; MIR reports the local escape at the returned value.
+            returned = escaped_source.index(")", escaped_source.index("as_span"))
+            assert any(
+                "implicitly 'static'" in item["message"]
+                and item["range"]["start"] == lsp_position(escaped_source, returned)
+                for item in escaped["diagnostics"]
+                if item.get("code") == "GTI-S2127"
+            ), escaped
 
         session.send(
             {
