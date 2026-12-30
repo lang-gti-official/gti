@@ -229,7 +229,6 @@ struct CapabilityUse {
   case CompilerCapabilityTypeKind::AsyncTaskGroup:
     return {RegionVariance::Invariant, true};
   }
-  return {RegionVariance::Invariant, true, true};
 }
 
 } // namespace

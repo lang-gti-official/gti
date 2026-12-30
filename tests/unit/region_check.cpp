@@ -4830,6 +4830,47 @@ int main() { return 0; }
                {{"Two::constructor", rejected}}, {}, {}, true);
 }
 
+// MIR has its own list of what a cleanup runs. A destructor in it that the
+// lifetimes know nothing of would leave a borrow of the value unchecked.
+GTI_UNIT_TEST(region_check_cleanup_without_its_destructor) {
+  const std::string source = R"(
+import std.memory;
+import std.string;
+import std.vector;
+class Flat { public: std::string_view name; Flat(std::string_view name) : name(name) {} };
+class Loud { public: Loud() {} ~Loud() {} };
+void loud() { Loud one = Loud(); }
+void counted() { std::shared_ptr<int> one = std::make_shared<int>(3); }
+int main() {
+  mut std::string text{"a text"};
+  mut std::shared_ptr<Flat> kept{};
+  kept = std::make_shared<Flat>(Flat(text.view()));
+  mut std::vector<Flat> list{};
+  list.push_back(Flat(text.view()));
+  loud();
+  counted();
+  return 0;
+}
+)";
+  const Edit another = [](const HirProgram &hir, MirProgram &mir) {
+    const auto &from = bodyOf(hir, mir, "loud").dropObligations;
+    auto &to = const_cast<std::vector<MirDropObligation> &>(
+        bodyOf(hir, mir, "counted").dropObligations);
+    if (from.empty() || to.empty() || !from.front().dropType.destructor)
+      throw std::runtime_error("no cleanup to change");
+    for (MirDropObligation &duty : to)
+      duty.dropType.destructor = from.front().dropType.destructor;
+  };
+  return check(
+             "cleanups", source,
+             {{"loud", accepted}, {"counted", accepted}, {"main", accepted}}) +
+         check("a cleanup with another destructor", source,
+               {{"loud", accepted},
+                {"counted", unsupported,
+                 "a type whose destructor the lifetimes do not know of"}},
+               another);
+}
+
 // The address of a place is a read of it, wherever the place is. For one behind
 // a raw pointer, it is a read of the pointer.
 GTI_UNIT_TEST(region_check_addresses) {

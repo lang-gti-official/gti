@@ -459,6 +459,10 @@ public:
   [[nodiscard]] bool destroys(const SemanticType &type) {
     return !writingParts(type).empty();
   }
+  // Reports a value whose cleanup in MIR runs a destructor of the program's
+  // that `destroys` does not know of. MIR has it from the classes as they are
+  // built, not from the lifetimes that a declaration states.
+  void checkDestruction(const MirDropType &dropped);
 
 private:
   struct TypeHash {
@@ -516,6 +520,8 @@ private:
   void findNamed(const Typed &value, NamedSearch &search);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
+  std::map<std::pair<std::vector<HirDestructorInstanceId>, bool>, bool>
+      cleanups;
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
   std::set<BodyKey> binding;
   // Also by whether the body is in `binding`.
@@ -616,9 +622,15 @@ private:
   std::vector<Unseen> destroyedUnseen(const Typed &value);
   bool destroysUnseen(const Typed &value, std::vector<SemanticType> &met,
                       std::size_t depth);
+  // A part whose own destructor may write, and the way to it.
+  struct Writer {
+    std::vector<Projection> path;
+    Typed part;
+  };
   void findWriters(const Typed &value, std::vector<Projection> &path,
                    std::vector<std::size_t> &classes,
-                   std::vector<std::vector<Projection>> &found);
+                   std::vector<Writer> &found);
+  [[nodiscard]] bool cleanupRuns(const MirDropType &dropped);
 };
 
 // All of a signature that relations between its positions depend on, as text.
