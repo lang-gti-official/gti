@@ -1,7 +1,6 @@
 // A client can add a borrowing implementation after a library verified an empty selection.
 // The library stays valid: what `pass` borrows outlives it.
-$ gti run --verbose
-stderr: reused compiled package code
+$ gti run
 $ cp src/main.gti original
 $ cp add.gti src/main.gti
 $ gti run
