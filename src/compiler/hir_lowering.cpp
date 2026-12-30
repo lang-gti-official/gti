@@ -86,14 +86,13 @@ public:
     return std::move(output);
   }
 
-  [[nodiscard]] HirLoweringResult
-  lowerConstantFunction(const SemanticModel &semantics,
-                        SemanticInstanceProvider &provider, FunctionId root,
-                        const std::vector<FunctionId> &completedFunctions,
-                        const GenericSubstitution &substitution,
-                        const std::vector<ConstructorId> &completedConstructors,
-                        const Expr *expressionRoot,
-                        std::span<const SymbolId> storageDependencies) {
+  [[nodiscard]] HirLoweringResult lowerConstantFunction(
+      const SemanticModel &semantics, SemanticInstanceProvider &provider,
+      FunctionId root, const std::vector<FunctionId> &completedFunctions,
+      const GenericSubstitution &substitution,
+      const std::vector<ConstructorId> &completedConstructors,
+      const Expr *expressionRoot, std::span<const SymbolId> storageDependencies,
+      const SourceGraph *producerGraph) {
     initializeConstant(semantics, provider, completedFunctions,
                        completedConstructors);
     constantExpression = expressionRoot;
@@ -108,6 +107,30 @@ public:
             constantFunctions.end()) {
       output.program.valid_ = false;
       return std::move(output);
+    }
+    // The parent model already owns its native-layout requirement. A
+    // reusable producer must report the *additional* requirement from
+    // staging its concrete instances, even under an already marked caller.
+    // Keep the target and all actual layouts, including erased queries.
+    if (function->declaration->isProceduralMacro()) {
+      proceduralClosure = true;
+      output.program.nativeObjectLayout_ = false;
+      if (producerGraph && producerGraph->findUnit(function->sourceUnit)) {
+        // Only the producer's graph goes into this partial HIR. Keep the
+        // original source IDs and every trust/contract field for the units
+        // that can supply declarations. No caller may supply a trusted fact.
+        auto &domain = output.program.semanticAnalysisSeal.sourceGraph;
+        const auto keep =
+            producerGraph->proceduralDependencies(function->sourceUnit);
+        domain.entry = function->sourceUnit;
+        std::erase_if(domain.units,
+                      [&](const auto &u) { return !keep.contains(u.id); });
+        for (auto &u : domain.units)
+          u.entry = u.id == domain.entry;
+        std::erase_if(domain.dependencies, [&](const auto &edge) {
+          return !keep.contains(edge.source);
+        });
+      }
     }
     std::vector<SemanticType> types;
     std::vector<CompileTimeValue> values;
@@ -682,6 +705,7 @@ private:
     output.program.programKind_ = baseModel->programKind();
     output.program.semanticAnalysisSeal = baseModel->analysisSeal();
     constantClosure = false;
+    proceduralClosure = false;
     constantExpression = nullptr;
     constantExpressionFunction = 0;
     constantFunctions.clear();
@@ -3124,7 +3148,9 @@ private:
   }
 
   void retainInstanceSymbols(const SemanticModel &model) {
-    output.program.nativeObjectLayout_ |= model.requiresNativeObjectLayout();
+    output.program.nativeObjectLayout_ |=
+        proceduralClosure ? model.nativeObjectLayoutMarked()
+                          : model.requiresNativeObjectLayout();
     const auto &symbols = model.database().symbols();
     output.program.concreteSymbols.insert(output.program.concreteSymbols.end(),
                                           symbols.begin(), symbols.end());
@@ -9779,6 +9805,7 @@ private:
   const FunctionDecl *editedDeclaration = nullptr;
   const BlockStmt *replacementBody = nullptr;
   bool constantClosure = false;
+  bool proceduralClosure = false;
   std::size_t discoveryDepth = 0;
   std::optional<SourceSpan> discoverySite;
   // Diagnostic provenance only; this does not participate in instance identity,
@@ -9858,10 +9885,12 @@ HirLoweringResult HirLowerer::lowerConstantFunction(
     FunctionId root, const std::vector<FunctionId> &completedFunctions,
     const GenericSubstitution &substitution,
     const std::vector<ConstructorId> &completedConstructors,
-    const Expr *expressionRoot, std::span<const SymbolId> storageDependencies) {
-  return impl->lowerConstantFunction(
-      semantics, instanceProvider, root, completedFunctions, substitution,
-      completedConstructors, expressionRoot, storageDependencies);
+    const Expr *expressionRoot, std::span<const SymbolId> storageDependencies,
+    const SourceGraph *producerGraph) {
+  return impl->lowerConstantFunction(semantics, instanceProvider, root,
+                                     completedFunctions, substitution,
+                                     completedConstructors, expressionRoot,
+                                     storageDependencies, producerGraph);
 }
 
 HirLoweringResult HirLowerer::lowerConstantConstructor(

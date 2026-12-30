@@ -4326,7 +4326,7 @@ int runProjectAttempt(
   return exitCode(ExitStatus::Success);
 }
 
-// One line of per-body work for the whole command; see gti/work_census.h.
+// Per-body work for the whole command; see gti/work_census.h.
 // A cache hit reports zeros, which is the evidence that nothing was rebuilt.
 struct WorkCensusReport {
   explicit WorkCensusReport(bool verbose) : enabled(verbose) {
@@ -4364,6 +4364,38 @@ struct WorkCensusReport {
               << " sessionHits=" << work[WorkKind::InstanceSessionHits]
               << " demandFallbacks=" << work[WorkKind::InstanceDemandFallbacks]
               << "\n";
+    const auto programs = lang::workBreakdown();
+    using lang::WorkCategory;
+    const auto report = [&](const char *name, WorkCategory category) {
+      const auto &counts = programs[category];
+      std::cerr << "gti: work: " << name;
+      if (category != WorkCategory::Application)
+        std::cerr << " attempts=" << counts[WorkKind::PreparationAttempt]
+                  << " prepared=" << counts[WorkKind::Prepared]
+                  << " executions=" << counts[WorkKind::Execution]
+                  << " replays=" << counts[WorkKind::Replay] << " prepareUs="
+                  << counts[WorkKind::PrepareNanoseconds] / 1000
+                  << " executeUs="
+                  << counts[WorkKind::ExecuteNanoseconds] / 1000
+                  << " replayUs=" << counts[WorkKind::ReplayNanoseconds] / 1000;
+      if (category == WorkCategory::Macro)
+        std::cerr << " memoryHits=" << counts[WorkKind::MemoryHits]
+                  << " proofHits=" << counts[WorkKind::ProofHits]
+                  << " proofUs=" << counts[WorkKind::ProofNanoseconds] / 1000
+                  << " plans=" << counts[WorkKind::NativePlans]
+                  << " planUs=" << counts[WorkKind::PlanNanoseconds] / 1000
+                  << " images=" << counts[WorkKind::NativeImages]
+                  << " imageUs=" << counts[WorkKind::ImageNanoseconds] / 1000;
+      std::cerr << " analysed=" << counts[WorkKind::SemanticFunctionBody]
+                << " generic=" << counts[WorkKind::SemanticFunctionInstance]
+                << " hir=" << counts[WorkKind::HirFunction]
+                << " mir=" << counts[WorkKind::MirBody]
+                << " passes=" << counts[WorkKind::MirProgramRound]
+                << " checked=" << counts[WorkKind::MirBodyVerification] << "\n";
+    };
+    report("macro", WorkCategory::Macro);
+    report("constant", WorkCategory::Constant);
+    report("application", WorkCategory::Application);
   }
 };
 

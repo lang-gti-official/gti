@@ -20,7 +20,7 @@ using Word = uint64_t;
 // maxEdges: the service calls of one request. A power of two, so that 20 bits
 // number every value they make (Graph), and as many as fit in a frame at 64
 // bytes each with room for the packet and text.
-inline constexpr Word protocol = 6, maxBytes = 32 * 1024 * 1024,
+inline constexpr Word protocol = 7, maxBytes = 32 * 1024 * 1024,
                       maxEdges = Word{1} << 18;
 static_assert(2 * maxEdges < (Word{1} << 20) &&
               maxEdges * 64 < maxBytes / 2 + 1);
@@ -65,6 +65,8 @@ struct Response {
   SyntaxBudget storage;
   std::vector<Edge> edges;
   std::string error;
+  // Inclusive of the root and implicit cleanup levels. Zero on failure.
+  Word peakDepth = 0;
   std::string encode(std::string_view binding) const;
   static Response decode(std::string_view, std::string_view binding);
 };

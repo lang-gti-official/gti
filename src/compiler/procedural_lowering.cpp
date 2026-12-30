@@ -2230,6 +2230,40 @@ ProceduralLowering::serviceSite(HirFunctionInstanceId owner,
     reject("missing service site");
   return *it;
 }
+size_t ProceduralLowering::retainedBytes() const {
+  // As with the staging budget, charge container capacity. Count tree nodes
+  // with links and padding. Type arguments can share storage across tables.
+  const auto vector = [](const auto &v) { return v.capacity() * sizeof(v[0]); };
+  const auto tree = [](const auto &t) {
+    return t.size() * (sizeof(*t.begin()) + 4 * sizeof(void *));
+  };
+  size_t bytes = sizeof(*this) + tree(knownTypes_) + tree(classIndex_) +
+                 tree(storage_) + tree(addressHolders_) + tree(fills_) +
+                 tree(referenceFields_) + tree(cellTypes_) + vector(services_) +
+                 vector(literals_) + vector(bodies_);
+  for (const auto &[_, holders] : addressHolders_)
+    bytes += vector(holders);
+  for (const auto &literal : literals_)
+    bytes += literal.capacity();
+  const auto arguments = [&](const SemanticType &t) {
+    return vector(t.arguments.items()) + vector(t.valueArguments);
+  };
+  for (const auto &[_, facts] : knownTypes_) {
+    bytes += vector(facts);
+    for (const auto &fact : facts)
+      bytes += arguments(fact.type);
+  }
+  const std::vector<SemanticType> *tables[] = {
+      &costTypes_,   &referents_,     &movedWhole_, &byteTypes_,
+      &opaqueTypes_, &movedElements_, &movedFields_};
+  for (const auto *types : tables) {
+    bytes += vector(*types);
+    for (const auto &type : *types)
+      bytes += arguments(type);
+  }
+  return bytes;
+}
+
 const MirProgram &ProceduralLowering::mir() const { return unit_->program(); }
 const TargetInfo &ProceduralLowering::host() const {
   return unit_->hostTarget();

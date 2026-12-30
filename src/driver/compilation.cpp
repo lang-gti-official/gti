@@ -86,6 +86,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
       if (cache) {
         cache->packageExpansions.clear();
         cache->packageRecords.clear();
+        compiled_module::PackageStagedPrograms::unbindProducers(*cache);
       }
       cache = nullptr;
     }
@@ -107,6 +108,11 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     expansions.cache = &cache;
     cache.packageExpansions = std::move(inputs.packageExpansions);
     cache.packageRecords = std::move(inputs.packageRecords);
+    if (!cache.packageRecords.empty() ||
+        std::ranges::any_of(
+            inputs.sourceGraph.sourceUnits(),
+            [](const auto &u) { return !u.checkedPackageRecords.empty(); }))
+      compiled_module::PackageStagedPrograms::bindProducers(cache, false);
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(

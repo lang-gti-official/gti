@@ -1219,6 +1219,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.mir->restoreVerifiedFunctionSnapshot({});
     reuse.mir->setStagedMacroStore(programs);
+    if (profile == LibraryProfile::Project && !closure.digest.empty())
+      compiled_module::PackageStagedPrograms::bindProducers(*reuse.mir, true);
     std::shared_ptr<StagedDependencyCache> expansions;
     if (!analysed && profile == LibraryProfile::Project &&
         !closure.digest.empty()) {
@@ -2199,7 +2201,6 @@ CompiledLibraryInputs prepareScalarConsumer(
           }
         }
         detail::IdentityBuilder records;
-        records.add("earlier", inputs.compilation.packageRecords);
         records.add("closure", record.digest);
         records.add("receipts", record.verifiedBodies);
         records.add("hir", record.hirExpressions);
@@ -2207,7 +2208,11 @@ CompiledLibraryInputs prepareScalarConsumer(
           records.add("program", name);
           records.add("bytes", row);
         }
-        inputs.compilation.packageRecords = records.finish();
+        // Keep the whole archive evidence, including the receipts, bound
+        // to its own source units. A different package using the same
+        // prelude cannot provide these units' checked declarations.
+        const auto evidence = records.finish();
+        bool scoped = false;
         if (!record.verifiedBodies.empty())
           inputs.compilation.packageFunctionReceipts.push_back(
               std::move(record.verifiedBodies));
@@ -2250,8 +2255,16 @@ CompiledLibraryInputs prepareScalarConsumer(
             if (!std::as_const(graph).findUnit(id)->verifiedPackageBodies)
               ++code->verifiedUnits;
             graph.markVerifiedPackageBodies(id, std::move(checked),
-                                            std::move(types));
+                                            std::move(types), evidence);
+            scoped = true;
           }
+        if (!scoped) {
+          // Unknown ownership is not evidence of independence.
+          detail::IdentityBuilder all;
+          all.add("earlier", inputs.compilation.packageRecords);
+          all.add("unscoped", evidence);
+          inputs.compilation.packageRecords = all.finish();
+        }
         // The producer retained and checked every application body in its
         // dependency closure, including ordinary source dependencies without
         // an archive of their own. Only their unreachable-body scheduling

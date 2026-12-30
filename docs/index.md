@@ -22,6 +22,8 @@ contracts.
 - [Compiler overview](architecture/overview.md) covers the pipeline and phase boundaries.
 - [Frontend](architecture/frontend.md), [semantic analysis](architecture/semantic-analysis.md),
   [HIR](architecture/hir.md), and [MIR](architecture/mir.md) cover their respective phases.
+- [Draft RFC 0016 amendment](architecture/rfc-0016-procedural-macros.md)
+  covers verified procedural macro programs and their invocation inputs.
 - [Optimization](architecture/optimization.md) and [backend](architecture/backend.md)
   cover MIR optimization and native LLVM lowering.
 - [Standard library and runtime](architecture/standard-library-and-runtime.md)
