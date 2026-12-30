@@ -1,5 +1,7 @@
-// Owned construction hir: owner-aware construction selects the borrowed record constructor in HIR.
-//@ check-pass
+// Refused: `put` constructs an object with a borrow in raw storage, and the
+// owner that it names is an `int`. Nothing then says that the owner keeps the
+// borrow, so the number has to live for the whole program. In the `_ok` twin
+// the owner's type names the lifetime.
 import std.memory;
 class Reading {
   int& value;
@@ -14,6 +16,6 @@ int main() {
   Reading* destination = nullptr;
   mut int owner = 0;
   int number = 11;
-  put(destination, owner, number);
+  put(destination, owner, number);  //~ ERROR GTI-S2045 This call can keep the borrow for the whole program
   return 0;
 }

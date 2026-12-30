@@ -1,0 +1,25 @@
+// Owned construction hir: owner-aware construction selects the borrowed record constructor in HIR.
+//@ check-pass
+import std.memory;
+class Reading<lifetime a> {
+  int&<a> value;
+public:
+  Reading(int&<a> input) : value(input) {}
+  int read() { return this.value; }
+};
+class Room<lifetime a> {
+  mut std::uninitialized<Reading<a>> slot{};
+public:
+  Room() = default;
+  Reading<a>* data() mut { return this.slot.data(); }
+};
+void put<lifetime a>(mut Room<a>& owner, int&<a> input) {
+  Reading<a>* destination = owner.data();
+  unsafe { std::construct_owned_at<Reading<a>, Room<a>, int&<a>>(destination, owner, input); }
+}
+int main() {
+  mut Room<_> owner{};
+  int number = 11;
+  put(owner, number);
+  return 0;
+}
