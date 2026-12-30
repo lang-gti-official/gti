@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shared jobs use compiler capabilities and versioned editor diagnostics."""
 
+import os
 import pathlib
 import sys
 import tempfile
@@ -153,6 +154,22 @@ public:
                     version += 1
                     change(version, bad)
                     diagnostics = errors(version)
+                    if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+                        # Both uses need the mutex only shared, so the lifetime
+                        # checker accepts them beside a guard, as Rust does. A
+                        # use that needs it mutably is refused.
+                        assert not diagnostics, diagnostics
+                        lent = bad.replace(conflict, "take(" + receiver + ");").replace(
+                            "std::mutex<int32_t>& owner", "mut std::mutex<int32_t>& owner").replace(
+                            "Holder& holder", "mut Holder& holder").replace(
+                            "void use()", "void use() mut").replace(
+                            "void see(std::mutex<int32_t>& value) {}",
+                            "void take(mut std::mutex<int32_t>& value) {}")
+                        version += 1
+                        change(version, lent)
+                        diagnostics = errors(version)
+                        assert [d.get("code") for d in diagnostics] == ["GTI-S2017"], diagnostics
+                        continue
                     assert len(diagnostics) == 1, diagnostics
                     failure = diagnostics[0]
                     assert failure.get("code") == "GTI-S2017", failure
