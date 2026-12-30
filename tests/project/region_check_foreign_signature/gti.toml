@@ -8,8 +8,5 @@ root = "src/main.gti"
 [targets.own]
 kind = "executable"
 root = "src/own.gti"
-[targets.library]
-kind = "executable"
-root = "src/library.gti"
 [dependencies]
 store = { path = "store" }

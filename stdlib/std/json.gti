@@ -99,7 +99,7 @@ export struct error {
   error(error& other) = delete;
   error(error&& other) = default;
 
-  std::string_view description() { return describe(this.code); }
+  std::string_view<static> description() { return describe(this.code); }
   bool has_source_location() { return this.line > std::size_t(0); }
 
   /// Prefixes the JSON Pointer with one reference token, escaping `~` and
