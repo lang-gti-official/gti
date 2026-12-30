@@ -1,0 +1,25 @@
+// An interface that names the lifetime keeps text in a shared list. This is the way to write what a
+// stored callable cannot say, because `std::move_only_function` has no lifetime of its own (#1663).
+//@ run-pass
+import std.memory;
+import std.ref_cell;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+interface Sink<lifetime a> { void put(std::string_view<a> x); };
+class Push<lifetime a> : public Sink<a> {
+  std::shared_ptr<std::ref_cell<std::vector<std::string_view<a>>>> target;
+public:
+  Push(std::shared_ptr<std::ref_cell<std::vector<std::string_view<a>>>> target) : target(std::move(target)) {}
+  void put(std::string_view<a> x) override { this.target->borrow_mut()->push_back(x); }
+};
+struct Owned<lifetime a> { std::unique_ptr<Sink<a>> keep; Owned(std::unique_ptr<Sink<a>> keep) : keep(std::move(keep)) {} };
+int main() {
+  std::string owner = std::string("a text long enough for the heap, yes");
+  auto kept = std::make_shared<std::ref_cell<std::vector<std::string_view<_>>>>(std::vector<std::string_view<_>>());
+  Owned<_> owned{std::upcast_unique<Sink<_>, Push<_>>(std::make_unique<Push<_>>(kept.clone()))};
+  owned.keep->put(owner.view());
+  auto values = kept->borrow();
+  return values->at(0u64) == "a text long enough for the heap, yes" ? 0 : 1;
+}
