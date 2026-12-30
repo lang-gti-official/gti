@@ -87,7 +87,7 @@ std::string through_wrapper(std::string_view pattern) {
 }
 
 int main(int argc, std::vector<std::string> argv) {
-  unsafe { gti_test_unbuffer_stdout(); }  //~ WARN GTI-S2100
+  unsafe { gti_test_unbuffer_stdout(); }
   if (argc == 1) {
     auto plain = std::runtime_format("{{literal}}");
     if (plain != "{literal}") { return 1; }

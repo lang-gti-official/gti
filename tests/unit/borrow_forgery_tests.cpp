@@ -679,6 +679,11 @@ void testIndexedPlaceMovesAndInitialization() {
               lang::PlaceRelation::Disjoint &&
           lang::placeRelation(leftField, rightField).relation ==
               lang::PlaceRelation::Disjoint &&
+          lang::placeRelation(
+              leftField, rightField,
+              [](lang::SymbolId field) {
+                return field == 3;
+              }).relation == lang::PlaceRelation::MayAlias &&
           lang::placeRelation(dynamicElement, firstElement).relation ==
               lang::PlaceRelation::MayAlias &&
           lang::placeRelation(dynamicElement, dynamicElement).relation ==
@@ -687,7 +692,8 @@ void testIndexedPlaceMovesAndInitialization() {
               lang::PlaceRelation::MayAlias &&
           !lang::placeRelation(firstElement, otherDomain).compatibleDomain,
       "the shared place relation should distinguish equality, prefixes, "
-      "constant-index disjointness, dynamic may-alias, and domains");
+      "constant-index disjointness, union members, dynamic may-alias, and "
+      "domains");
 
   const lang::FrontendResult firstSnapshot =
       lang::Frontend().analyze("place-snapshot.gti", R"(
