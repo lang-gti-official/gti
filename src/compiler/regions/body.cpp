@@ -3895,14 +3895,26 @@ private:
       return;
     const RegionRelations *const row =
         program.regionRelations({.kind = key.first, .owner = key.second});
-    if (row && row->determined)
-      if (auto needs = regionRelationsForCall(row, numbering(shape),
-                                              shape.unwritten.size())) {
+    if (row && row->determined) {
+      auto needs =
+          regionRelationsForCall(row, numbering(shape), shape.unwritten.size());
+      // A compiled interface writes out what its source left to elision. That
+      // only says which relations a body may leave to its callers, and this
+      // one left none. Everything else has to agree, number for number.
+      for (const bool unwritten : {true, false})
+        if (!needs && row->pairs.empty() && !row->lends) {
+          SignatureShape other = shape;
+          other.unwritten.assign(shape.unwritten.size(), unwritten);
+          needs = regionRelationsForCall(row, numbering(other),
+                                         shape.unwritten.size());
+        }
+      if (needs) {
         recorded.insert_or_assign(key, std::move(*needs));
         if (row->lends)
           recordedLending.insert(key);
         return;
       }
+    }
     unsupported(std::string(missingCalleeBody));
     output.missingNeeds.insert_or_assign(key, shape.everyNeed());
   }

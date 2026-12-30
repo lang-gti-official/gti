@@ -1,0 +1,2 @@
+// A compiled library lends what its signatures say, however they are written.
+$ python3 check.py "$GTI"
