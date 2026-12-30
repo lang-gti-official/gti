@@ -1,0 +1,16 @@
+// A method that returns a list of text views can fail like any other call, so
+// its result exists only once the call has succeeded.
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti main.gti -O0 -o app-O0
+$ ./app-O0
+$ gti main.gti -O3 -o app-O3
+$ ./app-O3
+$ gti old_outlives.gti -o refused
+? 65
+stderr: 24:14: error[GTI-S2017]
+$ gti new_outlives.gti -o refused
+? 65
+stderr: 23:14: error[GTI-S2017]
+$ gti owner_changed.gti -o refused
+? 65
+stderr: 21:3: error[GTI-S2017]
