@@ -16124,7 +16124,12 @@ private:
         call.loan && value.info.category == ValueCategory::Value &&
         (value.info.traits.containsBorrowedState ||
          value.info.traits.drop == DropKind::Trivial ||
-         opaqueBorrowResult(value));
+         opaqueBorrowResult(value) ||
+         // A list of text views holds borrows that neither of these sees. The
+         // new check judges them by the types.
+         (nativeVerification && !construction &&
+          (value.info.type.kind == SemanticType::Class ||
+           value.info.type.kind == SemanticType::Enum)));
     // An owning or materialized passive result exists only after a fallible
     // call succeeds, regardless of whether it is the full-expression root or a
     // nested input to another call. Passive values can carry a checked external

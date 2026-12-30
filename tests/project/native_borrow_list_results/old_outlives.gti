@@ -1,0 +1,25 @@
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Holder<lifetime a> {
+public:
+  mut std::vector<std::string_view<a>> data{};
+  Holder() = default;
+  std::vector<std::string_view<a>> replace(std::vector<std::string_view<a>> next) mut {
+    auto previous = std::move(this.data);
+    this.data = std::move(next);
+    return std::move(previous);
+  }
+};
+int main() {
+  mut std::vector<std::string_view> old{};
+  {
+    std::string text{"a text that is long enough to be on the heap"};
+    mut Holder holder{};
+    holder.data.push_back(text.view());
+    std::vector<std::string_view> none{};
+    old = holder.replace(std::move(none));
+  }
+  return int(old[0u64].size());
+}
