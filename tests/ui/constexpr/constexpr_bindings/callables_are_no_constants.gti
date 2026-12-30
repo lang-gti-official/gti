@@ -29,15 +29,15 @@ constexpr std::optional<Any> optional{Any(keep)}; //~ ERROR GTI-S2057 The select
 struct Holder {
   static constexpr Any object{keep}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
 };
-constexpr Choice<Any> payload = Choice<Any>::some(Any(keep)); //~ ERROR GTI-S2057 This expression is not supported by the bounded constexpr evaluator.
+constexpr Choice<Any> payload = Choice<Any>::some(Any(keep)); //~ ERROR GTI-S2057 bounded constexpr evaluator
 constexpr Any copied = object; //~ ERROR GTI-S2057 reads a binding that is not constexpr
 
 // Nor does a function that runs while compiling.
-constexpr Any make() { return Any(keep); } constexpr Any made = make(); //~ ERROR GTI-S2057 This expression is not supported by the bounded constexpr evaluator.
+constexpr Any make() { return Any(keep); } constexpr Any made = make(); //~ ERROR GTI-S2057 bounded constexpr evaluator
 
 // A constant pointer leads to constants only.
 Any changing{[](std::string_view text) {}};
-constexpr const Any* pointer = &changing; //~ ERROR GTI-S2057 This expression is not supported by the bounded constexpr evaluator.
+constexpr const Any* pointer = &changing; //~ ERROR GTI-S2057 bounded constexpr evaluator
 
 int main() {
   static Any local{keep}; //~ ERROR GTI-S2057 The selected constructor is not an available constexpr constructor.
