@@ -1,0 +1,32 @@
+// The lifetime check judges each body of a library, so a function that one of
+// them calls needs a definition there. No program can add one later: its
+// function of that name is another function. The error names the function.
+env GTI_NATIVE_BORROW_CHECK=1
+$ cd lib
+$ gti check --progress=never
+? 65
+stderr: lib.gti:3:38: error[GTI-S2106]: GTI function 'helper' is called but has no definition in this program.
+stderr: lib.gti:2:12: note: The bodyless declaration is here.
+!stderr: GTI-S2145
+$ gti build --progress=never
+? 65
+stderr: lib.gti:3:38: error[GTI-S2106]
+!stderr: GTI-S2145
+$ cd ../client
+$ gti build --progress=never
+? 65
+stderr: lib.gti:3:38: error[GTI-S2106]
+!stderr: GTI-S2145
+$ cd ../lib
+// A function that no body calls may stay without a definition.
+$ cp ../variants/uncalled.gti src/lib.gti
+$ gti check --progress=never
+$ gti build --progress=never
+// A program may still specialize a class of the library or implement its
+// interface. Neither call has a target before that.
+$ cp ../variants/open.gti src/lib.gti
+$ cp ../variants/client.gti ../client/src/main.gti
+$ gti check --progress=never
+$ gti build --progress=never
+$ cd ../client
+$ gti run --progress=never
