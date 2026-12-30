@@ -1,0 +1,20 @@
+// The base gets a number, so what it was read from may move.
+import std.string;
+import std.utility;
+
+class Base {
+public:
+  uint64_t n;
+  Base(uint64_t n) : n(n) {}
+};
+
+class Derived : public Base {
+public:
+  std::string s;
+  Derived(std::string t) : Base(t.size()), s(std::move(t)) {}
+};
+
+int main() {
+  Derived d{std::string("abc")};
+  return d.n == 3u64 ? 0 : 1;
+}

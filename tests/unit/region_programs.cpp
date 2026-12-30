@@ -52,7 +52,7 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
     bool judged = false;
     std::string internal;
     const bool native = source.contains("\n//! native\n");
-    options.nativeBorrowCheck = native;
+    options.borrowCheck.enforce |= native;
     // Judge every body once more at the end, as in the other call.
     options.regionObservation = {native, false, native};
     if (!native)

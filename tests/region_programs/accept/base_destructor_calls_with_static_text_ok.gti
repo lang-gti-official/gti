@@ -1,0 +1,37 @@
+// It takes `static` text only, and gets that.
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+mut std::vector<std::string_view<static>> kept{};
+void keep(std::string_view<static> text) {
+  kept.push_back(text);
+}
+
+void fine(std::string_view text) {}
+class C<F, lifetime v> {
+public:
+  F f;
+  std::string_view<v> v;
+  C(F f, std::string_view<v> v) : f(std::move(f)), v(v) {}
+  ~C() {
+    this.f(this.v);
+  }
+};
+
+class D<lifetime v> : public C<std::function_ptr<void(std::string_view<static>)>, v> {
+public:
+  D(std::function_ptr<void(std::string_view<static>)> f, std::string_view<v> v)
+      : C<std::function_ptr<void(std::string_view<static>)>, v>(std::move(f), v) {}
+};
+
+int main() {
+  {
+    std::string t{"a text that is long enough to live on the heap"};
+    std::function_ptr<void(std::string_view<static>)> p{keep};
+    D<_> d{p, "lit"};
+  }
+  return 0;
+}

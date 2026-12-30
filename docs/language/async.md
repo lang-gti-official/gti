@@ -1115,9 +1115,10 @@ a local or a by-value parameter, is `GTI-S2017`. A `std::vector` of text, or
 another class that stores it, follows the same rule: its text must come from
 the function's text parameters.
 
-When the compiler cannot tell what an awaited result borrows, as for a method
-reached through a reference field whose object holds references of its own, the
-`await` is `GTI-S2017`.
+When the compiler cannot tell what an awaited result borrows, the `await` is
+`GTI-S2017`. The message says why: the task was not started by a call in the
+same function, or the call takes a reference to an object that holds borrows,
+or text, of its own.
 
 A task group, `std::async::run`, `all`, `race` and `timeout` keep their tasks'
 results and so take only results that own what they hold (`GTI-S2079`); await

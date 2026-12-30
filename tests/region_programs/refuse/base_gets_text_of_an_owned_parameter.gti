@@ -1,0 +1,20 @@
+// The parameter ends with the constructor, the base does not.
+//! Derived::constructor: the end of its storage
+import std.string;
+import std.string_view;
+
+class Base<lifetime a> {
+public:
+  mut std::string_view<a> v;
+  Base(std::string_view<a> v) : v(v) {}
+};
+
+class Derived<lifetime a> : public Base<a> {
+public:
+  Derived(std::string t) : Base<a>(t.view()) {}
+};
+
+int main() {
+  Derived<_> d{std::string("a text that is long enough to live on the heap")};
+  return d.v.size() > 0u64 ? 0 : 1;
+}

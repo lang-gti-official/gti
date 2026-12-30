@@ -16,6 +16,7 @@ REVIEWABLE = {"structural_approximation_requires_audit", "old_new_difference_req
 
 
 STRICT_NATIVE_CODES = {"unsupported": "GTI-S2145", "relation-missing": "GTI-S2127",
+    "callable-for-one-lifetime": "GTI-S2127",
     "lifetime-too-short": "GTI-S2045", "not-static": "GTI-S2045",
     **{kind: "GTI-S2017" for kind in ("borrowed-while-mutably-borrowed", "written-while-borrowed",
        "moved-while-borrowed", "destroyed-while-borrowed", "mutably-borrowed-while-borrowed", "conflict")}}

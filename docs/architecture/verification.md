@@ -539,7 +539,8 @@ line is not a proof. Each error must have exactly one proof note, and duplicate
 or unmatched errors fail.
 
 Strict replay requires `GTI-S2017` for place conflicts, `GTI-S2045` for
-`lifetime-too-short` and `not-static`, `GTI-S2127` for `relation-missing`, and
+`lifetime-too-short` and `not-static`, `GTI-S2127` for `relation-missing` and
+`callable-for-one-lifetime`, and
 `GTI-S2145` only for `unsupported`. Mixed rejected and unsupported bodies each
 require their own matching native error. Rejected hints include `borrow-line`,
 `borrow-column` and `borrow-file` (lowercase hex filename bytes, or `-` for an

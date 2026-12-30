@@ -48,7 +48,7 @@ GTI_UNIT_TEST(native_region_proof) {
       "int grouped() { return (((0))); } "
       "int main() { int x=1; return pick(x)-1+grouped(); }";
   FrontendOptions options;
-  options.requireRegions = true;
+  options.borrowCheck.require = true;
   options.retainNativeProof = true;
   options.retainApplicationBodies = true;
   auto frontend = Frontend(options).analyze("native.gti", source);
@@ -213,11 +213,11 @@ GTI_UNIT_TEST(native_region_proof) {
   require(diagnostic.canGenerateCode() && !diagnostic.nativeRegionProof(),
           "diagnostic-only checking published source authority");
   options.retainNativeProof = true;
-  options.requireRegions = false;
+  options.borrowCheck.require = false;
   auto legacy = Frontend(options).analyze("native.gti", source);
   require(legacy.canGenerateCode() && !legacy.nativeRegionProof(),
           "retention alone minted a proof without required native checking");
-  options.requireRegions = true;
+  options.borrowCheck.require = true;
   auto unsafe = Frontend(options).analyze(
       "unsafe.gti",
       "int& bad() { int x=1; return x; } int main(){ return bad(); }");
@@ -242,7 +242,7 @@ GTI_UNIT_TEST(native_region_proof) {
   // nothing can be built from it. One that is also compiled is refused.
   for (bool observerOnly : {true, false}) {
     FrontendOptions inspecting = options;
-    inspecting.nativeBorrowCheck = true;
+    inspecting.borrowCheck.enforce = true;
     inspecting.inspectionOnly = observerOnly;
     bool called = false;
     inspecting.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
@@ -320,7 +320,7 @@ GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
     }
   };
   FrontendOptions options;
-  options.nativeBorrowCheck = true;
+  options.borrowCheck.enforce = true;
   options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
   auto frontend = Frontend(options).analyze(
       "native_debug.gti", "int main() { int x = 1; int y = x; return y - 1; }");

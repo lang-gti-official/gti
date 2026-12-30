@@ -87,9 +87,9 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
   identity.add("cxx", options.cppCompiler);
   if (plan.source) {
     identity.add("gti-compiler", options.compilerIdentity);
-    if (regionCheckRequired())
+    if (options.borrowCheck.needsProof())
       identity.add("region-check.required", regionRulesVersion);
-    if (nativeBorrowCheckRequested())
+    if (options.borrowCheck.enforce)
       identity.add("region-check.native-caller-store", regionRulesVersion);
     identity.add("macro-engine", proceduralEngine());
     identity.add("host-cxx", options.hostCppCompiler);
@@ -623,7 +623,7 @@ std::optional<std::vector<std::string>> buildScriptCommand(
     return readFile(inputsFile);
   }();
   // A program from an earlier build was not judged in this one.
-  if (!needsFreshRegionAnalysis() && last &&
+  if (!options.borrowCheck.needsFreshAnalysis() && last &&
       last->size() > inputsHeader.size() && last->starts_with(inputsHeader) &&
       BuildInputs::unchanged(
           std::string_view(*last).substr(inputsHeader.size()))) {
@@ -650,6 +650,7 @@ std::optional<std::vector<std::string>> buildScriptCommand(
                          TargetInfo::host(), OptimizationLevel::O0,
                          CppStandard::Cpp20)
           .withBackend(project.backend())
+          .withBorrowCheck(options.borrowCheck)
           .withPackageSources(
               script.programSources.empty()
                   ? std::vector<PackageSourceRoot>{{.identity =
@@ -739,10 +740,10 @@ struct PreparedScript {
 // and backend/runtime artifacts. A native host program comes from the
 // exact executable cache, which does, so its output state is reused only
 // together with the exact executable that produced it.
-bool reusableState(const ProjectBuildPlan &plan,
-                   const BuildScriptPlan &script) {
-  return !script.source ||
-         (plan.backend() == BackendKind::Cpp && !needsFreshRegionAnalysis());
+bool reusableState(const ProjectBuildPlan &plan, const BuildScriptPlan &script,
+                   const BorrowCheckOptions &borrowCheck) {
+  return !script.source || (plan.backend() == BackendKind::Cpp &&
+                            !borrowCheck.needsFreshAnalysis());
 }
 
 // Nothing if a script cannot be prepared, as `result` then explains.
@@ -768,7 +769,7 @@ prepareBuildScripts(const ProjectBuildPlan &plan,
     }
     auto &entry = prepared.emplace_back();
     entry.identity = std::move(*identity);
-    if (!reusableState(plan, script)) {
+    if (!reusableState(plan, script, options.borrowCheck)) {
       entry.command =
           buildScriptCommand(plan, script, options, entry.identity,
                              script.outputDirectory / outputFilename, result);
@@ -925,7 +926,8 @@ startBuildScripts(const ProjectBuildPlan &plan,
   // A thread's stack is too small for the compiler.
   const bool compiles =
       std::ranges::any_of(plan.buildScripts(), [&](const auto &script) {
-        return script.source && reusableState(plan, script);
+        return script.source &&
+               reusableState(plan, script, options.borrowCheck);
       });
   return std::async(
       failed || compiles ? std::launch::deferred : std::launch::async,

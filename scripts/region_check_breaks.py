@@ -133,6 +133,14 @@ brk('a moved value keeps its destructor', BODY, '        output.problem.variable
 brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i), false, into);\n    return;\n  case Kind::Lambda',
     '      observe(argument(value, i), BROKEN, into);\n    return;\n  case Kind::Lambda')
 
+# --- what is seen of a loan
+brk('a loan that a caller made passes for one of the body', BODY, '    if (!loan || madeLoans.contains(loan->id))\n',
+    '    if (BROKEN || !loan || madeLoans.contains(loan->id))\n')
+brk('a loan without an activation waits for its write too', BODY, '      if (!activatedLoans.contains(assigned.id))\n        continue;\n',
+    '      if (!BROKEN && !activatedLoans.contains(assigned.id))\n        continue;\n')
+brk('a field takes the borrow that another one is given', BODY, '                        (argument ? one.arguments.front() == *argument\n',
+    '                        (BROKEN || argument ? BROKEN || one.arguments.front() == *argument\n')
+
 # --- places, two-phase borrows, raw storage
 brk('a store through a pointer replaces the root', BODY, 'const bool replaces = !leavesObject(place) &&', 'const bool replaces = (BROKEN || !leavesObject(place)) &&')
 brk('no two-phase borrows', BODY, 'exclusive && !reserve ? AccessKind::Exclusive : AccessKind::Read',
@@ -771,8 +779,7 @@ brk('a global is a local variable of its initializer', BODY, '    if (body.kind 
 brk('a constant global refers to anything', BODY, 'value.regions.assign(types.slots(value.type), staticRegion);', 'value.regions.assign(types.slots(value.type), BROKEN ? temporaryRegion() : staticRegion);')
 
 # --- initializers
-brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||',
-    'no known program has a temporary there whose end MIR leaves out')
+brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||')
 brk('a `thread_local` keeps what its initializer borrows', BODY, '      declaredResult = ofGlobal(body.returnType);', '      if (BROKEN) return;\n      declaredResult = ofGlobal(body.returnType);')
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
     'an unknown lifetime asks as much of a value as `static` does')
@@ -947,6 +954,8 @@ brk('the callables of a restored object take one lifetime', BODY,
 # --- the results of callables
 brk('the type of an object ties a result to the arguments', SCHEMES,
     '    const bool open = frame.openResults &&', '    const bool open = !BROKEN && frame.openResults &&')
+brk('the type of an instance has a `static` result', SCHEMES,
+    '  return regionSchemeBuilder().freshType(type, fresh, true);', '  return regionSchemeBuilder().freshType(type, fresh, !BROKEN);')
 brk('a reference that a callable returns borrows from nothing', SCHEMES,
     '                      type.arguments.front().kind != SemanticType::Reference;',
     '                      (BROKEN || type.arguments.front().kind != SemanticType::Reference);')
@@ -1016,6 +1025,22 @@ brk('every conflict of a library is left to the program', CHECK,
     '        ++report.leftToProgram;\n        continue;\n      }\n', '        ++report.leftToProgram;\n        continue;\n      }\n      if (BROKEN && programFollows)\n        continue;\n')
 brk('what surely changes any global passes for code chosen elsewhere', GLOBALS,
     '  into.chosenElsewhere = !certain(into) && !certain(from) &&\n', '  into.chosenElsewhere = (BROKEN || (!certain(into) && !certain(from))) &&\n')
+
+brk('a stored reference of a selected object is the object', LOWERING,
+    '                    !nativeVerification || producer == *statement.value\n', '                    BROKEN || !nativeVerification || producer == *statement.value\n')
+
+brk('a body that calls itself keeps the numbers of its other signature', CHECK,
+    '    if (own == inferred.end() || own->second.empty())\n', '    if (BROKEN || own == inferred.end() || own->second.empty())\n')
+
+brk('a virtual method that calls itself keeps the numbers of its other signature', CHECK,
+    '        known ? generateInOtherShape(key, *known) : GeneratedBody{};\n',
+    """        known && BROKEN ? generateBody(hir, program, types, {.kind = key.first, .owner = key.second}, inferred, lending,
+                                       sourceBody(key), writesOf(key))
+        : known ? generateInOtherShape(key, *known) : GeneratedBody{};\n""")
+
+brk('a compiled body that asks something may have written its lifetimes or not', BODY,
+    '        if (!needs && row->pairs.empty() && !row->lends) {\n', '        if (!needs && (BROKEN || row->pairs.empty()) && !row->lends) {\n',
+    unnoticed='only a package has a row with needs, and its signature comes from the same source, so the first comparison fits')
 
 
 order = []

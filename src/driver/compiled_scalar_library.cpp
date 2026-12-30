@@ -558,11 +558,11 @@ environment(const CompilationRequest &request,
   // A per-function row says nothing about the producer's other bodies.
   // Require the complete producer check for every bundle in the closure,
   // including either macro engine and imports reached only for their effects.
-  if (regionCheckRequired()) {
+  if (request.borrowCheck().needsProof()) {
     field(config, "gti.required-regions");
     field(config, regionRulesVersion);
   }
-  if (nativeBorrowCheckRequested()) {
+  if (request.borrowCheck().enforce) {
     field(config, "gti.native-caller-store");
     field(config, regionRulesVersion);
   }
@@ -2160,7 +2160,7 @@ CompiledLibraryInputs prepareScalarConsumer(
     // This receipt follows actual code selection, even without a native
     // binding.
     RegionSelectedNativeUnit regionUnit;
-    if (mayLink && regionRecordMode() == RegionRecordMode::Store &&
+    if (mayLink && request.borrowCheck().records() == RegionRecordMode::Store &&
         package.regionLinkInventory)
       regionUnit = {bundle.identity.library,
                     input.digest,
@@ -2594,7 +2594,7 @@ CompiledLibraryInputs loadExecutableInputs(
         inputs.compilation.packageCode = std::move(code);
         inputs.compilation.standardLibraryBundleDigest = package->digest;
         inputs.objects.push_back(package->object);
-        if (regionRecordMode() == RegionRecordMode::Store &&
+        if (request.borrowCheck().records() == RegionRecordMode::Store &&
             package->entries->regionLinkInventory) {
           RegionSelectedNativeUnit unit{package->library,
                                         package->digest,

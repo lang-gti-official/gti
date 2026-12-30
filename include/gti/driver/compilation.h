@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/backend.h"
+#include "gti/borrow_check_options.h"
 #include "gti/compile_limits.h"
 #include "gti/configuration_flags.h"
 #include "gti/cpp_standard.h"
@@ -193,6 +194,17 @@ public:
     result.resolvedCompileLimits = limits;
     return result;
   }
+  // Which borrow checker decides. Every analysis, cache key and shortcut of
+  // this compilation asks here.
+  [[nodiscard]] const BorrowCheckOptions &borrowCheck() const {
+    return borrowCheckOptions;
+  }
+  [[nodiscard]] CompilationRequest
+  withBorrowCheck(BorrowCheckOptions options) const {
+    auto result = *this;
+    result.borrowCheckOptions = std::move(options);
+    return result;
+  }
   [[nodiscard]] const FrontendReuse &frontendReuse() const {
     return sharedFrontend;
   }
@@ -231,6 +243,7 @@ private:
   RawPointerAuditMode rawPointerAuditMode = RawPointerAuditMode::Off;
   bool reportLibraryAuditFindings = false;
   CompileLimits resolvedCompileLimits;
+  BorrowCheckOptions borrowCheckOptions = BorrowCheckOptions::fromEnvironment();
   FrontendReuse sharedFrontend;
 };
 

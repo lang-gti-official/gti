@@ -5,10 +5,19 @@
 // Every flow of a value becomes subset constraints between the slots of its
 // source and destination, stated by one exhaustive switch over instruction
 // kinds. Conclusions of the older borrow analysis that MIR also carries (loan
-// dependencies, return borrow origins, declared stores, EndBorrow) are not
-// read. Of a loan, only what the lowering did is: the field that a constructor
-// fills with it (`storedField`; a field that nothing fills is an error), that a
-// parameter brought it (`entry`), and that it waits for its write (`twoPhase`).
+// dependencies, return borrow origins, declared stores, EndBorrow, and what a
+// loan says of its own entry, phase, end or exclusiveness) are not read. Which
+// loans a caller made and which wait for their write follows from the
+// instructions: nothing in the body makes the first, and an ActivateBorrow
+// names the second. Of a loan these are read, which lowering writes down from
+// the source and which decide nothing by themselves:
+//
+//   source       the place that a loan of a caller stands for
+//   access       the type of a loan where no operand has one
+//   storedField  the field that a constructor fills with it. The constructor's
+//                own list has to name the same field for the same argument, and
+//                a field that nothing fills is an error
+//
 // Anything the switch cannot state is reported as unsupported.
 
 #include "types.h"
@@ -128,6 +137,8 @@ struct GeneratedBody {
   std::map<LoanIndex, std::string> threadLocals;
   std::vector<FlowOrigin> accesses;
   std::map<std::string, std::size_t> unsupported;
+  // The first instruction with `callableForOneLifetime` as its reason.
+  MirInstructionId oneLifetimeCallable = 0;
   // All that a called function without its body could need, by function.
   InferredTable missingNeeds;
   // The classes of the objects that it makes, bases included.

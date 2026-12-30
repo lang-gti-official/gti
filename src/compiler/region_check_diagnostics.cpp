@@ -106,8 +106,16 @@ std::string relationMessage(const RegionCheckError &error) {
   return "Missing lifetime relation: " + error.message + ".";
 }
 
+constexpr std::string_view oneLifetimeMessage =
+    "This callable takes borrows of one lifetime only, such as 'static', but "
+    "it can be called with shorter ones.";
+constexpr std::string_view oneLifetimeHint =
+    "Use a function whose parameters name no lifetime.";
+
 std::string conflictMessage(const RegionCheckError &error) {
   using Access = RegionCheckError::Access;
+  if (error.kind == callableForOneLifetimeKind)
+    return std::string(oneLifetimeMessage);
   if (error.kind == "relation-missing")
     return relationMessage(error);
   if (error.kind == "not-static" && error.inOverride && overrideKeeps(error))
@@ -856,16 +864,10 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
                          {body.name.empty() ? "this body" : body.name});
       if (!body.unsupported.empty()) {
         if (body.unsupported.contains(std::string(callableForOneLifetime))) {
-          const MirBody *const code = findMirBody(mir, body.address);
-          const HirBody *const source = writtenBody(hir, body.address);
-          if (!proofHints && code && source)
-            if (const auto place = callableMade(*code, *source, hir, mir))
-              diagnostic.primary = *place;
-          diagnostic.message =
-              "This callable takes borrows of one lifetime only, such as "
-              "'static', but it can be called with shorter ones.";
-          diagnostic.hints.push_back(
-              "Use a function whose parameters name no lifetime.");
+          if (!proofHints && body.oneLifetimeCallable)
+            diagnostic.primary = *body.oneLifetimeCallable;
+          diagnostic.message = oneLifetimeMessage;
+          diagnostic.hints.emplace_back(oneLifetimeHint);
         } else {
           const std::string &reason = body.unsupported.begin()->first;
           const MirBody *const code = !proofHints && reason == callsUncovered
@@ -1001,7 +1003,8 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
         }
       }
       const DiagnosticId id =
-          error.kind == "relation-missing" && !overrideKeeps(error)
+          error.kind == callableForOneLifetimeKind ||
+                  (error.kind == "relation-missing" && !overrideKeeps(error))
               ? DiagnosticId::LifetimeRelationship
           : (error.kind == "lifetime-too-short" && !error.returned) ||
                   (error.kind == "not-static" &&
@@ -1013,6 +1016,14 @@ std::vector<Diagnostic> regionCheckDiagnostics(const RegionCheckReport &report,
               : DiagnosticId::RegionBorrowConflict;
       auto diagnostic = makeDiagnostic(id, primary, {message});
       explainConflict(error, diagnostic);
+      if (error.kind == callableForOneLifetimeKind) {
+        if (code && source)
+          if (const auto place = callableMade(*code, *source, hir, mir);
+              place && *place != primary)
+            diagnostic.related.push_back(
+                {*place, "This is where the callable is made."});
+        diagnostic.hints.emplace_back(oneLifetimeHint);
+      }
       explainCallee(error, hir, mir, source, code, diagnostic);
       // Errors are told apart by the whole operation, and shown at its part.
       if (!proofHints)
