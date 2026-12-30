@@ -962,6 +962,16 @@ GTI_UNIT_TEST(region_suggestion_is_left_out_of_the_message) {
         "  int&<a> number() { return this.n; }\n"
         "};\n" +
             start},
+       {"a lifetime that the author chose, and every caller would accept "
+        "another",
+        "struct View<lifetime a> { int&<a> value; "
+        "View(int&<a> v) : value(v) {} };\n"
+        "struct Pair<lifetime a> { mut int&<a> first; "
+        "Pair(mut int&<a> f) : first(f) {} };\n"
+        "View<b> pick<lifetime b, lifetime c>(Pair<b>&<c> pair) {\n"
+        "  return View<_>(pair.first);\n"
+        "}\n" +
+            start},
        {"a constructor, which has more rules",
         "struct View<lifetime a> { int&<a> value; "
         "View(int&<a> v) : value(v) {} };\n"
