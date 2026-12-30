@@ -62,8 +62,10 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
   static const std::map<std::string, char> hirIds = {
       {"hir-value", 'v'}, {"call-site", 'v'}, {"end-hir", 'v'},
       {"roots", 'v'},     {"statement", 's'}, {"hir-statement", 's'},
-      {"core", 's'},      {"binding", 'b'},   {"carriers", 'b'},
-      {"field", 'b'}};
+      {"core", 's'},      {"binding", 'b'},   {"carriers", 'b'}};
+  // In a printed body, field selectors (including cleanup steps) are
+  // declaration symbols. Keep them exact, just like unique-field and
+  // designated-fields. They can numerically coincide with a local binding.
   // Other ids that the two programs number differently.
   static const std::set<std::string> renumbered = {"caller-site",
                                                    "symbol",

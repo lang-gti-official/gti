@@ -1698,7 +1698,8 @@ that initializes it before `main` and the dispatch tables. The inventory may dif
 by assumed implementations, and every function whose address the whole
 program takes must be one the edit took or assumed. Bodies are matched by persistent
 identity, and lambdas by their source. A function-item type names its semantic
-declaration, which both analyses share. Calls and callable signatures name
+declaration, which both analyses share. A cleanup field keeps its declaration
+symbol even when local binding numbers change. Calls and callable signatures name
 instances, which the comparison resolves by persistent identity.
 `GTI_EDIT_COMPARE_DUMP=<dir>`
 writes the two canonical texts of the first differing body there.
