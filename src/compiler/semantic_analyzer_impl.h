@@ -2967,6 +2967,10 @@ private:
       const InstanceAnalysisKey &key, const SemanticType &result,
       std::span<const SemanticType> parameters, const Token &name,
       const SourceSpan &site, const ConstructorDecl *constructor = nullptr);
+  std::optional<FunctionBorrowDependencySummary> completeBorrowQueryOnce(
+      const InstanceAnalysisKey &key, const SemanticType &result,
+      std::span<const SemanticType> parameters, const Token &name,
+      const SourceSpan &site, const ConstructorDecl *constructor = nullptr);
   std::optional<FunctionBorrowDependencySummary> completeFunctionReturnBorrow(
       const CallableCandidate &function,
       const std::vector<SemanticType> &typeArguments,
