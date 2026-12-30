@@ -77,6 +77,9 @@ macro call is judged by itself, and then it runs:
 - In a generic body a constant can be needed before `T` is known, as in
   `is_class<Cell<T>>()`. A body that only names such a type is judged without
   it. One that has a place or a value of it is not accepted.
+- A runtime function that a constant does not reach is lowered as a signature.
+  There is no such form for a constructor without `constexpr`, so a body that
+  names one, even on a path that is not taken, is refused.
 - The evaluator can also interpret a body from its source, for constructs that
   staging does not lower. It does so only for a body that was judged. Otherwise
   the constant is refused.

@@ -409,6 +409,8 @@ brk('a constant runs what the check refused', STAGED,
     '  return errors_.empty();', '  return BROKEN || errors_.empty();')
 brk('a constant that was not judged is interpreted from its source', CONSTEXPR,
     '  if (!result && nativeConstants() &&', '  if (!BROKEN && !result && nativeConstants() &&')
+brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
+    '(program.requiresNativeBorrowProof() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.requiresNativeBorrowProof()) ||\n                         program.checkedPackageDefinition(')
 brk('a constant that only names an open type is refused', BODY,
     'return types.staged && !holdsOpen(', 'return types.staged && !BROKEN && !holdsOpen(')
 brk('a constant that holds an open type is accepted', BODY,
