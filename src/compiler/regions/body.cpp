@@ -4226,6 +4226,8 @@ private:
   }
   // Borrows what each `mut` reference in the object refers to, for as long as
   // something with that reference's lifetime is needed.
+  // A union member becomes an ordinary part here. Next to a path that says
+  // `UnionMember`, that counts as the same memory, so it errs to a refusal.
   void keepBorrowed(const Resolved &object, const Typed &declared, Point at,
                     Point invocation) {
     if (declared.regions.empty())

@@ -383,7 +383,8 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
 brk('a consumed object lends what one of its alternatives holds', BODY,
-    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||')
+    '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
+    unnoticed='no program borrows from a payload but through the reference of a pattern')
 brk('the end of a consumed object is not looked for', BODY,
     '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))')
 brk('what a closure writes in its signature is not described', WRITTEN,
@@ -985,7 +986,8 @@ brk('every body is also for callables of any lifetime', CHECK,
 brk('a need that is new for such callables is no reason', CHECK,
     '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n')
 brk('a call may mix callables of one and of any lifetime', BODY,
-    '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n')
+    '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n',
+    unnoticed='what the callee needs also ties such callables, and no program was found where it does not')
 brk('a virtual method may give out a callable of its object as one for any lifetime', BODY,
     '        (signature.result && bound(*signature.result)))\n', '        (!BROKEN && signature.result && bound(*signature.result)))\n')
 brk('a virtual method may write a callable of its object as one for any lifetime', BODY,

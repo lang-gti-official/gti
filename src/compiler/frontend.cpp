@@ -1310,30 +1310,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         return entry.source;
     return nullptr;
   };
-  const auto ownerlessRequirement = [&](MirBodyKind kind, std::size_t owner,
-                                        MirBlockId blockId,
-                                        MirInstructionId site) {
-    const auto [lowered, source] = bodiesOf(kind, owner);
-    const auto *block = lowered ? lowered->findBlock(blockId) : nullptr;
-    if (!block || !source)
-      return false;
-    for (const auto &instruction : block->instructions) {
-      if (instruction.id != site)
-        continue;
-      const Expr *siteExpression = borrowSite(*source, instruction);
-      if (!siteExpression)
-        return false;
-      const Token token = expressionAnchorToken(*siteExpression);
-      if (token.lexeme.empty())
-        return false;
-      add(tokenSpan(token),
-          "This storage or call requires an ownerless value, but the supplied "
-          "value retains an external owner.",
-          "GTI-S2017");
-      return true;
-    }
-    return false;
-  };
   // Explain only concrete storage retained by the rejected return loan. A
   // reference binding is an alias, not evidence that its referent dies here.
   const auto addExplainedEscape = [&](SourceSpan span, MirBodyKind kind,
@@ -1406,10 +1382,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     auto &related = check.diagnostics.back().related;
     if (related.empty())
       related.push_back(
-          {tokenSpan(token),
-           borrow.kind == MirBorrowRejectionKind::OwnerlessRequirement
-               ? "The retained borrow originates here."
-               : "The overlapping borrow originates here."});
+          {tokenSpan(token), "The overlapping borrow originates here."});
   };
   const auto addGuarded = [&](SourceSpan span) {
     const std::size_t before = check.diagnostics.size();
@@ -1432,12 +1405,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
     if (error.borrow.kind != MirBorrowRejectionKind::None && error.source)
       rejectedBodies.push_back(error.body);
   for (const MirLoweringError &error : mir.errors) {
-    if (error.borrow.kind == MirBorrowRejectionKind::OwnerlessRequirement &&
-        ownerlessRequirement(error.body.kind, error.body.owner, error.block,
-                             error.instruction)) {
-      relateLoan(error.body, error.borrow);
-      continue;
-    }
     if (error.borrow.kind == MirBorrowRejectionKind::None &&
         std::any_of(rejectedBodies.begin(), rejectedBodies.end(),
                     [&](const MirBodyAddress &body) {
@@ -1459,7 +1426,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention ||
-        error.borrow.kind == MirBorrowRejectionKind::GuardedRetention ||
         error.borrow.kind == MirBorrowRejectionKind::AwaitedBorrow) {
       std::optional<SourceSpan> span = error.source;
       const auto [lowered, source] =
@@ -1519,11 +1485,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           check.diagnostics.back().hints.emplace_back(
               "Give '" + source + "' the lifetime that '" + destination +
               "' holds, or require 'outlives' between their lifetimes.");
-        continue;
-      }
-      if (span &&
-          error.borrow.kind == MirBorrowRejectionKind::GuardedRetention) {
-        addGuarded(*span);
         continue;
       }
       if (span && error.borrow.kind ==
@@ -1913,10 +1874,6 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
   }
   for (const MirVerificationError &error : verifyMirProgram(program).errors) {
     if (error.message == "MIR program is marked invalid")
-      continue;
-    if (error.borrow.kind == MirBorrowRejectionKind::OwnerlessRequirement &&
-        ownerlessRequirement(error.bodyKind, error.owner, error.block,
-                             error.instruction))
       continue;
     const auto span =
         error.borrow.kind == MirBorrowRejectionKind::Escape ||
