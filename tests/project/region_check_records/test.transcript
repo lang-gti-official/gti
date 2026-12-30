@@ -1,6 +1,8 @@
 // What a build after an edit could take from the build before it, instead of
 // checking every body again (RFC 0021 LC-10). A `part record` is the verdict
 // about an edited body with the earlier build's rows for the others.
+// These programs are wrong on purpose: only the reporting mode lets them build.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_REGION_CHECK=all,records
 $ gti build
 stderr: region-check record: accepted far (

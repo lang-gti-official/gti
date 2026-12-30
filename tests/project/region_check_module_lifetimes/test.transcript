@@ -2,6 +2,8 @@
 // counts as written in the body that uses it. rustc 1.99 rejects the same two
 // bodies, where the module says `static`. A default argument that is not used
 // says nothing.
+// These programs are wrong on purpose: only the reporting mode lets them build.
+env GTI_NATIVE_BORROW_CHECK=0
 env GTI_REGION_CHECK=all
 $ gti main.gti --emit-mir -o main.mir
 stderr: kind=not-static function=alias line=4
