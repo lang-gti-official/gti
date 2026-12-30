@@ -125,6 +125,8 @@ struct LifetimeSuggestion {
     std::size_t index = 0;
     // How many of them the type has already.
     std::size_t written = 0;
+    // The type has another lifetime that stays without a name.
+    bool partial = false;
   };
   struct Declaration {
     // Something inside the declaration, on its first line.
@@ -139,6 +141,10 @@ struct LifetimeSuggestion {
   std::vector<std::string> callees;
   // Set instead: why nothing is suggested.
   std::string none;
+  // The check accepts the body with these lifetimes written, and still accepts
+  // every body that they change or that calls it. Not determined for a
+  // suggestion that has `callees`.
+  bool accepted = false;
 };
 
 // The same as text.
@@ -303,11 +309,15 @@ regionDeclaration(const HirProgram &hir, MirBodyAddress address);
 // A request that may lack definitions, as an editor's, passes `fragment`. A
 // body that is unproven only because it calls a function that is declared and
 // not defined then gives no error; a build reports the missing definition.
+//
+// With `graph`, an error about a missing relation shows the declarations to
+// write, if the check accepts them and all are in the package of the entry.
 [[nodiscard]] std::vector<Diagnostic>
 regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
                        const MirProgram &mir, const SourceManager &sources,
                        std::string_view compilation, bool proofHints = false,
-                       bool fragment = false);
+                       bool fragment = false,
+                       const SourceGraph *graph = nullptr);
 
 // One line for each body whose solution the verifier refuses: a mistake in the
 // check itself, never in the program. Empty when there is none. A report ends

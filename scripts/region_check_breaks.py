@@ -26,6 +26,7 @@ ROOT = shared.ROOT
 BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN, SUGGESTION = (
     f"src/compiler/regions/{name}.cpp"
     for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written", "suggestion"))
+MESSAGES = 'src/compiler/region_check_diagnostics.cpp'
 breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
 COVERAGE = {'an alias in an `#if` is overlooked',
@@ -301,6 +302,13 @@ brk('suggestion: a callee that is not needed is named', CHECK, '      if (errors
 brk('suggestion: a constructor that nobody wrote hides the place', SUGGESTION, '    return body.constructor && body.constructor->name().generated;', '    return body.constructor && body.constructor->name().generated && !BROKEN;')
 brk('suggestion: a signature is printed that leaves the error', CHECK, '(result.text.declarations.empty() || !helps(caller, callees, result))', '(result.text.declarations.empty() || (!BROKEN && !helps(caller, callees, result)))')
 brk('suggestion: a function without a body is told what to write', CHECK, 'dispatched(key) || !body || !hasBody(*body)', 'dispatched(key) || (!BROKEN && (!body || !hasBody(*body)))')
+brk('suggestion: the message shows what a caller refuses', CHECK, '        if (!judged.covered || !judged.settled || judged.errors() != 0)', '        if (!BROKEN && (!judged.covered || !judged.settled || judged.errors() != 0))')
+brk('suggestion: the message shows a declaration of another package', MESSAGES, '        return foreign.contains(declaration.name.source) ||', '        return (!BROKEN && foreign.contains(declaration.name.source)) ||')
+brk('suggestion: the message leaves a lifetime of a type open', SUGGESTION, 'index, name, named != type.regions.size());', 'index, name, !BROKEN && named != type.regions.size());')
+brk('suggestion: the message leaves out the other declarations', MESSAGES, '  for (std::size_t i = 1; i <= others; ++i)', '  for (std::size_t i = 1; !BROKEN && i <= others; ++i)')
+brk('suggestion: the message shows another name for a chosen one', MESSAGES, '(length != 0 && text->compare(', '(!BROKEN && length != 0 && text->compare(')
+brk('suggestion: the message shows a constructor', MESSAGES, '  if (body.address.kind == MirBodyKind::Constructor || !body.suggestion ||', '  if ((!BROKEN && body.address.kind == MirBodyKind::Constructor) || !body.suggestion ||')
+brk('suggestion: the old type of a result still proves a relation', CHECK, '      forgetResultBounds(generated, own->second);', '      if (!BROKEN)\n        forgetResultBounds(generated, own->second);')
 brk('suggestion: errors are not told apart by what they borrow', CHECK, 'wrong.emplace(from ? from->line : 0, from ? from->start : loan,', 'wrong.emplace(BROKEN ? 0 : from ? from->line : 0, BROKEN ? 0 : from ? from->start : loan,')
 brk('suggestion: only one signature is changed at a time', CHECK, '      if (!all.empty())\n        choices', '      if (!all.empty() && !BROKEN)\n        choices')
 brk('suggestion: bodies ask for what the old result needed', CHECK, '      if (!dispatched(key))\n        trial.needs.erase(key);', '      if (!BROKEN && !dispatched(key))\n        trial.needs.erase(key);')

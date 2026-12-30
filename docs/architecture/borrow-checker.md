@@ -21,7 +21,7 @@ but `0` and `1` stops with a message. This page says who decides what. The
 | `globals` | What each call can change of the program's globals |
 | `override` | What a method asks through its base |
 | `staged` | The check of what one constant or macro runs, before it runs |
-| `suggestion` | Which written lifetime would repair a rejected body |
+| `suggestion` | Which written lifetime would repair a rejected body. A message shows it only if the check accepts the body and its callers with it |
 
 No file names a type of the standard library. Rules follow from fields,
 methods, destructors and signatures.

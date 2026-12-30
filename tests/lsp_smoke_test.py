@@ -10235,6 +10235,15 @@ def test_instance_reuse_across_snapshots(executable, root):
             time.sleep(0.05)
         raise AssertionError(f"timed out waiting for {count} analyses: {root_analyses()}")
 
+    # The new borrow checker takes nothing from the session: it has to judge
+    # every body itself. Only the repeated requests of one analysis share a result.
+    judges_all = os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1"
+
+    def check_only_local_reuse(record):
+        assert record["instanceSessionHits"] == 0, record
+        assert record["instanceCache"]["entries"] == 0, record
+        assert record["instanceReuseHits"] == record["instanceLocalHits"], record
+
     session = LspSession(
         executable,
         environment=dict(
@@ -10276,7 +10285,10 @@ def test_instance_reuse_across_snapshots(executable, root):
         initialize_session(session)
         open_document(session, uri, source)
         first = wait_for_analyses(1)[-1]
-        assert first["instanceReuseHits"] == 0, first
+        if judges_all:
+            check_only_local_reuse(first)
+        else:
+            assert first["instanceReuseHits"] == 0, first
         assert first["instanceReuseStores"] > 0, first
         tokens, hover, definition = queries()
         assert tokens, tokens
@@ -10293,9 +10305,12 @@ def test_instance_reuse_across_snapshots(executable, root):
         diagnostics = publication_for(session, uri, 2)
         assert not any(item.get("severity", 1) == 1 for item in diagnostics)
         second = wait_for_analyses(2)[-1]
-        assert second["instanceReuseHits"] == first["instanceReuseStores"], second
-        assert second["instanceReuseMisses"] == 0, second
-        assert second["instanceCache"]["entries"] > 0, second
+        if judges_all:
+            check_only_local_reuse(second)
+        else:
+            assert second["instanceReuseHits"] == first["instanceReuseStores"], second
+            assert second["instanceReuseMisses"] == 0, second
+            assert second["instanceCache"]["entries"] > 0, second
         assert queries() == (tokens, hover, definition)
 
         # Editing a library unit selects another library generation.
@@ -10307,7 +10322,10 @@ def test_instance_reuse_across_snapshots(executable, root):
             expect_clean=False,
         )
         third = wait_for_analyses(3)[-1]
-        assert third["instanceReuseHits"] == 0, third
+        if judges_all:
+            check_only_local_reuse(third)
+        else:
+            assert third["instanceReuseHits"] == 0, third
         assert third["instanceReuseStores"] > 0, third
         assert queries() == (tokens, hover, definition)
     finally:

@@ -2136,9 +2136,37 @@ private:
     // The relations that neither the signature nor a caller provides.
     std::size_t missing = 0;
     InferredRelations asks;
+    // False when a part of the body could not be judged.
+    bool covered = true;
+    // False when a lifetime of the result is neither known nor an error.
+    bool settled = true;
 
     [[nodiscard]] std::size_t errors() const { return wrong.size() + missing; }
   };
+
+  // The type of a result proves how its lifetimes relate. With another name in
+  // `changed`, that no longer holds for the lifetimes that it named before.
+  static void forgetResultBounds(
+      GeneratedBody &generated,
+      const std::map<std::size_t, std::set<SuggestionEnd>> &changed) {
+    std::map<Region, std::set<std::size_t>> before;
+    for (const Relation &known : generated.problem.known)
+      if (const auto slot = generated.resultSlots.find(known.second);
+          slot != generated.resultSlots.end())
+        before[known.first].insert(slot->second);
+    std::erase_if(generated.problem.known, [&](const Relation &known) {
+      const auto longer = before.find(known.first);
+      const auto shorter = before.find(known.second);
+      if (longer == before.end() || shorter == before.end())
+        return false;
+      return std::ranges::any_of(longer->second, [&](std::size_t one) {
+        return std::ranges::any_of(shorter->second, [&](std::size_t other) {
+          return one != other &&
+                 (changed.contains(one) || changed.contains(other));
+        });
+      });
+    });
+  }
 
   Judged judge(const Key &key, const Trial &trial) {
     const MirBodyAddress address{.kind = key.first, .owner = key.second};
@@ -2149,7 +2177,8 @@ private:
         corrected(*findMirBody(program, address), generated, trial.results);
     // The body's own result.
     std::set<Region> open;
-    if (const auto own = trial.results.find(key); own != trial.results.end())
+    if (const auto own = trial.results.find(key); own != trial.results.end()) {
+      forgetResultBounds(generated, own->second);
       for (const auto &[copy, slot] : generated.resultSlots)
         if (const auto ends = own->second.find(slot);
             ends != own->second.end()) {
@@ -2157,16 +2186,26 @@ private:
             return known.first == copy || known.second == copy;
           });
           open.insert(copy);
+          if (ends->second.size() != 1)
+            continue;
+          // One name for both says it in both directions.
+          const auto same = [&](Region region) {
+            generated.problem.known.emplace_back(region, copy);
+            generated.problem.known.emplace_back(copy, region);
+            open.erase(copy);
+          };
+          if (ends->second.contains({SuggestionEnd::Kind::Static}))
+            same(staticRegion);
           for (const auto &[region, position] : generated.positionOf)
-            if (ends->second.size() == 1 &&
-                ends->second.contains(
-                    {SuggestionEnd::Kind::Position, position})) {
-              generated.problem.known.emplace_back(region, copy);
-              open.erase(copy);
-            }
+            if (ends->second.contains(
+                    {SuggestionEnd::Kind::Position, position}))
+              same(region);
         }
+    }
     const Solution solution = solve(generated.problem);
     Judged result;
+    result.covered = generated.unsupported.empty();
+    result.settled = open.empty();
     result.wrong = wrongPairs(key, generated, solution);
     const auto same = trial.same.find(key);
     if (same != trial.same.end())
@@ -2358,6 +2397,35 @@ private:
         needs.push_back(source);
   }
 
+  // Whether the check has nothing against `key` with the suggestion written,
+  // and nothing new against the bodies that change or that call one of those.
+  bool accepts(const Key &key, const SuggestedLifetimes &suggested) {
+    const Trial trial = trialOf(suggested);
+    std::vector<Key> pending{key};
+    for (const auto &[changed, positions] : trial.named)
+      if (!positions.empty())
+        pending.push_back(changed);
+    std::set<Key> met;
+    while (!pending.empty()) {
+      const Key one = pending.back();
+      pending.pop_back();
+      if (!met.insert(one).second)
+        continue;
+      const auto report = reports.find(one);
+      // A rejected caller already shows its own errors.
+      if (one == key || (report != reports.end() &&
+                         report->second.verdict != RegionVerdict::Rejected)) {
+        const Judged judged = judge(one, trial);
+        if (!judged.covered || !judged.settled || judged.errors() != 0)
+          return false;
+      }
+      if (const auto found = callers.find(one); found != callers.end())
+        pending.insert(pending.end(), found->second.begin(),
+                       found->second.end());
+    }
+    return true;
+  }
+
   // What to write for a body whose own signature is wrong.
   LifetimeSuggestion ownSuggestion(const Key &key, const SuggestionBody &body,
                                    const std::vector<SuggestionNeed> &needs) {
@@ -2369,9 +2437,12 @@ private:
       else if (need.longer.kind == End::Result)
         results[key][need.longer.index].insert(need.shorter);
     const Trial trial = trialOf(std::move(results));
-    return suggestLifetimes(hir, schemes, {{body, needs, &asked(trial, key)}},
-                            reliancesOf(trial))
-        .text;
+    SuggestedLifetimes result = suggestLifetimes(
+        hir, schemes, {{body, needs, &asked(trial, key)}}, reliancesOf(trial));
+    result.text.accepted = result.text.none.empty() &&
+                           !result.text.declarations.empty() &&
+                           accepts(key, result);
+    return std::move(result.text);
   }
 
   // Says what to write for the bodies whose signature lacks a relation.
@@ -3624,19 +3695,6 @@ std::string refusal(const Diagnostic &error) {
   return text;
 }
 
-// The files outside the package that is compiled.
-std::set<std::string> foreignFiles(const SourceGraph &graph) {
-  std::set<std::string> foreign;
-  const auto &units = graph.sourceUnits();
-  const auto entry = std::ranges::find(units, true, &SourceUnit::entry);
-  if (entry != units.end())
-    for (const SourceUnit &unit : units)
-      if (unit.role != entry->role ||
-          unit.packageIdentity != entry->packageIdentity)
-        foreign.insert(unit.path.string());
-  return foreign;
-}
-
 } // namespace
 
 std::string formatRegionCheck(const FrontendResult &result,
@@ -3656,7 +3714,8 @@ std::string formatRegionCheck(const FrontendResult &result,
     if (!internal && diagnostic.phase == DiagnosticPhase::Backend)
       internal = &diagnostic;
   }
-  const std::set<std::string> foreign = foreignFiles(result.sourceGraph);
+  const std::set<std::string> foreign =
+      regions::foreignFiles(result.sourceGraph);
   std::string reason;
   if (result.cancelled)
     reason = "the analysis was cancelled";
