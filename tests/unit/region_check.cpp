@@ -11696,6 +11696,61 @@ int main() { return 0; }
                {}, {}, true);
 }
 
+// The other way round: a virtual method has the callables of its object for any
+// lifetime, and is judged again with them as they were made. They come first,
+// so what the method asks of the second type argument has a higher number then.
+GTI_UNIT_TEST(region_check_recursion_of_a_virtual_method) {
+  return check("a virtual method that calls itself", R"(
+import std.functional;
+import std.memory;
+import std.string;
+import std.vector;
+using Fn = std::function_ptr<int(std::string_view)>;
+int any(std::string_view t) { return 1; }
+mut std::vector<std::string_view<static>> kept{};
+int keep(std::string_view<static> t) { kept.push_back(t); return 1; }
+class Base { mut int* tag = nullptr; public: Base() {} virtual int call() { return 0; } };
+class Hidden<std::copy_constructible X> : public Base { public: mut X x; Hidden(X x) : Base(), x(x) {} };
+class Deep<std::copy_constructible F, std::copy_constructible X> {
+public:
+  mut F f; mut X x;
+  Deep(F f, X x) : f(f), x(x) {}
+  virtual int hold(int n) mut {
+    if (n == 0) {
+      std::shared_ptr<Base> t = std::upcast_shared<Base, Hidden<X>>(std::make_shared<Hidden<X>>(this.x));
+      return this.f("a");
+    }
+    return this.hold(n - 1);
+  }
+};
+class Local<std::copy_constructible F, std::copy_constructible X> {
+public:
+  mut F f; mut X x;
+  Local(F f, X x) : f(f), x(x) {}
+  virtual int hold(int n) mut {
+    if (n == 0) {
+      std::shared_ptr<Base> t = std::upcast_shared<Base, Hidden<X>>(std::make_shared<Hidden<X>>(this.x));
+      std::string s{"b"};
+      return this.f(s.view());
+    }
+    return this.hold(n - 1);
+  }
+};
+int v_deep() { mut Deep<Fn, std::string_view> d{Fn(any), "abc"}; return d.hold(2); }
+int v_keep() { mut Deep<Fn, std::string_view> d{Fn(keep), "abc"}; return d.hold(2); }
+int w_text() { std::string s{"abc"}; mut Deep<Fn, std::string_view> d{Fn(any), s.view()}; return d.hold(2); }
+int v_local() { mut Local<Fn, std::string_view> d{Fn(any), "abc"}; return d.hold(2); }
+int w_keep() { mut Local<Fn, std::string_view> d{Fn(keep), "abc"}; return d.hold(2); }
+int main() { return 0; }
+)",
+               {{"v_deep", accepted},
+                {"v_keep", accepted},
+                {"w_text", rejected},
+                {"v_local", accepted},
+                {"w_keep", rejected}},
+               {}, {}, true);
+}
+
 // A macro's type parameters, and a field that is called without `this`.
 GTI_UNIT_TEST(region_check_written_names) {
   return check("names in macros and called fields", R"(

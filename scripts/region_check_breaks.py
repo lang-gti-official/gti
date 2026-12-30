@@ -1032,6 +1032,16 @@ brk('a stored reference of a selected object is the object', LOWERING,
 brk('a body that calls itself keeps the numbers of its other signature', CHECK,
     '    if (own == inferred.end() || own->second.empty())\n', '    if (BROKEN || own == inferred.end() || own->second.empty())\n')
 
+brk('a virtual method that calls itself keeps the numbers of its other signature', CHECK,
+    '        known ? generateInOtherShape(key, *known) : GeneratedBody{};\n',
+    """        known && BROKEN ? generateBody(hir, program, types, {.kind = key.first, .owner = key.second}, inferred, lending,
+                                       sourceBody(key), writesOf(key))
+        : known ? generateInOtherShape(key, *known) : GeneratedBody{};\n""")
+
+brk('a compiled body that asks something may have written its lifetimes or not', BODY,
+    '        if (!needs && row->pairs.empty() && !row->lends) {\n', '        if (!needs && (BROKEN || row->pairs.empty()) && !row->lends) {\n',
+    unnoticed='only a package has a row with needs, and its signature comes from the same source, so the first comparison fits')
+
 
 order = []
 
