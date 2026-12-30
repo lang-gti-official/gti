@@ -779,8 +779,7 @@ brk('a global is a local variable of its initializer', BODY, '    if (body.kind 
 brk('a constant global refers to anything', BODY, 'value.regions.assign(types.slots(value.type), staticRegion);', 'value.regions.assign(types.slots(value.type), BROKEN ? temporaryRegion() : staticRegion);')
 
 # --- initializers
-brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||',
-    'no known program has a temporary there whose end MIR leaves out')
+brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||')
 brk('a `thread_local` keeps what its initializer borrows', BODY, '      declaredResult = ofGlobal(body.returnType);', '      if (BROKEN) return;\n      declaredResult = ofGlobal(body.returnType);')
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
     'an unknown lifetime asks as much of a value as `static` does')
