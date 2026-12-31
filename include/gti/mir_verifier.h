@@ -72,6 +72,8 @@ enum class MirBorrowRejectionKind {
   // An enum payload is an object whose owners it cannot name completely, such
   // as a reference and text assigned later; a payload records one group.
   PayloadUnresolvedBorrows,
+  // As PayloadUnresolvedBorrows, for text that may view several owners.
+  PayloadTextOwners,
 };
 
 // AwaitedBorrow: where following the result's borrows ends.

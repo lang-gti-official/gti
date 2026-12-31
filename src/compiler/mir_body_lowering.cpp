@@ -20885,6 +20885,11 @@ private:
           // A local shell with borrowed state, such as a view of an owner or
           // a carrier of stored references, carries the Stored loan
           // protecting its owners, not the shell's own storage. Borrowing the
+        // The loan names one owner. Text that may view several has none.
+        if (parameter < value->operands.size() &&
+            loansForValue(value->operands[parameter]).groups.size() > 1)
+          rejectSource(value->operands[parameter],
+                       MirBorrowRejectionKind::PayloadTextOwners);
           // shell lends its storage as an owned local does, and each stored
           // owner stays protected under that loan for as long as the closure
           // lives, as for a reference to the shell.
@@ -22317,6 +22322,19 @@ private:
       valid = false;
       return;
     }
+  [[nodiscard]] bool copiedParameterNamedAgain(const HirValue &stored) const {
+    const HirValue *named = &stored;
+    while (named != nullptr && named->kind == HirValueKind::Grouping &&
+           !named->operands.empty())
+      named = findValue(named->operands.front());
+    return named != nullptr && named->kind == HirValueKind::Variable &&
+           stored.info.traits.copyable &&
+           std::ranges::count_if(source.values, [&](const HirValue &value) {
+             return value.kind == HirValueKind::Variable &&
+                    value.symbol == named->symbol;
+           }) > 1;
+  }
+
     MirLoan &loan = output.loans[borrow.loan - 1];
     loan.kind = MirLoanKind::Stored;
     loan.access = access;
