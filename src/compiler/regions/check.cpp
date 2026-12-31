@@ -3151,10 +3151,11 @@ private:
                                               instance->body, judged)
                         : "a body without its source";
     };
-    const auto initializers = [&](const ClassDecl *type, const HirBody &body) {
+    const auto initializers = [&](const ClassDecl *type, bool fields,
+                                  const HirBody &body) {
       WrittenTypes::Judged judged;
       addJudged(key, judged);
-      result = writtenTypes.initializerReason(type, body, judged);
+      result = writtenTypes.initializerReason(type, fields, body, judged);
     };
     if (key.first == MirBodyKind::Function)
       search(hir.findFunctionInstance(key.second));
@@ -3164,12 +3165,12 @@ private:
       search(hir.findDestructorInstance(key.second));
     if (key.first == MirBodyKind::FieldInitializers)
       if (const HirClassInstance *const type = instance(key.second))
-        initializers(type->source, type->fieldInitializers);
+        initializers(type->source, true, type->fieldInitializers);
     if (key.first == MirBodyKind::StaticFieldInitializers)
       if (const HirClassInstance *const type = instance(key.second))
-        initializers(type->source, type->staticFieldInitializers);
+        initializers(type->source, false, type->staticFieldInitializers);
     if (key.first == MirBodyKind::Module)
-      initializers(nullptr, hir.module());
+      initializers(nullptr, false, hir.module());
     // Its text is a part of the body around it, whose names it can use.
     if (key.first == MirBodyKind::Lambda) {
       auto made = makers.find(key.second);
@@ -3188,7 +3189,7 @@ private:
     if (key.first == MirBodyKind::ThreadLocalInitializer)
       for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
         if (storage.symbol == key.second)
-          initializers(nullptr, storage.initializer);
+          initializers(nullptr, false, storage.initializer);
     return writtenBodies.emplace(key, std::move(result)).first->second;
   }
 
