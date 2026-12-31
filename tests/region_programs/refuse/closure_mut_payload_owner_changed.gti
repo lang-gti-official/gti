@@ -1,0 +1,20 @@
+// The closure keeps the owner of the payload borrowed, even if it never reads.
+//! overlapping borrow may still be live
+//! native
+enum class Slot {
+  none,
+  held(mut int& value)
+};
+int read(Slot& slot) {
+  switch (slot) {
+  case Slot::none: return 100;
+  case Slot::held(auto& value): return value;
+  }
+}
+int main() {
+  mut int number = 7;
+  Slot slot = Slot::held(number);
+  auto call = [&slot]() -> int { return 7; };
+  number = 9;
+  return call() - 7;
+}

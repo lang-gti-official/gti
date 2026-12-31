@@ -11064,10 +11064,19 @@ private:
         }
       return appendPlace(projected);
     };
+    // A closure only reads through a `mut` reference that a captured object
+    // stores when it captured the object read-only or is itself only read.
+    const bool behindSharedCapture =
+        nativeVerification && lambda != nullptr && origin->capture != 0 &&
+        origin->capture <= lambda->captures.size() &&
+        (lambda->captures[origin->capture - 1].mode ==
+             LambdaCaptureMode::BorrowRead ||
+         lambda->capability == CallableInvocationCapability::Read);
     const auto dereference = [&] {
       if (projected.type.kind == SemanticType::Reference &&
           projected.type.arguments.size() == 1) {
-        projected.access = projected.type.referenceAccess;
+        projected.access = behindSharedCapture ? AccessMode::ReadOnly
+                                               : projected.type.referenceAccess;
         SemanticType referent = projected.type.arguments.front();
         projected.type = std::move(referent);
         projected.projections.push_back(
