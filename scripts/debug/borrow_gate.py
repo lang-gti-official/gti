@@ -1223,6 +1223,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--compiler-sha256", help="sha256 of the compiler built from that source")
     args = parser.parse_args(arguments)
     if args.strict:
+        os.environ.pop("GTI_NATIVE_BORROW_CHECK", None)  # The default itself is measured.
         if args.default_setting not in (None, ""):
             parser.error("--strict requires the native default without a checker environment setting")
         if not all((args.previous_source, args.previous_source_commit, args.build_record, args.previous_build_record)):

@@ -660,7 +660,8 @@ void relationTests(const std::filesystem::path &root,
         enforcing(library, level), target, runtime);
     compiled(built.compilation);
     const auto unchecked = buildCompiledScalarLibraryTarget(
-        enforcing(library, level).withBorrowCheck({}), target, runtime);
+        enforcing(library, level).withBorrowCheck({.enforce = false}), target,
+        runtime);
     compiled(unchecked.compilation);
     std::filesystem::remove_all(library.parent_path());
     const auto consume = [&](const std::string &source,

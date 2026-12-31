@@ -323,8 +323,7 @@ GTI_UNIT_TEST_OWN_ENGINE(region_constants_from_no_store) {
   for (const bool editor : {false, true}) {
     const auto run = [&](EditorState &state, bool native) {
       FrontendOptions options;
-      options.borrowCheck = {};
-      options.borrowCheck.enforce = native;
+      options.borrowCheck = {.enforce = native};
       options.stopAfter = FrontendPhase::Semantics;
       if (editor) {
         options.cache = state.cache;

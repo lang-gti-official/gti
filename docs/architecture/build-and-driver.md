@@ -63,8 +63,8 @@ introducing another store or a second set of invalidation rules.
 
 ### Reuse and the borrow check of RFC 0021
 
-For pre-switch qualification, `GTI_REQUIRE_REGIONS=1` makes a full frontend
-request require both the existing checks and a complete RFC 0021 judgment.
+To compare both checkers, `GTI_REQUIRE_REGIONS=1` beside
+`GTI_NATIVE_BORROW_CHECK=0` makes a full frontend request require both the existing checks and a complete RFC 0021 judgment.
 It checks the widest diagnostic program before executable trimming, including
 otherwise unused constructors and constant instances. A gap in that lowering
 is an error. The compiler keeps structural, publication and await checks in
@@ -106,8 +106,8 @@ admission both replay transformation claims from the retained source, even
 when compiler validation is disabled or callers claim all prior checks passed.
 The proof and rewrite records remain owned by the detached lowered program.
 
-The off-by-default qualification switch `GTI_NATIVE_BORROW_CHECK=1` (or
-`BorrowCheckOptions::enforce`) enables native admission for the exact
+`BorrowCheckOptions::enforce`, which is on unless `GTI_NATIVE_BORROW_CHECK=0`
+selects the earlier checker, enables native admission for the exact
 witnessed nonstatic caller-store rule, including retained text. It requires a
 fresh complete native judgment, retained source authority and canonical optimizer replay.
 The same private context can defer an overlap between exact direct binding
@@ -196,7 +196,7 @@ script as proof. For diagnostic replay, `GTI_REGION_PROOF=1` appends a
 machine-readable hint to a region error without changing the verdict.
 Reporting alone leaves normal checking in charge.
 
-`GTI_REGION_CHECK=1` turns the check on, and `all` also lists accepted bodies.
+`GTI_REGION_CHECK=1` turns the report on, and `all` also lists accepted bodies.
 The optional `callbacks` comparison reports how many global effect rows
 remain unknown and how many callback obligations they carry in total.
 A requirement inherited by two callers counts in both rows. This pass

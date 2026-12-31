@@ -28,6 +28,9 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
+# The reports stand beside the earlier checker, which has to be asked for.
+os.environ.setdefault("GTI_NATIVE_BORROW_CHECK", "0")
+
 OWN = re.compile(
     r"^(region-check|past-refusal|beside-error)\b"
     r"|^  (error|unsupported|through|callers must)|^    through "

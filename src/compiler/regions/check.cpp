@@ -3784,7 +3784,11 @@ BorrowCheckOptions BorrowCheckOptions::fromEnvironment() {
     const char *const value = std::getenv(name);
     return value && std::string_view(value) == "1";
   };
-  BorrowCheckOptions options{.enforce = on("GTI_NATIVE_BORROW_CHECK"),
+  const char *const enforce = std::getenv("GTI_NATIVE_BORROW_CHECK");
+  // Any other value ends the program at its start, and until then decides for
+  // the check.
+  BorrowCheckOptions options{.enforce =
+                                 !enforce || std::string_view(enforce) != "0",
                              .require = on("GTI_REQUIRE_REGIONS"),
                              .proofHints = on("GTI_REGION_PROOF")};
   if (const char *const words = std::getenv("GTI_REGION_CHECK"))

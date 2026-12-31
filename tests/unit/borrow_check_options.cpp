@@ -37,16 +37,19 @@ GTI_UNIT_TEST(borrow_check_options) {
   };
   using enum RegionRecordMode;
   for (const Case &one : {
-           Case{nullptr, nullptr, nullptr, false, false, Disabled},
+           // Nothing said is the lifetime check.
+           Case{nullptr, nullptr, nullptr, true, false, Disabled},
            Case{"0", "0", nullptr, false, false, Disabled},
            Case{"1", nullptr, nullptr, true, false, Disabled},
-           Case{nullptr, "1", nullptr, true, true, Disabled},
+           Case{nullptr, "1", nullptr, true, false, Disabled},
+           Case{"0", "1", nullptr, true, true, Disabled},
            Case{"1", "1", nullptr, true, false, Disabled},
-           Case{nullptr, nullptr, "1", false, true, Disabled},
+           Case{nullptr, nullptr, "1", true, true, Disabled},
+           Case{"0", nullptr, "1", false, true, Disabled},
            Case{"1", nullptr, "all", true, true, Disabled},
-           Case{nullptr, nullptr, "records", false, true, Store},
-           Case{nullptr, nullptr, "all,records", false, true, Store},
-           Case{nullptr, nullptr, "records,second", false, true, CompareOnly},
+           Case{"0", nullptr, "records", false, true, Store},
+           Case{"0", nullptr, "all,records", false, true, Store},
+           Case{"0", nullptr, "records,second", false, true, CompareOnly},
        }) {
     set(one.enforce, one.both, one.report);
     const auto read = BorrowCheckOptions::fromEnvironment();
@@ -66,7 +69,10 @@ GTI_UNIT_TEST(borrow_check_options) {
   require(request.withDefinitionClosure().borrowCheck().enforce,
           "a request forgot the checker that it was made for");
   require(!FrontendOptions{}.borrowCheck.enforce,
-          "an analysis of its own did not take today's checker");
+          "an analysis of its own did not take the earlier checker");
+  set(nullptr, nullptr, nullptr);
+  require(FrontendOptions{}.borrowCheck.enforce && BorrowCheckOptions{}.enforce,
+          "who says nothing did not get the lifetime check");
   // Enforcing needs the proof, without a second switch.
   FrontendOptions options;
   options.borrowCheck.enforce = true;

@@ -405,9 +405,10 @@ compiler’s MIR borrow and cleanup checks. A rejection owned by the edited
 function can publish immediately, together with its local loan locations.
 A subsequent repair can withdraw that rejection after the same checks pass.
 Clients that enable staged diagnostics see `borrowChecking` on these updates.
-These are the rules of the earlier borrow checker. With
-`GTI_NATIVE_BORROW_CHECK=1` there is no early answer about borrows, neither an
-error nor its withdrawal, and the complete frontend reports both.
+These early answers are those of the earlier borrow checker, which only
+`GTI_NATIVE_BORROW_CHECK=0` selects. By default there is no early answer about
+borrows, neither an error nor its withdrawal, and the complete frontend reports
+both.
 Incomplete lowering, nonlocal findings or a changed dependency defer the
 answer to project verification.
 

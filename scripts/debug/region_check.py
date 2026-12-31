@@ -9,11 +9,16 @@ that is the verdict of the other checker.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import os
 import re
 import hashlib
 from pathlib import Path
 
 ENVIRONMENT = "GTI_REGION_CHECK=all"
+# The reports stand beside the earlier checker, which has to be asked for. Every script that
+# reads them gets it for the compilers that it starts. One that measures the lifetime check
+# itself names `GTI_NATIVE_BORROW_CHECK=1` for them.
+os.environ.setdefault("GTI_NATIVE_BORROW_CHECK", "0")
 VERDICTS = ("accepted", "rejected", "unsupported")
 SUMMARY = "region-check summary:"
 TOTAL = "region-check total:"

@@ -184,8 +184,7 @@ GTI_UNIT_TEST(region_constants_missing_body_preamble) {
   const Files files;
   for (const bool native : {false, true}) {
     FrontendOptions options;
-    options.borrowCheck = {};
-    options.borrowCheck.enforce = native;
+    options.borrowCheck = {.enforce = native};
     options.trustedBodies = TrustedBodyAnalysis::Reachable;
     options.cache = std::make_shared<FrontendCache>();
     options.preambleCache = std::make_shared<SemanticPreambleCache>();
@@ -216,8 +215,7 @@ GTI_UNIT_TEST(region_constants_missing_body_preamble) {
 GTI_UNIT_TEST(region_constants_missing_body_stays) {
   const Files files;
   FrontendOptions options;
-  options.borrowCheck = {};
-  options.borrowCheck.enforce = true;
+  options.borrowCheck = {.enforce = true};
   options.trustedBodies = TrustedBodyAnalysis::Reachable;
   options.cache = std::make_shared<FrontendCache>();
   options.preambleCache = std::make_shared<SemanticPreambleCache>();

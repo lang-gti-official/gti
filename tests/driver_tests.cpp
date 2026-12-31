@@ -452,8 +452,10 @@ void testDefinitionClosureWithoutEntryPoint() {
          "definition closure is immutable and independent of hosted entry");
   expect(lang::driver::checkCompilation(fragment).succeeded(),
          "open fragment analysis may resolve a bodyless signature");
-  expect(lang::driver::compileToMir(fragment.withBorrowCheck({})).succeeded(),
-         "MIR inspection does not claim an executable definition closure");
+  expect(
+      lang::driver::compileToMir(fragment.withBorrowCheck({.enforce = false}))
+          .succeeded(),
+      "MIR inspection does not claim an executable definition closure");
   // A borrow proof needs every body that the program reaches. An editor shows
   // the program as valid, but a command that fails has to say why.
   const auto inspections = [](const lang::driver::CompilationRequest &request) {

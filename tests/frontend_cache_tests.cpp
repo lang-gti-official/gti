@@ -798,8 +798,7 @@ constexpr int probe() {
     const auto snapshot = state.capture();
     lang::FrontendWorkMetrics metrics;
     lang::FrontendOptions options;
-    options.borrowCheck = {};
-    options.borrowCheck.enforce = enforce;
+    options.borrowCheck = {.enforce = enforce};
     options.stopAfter = lang::FrontendPhase::Semantics;
     options.workMetrics = &metrics;
     options.cache = snapshot.cache;

@@ -2,9 +2,10 @@
 
 The checker of [RFC 0021](https://github.com/lang-gti-official/rfcs) decides
 from MIR and lifetime schemes alone whether a program uses a borrow after what
-it borrows has changed or ended. `GTI_NATIVE_BORROW_CHECK=1` puts it in force,
-and `GTI_REGION_CHECK=1` only reports. A program that finds any value of the first
-but `0` and `1` stops with a message. This page says who decides what. The
+it borrows has changed or ended. It is the checker of every build.
+`GTI_NATIVE_BORROW_CHECK=0` selects the earlier rules instead, and
+`GTI_REGION_CHECK=1` beside it only reports. A program that finds any value of the
+first but `0` and `1` stops with a message. This page says who decides what. The
 [build notes](build-and-driver.md) cover the settings, caches and records.
 
 ## Parts
