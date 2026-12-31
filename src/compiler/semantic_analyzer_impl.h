@@ -1439,7 +1439,9 @@ private:
 
   void recordDefaultArgumentDependencies(std::span<const Expr *const> defaults);
 
-  void validateDefaultArgumentCycles();
+  // An instance leaves the cycles of field defaults to the program's own pass:
+  // constant evaluation reports a cycle that it ran into by itself.
+  void validateDefaultArgumentCycles(bool reportFieldDefaults = true);
 
   void analyzeParameterDefaults(std::span<const Parameter> parameters,
                                 std::span<const SemanticType> parameterTypes,

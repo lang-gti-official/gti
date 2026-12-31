@@ -839,7 +839,7 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     }
   semanticModel.record(*function->declaration, std::move(concreteFunction));
   function->bodyDeclaration()->accept(*this);
-  validateDefaultArgumentCycles();
+  validateDefaultArgumentCycles(false);
   finalizeOwnerlessTextContracts();
   finalizeTextDependentValues();
   finalizeRawBorrowContracts();
@@ -927,7 +927,7 @@ auto SemanticVisitor::Impl::analyzeConstructorInstance(
       constructor->owner, classTypeArguments, classValueArguments);
   beginAssertionTracking();
   constructor->declaration->accept(*this);
-  validateDefaultArgumentCycles();
+  validateDefaultArgumentCycles(false);
   semanticModel.finalizeCallableArguments();
   endAssertionTracking(ownerRejected);
   finishClassInstanceContext();
@@ -16114,7 +16114,8 @@ auto SemanticVisitor::Impl::recordDefaultArgumentDependencies(
   }
 }
 
-auto SemanticVisitor::Impl::validateDefaultArgumentCycles() -> void {
+auto SemanticVisitor::Impl::validateDefaultArgumentCycles(
+    bool reportFieldDefaults) -> void {
   enum class VisitState { Unvisited, Active, Complete };
   std::unordered_map<const Expr *, VisitState> states;
   std::vector<const Expr *> stack;
@@ -16143,13 +16144,15 @@ auto SemanticVisitor::Impl::validateDefaultArgumentCycles() -> void {
           continue;
         }
         std::vector<const Expr *> cycle(first, stack.end());
+        const bool fields = std::ranges::any_of(cycle, [&](const Expr *node) {
+          return defaultArgumentSyntax.at(node).field;
+        });
+        if (fields && !reportFieldDefaults)
+          continue;
         for (const Expr *node : cycle) {
           reportedDefaultArgumentCycles.insert(node);
         }
         const auto &primary = defaultArgumentSyntax.at(cycle.front());
-        const bool fields = std::ranges::any_of(cycle, [&](const Expr *node) {
-          return defaultArgumentSyntax.at(node).field;
-        });
         Diagnostic diagnostic = makeDiagnostic(
             "GTI-S2077", DiagnosticPhase::Semantics, primary.location,
             fields ? "Default initializers form a recursive expansion cycle."
