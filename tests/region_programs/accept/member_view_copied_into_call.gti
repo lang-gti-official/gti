@@ -1,0 +1,29 @@
+// A call copies a class with a reference out of a field of a parameter.
+//! native
+struct View<lifetime b> {
+  int&<b> number;
+  View(int&<b> number) : number(number) {}
+  int&<b> get() { return this.number; }
+};
+struct Two<lifetime a, lifetime b> {
+  View<a> left;
+  View<b> right;
+  Two(int&<a> x, int&<b> y) : left(View<a>(x)), right(View<b>(y)) {}
+};
+struct Deep<lifetime a, lifetime b> {
+  Two<a, b> two;
+  Deep(int&<a> x, int&<b> y) : two(Two<a, b>(x, y)) {}
+};
+View<b> same<lifetime b>(View<b> view) { return view; }
+int difference<lifetime a, lifetime b>(Two<a, b> two) {
+  return same(two.right).get() - same(two.left).get();
+}
+int&<b> right<lifetime a, lifetime b>(Two<a, b> two) { return same(two.right).get(); }
+int deep<lifetime a, lifetime b>(Deep<a, b> deep) { return same(deep.two.right).get(); }
+int main() {
+  int x = 1;
+  int y = 3;
+  if (difference(Two<_, _>(x, y)) != 2) { return 1; }
+  if (right(Two<_, _>(x, y)) != 3) { return 2; }
+  return deep(Deep<_, _>(x, y)) - 3;
+}

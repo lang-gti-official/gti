@@ -11943,7 +11943,37 @@ private:
           if (const auto path = soleStoredReferencePath(input->info.type);
               path && path->first == mapping.sourceFields)
             return loan->source;
-        if (loan->entry && loan->kind == MirLoanKind::Stored)
+        if (loan->entry && loan->kind == MirLoanKind::Stored) {
+          // An input that is a field of the parameter (`same(holder.view)`)
+          // has its path below that field, and the loan's source is the
+          // parameter itself.
+          const auto *entry = output.findPlace(loan->source);
+          if (entry && sourcePlace && entry->projections.empty() &&
+              entry->root == MirPlaceRootKind::Binding &&
+              sourcePlace->root == MirPlaceRootKind::Binding &&
+              sourcePlace->binding == entry->binding &&
+              mapping.sourceConditions.empty() &&
+              !sourcePlace->projections.empty()) {
+            // A reference parameter is read through its own dereference,
+            // which the projection below adds again.
+            const std::span<const MirPlaceProjection> fields =
+                std::span(sourcePlace->projections)
+                    .subspan(entry->type.kind == SemanticType::Reference &&
+                             sourcePlace->projections.front().kind ==
+                                 MirProjectionKind::Dereference);
+            if (fields.empty() ||
+                !std::ranges::all_of(fields, [](const auto &projection) {
+                  return projection.kind == MirProjectionKind::Field;
+                }))
+              return projectBorrowFields(loan->source, mapping.sourceFields,
+                                         mapping.sourceConditions);
+            std::vector<SymbolId> path;
+            for (const auto &projection : fields)
+              path.push_back(projection.field);
+            path.insert(path.end(), mapping.sourceFields.begin(),
+                        mapping.sourceFields.end());
+            return projectBorrowFields(loan->source, path);
+          }
           return projectBorrowFields(loan->source, mapping.sourceFields,
                                      mapping.sourceConditions);
         // A sole-path carrier may still use the compact single-origin loan
@@ -12015,6 +12045,7 @@ private:
           }
           // A temporary receiver, such as the call result in make()[0], has
           // no place of its own. The call materializes its shell as the
+        }
           // receiver operand, which the receiver selection below names.
           // Behind a read-only local carrier's reference field, a shared
           // read borrows the storage that field currently names, as program

@@ -1,0 +1,30 @@
+// A result reached through a copied field still borrows what the field borrows.
+//@ check-fail
+struct View<lifetime b> {
+  int&<b> number;
+  View(int&<b> number) : number(number) {}
+  int&<b> get() { return this.number; }
+};
+struct Two<lifetime a, lifetime b> {
+  View<a> left;
+  View<b> right;
+  Two(int&<a> x, int&<b> y) : left(View<a>(x)), right(View<b>(y)) {}
+};
+struct Hold<lifetime b> {
+  View<b> view;
+  int count;
+  Hold(int&<b> number) : view(View<b>(number)), count(1) {}
+};
+struct Deep<lifetime b> {
+  Hold<b> hold;
+  Deep(int&<b> number) : hold(Hold<b>(number)) {}
+};
+View<b> same<lifetime b>(View<b> view) { return view; }
+int&<b> returned<lifetime b>(Hold<b>& hold) { return same(hold.view).get(); }
+int main() {
+  mut int y = 3;
+  Hold<_> hold = Hold<_>(y);
+  int& kept = returned(hold);
+  y = 4;  //~ ERROR GTI-S2017 overlapping borrow may still be live
+  return kept;
+}
