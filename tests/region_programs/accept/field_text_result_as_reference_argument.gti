@@ -1,0 +1,23 @@
+// The text that a method copies out of a field is a temporary of the call.
+//! native
+import std.string;
+import std.string_view;
+import std.vector;
+int size(std::string_view& text) { return int(text.size()); }
+class Keep {
+public:
+  mut std::string_view text;
+  Keep(std::string_view text) : text(text) {}
+  std::string_view get() { return this.text; }
+  void set(std::string_view text) mut { this.text = text; }
+};
+std::string_view text(Keep& k) { return k.text; }
+int both(std::string_view& a, std::string_view& b) { return int(a.size() + b.size()); }
+int main() {
+  mut std::vector<Keep> list{};
+  list.push_back(Keep("abc"));
+  std::string owner{"abc"};
+  mut Keep keep{"abcd"};
+  keep.set(owner.view());
+  return size(list[0u64].get()) + size(keep.get()) + size(text(keep)) + both(keep.get(), keep.get()) - 15;
+}
