@@ -10017,7 +10017,7 @@ private:
   temporaryFieldOwner(const MirPlace &place, const MirLoan &group) {
     if (place.root != MirPlaceRootKind::Value ||
         group.kind != MirLoanKind::Stored || group.entry ||
-        group.lifecycleBound || group.additionalDependencies.empty())
+        group.lifecycleBound || (group.additionalDependencies.empty() && !sole))
       return std::nullopt;
     const auto reference =
         std::find_if(place.projections.begin(), place.projections.end(),
@@ -10035,7 +10035,7 @@ private:
     for (auto part = place.projections.begin(); part != reference; ++part)
       fields.push_back(part->field);
     std::optional<MirPlaceId> owner;
-    if (group.designatedFields == fields && group.conditions.empty())
+    if ((group.designatedFields == fields || sole) && group.conditions.empty())
       owner = group.source;
     for (const MirLoanDependency &dependency : group.additionalDependencies) {
       if (dependency.designatedFields != fields)
@@ -10048,6 +10048,23 @@ private:
     if (named == nullptr)
       return std::nullopt;
     if (std::next(reference) == place.projections.end())
+  // The temporary's group names one owner that is no value of the
+  // temporary's own type, so no path of the temporary continues there.
+  [[nodiscard]] bool holdsAnotherType(const MirPlace &place,
+                                      const MirLoan &group) const {
+    const MirValue *temporary = output.findValue(place.value);
+    const MirPlace *owner = output.findPlace(group.source);
+    const auto referent = [](const SemanticType &type) -> const SemanticType & {
+      return type.kind == SemanticType::Reference && type.arguments.size() == 1
+                 ? type.arguments.front()
+                 : type;
+    };
+    return temporary != nullptr && owner != nullptr &&
+           group.kind == MirLoanKind::Stored && !group.entry &&
+           group.additionalDependencies.empty() && group.conditions.empty() &&
+           referent(owner->type) != referent(temporary->info.type);
+  }
+
       return *owner;
     MirPlace composed = *named;
     composed.id = 0;
@@ -10055,6 +10072,7 @@ private:
     composed.access = place.access;
     composed.traits = place.traits;
     composed.sourceValue = place.sourceValue;
+    const bool sole = nativeVerification && holdsAnotherType(place, group);
     composed.projections.insert(composed.projections.end(),
                                 std::next(reference), place.projections.end());
     return appendPlace(std::move(composed));
@@ -10154,6 +10172,17 @@ private:
       if (base->type.kind == SemanticType::Reference &&
           remaining->kind != MirProjectionKind::Dereference) {
         // The loan is anchored at a reference carrier place (for example a
+        // A field of the temporary itself is the temporary's storage. The
+        // path does not exist below the owner that the temporary borrows.
+        if (nativeVerification && loan != nullptr &&
+            holdsAnotherType(*place, *loan) &&
+            std::ranges::none_of(place->projections,
+                                 [](const auto &part) {
+                                   return part.kind ==
+                                          MirProjectionKind::Dereference;
+                                 }) &&
+            !place->projections.empty())
+          return current;
         // reference parameter's entry loan), not at a body-local referent
         // place, so re-rooting does not absorb the indirection. Spell the
         // dereference explicitly: composing a field or index projection
