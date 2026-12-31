@@ -73,9 +73,9 @@ public:
                                                   const HirBody &body,
                                                   const Judged &judged) const;
   // The same for a body that runs initializers. The types of the variables
-  // are not part of it.
+  // are not part of it. `fields` says that they are the fields of an object.
   [[nodiscard]] std::optional<std::string>
-  initializerReason(const ClassDecl *owner, const HirBody &body,
+  initializerReason(const ClassDecl *owner, bool fields, const HirBody &body,
                     const Judged &judged) const;
 
 private:
