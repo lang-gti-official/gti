@@ -40,6 +40,9 @@ for each one there that got worse. `--record` writes that file from the run. It 
 set with an accepted wrong program or a crash. The list has to be empty before the switch, but
 for what is decided to stay unsupported.
 
+It holds for a run with the new checker as the default. `borrow_gate/known_reasons.json` gives each
+entry its reason, and says what today's checker does.
+
 `borrow_gate/refused_both.json` lists programs of `must_compile` that neither checker accepts any
 more, each with its number and issue. They are printed at every run and count as no pass.
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from fnmatch import fnmatchcase
 import io
 import json
 import os
@@ -296,6 +297,18 @@ class Judge(unittest.TestCase):
                 self.assertEqual((len(said), found["int/s.ref_a/once"][0]), (problems, outcome))
                 self.assertEqual("int/s.ref_a/once" in printed.getvalue(), not problems)
         self.assertNotEqual(gate.REFUSED_BOTH, RIGHT)
+
+    def test_each_known_entry_has_a_reason_and_each_reason_an_entry(self) -> None:
+        known = json.loads(gate.KNOWN.read_text(encoding="utf-8"))
+        reasons = json.loads((gate.DATA / "known_reasons.json").read_text(encoding="utf-8"))
+        used = set()
+        known.pop("projects")   # Packages outside the generated and hand-written sets. Their entries have no reason yet.
+        for name, programs in known.items():
+            for program, outcome in programs.items():
+                why = [i for i, one in enumerate(reasons) if fnmatchcase(name, one["set"]) and fnmatchcase(program, one["program"]) and one["outcome"] == outcome]
+                self.assertTrue(why, f"{name}: {program}: {outcome}")
+                used.add(why[0])
+        self.assertEqual([one for i, one in enumerate(reasons) if i not in used], [])
 
     def test_reads_the_verdict(self) -> None:
         for status, output, kind in (
