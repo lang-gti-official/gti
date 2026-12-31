@@ -341,11 +341,6 @@ verifiedRestoreSummary(const MirProgram &program,
 mirFieldProjectionType(const MirProgram &program, const SemanticType &receiver,
                        SymbolId symbol);
 
-[[nodiscard]] std::optional<BorrowedFieldOrigin> constructorFieldOrigin(
-    const MirProgram &program, const MirConstructorInstance &instance,
-    const MirStoredCarrierReference &path, std::size_t depth = 0);
-
-// Each dynamically borrowed text field must be justified independently by the
 // A payload alternative's field is projected like a class field; the place's
 // variant guard is a dependency condition, not part of its path.
 [[nodiscard]] std::optional<SemanticType>
@@ -370,6 +365,11 @@ payloadFieldType(const MirProgram &program, const SemanticType &owner,
 [[nodiscard]] bool
 dependentTextPublication(const MirProgram &program,
                          const MirInstruction &instruction,
+[[nodiscard]] std::optional<BorrowedFieldOrigin> constructorFieldOrigin(
+    const MirProgram &program, const MirConstructorInstance &instance,
+    const MirStoredCarrierReference &path, std::size_t depth = 0);
+
+// Each dynamically borrowed text field must be justified independently by the
                          const MirConstructorInstance &constructor) {
   if (!instruction.dependentTextPublication ||
       instruction.kind != MirInstructionKind::Construct ||
@@ -15746,7 +15746,7 @@ private:
 
 [[nodiscard]] MirVerificationResult verifyMirCheckedIntegerFailureContracts(
     const FailureOriginAssignmentLookup &origins, const MirBody &body,
-    std::size_t owner) {
+    std::size_t owner, bool native) {
   // Indexed on the first checked operation: full-expression roots, failure
   // records by producing instruction in body order, and the number of
   // terminal endpoints that route each record.
@@ -15761,7 +15761,7 @@ private:
       return;
     }
     indexed = true;
-    routesFailureEdges = mirBodyRoutesFailureEdges(body);
+    routesFailureEdges = mirBodyRoutesFailureEdges(body, native);
     for (const MirFullExpression &expression : body.fullExpressions) {
       fullExpressionRoots.insert(expression.roots.begin(),
                                  expression.roots.end());

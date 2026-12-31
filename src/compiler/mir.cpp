@@ -13705,7 +13705,7 @@ bool supportsMirFailureControlFlow(MirBodyKind kind) {
          kind == MirBodyKind::ThreadLocalInitializer;
 }
 
-bool mirBodyRoutesFailureEdges(const MirBody &body) {
+bool mirBodyRoutesFailureEdges(const MirBody &body, bool payloadTransfers) {
   if (!supportsMirFailureControlFlow(body.kind)) {
     return false;
   }
@@ -13774,6 +13774,17 @@ bool mirBodyRoutesFailureEdges(const MirBody &body) {
              (instruction.kind == MirInstructionKind::InitializeBase &&
               instruction.constructorTarget &&
               instruction.constructorInitializer != 0))) {
+          continue;
+        }
+        // Constructing an enum value takes its prepared payloads. The enum is a
+        // value of this body, not a subobject of `this`, and one that needs no
+        // cleanup leaves nothing for a failure edge to drain.
+        if (payloadTransfers && source != nullptr &&
+            source->kind == MirDropObligationKind::PreparedParameter &&
+            instruction.kind == MirInstructionKind::Compute &&
+            instruction.operation == MirOperation::PayloadConstruct &&
+            instruction.result && !instruction.destination &&
+            instruction.info.traits.drop == DropKind::Trivial) {
           continue;
         }
         // A completed owning result supplied directly as a by-value argument
@@ -16710,7 +16721,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
   }
   // Construction routing examines transfers across the entire immutable
   // body. Reuse that decision for every instruction's invoke check.
-  const bool routesFailureEdges = mirBodyRoutesFailureEdges(body);
+  const bool routesFailureEdges =
+      mirBodyRoutesFailureEdges(body, native != nullptr);
   if ((body.kind == MirBodyKind::Constructor ||
        body.kind == MirBodyKind::FieldInitializers) &&
       !routesFailureEdges && !body.failureRecords.empty()) {
