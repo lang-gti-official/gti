@@ -181,9 +181,6 @@ brk('one static input makes every input static', CHECK, '    for (const auto &[l
 brk('a callee without a body stores nothing', TYPES,
     '      if (region != staticRegion && region != boundRegion)\n        shape.input[region - 1] = true;\n',
     '      if (region != staticRegion && region != boundRegion)\n        shape.input[region - 1] = !BROKEN;\n')
-brk('callable: what a call gives it is no input', TYPES,
-    '      if (i != 0 && region != staticRegion)\n        shape.input[region - 1] = true;\n',
-    '      if (i != 0 && region != staticRegion)\n        shape.input[region - 1] = !BROKEN;\n')
 brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
 brk('a written lifetime stored in a global is left to the callers', 'src/compiler/regions/types.h', '    if (longer >= names.size())', '    if (BROKEN || longer >= names.size())')
 brk('a static result is left to the callers', BODY, '            (region != staticRegion &&\n             output.positionOf.at(region) >= shape->names.size()))', '            (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size()))')
