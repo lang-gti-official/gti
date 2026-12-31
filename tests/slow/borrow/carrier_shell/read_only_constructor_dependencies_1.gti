@@ -31,14 +31,10 @@ struct Holder<lifetime a> {
   mut Exclusive<a> stored;
   Holder(Exclusive<a> value) : stored(std::move(value)) {}
   mut Exclusive<a>&<this> get() mut { return this.stored; }
-  Exclusive<a>&<this> inspect() { return this.stored; }
+  Exclusive& inspect() { return this.stored; }
 };
-mut Exclusive<a>&<b> relay<lifetime a, lifetime b>(mut Exclusive<a>&<b> value) {
-  return value;
-}
-Exclusive<a>&<b> observe<lifetime a, lifetime b>(Exclusive<a>&<b> value) {
-  return value;
-}
+mut Exclusive<a>&<b> relay<lifetime a, lifetime b>(mut Exclusive<a>&<b> value) { return value; }
+Exclusive& observe(Exclusive& value) { return value; }
 
 using Carrier = Shared;
 class Marker {

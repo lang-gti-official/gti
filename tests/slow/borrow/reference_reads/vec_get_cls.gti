@@ -1,0 +1,15 @@
+// A reference read from an element of a list through a method is kept in an object.
+//@ run-pass
+//@ opt: O3
+//@ reason: The address of a slot in place of the reference reads differently when optimized.
+import std.vector;
+struct View<lifetime b> { int&<b> second; View(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+int noise(int n) { int a = n * 3; int b = a + 11; int c = b * 5; return a + b + c - a - b - c; }
+int run<lifetime b>(std::vector<Pair<b>>& v, int&<b> o) { Pair<b>& p = v[0u64]; View<_> w = View<_>(p.get()); int n = noise(3); return w.second + n; }
+int main() {
+  int y = 2; int o = 7;
+  Pair<_> q{y};
+  mut std::vector<Pair<_>> v{}; v.push_back(q);
+  return run(v, o) == 2 ? 0 : 1;
+}

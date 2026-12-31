@@ -1,0 +1,10 @@
+// A reference read from the payload of an enum passed by value through a method is passed as a number.
+//@ run-pass
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+enum Choice<lifetime b> { none, some(Pair<b> value) };
+int id(int n) { return n; }
+int run<lifetime b>(Choice<b> c, int&<b> o) { switch (c) { case Choice::none: return 9; case Choice::some(auto& p): { return id(p.get()); } } }
+int main() {
+  int y = 2; int o = 7;
+  return run(Choice<_>::some(Pair<_>(y)), o) == 2 ? 0 : 1;
+}

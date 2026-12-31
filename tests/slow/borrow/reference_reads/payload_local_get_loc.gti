@@ -1,0 +1,10 @@
+// A reference read from the payload of a local enum through a method is copied to a local.
+//@ run-pass
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+enum Choice<lifetime b> { none, some(Pair<b> value) };
+int noise(int n) { int a = n * 3; int b = a + 11; int c = b * 5; return a + b + c - a - b - c; }
+int run<lifetime b>(int&<b> y, int&<b> o) { Choice<b> c = Choice<b>::some(Pair<b>(y)); switch (c) { case Choice::none: return 9; case Choice::some(auto& p): { int r = p.get(); return r + noise(1); } } }
+int main() {
+  int y = 2; int o = 7;
+  return run(y, o) == 2 ? 0 : 1;
+}

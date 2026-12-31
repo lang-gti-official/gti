@@ -1,0 +1,21 @@
+// A `mut` reference to an object that holds a borrow is returned, and the result does not name
+// what the object holds. The caller could then store a shorter borrow in it.
+//@ check-fail
+//@ slow
+import std.utility;
+struct Counter { mut int value = 4;  public: Counter() = default; };
+class Exclusive {
+  mut Counter& counter;
+public:
+  Exclusive(mut Counter& source) : counter(source) {}
+  int read() { return this.counter.value; }
+};
+struct Holder {
+  mut Exclusive stored;
+  Holder(Exclusive value) : stored(std::move(value)) {}
+  mut Exclusive& get() mut { return this.stored; }  //~ ERROR GTI-S2127
+  Exclusive& inspect() { return this.stored; }
+};
+mut Exclusive& relay(mut Exclusive& value) { return value; }  //~ ERROR GTI-S2127
+Exclusive& observe(Exclusive& value) { return value; }
+int main() { return 0; }

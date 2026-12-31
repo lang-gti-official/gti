@@ -1,7 +1,7 @@
-// Verified restoration relay: a returned read-only reference and a `mut` reference used where it is restored each keep
-// one verified finite restoration chain. A returned `mut` one is refused by design, see
-// tests/ui/borrow/retained-storage/o0/restored_reference_alias_return.gti.
-//@ build-pass
+// Refused: `relay_mut` returns an object restored from a raw address, and a caller could store another
+// borrow in it. Nothing in the program says what that object borrows (#1512). The `_ok` twin uses the
+// restored object inside the function that restores it.
+//@ check-fail
 //@ slow
 import std.memory;
 class Cell {
@@ -14,15 +14,15 @@ public:
 unsafe Cell& relay_read(std::erased_object& object) {
   unsafe { Cell& cell = std::restore_ref<Cell>(object); return cell; }
 }
-unsafe void add_to(mut std::erased_object& object, int amount) {
-  unsafe { mut Cell& cell = std::restore_mut<Cell>(object); cell.add(amount); }
+unsafe mut Cell& relay_mut(mut std::erased_object& object) {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of relay_mut
+  unsafe { mut Cell& cell = std::restore_mut<Cell>(object); return cell; }
 }
-int main() {
+int main() {  //~ ERROR GTI-S2145 Cannot prove the lifetime requirements of main
   mut int value = 3;
   mut Cell cell{value};
   { std::erased_object& object = std::erase_ref(cell);
     unsafe { if (relay_read(object).read() != 3) return 1; } }
   { mut std::erased_object& object = std::erase_mut(cell);
-    unsafe { add_to(object, 2); } }
+    unsafe { relay_mut(object).add(2); } }
   return cell.read() == 5 ? 0 : 2;
 }

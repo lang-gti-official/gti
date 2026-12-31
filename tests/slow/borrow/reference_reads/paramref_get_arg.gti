@@ -1,0 +1,10 @@
+// A reference read from an object passed by reference through a method is passed as a number.
+//@ run-pass
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+int id(int n) { return n; }
+int run<lifetime b>(Pair<b>& p, int&<b> o) {  return id(p.get()); }
+int main() {
+  int y = 2; int o = 7;
+  Pair<_> q{y};
+  return run(q, o) == 2 ? 0 : 1;
+}
