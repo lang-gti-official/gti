@@ -7245,6 +7245,8 @@ auto SemanticVisitor::Impl::resolveOperator(
     return std::nullopt;
   }
 
+  if (!validateSelectedMember(receiverType, found->second, token))
+    return std::nullopt;
   const Symbol overloadSet =
       substituteSymbol(found->second.symbol, receiverType);
   // A conversion's diagnostics name its target; other operators name their

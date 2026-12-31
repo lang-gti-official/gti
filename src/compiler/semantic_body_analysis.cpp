@@ -16193,7 +16193,16 @@ auto SemanticVisitor::Impl::validateDefaultArgumentCycles(
     stack.pop_back();
     states[root] = VisitState::Complete;
   };
-  for (const auto &[root, _] : defaultArgumentSyntax) {
+  // A cycle is reported at the default that the search meets first. Start in
+  // source order, so that one program always gets the same error.
+  std::vector<std::pair<SourceSpan, const Expr *>> roots;
+  roots.reserve(defaultArgumentSyntax.size());
+  for (const auto &[root, syntax] : defaultArgumentSyntax)
+    roots.emplace_back(tokenSpan(syntax.location), root);
+  std::ranges::sort(roots, {}, [](const auto &entry) {
+    return std::tie(entry.first.source, entry.first.start);
+  });
+  for (const auto &[_, root] : roots) {
     if (states[root] == VisitState::Unvisited) {
       visit(root, visit);
     }

@@ -1,0 +1,89 @@
+// A closure may name the borrowing object that it captured, or a part of it.
+//! native
+class Box<lifetime a> {
+public:
+  int&<a> v;
+  Box(int&<a> v) : v(v) {}
+  int get() { return v; }
+};
+class Keep<lifetime a> {
+public:
+  mut Box<a> box;
+  mut Box<a> other;
+  mut int k;
+  Keep(Box<a> box) : box(box), other(box), k(1) {}
+};
+int read(Box<_>& box) { return box.v; }
+int whole(Keep<_>& keep) { return keep.box.v; }
+class Me<lifetime a> {
+public:
+  Box<a> box;
+  Me(Box<a> box) : box(box) {}
+  int go() {
+    auto call = [&this]() -> int {
+      Box<_>& b = this.box;
+      return read(b) + b.v;
+    };
+    return call();
+  }
+};
+void set<lifetime a>(mut Box<a>& box, Box<a> other) { box = other; }
+T&<a> pick<lifetime a, T>(T&<a> value) { return value; }
+int object(Keep<_>& keep) {
+  auto call = [&keep]() -> int {
+    Keep<_>& b = keep;
+    Box<_>& c = b.box;
+    return b.box.v + b.k + whole(b) + read(b.box) + read(c) + pick(b.box).get();
+  };
+  return call() + call();
+}
+int parts(Keep<_>& keep) {
+  auto call = [&keep]() -> int {
+    Box<_>& a = keep.box;
+    Box<_>& b = keep.other;
+    int& v = keep.box.v;
+    int& k = keep.k;
+    return a.get() + read(b) + v + k;
+  };
+  return call();
+}
+int inside(Keep<_>& keep) {
+  auto call = [&keep]() -> int {
+    Box<_>& b = keep.box;
+    auto inner = [&b]() -> int {
+      Box<_>& c = b;
+      return read(c);
+    };
+    return inner();
+  };
+  return call();
+}
+int changed(mut Keep<_>& keep) {
+  mut auto call = [mut &keep]() -> int {
+    mut Keep<_>& b = keep;
+    b.k = 5;
+    mut int& k = keep.k;
+    Box<_>& c = keep.box;
+    k = 4;
+    return read(c) + k;
+  };
+  return call();
+}
+int replaced<lifetime a>(mut Keep<a>& keep, Box<a> other) {
+  mut auto call = [mut &keep, &other]() -> int {
+    int& before = keep.box.v;
+    {
+      mut Box<_>& b = keep.box;
+      set(b, other);
+    }
+    return before + read(keep.box);
+  };
+  return call();
+}
+int main() {
+  int number = 7;
+  int second = 9;
+  mut Keep<_> keep{Box<_>(number)};
+  return object(keep) + parts(keep) + inside(keep) + changed(keep) +
+         replaced(keep, Box<_>(second)) + Me<_>(Box<_>(number)).go();
+}

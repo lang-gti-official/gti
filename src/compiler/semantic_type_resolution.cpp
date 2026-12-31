@@ -2071,6 +2071,11 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   }
 
   const ClassInfo &owner = classInfo(classId);
+  if (candidateProbe == nullptr &&
+      !validateSelectedBases(selectedClass, paren)) {
+    currentType = SemanticType::Unknown;
+    return;
+  }
   const GenericSubstitution substitution = classSubstitution(selectedClass);
   const SemanticType constructedType = selectedClass;
   if (owner.compilerCapability == CompilerCapabilityTypeKind::ErasedObject ||

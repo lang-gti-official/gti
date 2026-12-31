@@ -6809,6 +6809,16 @@ private:
   // interfaces, that instantiates class `base`.
   [[nodiscard]] std::optional<SemanticType>
   inheritedClassInstance(const SemanticType &derived, ClassId base) const;
+  // Reports a concrete class whose chain of bases, with the exact
+  // specializations that its arguments select, has one class twice, or whose
+  // virtual methods would come from another class than its generic form's.
+  [[nodiscard]] bool validateSelectedBases(const SemanticType &type,
+                                           const Token &location);
+  // Reports a member that a concrete class lacks, because its arguments
+  // select an exact specialization of the base that declares it.
+  [[nodiscard]] bool validateSelectedMember(const SemanticType &objectType,
+                                            const MemberInfo &member,
+                                            const Token &name);
 
   // The receiver's direct text field, or text payload of a payload-enum
   // field, that every returned reference to text designates, in a

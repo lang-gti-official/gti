@@ -946,6 +946,16 @@ public:
     }
     case MirPlaceRootKind::This:
     case MirPlaceRootKind::Symbol: {
+      // Every place behind a by-reference capture starts with the capture's
+      // own dereference. It is reached through the loan that the capture
+      // holds, as a place behind a reference parameter is.
+      if (nativeVerification && place->capture != 0 &&
+          !place->projections.empty() &&
+          place->projections.front().kind == MirProjectionKind::Dereference)
+        if (const MirLoan *entry =
+                output.findLoan(captureEntryLoan(place->symbol));
+            entry != nullptr && entry->kind == MirLoanKind::Parameter)
+          return entry->id;
       // A Stored entry group retains what the references stored inside the
       // root point at: it parents a place reached through such a reference,
       // not one of the root's own fields.
@@ -7851,6 +7861,9 @@ private:
         } else {
           output.places[place - 1].projections.push_back(
               {.kind = MirProjectionKind::Field, .field = value->symbol});
+          if (value->storedReferenceAccess)
+            output.places[place - 1].projections.push_back(
+                {.kind = MirProjectionKind::Dereference});
         }
       } else if (!value->operands.empty()) {
         place = clonePlace(placeForValue(value->operands.front()), *value);
@@ -21921,6 +21934,8 @@ private:
             const MirLoanId loan = createLoan(MirLoanKind::Local, referent,
                                               bindingReferenceAccess(binding),
                                               valueId, 0, 0, parent);
+            output.loans[loan - 1].storedDependency =
+                output.loans[parent - 1].storedDependency;
             (void)appendInstruction({.kind = MirInstructionKind::Borrow,
                                      .hirValue = valueId,
                                      .operands = {{.kind = MirOperandKind::Loan,

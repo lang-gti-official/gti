@@ -2380,11 +2380,13 @@ mirFieldTypeThroughBases(const MirProgram &program,
            (expired == ownerlessInputs->unavailableReads.end() ||
             !expired->second || expired->second->empty());
   };
-  // A call that copies text out of what holds it publishes no loan, although
+  // A call that copies text out of a named field publishes no loan, although
   // this body can own that text. The lifetime check follows it by its type.
+  // Without a field, the text could be of the receiver's own storage.
   const auto followedTextProducer = [&](const MirInstruction &producer,
                                         const MirFunctionInstance &target) {
     return program.requiresNativeBorrowProof() && !producer.loan &&
+           !producer.borrowFields.empty() &&
            producer.functionTarget == target.id &&
            (target.returnType.kind == SemanticType::StringView ||
             target.returnType.kind == SemanticType::CString) &&
