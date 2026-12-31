@@ -1103,6 +1103,8 @@ private:
              lifecycle ? lifecycle->inactiveDropPointerField : std::nullopt,
          .requiresActiveCleanup =
              instanceProvider->requiresActiveCleanupFor(resolvedType)});
+    if (withoutObjects)
+      keepOnlyTheName(output.program.classes.back());
     instanceIndex.recordClass(resolvedType.classId, resolvedType.arguments,
                               resolvedType.valueArguments, id);
     classDiscoveryDepths.push_back(
@@ -1117,6 +1119,36 @@ private:
                          std::nullopt, false);
     }
     return demand(DemandKind::Class, id);
+  }
+
+  // Nothing makes, moves or ends an object of a class that constant code only
+  // names, and its bases, fields and destructor are not lowered. So it has no
+  // lifecycle, like a class whose every special member is deleted.
+  static void keepOnlyTheName(HirClassInstance &named) {
+    named.traits = {.copyable = false,
+                    .movable = false,
+                    .copyAssignable = false,
+                    .moveAssignable = false,
+                    .transferCapable = false,
+                    .shareCapable = false,
+                    .relocation = RelocationKind::Unavailable};
+    named.lifecycleBoundBorrowCarrier = false;
+    named.mutexGuardBorrowCarrier = false;
+    named.unobservedDrop = false;
+    named.transferPolicy = ConcurrencyCapabilityPolicy::Structural;
+    named.sharePolicy = ConcurrencyCapabilityPolicy::Structural;
+    named.transferCondition.reset();
+    named.shareCondition.reset();
+    named.defaultConstructor = SpecialMemberStatus::Deleted;
+    named.generatedDefaultRequiresSchedule = false;
+    named.copyConstructor = SpecialMemberStatus::Deleted;
+    named.moveConstructor = SpecialMemberStatus::Deleted;
+    named.copyAssignment = SpecialMemberStatus::Deleted;
+    named.moveAssignment = SpecialMemberStatus::Deleted;
+    named.destructorStatus = SpecialMemberStatus::Deleted;
+    named.requiresActiveDropState = false;
+    named.inactiveDropPointerField.reset();
+    named.requiresActiveCleanup = false;
   }
 
   // Constant code has no objects of such a class. Says which one it needs.
@@ -2987,7 +3019,8 @@ private:
       model = &analysis.model;
     }
     if (const auto *concreteLifecycle =
-            model->findClassLifecycle(*declaration->declaration)) {
+            named ? nullptr
+                  : model->findClassLifecycle(*declaration->declaration)) {
       auto &instance = output.program.classes[index];
       instance.defaultConstructor = concreteLifecycle->defaultConstructor;
       instance.copyConstructor = concreteLifecycle->copyConstructor;

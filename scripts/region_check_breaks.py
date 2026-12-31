@@ -547,6 +547,10 @@ brk('a constant may not reach a runtime constructor', STAGED,
     '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature && !BROKEN)\n')
 brk('a constant can use a value of an enum that it only names', 'src/compiler/hir_lowering.cpp',
     'if (!objects || constantNamedEnums.erase(position + 1) == 0)', 'if (BROKEN || !objects || constantNamedEnums.erase(position + 1) == 0)')
+brk('a class that a constant only names keeps its lifecycle', 'src/compiler/hir_lowering.cpp',
+    '    if (withoutObjects)\n      keepOnlyTheName(', '    if (withoutObjects && !BROKEN)\n      keepOnlyTheName(')
+brk('a class that a constant only names gets its lifecycle back', 'src/compiler/hir_lowering.cpp',
+    '            named ? nullptr\n', '            named && !BROKEN ? nullptr\n')
 brk('a constant can use an object of a class that it only names', 'src/compiler/hir_lowering.cpp',
     '      if (objects && constantNamedClasses.contains(*existing)) {\n', '      if (!BROKEN && objects && constantNamedClasses.contains(*existing)) {\n')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
