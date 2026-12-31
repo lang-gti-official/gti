@@ -113,7 +113,7 @@ RANK = {RIGHT: 0, DECIDED: 0, REFUSED_BOTH: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWH
 NEVER_KNOWN = (INVALID, CRASH, ACCEPTED)
 PAST, BESIDE = "past-refusal ", "beside-error "
 NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop", \
-    "the object that the method consumes", "a called body's access, in code that another part of the program chooses"
+    "the object that the method consumes", "a called body's access, in code that another part of the program chooses", "a receiver after its arguments"
 REASON = re.compile(r" (without|not|that|whose|its|with|between|of a mutable global|through a callable|async|too|from a|into a"
                     r"|lost|joins|malformed|crosses|missing|written|before|known)\b|\b(async|intrinsic|operation|aggregate|cursor) ?|"
                     r"deref|function pointer|element of|index of|update of")

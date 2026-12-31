@@ -24,9 +24,13 @@ struct Schemes : RegionSchemeProvider {
 
   std::function<void(const SchemeOwner &, RegionScheme &)> scheme;
   std::function<void(WrittenLocal &)> written;
+  std::function<void(const SemanticType &, RegionTypes &)> instance;
+  bool withoutStorage = false;
 
   std::optional<RegionStorageDeclaration>
   storageDeclaration(SymbolId id) const override {
+    if (withoutStorage)
+      return std::nullopt;
     return from.storageDeclaration(id);
   }
   std::optional<std::string> storageMemberIdentity(SymbolId id) const override {
@@ -62,7 +66,10 @@ struct Schemes : RegionSchemeProvider {
   }
   RegionTypes instanceRegionType(const SemanticType &type,
                                  const RegionSource &fresh) override {
-    return from.instanceRegionType(type, fresh);
+    RegionTypes result = from.instanceRegionType(type, fresh);
+    if (instance)
+      instance(type, result);
+    return result;
   }
   const RegionScheme &lambdaScheme(const SemanticType &type) override {
     return from.lambdaScheme(type);
@@ -497,5 +504,172 @@ GTI_UNIT_TEST(region_unreached_place_with_an_unknown_root) {
                         ++facts.changes;
                       }
                   });
+                });
+}
+
+// Every operand names a value of its body.
+GTI_UNIT_TEST(region_unreached_value_that_is_not_listed) {
+  return forged("a value that the body does not list",
+                view + "int main() { int k = 0; View<_> v{k}; return v.n; }",
+                [](Facts &facts) {
+                  eachInstruction(facts, [&](MirBody &, MirInstruction &one) {
+                    for (MirOperand &operand : one.operands)
+                      if (operand.kind == MirOperandKind::Value) {
+                        operand.value += 100000;
+                        ++facts.changes;
+                      }
+                  });
+                });
+}
+
+namespace {
+const std::string global = R"(
+class Pair { public: int n; int m; Pair(int n) : n(n), m(n) {} };
+Pair kept{2};
+int main() { int& n = kept.n; return n - 2; }
+)";
+} // namespace
+
+// Whether a global can change is known.
+GTI_UNIT_TEST(region_unreached_global_without_its_facts) {
+  return forged("a global without declaration facts", global, [](Facts &facts) {
+    facts.schemes.withoutStorage = true;
+    ++facts.changes;
+  });
+}
+
+GTI_UNIT_TEST(region_unreached_global_without_a_type) {
+  return forged("a global without a type", global, [](Facts &facts) {
+    eachBody(facts, [&](MirBody &body) {
+      for (MirPlace &place : body.places)
+        if (place.root == MirPlaceRootKind::Symbol &&
+            !place.projections.empty()) {
+          place.symbol += 100000;
+          ++facts.changes;
+        }
+    });
+  });
+}
+
+// An async function returns a task, which has the type of its result.
+GTI_UNIT_TEST(region_unreached_task_without_a_result_type) {
+  return forged("a task without a result type",
+                "int two() { return 2; }\nint main() { return two() - 2; }",
+                [](Facts &facts) {
+                  eachBody(facts, [&](MirBody &body) {
+                    body.async = true;
+                    ++facts.changes;
+                  });
+                });
+}
+
+// A field has the same type in its class and in the body that fills it.
+GTI_UNIT_TEST(region_unreached_field_with_another_type) {
+  return forged("a field that its class describes differently", R"(
+import std.string_view;
+class Keeper { public: std::string_view<static> n = "a"; Keeper() {} };
+int main() { Keeper one{}; return int(one.n.size()) - 1; }
+)",
+                [](Facts &facts) {
+                  for (const auto &one : facts.mir.classInstances())
+                    for (MirPlace &place :
+                         const_cast<MirBody &>(one.fieldInitializers).places)
+                      if (place.root == MirPlaceRootKind::Binding &&
+                          place.type.kind == SemanticType::StringView) {
+                        place.type = SemanticType::Int32;
+                        ++facts.changes;
+                      }
+                });
+}
+
+GTI_UNIT_TEST(region_unreached_override_without_its_class) {
+  return forged("an override without its owning class", R"(
+interface Base { int id(); };
+class Derived : public Base { public: Derived() {} int id() override { return 2; } };
+int main() { Derived one{}; return one.id() - 2; }
+)",
+                [](Facts &facts) {
+                  for (const auto &one : facts.mir.functionInstances())
+                    if (!one.virtualRoots.empty() && one.owner) {
+                      const_cast<MirFunctionInstance &>(one).owner = 100000;
+                      ++facts.changes;
+                    }
+                });
+}
+
+namespace {
+const std::string closure = R"(
+int main() {
+  int k = 2;
+  auto two = [&k]() -> int { return k; };
+  return two() - 2;
+}
+)";
+} // namespace
+
+GTI_UNIT_TEST(region_unreached_closure_without_its_definition) {
+  return forged("the capture of a closure without its definition", closure,
+                [](Facts &facts) {
+                  auto &closures = const_cast<std::vector<MirLambdaInstance> &>(
+                      facts.mir.lambdaInstances());
+                  facts.changes += static_cast<int>(closures.size());
+                  closures.clear();
+                });
+}
+
+GTI_UNIT_TEST(region_unreached_closure_with_other_captures) {
+  return forged("a closure whose captures its type does not describe", closure,
+                [](Facts &facts) {
+                  for (const auto &one : facts.mir.lambdaInstances()) {
+                    auto &modes =
+                        const_cast<MirLambdaInstance &>(one).captureModes;
+                    modes.push_back(modes.front());
+                    ++facts.changes;
+                  }
+                });
+}
+
+// The signature in the type of a pointer has a lifetime for each borrow.
+GTI_UNIT_TEST(region_unreached_signature_without_lifetimes) {
+  return forged("a signature without lifetimes",
+                "import std.functional;" + view + R"(
+int read(View<_> v) { return v.n; }
+int main() {
+  int k = 0;
+  std::function_ptr<int(View<_>)> p{read};
+  return p(View<_>(k));
+}
+)",
+                [](Facts &facts) {
+                  facts.schemes.instance = [&](const SemanticType &type,
+                                               RegionTypes &result) {
+                    if (type.kind != SemanticType::FunctionSignature)
+                      return;
+                    result.types.clear();
+                    ++facts.changes;
+                  };
+                  (void)checkRegions(facts.hir, facts.mir, facts.schemes);
+                });
+}
+
+// A result borrows from an input, or the signature names its lifetime.
+GTI_UNIT_TEST(region_unreached_result_with_an_unknown_lifetime) {
+  return forged("a result with a lifetime that nothing else has", R"(
+int&<a> same<lifetime a>(int&<a> n) { return n; }
+int main() { int k = 0; return same(k); }
+)",
+                [](Facts &facts) {
+                  facts.schemes.scheme = [&](const SchemeOwner &owner,
+                                             RegionScheme &scheme) {
+                    if (owner.kind != SchemeOwner::Kind::Function ||
+                        !scheme.result || scheme.result->regions.empty())
+                      return;
+                    scheme.regions.push_back(scheme.regions.back());
+                    scheme.regions.back().kind = SchemeRegionKind::Bound;
+                    scheme.result->regions.front() =
+                        static_cast<SchemeRegion>(scheme.regions.size() - 1);
+                    ++facts.changes;
+                  };
+                  (void)checkRegions(facts.hir, facts.mir, facts.schemes);
                 });
 }
