@@ -66,6 +66,13 @@ brk('a class without an instance shows no base', BODY,
     '    if (BROKEN && program.findClassByType(object.type) ==\n'
     '                      program.classInstances().end())\n'
     '      return std::nullopt;\n')
+brk('a class without an instance is not polymorphic', TYPES,
+    '  return instance == program.classInstances().end() || instance->polymorphic ||\n',
+    '  if (BROKEN && instance == program.classInstances().end())\n    return false;\n'
+    '  return instance == program.classInstances().end() || instance->polymorphic ||\n')
+brk('a class without an instance is no storage', TYPES,
+    '    fail("the destruction of a class without its instance");\n',
+    '    if (!BROKEN)\n      fail("the destruction of a class without its instance");\n')
 brk('a class that does not supply the static method is not noticed', BODY,
     '      if (!type || signature.owner->size() != type->regions.size()) {\n',
     '      if (BROKEN && !type)\n        return shown;\n'
@@ -114,8 +121,11 @@ brk('a body whose errors are withdrawn is accepted', CHECK,
     '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = BROKEN ? RegionVerdict::Accepted : RegionVerdict::Unsupported;\n    if (BROKEN)\n      return;')
 
 brk('an inherited field is no part of the base', BODY,
-    '    if (owner == program.classInstances().end())\n      return true;\n',
-    '    if (BROKEN || owner == program.classInstances().end())\n      return true;\n')
+    '    if (owner == program.classInstances().end())\n      return false;\n',
+    '    if (BROKEN)\n      return true;\n    if (owner == program.classInstances().end())\n      return false;\n')
+brk('a field of a class without an instance is no part of a base', BODY,
+    '    if (owner == program.classInstances().end())\n      return false;\n',
+    '    if (owner == program.classInstances().end())\n      return BROKEN;\n')
 
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
@@ -826,6 +836,12 @@ GLOBAL_RECORDS = 'src/compiler/region_global_effects.cpp'
 brk('global: a mutable receiver never activates', BODY,
     '        if (reserve)\n          *reserve = Reservation{place, loan, own};',
     '        if (reserve && !BROKEN)\n          *reserve = Reservation{place, loan, own};')
+brk('global: a class without an instance holds no function for C', GLOBALS,
+    '    if (found == program.classInstances().end())\n      return true;\n    if (!seen',
+    '    if (found == program.classInstances().end())\n      return !BROKEN;\n    if (!seen')
+brk('global: an enum that the program does not have holds no pointer', GLOBALS,
+    '      return program.findIntegralEnum(type) == nullptr;\n',
+    '      return !BROKEN && program.findIntegralEnum(type) == nullptr;\n')
 brk('global: known call writes are omitted', GLOBALS,
     '    for (const auto &place : effects.accesses.writes)\n      add(place, AccessKind::Write);',
     '    for (const auto &place : effects.accesses.writes)\n      if (!BROKEN) add(place, AccessKind::Write);')
