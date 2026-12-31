@@ -1,0 +1,58 @@
+// A by-value callable parameter is an ordinary value unless its calls made it
+// a confined one. A generic body can call it where the contract lists no call:
+// in a branch whose condition depends on its type.
+//@ run-pass
+import std.functional;
+import std.memory;
+constexpr bool yes<F>() { return true; }
+class Look<lifetime a> {
+public:
+  int&<a> n;
+  Look(int&<a> n) : n(n) {}
+  int operator()() { return this.n; }
+};
+int pick<F>(F f) {
+  if constexpr (sizeof(F) > 0) { return f(); }
+  return 90;
+}
+int pick_named<F>(F f) {
+  if constexpr (yes<F>()) { return f(); }
+  return 90;
+}
+int once<F>(F f) {
+  if constexpr (sizeof(F) > 0) { return std::move(f)(); }
+  return 90;
+}
+F keep<F>(F f) {
+  if constexpr (sizeof(F) > 0) { [[discard]] f(); }
+  return f;
+}
+int sum<F, Args...>(F f, Args... args) {
+  if constexpr (sizeof(F) > 0) { return f(args...); }
+  return 90;
+}
+class Runner<T> {
+public:
+  T base;
+  Runner(T base) : base(base) {}
+  int run<F>(F f) {
+    if constexpr (sizeof(F) > 0) { return f(this.base); }
+    return 90;
+  }
+};
+int main() {
+  int three = 3;
+  mut auto owner = std::make_unique<int>(4);
+  if (pick([]() -> int { return 1; }) != 1) { return 1; }
+  if (pick([three]() -> int { return three; }) != 3) { return 2; }
+  if (pick(Look<_>(three)) != 3) { return 3; }
+  if (pick_named([]() -> int { return 1; }) != 1) { return 4; }
+  if (once([owner = std::move(owner)]() -> int { return *owner; }) != 4) { return 5; }
+  auto kept = keep([&three]() -> int { return three; });
+  auto looked = keep(Look<_>(three));
+  if (kept() + looked() != 6) { return 6; }
+  if (sum([](int a, int b) -> int { return a + b; }, 2, 3) != 5) { return 7; }
+  Runner<int> runner{8};
+  if (runner.run([](int x) -> int { return x; }) != 8) { return 8; }
+  return 0;
+}
