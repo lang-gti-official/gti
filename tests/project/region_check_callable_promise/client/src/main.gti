@@ -1,0 +1,6 @@
+import lib;
+import std.functional;
+int plain(View<_> v) { return v.value; }
+int eternal(View<static> v) { return v.value; }
+using Taker = std::function<int(View<_>)>;
+int main() { return use(Taker(plain)) + Box(Taker(plain)).go() - 6; }

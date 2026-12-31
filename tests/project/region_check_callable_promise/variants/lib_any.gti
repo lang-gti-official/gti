@@ -1,0 +1,17 @@
+export module lib;
+import std.functional;
+import std.utility;
+export class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+export int use(std::function<int(View<_>)> f) {
+  int local = 3;
+  return f(View<_>(local));
+}
+export class Box {
+  std::function<int(View<_>)> f;
+public:
+  Box(std::function<int(View<_>)> f) : f(std::move(f)) {}
+  int go() {
+    int local = 3;
+    return this.f(View<_>(local));
+  }
+};

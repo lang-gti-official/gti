@@ -196,7 +196,6 @@ def broken(tree: Path, breaks: list[Break], strict: bool = False) -> tuple[dict[
     missing = set()
 
     multiplicities = {
-        ("a callee without a body stores nothing", "        shape.input[region - 1] = true;"): 2,
         ("written: `static` is an ordinary lifetime", "return number == staticRegion ? staticRegion : positions[number - 1];"): 3,
     }
 

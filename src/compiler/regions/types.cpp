@@ -1664,8 +1664,11 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   // one type argument brings both; a body that needs more has to say so. The
   // interface behind an erased callable names such a lifetime like any other,
   // so its virtual methods do the same.
+  // An argument still has to have the lifetime that the object's type names
+  // (`askedOfCall`). Where a callable is for any, that asks for nothing.
   std::vector<Region> perObject;
   std::vector<Region> perCallable;
+  std::vector<std::pair<Region, Region>> asked;
   std::unordered_map<Region, Region> objects;
   if (shape.receiver && !closure &&
       scheme.owner.kind != SchemeOwner::Kind::Constructor) {
@@ -1674,14 +1677,22 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       tied.insert(one.region);
     if (shape.result)
       tied.insert(shape.result->regions.begin(), shape.result->regions.end());
-    std::unordered_set<Region> passedIn;
+    // Whether an argument gives a borrow of that lifetime, and takes one.
+    struct Use {
+      bool given = false;
+      bool taken = false;
+    };
+    std::unordered_map<Region, Use> passedIn;
     for (const Typed &parameter : shape.parameters) {
-      const std::vector<SlotKind> &kinds = layout(parameter.type).kinds;
-      for (std::size_t i = 0; i < kinds.size(); ++i)
-        if (kinds[i] == SlotKind::Value)
-          passedIn.insert(parameter.regions[i]);
-        else
+      const TypeLayout &slots = layout(parameter.type);
+      for (std::size_t i = 0; i < slots.kinds.size(); ++i)
+        if (slots.kinds[i] == SlotKind::Value) {
+          Use &use = passedIn[parameter.regions[i]];
+          use.given |= slots.variance[i] != RegionVariance::Contravariant;
+          use.taken |= slots.variance[i] != RegionVariance::Covariant;
+        } else {
           tied.insert(parameter.regions[i]);
+        }
     }
     const std::vector<SlotKind> &kinds = layout(shape.receiver->type).kinds;
     for (std::size_t i = 0; i < kinds.size(); ++i)
@@ -1709,6 +1720,11 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         known->second = fresh();
         (kinds[i] == SlotKind::Value ? perObject : perCallable)
             .push_back(known->second);
+        const Use use = passedIn.at(region);
+        if (use.given)
+          asked.emplace_back(region, known->second);
+        if (use.taken)
+          asked.emplace_back(known->second, region);
       }
       region = known->second;
     }
@@ -2151,6 +2167,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     if (positionOf[longer] != boundRegion && positionOf[shorter] != boundRegion)
       shape.declared.emplace_back(positionOf[longer], positionOf[shorter]);
   }
+  for (const auto &[longer, shorter] : asked)
+    if (positionOf[longer] != boundRegion && positionOf[shorter] != boundRegion)
+      shape.askedOfCall.emplace_back(positionOf[longer], positionOf[shorter]);
   // What the result of a closure may hold is not written anywhere, and its
   // body says more than the rule for unwritten results.
   std::unordered_set<SchemeRegion> inputs;
@@ -2482,12 +2501,40 @@ TypeTable::makeIntrinsic(IntrinsicKind kind,
                                  numberOf(relation.shorter));
   for (const SchemeOutlives::Term &term : flow.unverified)
     shape.unverified.push_back(numberOf(term));
-  if (flow.construction) {
-    Typed object{.type = flow.construction->object.erased};
-    flatten(flow.construction->object, object.regions, true);
-    for (Region &region : object.regions)
+  const auto numbered = [&](const RegionType &type) {
+    Typed value{.type = type.erased};
+    flatten(type, value.regions, true);
+    for (Region &region : value.regions)
       region = numberOf(region);
-    shape.construction = std::move(object);
+    return value;
+  };
+  for (const IntrinsicFlow::Move &move : flow.moves)
+    shape.moves.emplace_back(numbered(move.from), numbered(move.to));
+  if (flow.hidden) {
+    // Nothing says which slot of the owner stands for one of the object. One
+    // that can also take a borrow (LC-4) is the same as each of them.
+    const Typed object = numbered(flow.hidden->object);
+    const std::vector<RegionVariance> &variance = layout(object.type).variance;
+    std::vector<Region> places;
+    for (const SchemeRegion place : flow.hidden->slots)
+      places.push_back(numberOf(place));
+    if (places.empty())
+      places.push_back(staticRegion);
+    // What a signature binds is no borrow of the object.
+    std::vector<Region> own;
+    flatten(flow.hidden->object, own);
+    for (std::size_t i = 0; i < own.size(); ++i) {
+      if (own[i] == boundRegion)
+        continue;
+      for (const Region place : places) {
+        shape.relations.emplace_back(object.regions[i], place);
+        if (variance[i] != RegionVariance::Covariant)
+          shape.relations.emplace_back(place, object.regions[i]);
+      }
+    }
+  }
+  if (flow.construction) {
+    shape.construction = numbered(flow.construction->object);
     shape.firstArgument = flow.construction->firstArgument;
   }
   if (!flow.invocations.empty())

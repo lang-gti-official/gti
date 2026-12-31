@@ -118,6 +118,9 @@ public:
       }
     for (const auto &[longer, shorter] : base.declared)
       problem.known.emplace_back(theirs[longer], theirs[shorter]);
+    // A call through the base gives what the base's type names there.
+    for (const auto &[longer, shorter] : base.askedOfCall)
+      problem.known.emplace_back(theirs[longer], theirs[shorter]);
     for (const auto &[longer, shorter] : own.declared)
       flow(mine[longer], mine[shorter]);
     for (std::size_t i = 0; i < own.parameters.size(); ++i)
@@ -384,6 +387,11 @@ OverrideResult compareCallable(TypeTable &types, const SignatureShape &target,
   if (target.parameters.size() != promised.parameters.size() ||
       target.result.has_value() != promised.result.has_value()) {
     fail("a conversion to a callable whose signature has another form");
+    return result;
+  }
+  // A pointer cannot say what a call of a method owes the type of its object.
+  if (!target.askedOfCall.empty()) {
+    fail("a conversion of a method that asks its object's type");
     return result;
   }
   Problem problem;

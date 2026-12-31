@@ -1,0 +1,31 @@
+// The override is right for every type. The function is wrong by itself.
+//! use: the end of its storage
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+int fixed = 3;
+class Target<T> {
+public:
+  Target() {}
+  virtual int invoke(T value) mut { return 0; }
+};
+class Keeper<U> : public Target<U> {
+public:
+  mut U kept;
+  Keeper(U first) : Target<U>(), kept(first) {}
+  int invoke(U value) mut override {
+    this.kept = value;
+    return 1;
+  }
+};
+int use(mut Target<View<static>>& target) {
+  int local = 3;
+  return target.invoke(View<_>(local));
+}
+int main() {
+  mut Keeper<View<static>> keeper{View<static>(fixed)};
+  int count = use(keeper);
+  return keeper.kept.read() - 3 * count;
+}

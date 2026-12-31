@@ -102,6 +102,7 @@
   "written_in_body": [77, 107, 105, 111]
  },
  "too_strict": [
+  {"match": "*/payload.owned_taker_to_static/*", "reason": "What is stored has to outlive all that the owner's type names, also where the type of what is stored asks only for the other direction."},
   {"match": "*/library_view.paired_span_element/*", "reason": "The library has to change. `operator*` of the iterator returns a reference to its element without writing the element's lifetime, so by LC-6 the element borrows from the iterator, here a temporary."},
   {"match": "*/call_form.lends_reference_question_right/*", "reason": "`expected` of a reference stores it without its lifetime. The library for the switch keeps the lifetime, and with it the new checker accepts the pair."},
   {"match": "*/task_borrow.erased_*", "reason": "A stored closure gives a task that borrows from it, and the library's function object can't say so yet. Part D of the library repairs it."},

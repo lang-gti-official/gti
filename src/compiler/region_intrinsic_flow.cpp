@@ -100,35 +100,29 @@ void occurrences(const RegionType &owner, const SemanticType &type,
 // type shows: where it names the object's type, or in all of its slots. An
 // owner without slots can keep none.
 void retain(const RegionType &object, const RegionType &owner,
-            std::vector<SchemeOutlives> &relations) {
-  const Terms held = freeTerms(object);
-  if (held.empty())
-    return;
+            IntrinsicFlow &flow) {
   std::vector<const RegionType *> found;
   occurrences(owner, object.erased, found);
   for (const RegionType *place : found)
-    flowInto(object, *place, relations);
+    flow.moves.push_back({object, *place});
   if (!found.empty())
     return;
-  const Terms slots = freeTerms(owner);
-  for (const SchemeOutlives::Term &longer : held) {
-    if (slots.empty())
-      relate(longer, staticSchemeRegion, relations);
-    for (const SchemeOutlives::Term &slot : slots)
-      if (const auto *region = std::get_if<SchemeRegion>(&slot))
-        relate(longer, *region, relations);
-  }
+  IntrinsicFlow::Hidden &hidden = flow.hidden.emplace();
+  hidden.object = object;
+  for (const SchemeOutlives::Term &slot : freeTerms(owner))
+    if (const auto *region = std::get_if<SchemeRegion>(&slot))
+      hidden.slots.push_back(*region);
 }
 
 // The reverse: an object read from `owner`'s storage holds what the owner's
 // type says such an object holds. Where the type does not name it, the address
 // is all there is.
 void supply(const RegionType &owner, const RegionType &object,
-            std::vector<SchemeOutlives> &relations) {
+            IntrinsicFlow &flow) {
   std::vector<const RegionType *> found;
   occurrences(owner, object.erased, found);
   for (const RegionType *place : found)
-    flowInto(*place, object, relations);
+    flow.moves.push_back({*place, object});
 }
 
 const RegionType &referentOf(const RegionType &type) {
@@ -351,9 +345,9 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
       flow.basis = Basis::Operation;
       equate(pointee(0), use.result.arguments.at(0), flow.relations);
       relate(ownRegion(argument(1)), ownRegion(use.result), flow.relations);
-      supply(referent(1), pointee(0), flow.relations);
+      supply(referent(1), pointee(0), flow);
       if (use.kind == IntrinsicKind::RawBorrowMut)
-        retain(pointee(0), referent(1), flow.relations);
+        retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::AllocateUniqueOwner:
       flow.construction = {.object = use.result.arguments.at(0)};
@@ -366,21 +360,21 @@ IntrinsicFlow describeIntrinsicFlow(RegionSchemeProvider &schemes,
       break;
     case IntrinsicKind::ObjectConstructOwned:
       flow.construction = {.object = pointee(0), .firstArgument = 2};
-      retain(pointee(0), referent(1), flow.relations);
+      retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::ObjectInitializeOwned:
-      retain(pointee(0), referent(1), flow.relations);
+      retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::ObjectRelocateOwned:
-      supply(referent(3), pointee(2), flow.relations);
-      retain(pointee(0), referent(1), flow.relations);
+      supply(referent(3), pointee(2), flow);
+      retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::ObjectBorrowOwned:
-      supply(referent(1), pointee(0), flow.relations);
+      supply(referent(1), pointee(0), flow);
       break;
     case IntrinsicKind::ObjectBorrowOwnedMut:
-      supply(referent(1), pointee(0), flow.relations);
-      retain(pointee(0), referent(1), flow.relations);
+      supply(referent(1), pointee(0), flow);
+      retain(pointee(0), referent(1), flow);
       break;
     case IntrinsicKind::EraseReference:
     case IntrinsicKind::EraseReferenceMut:

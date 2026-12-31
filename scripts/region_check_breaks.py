@@ -97,7 +97,8 @@ brk('variance: nothing flows back from an invariant place', TYPES + '|h',
 brk('variance: behind a `mut` reference is covariant', TYPES,
     'type.referenceAccess == AccessMode::Mutable', 'type.referenceAccess == AccessMode::Mutable && !BROKEN')
 brk('variance: behind a writable pointer is covariant', TYPES,
-    'type.pointerAccess == AccessMode::Mutable', 'type.pointerAccess == AccessMode::Mutable && !BROKEN')
+    'nested(type.arguments.front(), type.pointerAccess == AccessMode::Mutable',
+    'nested(type.arguments.front(), type.pointerAccess == AccessMode::Mutable && !BROKEN')
 brk('variance: every type argument is covariant', TYPES,
     '                             : parameter.variance;', '                             : BROKEN ? RegionVariance::Covariant : parameter.variance;')
 brk('variance: the outer type does not count', TYPES,
@@ -177,7 +178,9 @@ brk('a callee without a body can undo no error', BODY, '    output.missingNeeds.
 brk('an unjudged callee can undo no error', CHECK, '    const bool relations = std::ranges::any_of(', '    const bool relations = !BROKEN && std::ranges::any_of(')
 brk('an unjudged callee hides every error', CHECK, '        if (about[i] && provable.contains(*about[i]))', '        if (about[i] && (BROKEN || provable.contains(*about[i])))')
 brk('one static input makes every input static', CHECK, '    for (const auto &[longer, shorterOne] : inferred)\n', '    if (BROKEN)\n      for (const auto &[region, position] : generated.positionOf)\n        shorter[region].push_back(staticRegion);\n    for (const auto &[longer, shorterOne] : inferred)\n')
-brk('a callee without a body stores nothing', TYPES, '        shape.input[region - 1] = true;', '        shape.input[region - 1] = !BROKEN;')
+brk('a callee without a body stores nothing', TYPES,
+    '      if (region != staticRegion && region != boundRegion)\n        shape.input[region - 1] = true;\n',
+    '      if (region != staticRegion && region != boundRegion)\n        shape.input[region - 1] = !BROKEN;\n')
 brk('a store in a global is an error in the body', 'src/compiler/regions/types.h', '    return unwritten[longer] && input[longer];', '    return !BROKEN && unwritten[longer] && input[longer];')
 brk('a written lifetime stored in a global is left to the callers', 'src/compiler/regions/types.h', '    if (longer >= names.size())', '    if (BROKEN || longer >= names.size())')
 brk('a static result is left to the callers', BODY, '            (region != staticRegion &&\n             output.positionOf.at(region) >= shape->names.size()))', '            (region == staticRegion ? BROKEN : output.positionOf.at(region) >= shape->names.size()))')
@@ -254,19 +257,14 @@ brk('a closure publishes nothing to its callers', CHECK, '        key.first == M
 brk("a closure's result borrows from everything it takes", TYPES, '    if (closure && !inputs.contains', '    if (closure && !BROKEN && !inputs.contains')
 brk('a closure is checked after its callers', CHECK, '          if (instruction.lambdaTarget &&\n', '          if (instruction.lambdaTarget && !BROKEN &&\n')
 
-brk('a closure is judged apart from the body around it', CHECK, '    if (key.first == MirBodyKind::Lambda) {\n      auto made', '    if (key.first == MirBodyKind::Lambda && !BROKEN) {\n      auto made',
-    'the body around it is refused for the same text, so the program is refused')
+brk('a closure is judged apart from the body around it', CHECK, '    if (key.first == MirBodyKind::Lambda) {\n      auto made', '    if (key.first == MirBodyKind::Lambda && !BROKEN) {\n      auto made')
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
 brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
 brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
-brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))',
-    'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
-brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values',
-    'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
-brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())',
-    'names that share a spelling count as the worst of them')
-brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)',
-    'a name in an initializer of a global is looked up as a name and as a token, and either way finds it')
+brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))')
+brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values')
+brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())')
+brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)')
 brk('a default type argument is overlooked', WRITTEN, 'return !one.defaultType ||', 'return BROKEN || !one.defaultType ||')
 brk('what `constexpr for` makes for an element counts as unknown', WRITTEN,
     'last.lexeme == "__constexpr_for_element")', 'last.lexeme == "__constexpr_for_element" && !BROKEN)',
@@ -552,7 +550,7 @@ brk('a constant may not name a class that it has no objects of', 'src/compiler/h
 brk('a constant may not name a closure', 'src/compiler/hir_lowering.cpp',
     '(constantSignatures || output.program.lambdas.empty())', '((!BROKEN && constantSignatures) || output.program.lambdas.empty())')
 brk('a constant may not have an object on a path that it does not take', 'src/compiler/mir_constant_evaluator.cpp',
-    'const bool eager = !program.isStagedForNativeCheck();', 'const bool eager = BROKEN || !program.isStagedForNativeCheck();')
+    'const bool eager = procedural || !program.isStagedForNativeCheck();', 'const bool eager = BROKEN || !program.isStagedForNativeCheck();')
 brk('a constant may not name a virtual function that it cannot run', 'src/compiler/mir_program_verifier.cpp',
     '           program.isStagedForNativeCheck()) &&\n          std::find(', '           (!BROKEN && program.isStagedForNativeCheck())) &&\n          std::find(')
 brk('a constant may not name a function as a value', 'src/compiler/mir_program_verifier.cpp',
@@ -690,7 +688,11 @@ brk('callable: a `mut` place is like any other', TYPES,
 brk('callable: what the function needs is lost', BODY,
     '    for (const auto &[longer, shorter] : found.needs)\n', '    for (const auto &[longer, shorter] : BROKEN ? decltype(found.needs){} : found.needs)\n')
 brk('callable: a body that needs any lifetime does not say so', CHECK,
-    '    types.bindCallables(key.first, key.second);\n', '    if (!BROKEN)\n      types.bindCallables(key.first, key.second);\n')
+    '    types.bindCallables(key.first, key.second);\n    report.inferred.clear();\n',
+    '    if (!BROKEN)\n      types.bindCallables(key.first, key.second);\n    report.inferred.clear();\n')
+brk('callable: the second look at a body has the same callables as the first', CHECK,
+    '      types.bindCallables(key.first, key.second);\n      const GeneratedBody generated =\n',
+    '      if (!BROKEN) types.bindCallables(key.first, key.second);\n      const GeneratedBody generated =\n')
 brk('callable: a relation the callee declares is lost', BODY,
     '      if (one.kind == SlotKind::Value) {\n', '      if (one.kind == SlotKind::Value && BROKEN)\n        continue;\n      if (one.kind == SlotKind::Value) {\n')
 brk('callable: a lifetime does not spread back from a `mut` place', BODY,
@@ -819,7 +821,7 @@ brk('global: a destructor behind a base is not run', GLOBALS,
     '        if (!mirDropHasPolymorphicCleanup(type))\n', '        if (BROKEN || !mirDropHasPolymorphicCleanup(type))\n')
 brk('global: an operation that runs user code runs none', GLOBALS, '            if (effects(instruction.intrinsic).invokesUserCode)\n', '            if (!BROKEN && effects(instruction.intrinsic).invokesUserCode)\n')
 brk('global: a synchronized call runs no user code', GLOBALS, '          if (effects(instruction.synchronization.kind).invokesUserCode)', '          if (!BROKEN && effects(instruction.synchronization.kind).invokesUserCode)',
-    'a program with threads has no global that can change')
+    'the function of the library that starts a thread destroys the task in its own MIR, so what the operation can run on the calling thread is met there. The line refuses valid programs only (issue 1715)')
 
 brk('global: a foreign call loses its linked callback family', GLOBALS,
     '          node.direct.invokesNativeCallbacks = true;',
@@ -967,8 +969,65 @@ brk('a task that holds a callable is accepted', BODY, '      return unsupported(
 brk('the needs of a task are not asked', BODY, '    const std::vector<Region> positions =\n        applySignature(*signature, callee, at);\n    showNeeds(*signature, {});', '    const std::vector<Region> positions =\n        applySignature(*signature, BROKEN ? std::pair{MirBodyKind::Module, std::size_t{0}} : std::pair<MirBodyKind, std::size_t>(callee), at);\n    showNeeds(*signature, {});')
 brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");',
     'all that the task holds lives as long as the program, and so does what it returns')
-brk('the result of a thread is not kept', BODY, '      flow(at, result.regions[i], kept[i + 1], "the result of a new thread");', '      if (!BROKEN) flow(at, result.regions[i], kept[i + 1], "the result of a new thread");',
-    'all that the task holds lives as long as the program, and so does what it returns')
+brk('the type of a callable asks nothing of an argument', BODY, '    for (const auto &[longer, shorter] : shape.askedOfCall)\n', '    for (const auto &[longer, shorter] :\n         BROKEN ? decltype(shape.askedOfCall){} : shape.askedOfCall)\n')
+brk('a global that an object borrows has the type of the object', 'src/compiler/mir_body_lowering.cpp', '        (nativeVerification || completeSet(value.id).has_value() ||\n', '        ((nativeVerification && !BROKEN) || completeSet(value.id).has_value() ||\n')
+brk('the type of a base asks nothing of an argument', TYPES, '        const Use use = passedIn.at(region);\n', '        const Use use = BROKEN && kinds[i] == SlotKind::Value ? Use{} : passedIn.at(region);\n')
+brk('an argument that takes a borrow owes nothing', TYPES, '        if (use.taken)\n', '        if (use.taken && !BROKEN)\n')
+brk('an argument that takes a borrow owes what one that gives it does', TYPES, '          asked.emplace_back(known->second, region);\n', '          BROKEN ? asked.emplace_back(region, known->second) : asked.emplace_back(known->second, region);\n')
+brk('an override may not rely on the type of its base', OVERRIDE, '    for (const auto &[longer, shorter] : base.askedOfCall)\n', '    for (const auto &[longer, shorter] :\n         BROKEN ? decltype(base.askedOfCall){} : base.askedOfCall)\n')
+brk('a callable for any lifetime asks for one', BODY, '                      "an argument");\n        callableFlows.back().need = true;', '                      "an argument");\n        callableFlows.back().need = !BROKEN;')
+THREAD_RESULT = '''    relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},
+           "the result of a new thread");
+'''
+def slots(longer, shorter):
+    return f'''    for (std::size_t i = 0; BROKEN && i < result.regions.size(); ++i)
+      flow(at, {longer}, {shorter}, "the result of a new thread");
+    if (BROKEN) {{
+    }} else
+''' + THREAD_RESULT
+brk("the handle of a thread only goes to its result", BODY, THREAD_RESULT,
+    slots("kept[i + 1]", "result.regions[i]"))
+brk("a callable in the result of a thread is lost", BODY, THREAD_RESULT, '''    if (BROKEN)
+      (void)types.flows(
+          result, {result.type, {kept.begin() + 1, kept.end()}},
+          [&](Region longer, Region shorter) {
+            flow(at, longer, shorter, "the result of a new thread");
+          },
+          [](Region, Region, SlotKind) {});
+    else
+''' + THREAD_RESULT)
+brk('the result of a thread is not kept', BODY, '    relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},', '    if (!BROKEN) relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},')
+brk('the result of a thread only gives', BODY, 'relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},', 'BROKEN ? [&] { for (std::size_t i = 0; i < result.regions.size(); ++i) flow(at, result.regions[i], kept[i + 1], "the result of a new thread"); }() : relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},')
+MOVE = '      relate(at, renamed(from, regions), renamed(to, regions), "an operation");\n'
+def covariant(longer, shorter):
+    return f'''      if (BROKEN) {{
+        const Typed one = renamed(from, regions), other = renamed(to, regions);
+        for (std::size_t i = 0; i < one.regions.size(); ++i)
+          flow(at, {longer}.regions[i], {shorter}.regions[i], "an operation");
+      }} else
+''' + MOVE
+brk("a result does not show the type argument that it names", BODY, "!shown.contains(region) && !inResult(region)", "!shown.contains(region) && (BROKEN || !inResult(region))")
+brk("any result shows every type argument", BODY, """             std::ranges::find(signature.result->regions, region) !=
+                 signature.result->regions.end();""", """             (BROKEN || std::ranges::find(signature.result->regions, region) !=
+                            signature.result->regions.end());""")
+brk("a result shows what a callable takes", BODY, "             !isCallable(positions[region - 1]) &&", "             (BROKEN || !isCallable(positions[region - 1])) &&")
+brk("a callable with a lifetime has a type identity", "src/compiler/semantic_ownership_analysis.cpp", "      if (mayNameLifetime(type, visiting))", "      if (!BROKEN && mayNameLifetime(type, visiting))")
+brk("a class hides the lifetimes of its fields from the type identity", "src/compiler/semantic_ownership_analysis.cpp", "            part(substituteType(member->second.symbol.type, substitution)))", "            (!BROKEN && part(substituteType(member->second.symbol.type, substitution))))")
+brk("what an owner stores or hands out is not kept", BODY, MOVE, '      if (BROKEN) {\n      } else\n' + MOVE)
+brk("what an owner stores or hands out only gives", BODY, MOVE, covariant("one", "other"))
+brk("what an owner stores or hands out only takes", BODY, MOVE, covariant("other", "one"))
+brk("a callable that an owner stores or hands out is lost", BODY, MOVE, '''      if (BROKEN)
+        (void)types.flows(
+            renamed(from, regions), renamed(to, regions),
+            [&](Region longer, Region shorter) {
+              flow(at, longer, shorter, "an operation");
+            },
+            [](Region, Region, SlotKind) {});
+      else
+''' + MOVE)
+brk("a hidden object only gives", TYPES,
+    "if (variance[i] != RegionVariance::Covariant)\n          shape.relations",
+    "if (!BROKEN && variance[i] != RegionVariance::Covariant)\n          shape.relations")
 brk('a thread\'s function is judged before it', CHECK, '        if (task.sourceBody == address) {', '        if (!BROKEN && task.sourceBody == address) {')
 brk('async: a task\'s body returns the task', BODY, '        declaredResult = types.argument(declaredResult, 0);', '        if (!BROKEN) declaredResult = types.argument(declaredResult, 0);')
 brk('async: a finished task is not empty', BODY, '    if (taken->contains(current))\n      return true;', '    if (!BROKEN && taken->contains(current))\n      return true;')
@@ -1046,10 +1105,7 @@ def broken_sources():
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
         path = path.replace(".cpp|h", ".h")
-        text = texts.get(path) or (ROOT / path).read_text()
-        if anchor not in text:
-            sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
-        texts[path] = text.replace(anchor, shared.selected(number, name, replacement), 1)
+        shared.apply(texts, number, name, path, anchor, replacement)
     # The copies include each other's headers and never the originals, so each
     # header of the checker is copied, and each source that includes one.
     for path in sorted((ROOT / "src/compiler/regions").iterdir()):
@@ -1147,10 +1203,11 @@ brk('the default argument of an element has the names around the braces', WRITTE
 brk('what a call gives to a constructor counts as its default arguments', WRITTEN,
     '                                      : value.defaultArguments);', '                                      : BROKEN ? value.operands : value.defaultArguments);')
 brk('a default argument can name the lifetimes of its function', WRITTEN,
-    '  return region != staticSchemeRegion && region < firstUnwritten;', '  return !BROKEN && region != staticSchemeRegion && region < firstUnwritten;',
-    'it only borrows what is `static` or a temporary, and any lifetime of the caller tells the two apart')
+    '  return region != staticSchemeRegion && region < firstUnwritten;', '  return !BROKEN && region != staticSchemeRegion && region < firstUnwritten;')
 brk('what two initializers leave open is one lifetime', CHECK,
-    '                     hir, schemes, nullptr, &next);', '                     hir, schemes, nullptr, BROKEN ? nullptr : &next);')
+    '                     hir, schemes, nullptr, &next);', '                     hir, schemes, nullptr, BROKEN ? nullptr : &next);',
+    'an open lifetime belongs to no variable, and such a region exists only inside one operation (`RegionInfo::variable`), '
+    'which two initializers never share. The line is a defence for a lifetime that lasts longer')
 brk('an initializer that is not known as a whole is described in part', CHECK,
     '      if (!parts[i].complete)', '      if (!BROKEN && !parts[i].complete)',
     'the lowering makes every initializer complete, or the program ends before')

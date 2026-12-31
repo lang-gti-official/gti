@@ -1,0 +1,27 @@
+// The result shows the lifetime that the call leaves out. An object that only
+// gives `static` text can be used for a shorter one.
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+std::string_view<static> give() { return "given"; }
+class Giver<lifetime a> : public Base {
+  std::function_ptr<std::string_view<a>()> f;
+public:
+  Giver(std::function_ptr<std::string_view<a>()> f) : Base(), f(f) {}
+  int id() override { return 1; }
+  std::string_view<a> get() { return this.f(); }
+};
+int main() {
+  std::function_ptr<std::string_view<static>()> p{give};
+  std::shared_ptr<Base> base = std::upcast_shared<Base, Giver<static>>(std::make_shared<Giver<static>>(p));
+  std::shared_ptr<Giver<_>> back = base.downcast<Giver<_>>();
+  std::string local{"text"};
+  mut std::string_view shorter = local.view();
+  if (back) { shorter = back->get(); }
+  std::println(shorter);
+  return 0;
+}

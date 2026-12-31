@@ -1,0 +1,18 @@
+// The interface may give the taker any view for `a`. This one wants `static`.
+//! use: 'a' must outlive static
+import std.functional;
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+struct Taker<lifetime a> {
+  std::function_ptr<int(View<a>)> f;
+  Taker(std::function_ptr<int(View<a>)> f) : f(f) {}
+  int run(View<a> v) { return this.f(v); }
+};
+interface Target<T> { int invoke(T value); };
+int use<lifetime a>(Target<Taker<a>>& target, Taker<static> taker) {
+  return target.invoke(taker);
+}
+int main() { return 0; }

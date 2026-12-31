@@ -1,0 +1,7 @@
+// In the initializer of a global, an alias of its namespace goes before one outside.
+//! module: the end of its value
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+using Always = View<_>;
+namespace near { using Always = View<static>; int seen = Always(Num(3).ref()).read(); }
+int main() { return near::seen - 3; }
