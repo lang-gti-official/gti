@@ -8454,6 +8454,20 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     updated.traits = *dependentValueTraits;
     semanticModel.record(stmt, std::move(updated));
   }
+  // Only the native check follows what a static field borrows from a global.
+  // Without it a mutable global could be replaced while the field is read.
+  if (bindingKind == SemanticBindingKind::StaticField && !nativeConstants() &&
+      (ownerDependentText || ownerDependentValue) && !stmt.isThreadLocal() &&
+      classInfo(*currentClass).genericParameters.empty()) {
+    Diagnostic diagnostic = makeDiagnostic(
+        "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
+        "A static field cannot be initialized with text that borrows a "
+        "global yet.");
+    diagnostic.hints.emplace_back(
+        "Declare the view as a global of the namespace, or make the field an "
+        "owning std::string.");
+    diagnostics.emplace_back(std::move(diagnostic));
+  }
 
   // A contextual construction or conversion is a fresh value of the declared
   // type.

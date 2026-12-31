@@ -3024,6 +3024,9 @@ private:
     for (const ClassFieldTypeInfo &field : declaration->staticFields) {
       const SemanticType type = substitute(field.type, substitution);
       (void)enqueueClass(type);
+      const BindingInfo *recorded = field.declaration != nullptr
+                                        ? model->findBinding(*field.declaration)
+                                        : nullptr;
       BindingInfo info{.type = type,
                        .access = field.declaration != nullptr &&
                                          field.declaration->isMutable()
@@ -3032,8 +3035,7 @@ private:
                        .traits = instanceProvider->traitsFor(type),
                        .staticStorage = true};
       if (field.declaration != nullptr) {
-        if (const BindingInfo *recorded =
-                model->findBinding(*field.declaration)) {
+        if (recorded) {
           info.symbol = recorded->symbol;
           info.constant = recorded->constant;
         }
@@ -3076,6 +3078,10 @@ private:
           }
         } else {
           lowered = found->second;
+          // The program's plan owns this storage. Its record also knows what
+          // the initializer borrows, which the type alone does not tell.
+          if (recorded)
+            info = *recorded;
         }
       }
       staticFields.push_back(
