@@ -7861,7 +7861,9 @@ private:
         } else {
           output.places[place - 1].projections.push_back(
               {.kind = MirProjectionKind::Field, .field = value->symbol});
-          if (value->storedReferenceAccess)
+          // The check of today does not follow a borrow through a raw pointer
+          // and would accept a dead one, so the read stays refused there.
+          if (nativeVerification && value->storedReferenceAccess)
             output.places[place - 1].projections.push_back(
                 {.kind = MirProjectionKind::Dereference});
         }

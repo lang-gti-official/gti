@@ -1,5 +1,5 @@
-// Raw access: `pointer->field` follows a reference that the field holds, as `(*pointer).field` does.
-//@ run-pass
+// `pointer->field` follows a reference that the field holds, as `(*pointer).field` does.
+//! native
 struct View<lifetime a> { int&<a> n; View(int&<a> n) : n(n) {} };
 struct Cell<lifetime a> { mut int&<a> n; Cell(mut int&<a> n) : n(n) {} };
 class Part { public: int k; Part(int k) : k(k) {} };
