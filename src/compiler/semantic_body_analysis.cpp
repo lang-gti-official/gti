@@ -12576,7 +12576,10 @@ auto SemanticVisitor::Impl::visitIndexSetExpr(const IndexSet &expr) -> void {
     return;
   }
   if (!simpleAssignment && !overloadedMutation) {
+    // An element behind a raw pointer is a raw access already, which also
+    // selects its place. One expression has one unsafe operation.
     if (elementType.kind == SemanticType::RawPointer &&
+        objectType.kind != SemanticType::RawPointer &&
         (expr.oper().kind == TokenKind::PLUS_EQUAL ||
          expr.oper().kind == TokenKind::MINUS_EQUAL) &&
         isInteger(valueType) && elementType.arguments.size() == 1 &&

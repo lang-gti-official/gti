@@ -5239,6 +5239,24 @@ private:
            isFullExpressionRoot(consumer->id);
   }
 
+  // The access that a raw place stands for: the step that leaves safe storage.
+  [[nodiscard]] static UnsafeOperationKind
+  rawPlaceOperation(const MirPlace &place) {
+    const auto raw = std::find_if(
+        place.projections.begin(), place.projections.end(),
+        [](const MirPlaceProjection &projection) {
+          return projection.kind == MirProjectionKind::RawDereference ||
+                 projection.kind == MirProjectionKind::RawIndex;
+        });
+    if (raw == place.projections.end())
+      return UnsafeOperationKind::None;
+    if (raw->kind == MirProjectionKind::RawIndex)
+      return UnsafeOperationKind::RawIndex;
+    return std::next(raw) == place.projections.end()
+               ? UnsafeOperationKind::RawDereference
+               : UnsafeOperationKind::RawMember;
+  }
+
   MirInstructionId appendInstruction(MirInstruction instruction,
                                      bool inheritSourceMetadata = true,
                                      bool routeFailureControlFlow = true,
@@ -5403,20 +5421,20 @@ private:
         instruction.operands.front().kind != MirOperandKind::Address &&
         instruction.operands.front().place != 0 &&
         rawPlace(instruction.operands.front().place)) {
-      const auto *source = output.findPlace(instruction.operands.front().place);
-      const auto raw = std::find_if(
-          source->projections.begin(), source->projections.end(),
-          [](const MirPlaceProjection &projection) {
-            return projection.kind == MirProjectionKind::RawDereference ||
-                   projection.kind == MirProjectionKind::RawIndex;
-          });
-      if (raw != source->projections.end())
-        instruction.unsafeOperation =
-            raw->kind == MirProjectionKind::RawIndex
-                ? UnsafeOperationKind::RawIndex
-            : std::next(raw) == source->projections.end()
-                ? UnsafeOperationKind::RawDereference
-                : UnsafeOperationKind::RawMember;
+      const auto operation = rawPlaceOperation(
+          *output.findPlace(instruction.operands.front().place));
+      if (operation != UnsafeOperationKind::None)
+        instruction.unsafeOperation = operation;
+    }
+    // An update of a pointer computes first and stores then. Only the first is
+    // arithmetic. The store is the access through the raw place.
+    if (instruction.kind == MirInstructionKind::Assign &&
+        instruction.unsafeOperation == UnsafeOperationKind::PointerArithmetic &&
+        instruction.destination) {
+      const auto operation =
+          rawPlaceOperation(*output.findPlace(*instruction.destination));
+      if (operation != UnsafeOperationKind::None)
+        instruction.unsafeOperation = operation;
     }
     // An outer field selection has no new unsafe syntax of its own, but a
     // store through its raw prefix still executes that checked source access.
@@ -20289,7 +20307,7 @@ private:
         emitOrderedCompoundSchedule(
             *value, destination, pointerCompoundOperation,
             std::move(operands.front()), false, true, *pointerCompoundSchedule,
-            value->unsafeOperation);
+            UnsafeOperationKind::PointerArithmetic);
         return;
       }
       if (compoundSchedule) {
