@@ -317,8 +317,8 @@ brk('written: a static call that does not show its class', BODY, '          !nam
 brk('written: a type argument of a call', BODY, 'equate(at, own(signature.arguments[i].regions), given[i]);', 'if (!BROKEN)\n          equate(at, own(signature.arguments[i].regions), given[i]);')
 brk('written: a lifetime argument of a call', BODY, 'equate(at, own(signature.lifetimes), lifetimes);', 'if (!BROKEN)\n        equate(at, own(signature.lifetimes), lifetimes);')
 brk('written: the type of a value', BODY, 'equate(at, made.regions, type->regions);', 'if (!BROKEN)\n      equate(at, made.regions, type->regions);')
-brk('written: what no operation shows is overlooked', BODY, 'if (!written.inherits && !writtenExpressions.contains(expression) &&\n', 'if (!BROKEN && !written.inherits && !writtenExpressions.contains(expression) &&\n')
-brk('written: a default type argument that the call relies on', WRITTEN, 'if (i >= call.typeArguments().size() && !decided(parameters[i].name))', 'if (!BROKEN && i >= call.typeArguments().size() && !decided(parameters[i].name))')
+brk('written: what no operation shows is overlooked', BODY, 'if ((!written.inherits || !written.defaults.empty()) &&\n', 'if (!BROKEN && (!written.inherits || !written.defaults.empty()) &&\n')
+brk('written: a default type argument that the call relies on', WRITTEN, '    result.emplace_back(i, std::move(*one->type));\n', '    if (!BROKEN)\n      result.emplace_back(i, std::move(*one->type));\n')
 brk('written: a type that nobody describes counts as judged', WRITTEN, 'if (type.incomplete ||\n        (called', 'if ((!BROKEN && type.incomplete) ||\n        (called')
 brk('written: an expression that nobody describes counts as judged', WRITTEN, 'if (written.incomplete ||\n        (called', 'if ((!BROKEN && written.incomplete) ||\n        (called')
 brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.source && !seen.contains(value.source))', 'if (value.source && !seen.contains(value.source) && !BROKEN)')
@@ -1431,6 +1431,27 @@ brk('calls are known although a body is not whole', GLOBALS,
     'program.incompleteBodies().empty() &&', '(BROKEN || program.incompleteBodies().empty()) &&')
 brk('calls are known in a program that does not start here', GLOBALS,
     '  complete = program.hostedStartupPlan().has_value() &&', '  complete = (BROKEN || program.hostedStartupPlan().has_value()) &&')
+
+# A name in a body is asked for what it stands for.
+brk('written: a call is asked for everything with its name', WRITTEN,
+    'const auto target = resolved.find(value.source);', 'const auto target = BROKEN ? resolved.end() : resolved.find(value.source);')
+brk('written: a field is asked for everything with its name', WRITTEN,
+    'if (!called.contains(field))', 'if (!BROKEN && !called.contains(field))')
+brk('written: a called member can be a type', WRITTEN,
+    'member && this->names.functions.contains(member->name().lexeme))', 'member && (BROKEN || this->names.functions.contains(member->name().lexeme)))')
+brk('written: a called member has no defaults', WRITTEN,
+    'if (entry.function && entry.brings != Brings::Nothing)', 'if (entry.function && entry.brings != Brings::Nothing && !BROKEN)')
+brk('written: a built-in operation is asked for everything with its name', WRITTEN,
+    'runs != operation.end() && plain(runs->second)', 'runs != operation.end() && !BROKEN && plain(runs->second)')
+brk('written: the initializer that a field does not write names a type', WRITTEN,
+    '          variables.insert(brace);', '          if (!BROKEN)\n            variables.insert(brace);')
+brk('written: a default that names a parameter says what the call gets', WRITTEN,
+    'namesParameter(*one->type) || inOperand(parameters[i].name))\n      return std::nullopt;',
+    'namesParameter(*one->type) || inOperand(parameters[i].name)) {\n      if (BROKEN)\n        continue;\n      return std::nullopt;\n    }')
+brk('written: a default that names one with a lifetime shows none', SCHEMES,
+    '        result[i]->incomplete = written[j].name.lexeme;', '        if (!BROKEN)\n          result[i]->incomplete = written[j].name.lexeme;')
+brk('written: a default is not known where its function is defined apart', SCHEMES,
+    'if (used != (i < written.size() && hasDefault(written[i])))', 'if (BROKEN && info->definition != nullptr)\n      continue;\n    if (used != (i < written.size() && hasDefault(written[i])))')
 
 
 order = []

@@ -1263,6 +1263,13 @@ private:
       if (!signature.arguments[next].pack)
         ++next;
     }
+    for (const auto &[position, argument] : all.defaults) {
+      const std::optional<Typed> type = types.written(*naming, argument);
+      if (!type || position >= given.size() || said[position])
+        return shown;
+      said[position] = true;
+      given[position] = type->regions;
+    }
     for (std::size_t i = 0; i < given.size(); ++i)
       if (said[i]) {
         if (given[i].size() != signature.arguments[i].regions.size())
@@ -1311,7 +1318,8 @@ private:
             !writes.locals.at(binding.variable).bounds.empty())))
         return unsupported("a lifetime written for a local without storage");
     for (const auto &[expression, written] : writes.expressions)
-      if (!written.inherits && !writtenExpressions.contains(expression) &&
+      if ((!written.inherits || !written.defaults.empty()) &&
+          !writtenExpressions.contains(expression) &&
           !readsConstant(expression))
         return unsupported("a lifetime written where no operation shows it");
   }

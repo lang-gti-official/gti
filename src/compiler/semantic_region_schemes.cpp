@@ -428,6 +428,8 @@ public:
                                 const RegionSource &fresh);
   WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
                                 const RegionSource &fresh);
+  WrittenLocal writtenType(const SchemeOwner &body, const TypeRef &type,
+                           const RegionSource &fresh);
 
 private:
   using Kind = SchemeOwner::Kind;
@@ -4187,6 +4189,12 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenLocalType(
   if (local.type().name.last().kind == TokenKind::AUTO &&
       !writesLifetimes(local.type()))
     return {};
+  return writtenType(body, local.type(), fresh);
+}
+
+auto SemanticVisitor::Impl::RegionSchemes::writtenType(
+    const SchemeOwner &body, const TypeRef &written, const RegionSource &fresh)
+    -> WrittenLocal {
   WrittenLocal result;
   const auto *before = std::exchange(current, nullptr);
   std::unordered_set<SchemeRegion> issued;
@@ -4195,7 +4203,7 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenLocalType(
         body, [&] { return *issued.insert(fresh()).first; }, result.bounds,
         [&](Frame &frame) {
           const bool &binds = namesBound(frame);
-          RegionType type = describe(local.type(), frame);
+          RegionType type = describe(written, frame);
           if (binds || !result.bounds.empty() ||
               !writesNothing({&type}, {}, issued))
             result.type = std::move(type);
@@ -4332,6 +4340,58 @@ auto SemanticVisitor::Impl::writtenRegions(const SchemeOwner &body,
                                            const RegionSource &fresh)
     -> WrittenRegions {
   return regionSchemeBuilder().writtenRegions(body, expression, fresh);
+}
+
+auto SemanticVisitor::Impl::typeDefaults(const SchemeOwner &function,
+                                         const RegionSource &fresh)
+    -> std::optional<std::vector<std::optional<WrittenLocal>>> {
+  const FunctionInfo *info = function.kind == SchemeOwner::Kind::Function
+                                 ? semanticModel.findFunction(function.id)
+                                 : nullptr;
+  if (info == nullptr || info->declaration == nullptr)
+    return std::nullopt;
+  const auto hasDefault = [](const auto &parameter) {
+    return bool(parameter.defaultType);
+  };
+  // The declaration has the defaults, not a definition apart from it.
+  const auto written =
+      withoutLifetimeParameters(info->declaration->genericParameters());
+  if (info->definition != nullptr && info->definition != info->declaration &&
+      std::ranges::any_of(info->definition->genericParameters(), hasDefault))
+    return std::nullopt;
+  std::vector<std::optional<WrittenLocal>> result(written.size());
+  for (std::size_t i = 0;
+       i < std::max(written.size(), info->genericParameters.size()); ++i) {
+    const bool used = i < info->genericParameters.size() &&
+                      hasDefault(info->genericParameters[i]);
+    if (used != (i < written.size() && hasDefault(written[i])))
+      return std::nullopt;
+    if (used)
+      result[i] = regionSchemeBuilder().writtenType(
+          function, *written[i].defaultType, fresh);
+  }
+  // A default that names a parameter before it has the lifetimes of that
+  // parameter's own default, and shows none of them.
+  const auto names = [](const auto &self, const TypeRef &type,
+                        const std::string &parameter) -> bool {
+    const auto inside = [&](const TypeRef &part) {
+      return self(self, part, parameter);
+    };
+    return std::ranges::any_of(type.name.segments,
+                               [&](const Token &segment) {
+                                 return segment.lexeme == parameter;
+                               }) ||
+           std::ranges::any_of(type.arguments, inside) ||
+           (type.qualifiedOwner && inside(*type.qualifiedOwner));
+  };
+  for (std::size_t i = 0; i < result.size(); ++i)
+    for (std::size_t j = 0; result[i] && j < i; ++j)
+      if (result[j] &&
+          (result[j]->type || !result[j]->bounds.empty() ||
+           result[j]->incomplete) &&
+          names(names, *written[i].defaultType, written[j].name.lexeme))
+        result[i]->incomplete = written[j].name.lexeme;
+  return result;
 }
 
 auto SemanticVisitor::Impl::lambdaScheme(const SemanticType &type)

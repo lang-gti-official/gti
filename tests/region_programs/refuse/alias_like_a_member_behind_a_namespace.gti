@@ -1,0 +1,23 @@
+// The member with the alias's name does not excuse a real use of the alias.
+//! conflicts with a borrow
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+namespace mine {
+using item = View<static>;
+}
+struct K {
+  int item;
+  K(int item) : item(item) {}
+};
+int run(int& local) {
+  K one = K(3);
+  mine::item view = View<_>(local);
+  return view.value + one.item;
+}
+int main() {
+  int number = 1;
+  return run(number);
+}

@@ -367,6 +367,8 @@ public:
                                 const RegionSource &fresh);
   WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
                                 const RegionSource &fresh);
+  std::optional<std::vector<std::optional<WrittenLocal>>>
+  typeDefaults(const SchemeOwner &function, const RegionSource &fresh);
   std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
   std::vector<const Stmt *> regionDeclarations() const;
   std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);

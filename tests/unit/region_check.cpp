@@ -1326,7 +1326,12 @@ int main() {
 // a body. An error of the caller stands if no need could make it right.
 GTI_UNIT_TEST(region_check_unjudged_callees) {
   return check("unjudged callees", classes + R"(
-int only<T, U = View<static>>(T value) { return 1; }
+class Beside<T, lifetime a> {
+public:
+  T own; int&<a> other;
+  Beside(T own, int&<a> other) : own(own), other(other) {}
+};
+int only<T, U = Beside<T, static>>(T value) { return 1; }
 int look(View<_> value) { return only(1) + value.get(); }
 void take<T>(T value) {}
 int fixed<lifetime a>(View<a> value) { return only(1) + value.get(); }
@@ -8232,7 +8237,9 @@ public:
   void calledTwice<lifetime b>(V<b> y) { int n = Twice(y.n).n; }
   void typed<lifetime b>(V<b> y) { Same z = y; }
   void asArgument<lifetime b>(V<b> y) { take<Same>(y); }
-  void byDefault<lifetime b>(V<b> y) { int n = this.filled<int>(1, y); }
+  int left<T, U = V<a>>(T x) { return 1; }
+  void byOperand<lifetime b>(V<b> y) { int n = this.filled<int>(1, y); }
+  void byDefault<lifetime b>(V<b> y) { int n = this.left<int>(1); }
   void throughClass<lifetime b>(V<b> y) { int n = Own::Same(y.n).n; }
   void plain<lifetime b>(V<b> y) { int n = V<_>(y.n).n; }
 };
@@ -8306,7 +8313,9 @@ int main() { mut List<int> l{}; mut ChoiceOf<int> c{};
                 {"Own::calledTwice", rejected, "'b' must outlive 'a'"},
                 {"Own::typed", rejected, "'b' must outlive 'a'"},
                 {"Own::asArgument", rejected, "'b' must outlive 'a'"},
-                {"Own::byDefault", unsupported, "can bring a lifetime: filled"},
+                // The operand decides it.
+                {"Own::byOperand", accepted},
+                {"Own::byDefault", unsupported, "can bring a lifetime: left"},
                 {"Own::throughClass", accepted},
                 {"Own::plain", accepted},
                 {"placeholder", accepted},
@@ -8584,7 +8593,8 @@ int main() {
 }
 
 // A default type argument of a function can write a lifetime that the call does
-// not show. The check judges the call only if it does not rely on one.
+// not show. The check judges the call as if it wrote the default, unless the
+// default names a type parameter.
 GTI_UNIT_TEST(region_check_default_type_arguments) {
   constexpr std::string_view reason = "can bring a lifetime";
   return check("default type arguments", R"(
@@ -8592,6 +8602,8 @@ class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 void filled<T, U = V<static>>(T x, U y) {}
 int only<T, U = V<static>>(T x) { return 1; }
 int zero<U = V<static>>() { return 1; }
+class P<T, lifetime a> { public: T t; int&<a> n; P(T t, int&<a> n) : t(t), n(n) {} };
+int beside<T, U = P<T, static>>(T x) { return 1; }
 void given<lifetime b>(V<b> y) { filled(1, y); }
 void wrong<lifetime b>(V<b> y) { filled<int, V<static>>(1, y); }
 int relies<lifetime b>(V<b> y) { return only(1); }
@@ -8601,14 +8613,16 @@ int inClosure(int x) {
 }
 int reliesAll<lifetime b>(V<b> y) { return zero(); }
 int allWritten<lifetime b>(V<b> y) { return only<int, V<b>>(1); }
+int reliesBeside(int x) { return beside(x); }
 int main() { return 0; }
 )",
                {{"given", accepted},
                 {"wrong", rejected, "must outlive static"},
-                {"inClosure", unsupported, reason},
-                {"relies", unsupported, reason},
-                {"reliesAll", unsupported, reason},
-                {"allWritten", accepted}});
+                {"inClosure", accepted},
+                {"relies", accepted},
+                {"reliesAll", accepted},
+                {"allWritten", accepted},
+                {"reliesBeside", unsupported, reason}});
 }
 
 // Two names that the compiler gives a meaning bring no lifetime into a body:

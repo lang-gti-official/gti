@@ -1778,6 +1778,11 @@ public:
                                 const RegionSource &fresh) override {
     return impl.writtenRegions(body, expression, fresh);
   }
+  std::optional<std::vector<std::optional<WrittenLocal>>>
+  typeDefaults(const SchemeOwner &function,
+               const RegionSource &fresh) override {
+    return impl.typeDefaults(function, fresh);
+  }
   std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind) override {
     return impl.intrinsicDeclarations(kind);
   }

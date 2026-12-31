@@ -1,0 +1,56 @@
+// What only has the name of such a function is no call of it.
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return value; }
+};
+class Maker {
+public:
+  Maker() {}
+  std::vector<U> size<std::vector_element U = View<static>>() {
+    mut std::vector<U> made{};
+    return made;
+  }
+  std::vector<U> get<std::vector_element U = View<static>>() {
+    mut std::vector<U> made{};
+    return made;
+  }
+  std::vector<U> front<std::vector_element U = View<static>>() {
+    mut std::vector<U> made{};
+    return made;
+  }
+};
+struct Counted {
+  mut int size;
+  Counted(int size) : size(size) {}
+  int twice() { return size + this.size; }
+};
+// Neither writes an initializer.
+struct Unset {
+  std::vector<int> get;
+  std::string front;
+  Unset() {}
+};
+namespace other {
+std::vector<U> count<std::vector_element U = View<static>>() {
+  mut std::vector<U> made{};
+  return made;
+}
+}
+int count(int number) { return number; }
+int length(std::string_view text, int[3]& three) {
+  return int(text.size() + three.size());
+}
+int main() {
+  int number = 1;
+  std::vector<int> list{};
+  View<_> view{number};
+  mut Counted counted{2};
+  counted.size = 3;
+  Unset unset{};
+  int[3] three = {1, 2, 3};
+  int more = length("ab", three) + int(unset.get.size() + unset.front.size());
+  return int(list.size()) + view.get() + view.value + counted.twice() +
+         counted.size + count(1) + more - 17;
+}

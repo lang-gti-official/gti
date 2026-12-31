@@ -1,0 +1,18 @@
+// The default of `W` has the lifetime of the default of `U`.
+//! can bring a lifetime
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+std::function<int(W)> taker<U = View<static>, W = std::pair<int, U>>() {
+  return std::function<int(W)>([](W value) -> int { return 0; });
+}
+int run(int& local) {
+  auto take = taker();
+  return take(std::pair<int, View<_>>(1, View<_>(local)));
+}
+int main() {
+  int number = 1;
+  return run(number);
+}

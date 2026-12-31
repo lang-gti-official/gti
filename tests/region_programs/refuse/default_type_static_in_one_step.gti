@@ -1,0 +1,37 @@
+// One call expression runs two functions. Only the second has a default.
+//! a callable for one lifetime
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Any {
+public:
+  Any() {}
+  std::function<int(View<_>)> made() {
+    return std::function<int(View<_>)>([](View<_> value) -> int { return 0; });
+  }
+};
+class Static {
+public:
+  Static() {}
+  std::function<int(U)> made<U = View<static>>() {
+    return std::function<int(U)>([](U value) -> int { return 0; });
+  }
+};
+class Pack<Ts...> {
+public:
+  Pack() {}
+};
+int run(int& local) {
+  mut int sum = 0;
+  constexpr for (auto one : Pack<Any, Static>()) {
+    auto take = one.made();
+    sum += take(View<_>(local));
+  }
+  return sum;
+}
+int main() {
+  int number = 1;
+  return run(number);
+}
