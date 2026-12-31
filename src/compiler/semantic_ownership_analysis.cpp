@@ -17340,7 +17340,8 @@ auto SemanticVisitor::Impl::inlinePolymorphicPayload(
   return traits.movable && traits.relocation != RelocationKind::Unavailable &&
          !traits.containsBorrowedState &&
          !mayRetainText(model, TextStorageCheck::Polymorphic) &&
-         !storesTextLambda(model) && !requiresActiveCleanupFor(model) &&
+         !storesTextLambda(model) && !storesCapturedText(model) &&
+         !requiresActiveCleanupFor(model) &&
          (traits.transferCapable || !erased.transferCapable) &&
          (traits.shareCapable || !erased.shareCapable);
 }

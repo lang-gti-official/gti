@@ -456,6 +456,37 @@ auto SemanticVisitor::Impl::storesTextLambda(const SemanticType &type,
              });
 }
 
+// Whether an object of this type stores, at any depth, a lambda whose captures
+// keep text in any form, also as the payload of an enum.
+auto SemanticVisitor::Impl::storesCapturedText(const SemanticType &type,
+                                               std::size_t depth) const
+    -> bool {
+  if (type.kind == SemanticType::Lambda) {
+    const auto captures = type.lambdaCaptureTypes();
+    return std::ranges::any_of(captures, [&](const SemanticType &capture) {
+      return (capture.kind != SemanticType::Lambda &&
+              mayRetainText(capture, TextStorageCheck::StoredValue)) ||
+             (depth < 8 && storesCapturedText(capture, depth + 1));
+    });
+  }
+  const ClassInfo *owner =
+      type.kind == SemanticType::Class ? classInfo(type) : nullptr;
+  return owner != nullptr && depth < 8 &&
+         std::ranges::any_of(
+             owner->fields,
+             [&](const FieldInfo &field) {
+               const auto member =
+                   field.declaration == nullptr
+                       ? owner->members.end()
+                       : owner->members.find(field.declaration->name().lexeme);
+               return member != owner->members.end() &&
+                      storesCapturedText(
+                          substituteType(member->second.symbol.type,
+                                         classSubstitution(type)),
+                          depth + 1);
+             });
+}
+
 auto SemanticVisitor::Impl::asyncBorrowingParameters(
     std::span<const SemanticType> parameterTypes) const
     -> std::vector<std::size_t> {
