@@ -891,7 +891,8 @@ brk('a mutable global lends for ever', BODY, '        if (!declaration || declar
 brk('nothing runs during a suspension', GLOBALS, '  for (const Point at : body.suspensions)\n', '  for (const Point at : BROKEN ? std::vector<Point>{} : body.suspensions)\n')
 brk('global: a refused borrow is not told', GLOBALS, '          } else if (!refused && !std::ranges::all_of', '          } else if (!BROKEN && !refused && !std::ranges::all_of')
 brk('global: what a raw pointer leads to is always unknown', GLOBALS, '                      return step.kind == Projection::Kind::Raw;', '                      return BROKEN || step.kind == Projection::Kind::Raw;')
-brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;')
+brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;',
+    unnoticed='MIR loads every pointer on the way with an instruction of its own, which is the read')
 brk('a global is a local variable of its initializer', BODY, '    if (body.kind != MirBodyKind::Module ||\n', '    if (BROKEN || body.kind != MirBodyKind::Module ||\n')
 brk('a constant that names a callable fits one lifetime', BODY, '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);', '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);\n        if (BROKEN)\n          value.regions.assign(value.regions.size(), staticRegion);')
 
