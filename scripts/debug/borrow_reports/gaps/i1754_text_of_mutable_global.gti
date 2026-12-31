@@ -1,0 +1,12 @@
+// #1754: A global keeps the text of a mutable global that is replaced.
+import std.string;
+import std.string_view;
+
+mut std::string text = std::string("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+std::string_view kept = text.view();
+
+int main() {
+  text = std::string("x");
+  std::string c = std::string("cccccccccccccccccccccccccccccccccccccccccc");
+  return kept == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ? 0 : 1;
+}

@@ -1,0 +1,12 @@
+// #1754: The global that owns the text never changes.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+std::string text = std::string("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+std::string_view kept = text.view();
+
+int main() {
+  std::string c = std::string("cccccccccccccccccccccccccccccccccccccccccc");
+  return kept == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ? 0 : 1;
+}

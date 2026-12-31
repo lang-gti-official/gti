@@ -1834,6 +1834,16 @@
    "name": "i1480_object_through_raw_pointer_escapes",
    "got": "accept",
    "report": "#1480"
+  },
+  {
+   "name": "i1753_text_of_temporary_object_turned",
+   "got": "accept",
+   "report": "#1753"
+  },
+  {
+   "name": "i1754_text_of_mutable_global",
+   "got": "accept",
+   "report": "#1754"
   }
  ],
  "new": [
