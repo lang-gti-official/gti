@@ -4,6 +4,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+import re
 import subprocess
 import sys
 import unittest
@@ -114,6 +115,14 @@ class RegionBreakTest(unittest.TestCase):
         with mock.patch.object(schemes, "FILES", ["region_*.cpp", "no_such_file.cpp"]), \
                 self.assertRaisesRegex(SystemExit, "no_such_file.cpp has no case"):
             schemes.unit_cases()
+
+    def test_one_of_the_two_asks_each_case(self):
+        every = re.compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_\w+)")
+        for path in (schemes.ROOT / "tests/unit").glob("region_*.cpp"):
+            text = path.read_text()
+            asked = checker.CASE.findall(text) + schemes.CASE.findall(text)
+            with self.subTest(path=path.name):
+                self.assertEqual(sorted(asked), sorted(every.findall(text)))
 
 
 if __name__ == "__main__":

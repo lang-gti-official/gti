@@ -17,6 +17,7 @@ says why the two cannot be told apart yet. Use --strict for switch qualification
 """
 
 import concurrent.futures
+import re
 import sys
 import time
 
@@ -1384,12 +1385,16 @@ def caught_by(binary, cases, number):
     return [shared.NOTHING_YET + known[name]] if name in known else []
 
 
+# Every case about regions that region_scheme_breaks.py does not ask, so that a
+# new group of cases counts without being named here.
+CASE = re.compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(mir_loan_records|region_(?!(?:algebra|scheme|choice|intrinsic)_)\w+)\s*\)")
+
 if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
     shared.FILES = ["region_*.cpp", "mir_loan_records.cpp"]
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(mir_loan_records|region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
+    shared.CASE = CASE
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())
