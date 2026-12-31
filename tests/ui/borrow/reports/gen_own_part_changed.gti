@@ -1,4 +1,5 @@
 // #1385: The part itself changes.
+//@ check-fail
 import std.string;
 import std.string_view;
 import std.utility;
@@ -24,13 +25,13 @@ void take_own<lifetime a>(Own<a> value) {}
 int&<a> part_of<lifetime a, lifetime h>(Own<h>&<a> h) { return h.n; }
 
 int main() {
-  mut int x = 1;
-  mut int y = 1;
-  mut Own<_> p{y};
+  mut int x = 1;  //~ WARN GTI-S2096
+  mut int y = 1;  //~ WARN GTI-S2096
+  mut Own<_> p{y};  //~ WARN GTI-S2096
   mut Own<_> o{x};
   mut std::vector<View<_>> out{};
   out.push_back(View<_>(part_of(o)));
-  o.n = 2;
+  o.n = 2;  //~ ERROR GTI-S2017
   int seen = read(out[0u64]);
   return seen - 1;
 }

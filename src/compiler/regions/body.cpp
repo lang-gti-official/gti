@@ -1240,8 +1240,13 @@ private:
       type->regions = ownRegions(type->regions);
       type = asBase(at, *type, program.findClassInstance(*callee->owner)->type,
                     staticRegion, "a written lifetime");
-      if (!type || signature.owner->size() != type->regions.size())
+      if (!type || signature.owner->size() != type->regions.size()) {
+        // `checkWrites` says nothing about a class that only inherits what a
+        // base of it writes.
+        unsupported("a static call through a class that does not show the "
+                    "method's");
         return shown;
+      }
       relateBoth(at, own(*signature.owner), type->regions);
       shown.insert(signature.owner->begin(), signature.owner->end());
     }

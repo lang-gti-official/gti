@@ -1,4 +1,5 @@
 // #1456: A function does the same.
+//@ check-fail
 import std.span;
 import std.string;
 import std.string_view;
@@ -11,6 +12,6 @@ Texts texts_of(std::string_view text) { mut Texts made{}; made.push_back(text); 
 int main() {
   std::string owner{"a text that is long enough to need the heap"};
   mut Spans<_> s{};
-  keep_in(s, texts_of(owner.view()).as_span());
+  keep_in(s, texts_of(owner.view()).as_span());  //~ ERROR GTI-S2045
   return int(s.kept[0u64][0u64].size()) - 43;
 }

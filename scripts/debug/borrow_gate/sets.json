@@ -513,7 +513,7 @@
    "i1187_uncalled_constructor_same_lifetime": {"expect": "accept", "file": "tests/ui/borrow/reports/i1187_uncalled_constructor_same_lifetime.gti"},
    "i1303_list_enum_lifetimes_match": {"expect": "accept", "file": "tests/ui/borrow/reports/i1303_list_enum_lifetimes_match.gti"},
    "i1303_payload_lifetimes_match": {"expect": "accept", "file": "tests/ui/borrow/reports/i1303_payload_lifetimes_match.gti"},
-   "i1344_held_reference": {"expect": "accept", "file": "scripts/debug/borrow_reports/gaps/i1344_held_reference.gti"},
+   "i1344_held_reference": {"expect": "accept", "file": "tests/ui/borrow/reports/i1344_held_reference.gti"},
    "i1401_view_of_local_holder_ok": {"expect": "accept", "file": "tests/ui/borrow/reports/i1401_view_of_local_holder_ok.gti"},
    "i1409_result_of_guard_method_ok": {"expect": "accept", "file": "tests/ui/borrow/reports/i1409_result_of_guard_method_ok.gti"},
    "i1409_result_through_local_guard_ok": {"expect": "accept", "file": "tests/ui/borrow/reports/i1409_result_through_local_guard_ok.gti"},

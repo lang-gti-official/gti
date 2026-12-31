@@ -1,4 +1,5 @@
-// #1385: A list holds a part of an object that a function returned, and another field of the object changes.
+// #1385: A loop borrows the part again and again, and the object is moved before the list is read.
+//@ check-fail
 import std.string;
 import std.string_view;
 import std.utility;
@@ -9,12 +10,7 @@ struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}
 };
-struct Outer<lifetime a> {
-  int tag;
-  View<a> inner;
-  Outer(View<a> inner) : tag(3), inner(inner) {}
-};
-int read(Outer& c) { return c.inner.value; }
+int read(View& c) { return c.value; }
 struct Inner { mut int n = 1; Inner() = default; };
 class Own<lifetime a> {
 public:
@@ -29,13 +25,15 @@ void take_own<lifetime a>(Own<a> value) {}
 int&<a> part_of<lifetime a, lifetime h>(Own<h>&<a> h) { return h.n; }
 
 int main() {
-  mut int x = 1;
-  mut int y = 1;
-  mut Own<_> p{y};
-  mut Own<_> o{x};
-  mut std::vector<Outer<_>> out{};
-  out.push_back(Outer<_>(View<_>(part_of(o))));
-  o.m = 6;
-  int seen = (out.size() > 0u64 ? 1 : 2);
+  mut int x = 1;  //~ WARN GTI-S2096
+  mut int y = 1;  //~ WARN GTI-S2096
+  mut Own<_> p{y};  //~ WARN GTI-S2096
+  mut Own<_> o{x};  //~ WARN GTI-S2096
+  mut std::vector<View<_>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+  out.push_back(View<_>(part_of(o)));
+  }
+  take_own(std::move(o));  //~ ERROR GTI-S2017
+  int seen = read(out[0u64]);
   return seen - 1;
 }

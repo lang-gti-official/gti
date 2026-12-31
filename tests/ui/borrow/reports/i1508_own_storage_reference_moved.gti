@@ -1,4 +1,5 @@
 // #1508: A function returns a reference to an element of the owner's list, with the lifetime of what the owner borrows. The owner is moved away first.
+//@ check-fail
 import std.utility;
 import std.vector;
 class Own<lifetime a> {
@@ -7,7 +8,7 @@ public:
   mut std::vector<int> numbers{};
   Own(int&<a> link) : link(link) { this.numbers.push_back(3); }
 };
-int&<a> make<lifetime a>(Own<a>& own) { return own.numbers[0u64]; }
+int&<a> make<lifetime a>(Own<a>& own) { return own.numbers[0u64]; }  //~ ERROR GTI-S2127
 void take(Own own) {}
 int main() {
   int n = 3;

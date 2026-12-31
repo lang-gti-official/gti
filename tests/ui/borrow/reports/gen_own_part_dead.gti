@@ -1,4 +1,5 @@
-// #1385: A loop borrows the part again and again, and the object is moved before the list is read.
+// #1385: The object ends before the list is read.
+//@ check-fail
 import std.string;
 import std.string_view;
 import std.utility;
@@ -24,15 +25,16 @@ void take_own<lifetime a>(Own<a> value) {}
 int&<a> part_of<lifetime a, lifetime h>(Own<h>&<a> h) { return h.n; }
 
 int main() {
-  mut int x = 1;
-  mut int y = 1;
-  mut Own<_> p{y};
-  mut Own<_> o{x};
+  mut int x = 1;  //~ WARN GTI-S2096
+  mut int y = 1;  //~ WARN GTI-S2096
+  mut Own<_> p{y};  //~ WARN GTI-S2096
   mut std::vector<View<_>> out{};
-  for (mut int i = 0; i < 2; ++i) {
+  {
+  mut Own<_> o{x};  //~ WARN GTI-S2096
+  if (yes()) {
   out.push_back(View<_>(part_of(o)));
   }
-  take_own(std::move(o));
-  int seen = read(out[0u64]);
+  }
+  int seen = read(out[0u64]);  //~ ERROR GTI-S2017
   return seen - 1;
 }

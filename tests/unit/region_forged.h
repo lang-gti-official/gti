@@ -26,6 +26,7 @@ struct Schemes : RegionSchemeProvider {
   std::function<void(const SchemeOwner &, RegionScheme &)> scheme;
   std::function<void(WrittenLocal &)> written;
   std::function<void(const SemanticType &, RegionTypes &)> instance;
+  std::function<void(const SemanticType &, RegionTypes &)> fresh;
   std::function<void(RegionTypes &)> substituted;
   bool withoutStorage = false;
   bool withoutIntrinsics = false;
@@ -68,8 +69,11 @@ struct Schemes : RegionSchemeProvider {
     return result;
   }
   RegionTypes freshRegionType(const SemanticType &type,
-                              const RegionSource &fresh) override {
-    return from.freshRegionType(type, fresh);
+                              const RegionSource &source) override {
+    RegionTypes result = from.freshRegionType(type, source);
+    if (fresh)
+      fresh(type, result);
+    return result;
   }
   RegionTypes instanceRegionType(const SemanticType &type,
                                  const RegionSource &fresh) override {
@@ -127,10 +131,10 @@ inline bool unproven(const RegionCheckReport &report, std::string_view reason) {
   });
 }
 
-// `source` is accepted as it is, and has no verdict for `reason` once `change`
-// has changed a fact.
-inline int forged(std::string_view reason, const std::string &source,
-                  const std::function<void(Facts &)> &change) {
+// Compiles `source` and hands its MIR to `inspect`, which counts failures.
+using Inspect = std::function<int(RegionSchemeProvider &, const HirProgram &,
+                                  const MirProgram &)>;
+inline int inspected(const std::string &source, const Inspect &inspect) {
   FrontendOptions options;
   options.inspectionOnly = true;
   if (source.contains("import std.thread;")) {
@@ -141,30 +145,7 @@ inline int forged(std::string_view reason, const std::string &source,
   int failures = 1;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
-    failures = 0;
-    const auto expect = [&](bool value, std::string_view what,
-                            const RegionCheckReport &report) {
-      if (value)
-        return;
-      ++failures;
-      std::cerr << reason << ": " << what << '\n'
-                << formatRegionReport(report, true);
-    };
-    const RegionCheckReport real = checkRegions(hir, mir, schemes);
-    expect(!real.bodies.empty() &&
-               std::ranges::all_of(real.bodies,
-                                   [](const RegionBodyReport &body) {
-                                     return body.verdict ==
-                                            RegionVerdict::Accepted;
-                                   }),
-           "the real program is not accepted", real);
-    MirProgram changed = mir;
-    Schemes own(schemes);
-    Facts facts{hir, changed, own};
-    change(facts);
-    const RegionCheckReport report = checkRegions(hir, changed, own);
-    expect(facts.changes != 0, "nothing was changed", {});
-    expect(unproven(report, reason), "the change was not noticed", report);
+    failures = inspect(schemes, hir, mir);
   };
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
@@ -176,6 +157,88 @@ inline int forged(std::string_view reason, const std::string &source,
   for (const Diagnostic &diagnostic : result.diagnostics)
     std::cerr << diagnostic.code << ' ' << diagnostic.message << '\n';
   return failures;
+}
+
+inline bool accepted(const RegionCheckReport &report) {
+  return !report.bodies.empty() &&
+         std::ranges::all_of(report.bodies, [](const RegionBodyReport &body) {
+           return body.verdict == RegionVerdict::Accepted;
+         });
+}
+
+// `source` is accepted as it is, and has no verdict for `reason` once `change`
+// has changed a fact.
+inline int forged(std::string_view reason, const std::string &source,
+                  const std::function<void(Facts &)> &change) {
+  return inspected(source, [&](RegionSchemeProvider &schemes,
+                               const HirProgram &hir, const MirProgram &mir) {
+    int failures = 0;
+    const auto expect = [&](bool value, std::string_view what,
+                            const RegionCheckReport &report) {
+      if (value)
+        return;
+      ++failures;
+      std::cerr << reason << ": " << what << '\n'
+                << formatRegionReport(report, true);
+    };
+    const RegionCheckReport real = checkRegions(hir, mir, schemes);
+    expect(accepted(real), "the real program is not accepted", real);
+    MirProgram changed = mir;
+    Schemes own(schemes);
+    Facts facts{hir, changed, own};
+    change(facts);
+    const RegionCheckReport report = checkRegions(hir, changed, own);
+    expect(facts.changes != 0, "nothing was changed", {});
+    expect(unproven(report, reason), "the change was not noticed", report);
+    return failures;
+  });
+}
+
+// The compiler answers the check many times about the lifetimes of a type, and
+// the same question always alike. Whichever question gets an answer that
+// `change` spoils, the program has no verdict for `reason`.
+inline int eachAnswer(std::string_view reason, const std::string &source,
+                      const std::function<bool(RegionTypes &)> &change) {
+  return inspected(source, [&](RegionSchemeProvider &schemes,
+                               const HirProgram &hir, const MirProgram &mir) {
+    int failures = accepted(checkRegions(hir, mir, schemes)) ? 0 : 1;
+    using Question = std::pair<std::string_view, std::vector<SemanticType>>;
+    std::vector<Question> questions;
+    std::size_t target = 0;
+    do {
+      Schemes own(schemes);
+      const auto spoil = [&](std::string_view kind, RegionTypes &result) {
+        Question question{kind, {}};
+        for (const RegionType &type : result.types)
+          question.second.push_back(type.erased);
+        RegionTypes other = result;
+        if (!change(other))
+          return;
+        const auto known = std::ranges::find(questions, question);
+        const auto index = known - questions.begin();
+        if (known == questions.end())
+          questions.push_back(std::move(question));
+        if (static_cast<std::size_t>(index) == target)
+          result = std::move(other);
+      };
+      own.instance = [&](const SemanticType &, RegionTypes &result) {
+        spoil("instance", result);
+      };
+      own.fresh = [&](const SemanticType &, RegionTypes &result) {
+        spoil("fresh", result);
+      };
+      own.substituted = [&](RegionTypes &result) {
+        spoil("substituted", result);
+      };
+      if (!unproven(checkRegions(hir, mir, own), reason)) {
+        ++failures;
+        std::cerr << reason << ": spoiled answer " << target
+                  << " was not noticed\n";
+      }
+    } while (++target < questions.size());
+    std::cerr << reason << ": " << questions.size() << " questions\n";
+    return failures;
+  });
 }
 
 inline void eachBody(Facts &facts,
@@ -219,4 +282,81 @@ inline const MirClassInstance *classOf(const Facts &facts,
 inline const std::string view = R"(
 class View<lifetime a> { public: int&<a> n; View(int&<a> n) : n(n) {} };
 )";
+using Change = std::function<bool(MirBody &, MirInstruction &)>;
+
+// Changes every instruction of `kind` where `change` finds something to change.
+inline std::function<void(Facts &)> each(MirInstructionKind kind,
+                                         Change change) {
+  return [=](Facts &facts) {
+    eachInstruction(facts, [&](MirBody &body, MirInstruction &one) {
+      if (one.kind == kind && change(body, one))
+        ++facts.changes;
+    });
+  };
+}
+inline std::function<void(Facts &)>
+eachPlace(const std::function<bool(MirPlace &)> &change) {
+  return [=](Facts &facts) {
+    eachBody(facts, [&](MirBody &body) {
+      for (MirPlace &place : body.places)
+        if (change(place))
+          ++facts.changes;
+    });
+  };
+}
+inline std::function<void(Facts &)>
+eachEnd(const std::function<bool(MirBody &, MirTerminator &)> &change) {
+  return [=](Facts &facts) {
+    eachBody(facts, [&](MirBody &body) {
+      for (MirBlock &block : body.blocks)
+        if (block.reachable && change(body, block.terminator))
+          ++facts.changes;
+    });
+  };
+}
+// Changes the scheme of each declaration of `kind`.
+inline std::function<void(Facts &)>
+eachScheme(SchemeOwner::Kind kind,
+           const std::function<bool(RegionScheme &)> &change) {
+  return [=](Facts &facts) {
+    facts.schemes.scheme = [&facts, kind, change](const SchemeOwner &owner,
+                                                  RegionScheme &scheme) {
+      if (owner.kind == kind && change(scheme))
+        ++facts.changes;
+    };
+    (void)checkRegions(facts.hir, facts.mir, facts.schemes);
+  };
+}
+
+inline const std::string borrowed = view + R"(
+int&<a> pick<lifetime a>(View<a> v) { return v.n; }
+int main() {
+  int k = 0;
+  mut int j = 0;
+  mut View<_> one{k};
+  View<_> two{k};
+  one = two;
+  if (j == 0) { j += 1; }
+  return pick(one) + j - 1;
+}
+)";
+inline const std::string thread = R"(
+import std.thread;
+int main() {
+  auto other = [](int x) -> void {};
+  other(1);
+  auto one = std::thread::start([]() -> void {});
+  if (!one) { return 1; }
+  [[discard]] std::move(one).value().join();
+  return 0;
+}
+)";
+
+inline void eachTask(Facts &facts,
+                     const std::function<void(MirThreadTaskAdapter &)> &visit) {
+  for (const MirThreadTaskAdapter &one : facts.mir.threadTaskAdapters()) {
+    visit(const_cast<MirThreadTaskAdapter &>(one));
+    ++facts.changes;
+  }
+}
 } // namespace region_forged

@@ -1,5 +1,4 @@
 // #1537: The callback changes another global.
-//@ check-pass
 import std.io;
 import std.string;
 import std.string_view;

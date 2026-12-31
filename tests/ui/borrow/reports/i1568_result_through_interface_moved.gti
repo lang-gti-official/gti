@@ -1,4 +1,5 @@
 // #1568: The same object moves while the borrow through its interface is in use.
+//@ check-fail
 import std.utility;
 import std.vector;
 
@@ -17,6 +18,6 @@ int main() {
   int n = 5;
   Numbers<_> numbers{n};
   int& kept = ask(numbers);
-  Numbers<_> gone = std::move(numbers);
+  Numbers<_> gone = std::move(numbers);  //~ ERROR GTI-S2017
   return kept + gone.first() - 2;
 }
