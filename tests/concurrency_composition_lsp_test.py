@@ -154,7 +154,7 @@ public:
                     version += 1
                     change(version, bad)
                     diagnostics = errors(version)
-                    if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+                    if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
                         # Both uses need the mutex only shared, so the lifetime
                         # checker accepts them beside a guard, as Rust does. A
                         # use that needs it mutably is refused.

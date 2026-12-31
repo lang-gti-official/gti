@@ -20,7 +20,7 @@ import sys
 
 gti = os.path.abspath(sys.argv[1])
 ENGINES = ("interpreter", "aot")
-ENFORCING = os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1"
+ENFORCING = os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0"
 namespace = secrets.token_hex(32)
 stores = [Path(pwd.getpwuid(os.geteuid()).pw_dir) / f".gti-macro-{kind}-v1" / namespace
           for kind in ("producers", "libraries", "expansions")]

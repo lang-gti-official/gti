@@ -662,7 +662,7 @@ int main() {
 
 
 def lifetime_checker() -> bool:
-    return os.environ.get('GTI_NATIVE_BORROW_CHECK') == '1'
+    return os.environ.get('GTI_NATIVE_BORROW_CHECK') != '0'
 
 
 def successes(root: Path) -> dict[str, str]:

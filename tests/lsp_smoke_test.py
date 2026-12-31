@@ -3439,7 +3439,7 @@ def test_copy_constructible_carrier_provenance_tooling(executable, root):
                 for diagnostic in message["params"]["diagnostics"]
             )
         )["params"]
-        if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+        if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
             check_escape(publication, invalid_source, "carrier.shell", "carrier")
         else:
             diagnostic = next(
@@ -7845,7 +7845,7 @@ def test_global_borrow_return_diagnostics(executable, root):
             and message["params"]["uri"] == uri
             and message["params"].get("version") == 2
         )["params"]
-        if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+        if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
             # The unsafe block answers for what the pointer lends, as in Rust.
             assert publication["diagnostics"] == [], publication
         else:
@@ -10237,7 +10237,7 @@ def test_instance_reuse_across_snapshots(executable, root):
 
     # The new borrow checker takes nothing from the session: it has to judge
     # every body itself. Only the repeated requests of one analysis share a result.
-    judges_all = os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1"
+    judges_all = os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0"
 
     def check_only_local_reuse(record):
         assert record["instanceSessionHits"] == 0, record
@@ -13674,7 +13674,7 @@ def test_owner_dependent_span_tooling(executable, root):
                 for diagnostic in message["params"]["diagnostics"]
             )
         )["params"]
-        if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+        if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
             check_escape(escaped, escaped_source, "values.as_span()", "values")
         else:
             # RFC 0004: no input supplies the result, so it is implicitly

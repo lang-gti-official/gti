@@ -131,7 +131,7 @@ def main():
         # lock() takes a shared receiver, so the lifetime checker accepts a
         # second lock, as Rust does. The runtime's mutex has to block there, so
         # the value is never given out twice. The earlier checker refuses it.
-        if os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1":
+        if os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0":
             source = output / "accept-relock.gti"
             source.write_text("import std.mutex;\nint main() { " + relock +
                               " return 0; }\n", encoding="utf-8")

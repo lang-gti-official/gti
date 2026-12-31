@@ -28,7 +28,7 @@ import time
 
 LSP = str(Path(sys.argv[1]).resolve().with_name("gti_lsp"))
 SCALE = max(1, float(os.environ.get("GTI_TEST_TIME_SCALE") or "1"))
-ENFORCING = os.environ.get("GTI_NATIVE_BORROW_CHECK") == "1"
+ENFORCING = os.environ.get("GTI_NATIVE_BORROW_CHECK") != "0"
 HOME = Path(pwd.getpwuid(os.geteuid()).pw_dir)
 MACRO = '''import "library.gti";
 int main() { int value = choose!({%d}); return value%s; }
