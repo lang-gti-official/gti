@@ -27,7 +27,8 @@
     "a value is lost without a move",
     "an exclusive borrow was not solved",
     "needs are missing for a variable"
-   ]
+   ],
+   "read": false
   },
   {
    "why": "Reached only in programs that the compiler also refuses for a reason of its own. By tests/ui on 19207e6c0.",
@@ -35,88 +36,20 @@
     "a read-only reference that becomes a `mut` one",
     "a type without lifetimes",
     "an operand without a place"
-   ]
+   ],
+   "read": false
   },
   {
    "why": "A guard on MIR, HIR or a scheme in which a fact is missing. Not reached by the 10,316 programs of tests/ui, by 19,565 pairs or by about 90 programs written for these reasons, all on 19207e6c0. That is no proof that none can: a program that reaches one gets an entry above.",
    "reasons": [
-    "a base its class does not list",
-    "a base its class's scheme does not list",
-    "a base without its place",
-    "a block end with an operand that is not followed",
-    "a block without an end",
-    "a body that does not exist",
     "a body whose written lifetimes are not known",
-    "a body without code to follow",
-    "a body without its instance",
-    "a body without its variables' scopes",
-    "a borrow without its place",
-    "a borrowed call input that is not a reference",
-    "a borrowed call input with a destination",
-    "a call input without its operand",
-    "a call of a closure without its definition",
-    "a call that the source does not have",
-    "a call whose result its scheme does not describe",
-    "a call with a different number of arguments",
-    "a captured variable that its closure does not list",
-    "a class lifetime that its own type does not list",
-    "a class scheme that does not describe its application",
-    "a class scheme without its own type",
-    "a closure whose captures do not match its operands",
-    "a construction without a declared constructor",
-    "a constructor without its class",
-    "a constructor without its object",
-    "a consumed object with a pack",
-    "a consumed object without a place",
-    "a conversion to a function pointer",
-    "a conversion without its closure",
-    "a conversion without its function",
-    "a drop without its place",
-    "a flow between types with different slots",
-    "a join that does not match its values",
-    "a loan without the instruction that makes it",
-    "a local of another type than its declaration writes",
-    "a member without lifetimes",
-    "a pack element without its position",
-    "a pack parameter that differs from its elements",
-    "a parameter its scheme does not describe",
-    "a payload extraction without its payload",
-    "a payload its enum's scheme does not list",
     "a reference kept in a temporary of its object's type",
-    "a reference to a value without storage",
-    "a relation between a lifetime that a signature binds and one from outside",
-    "a result its scheme does not describe",
-    "a return without its borrowed value",
-    "a scheme with a different number of parameters",
-    "a scope that ends in no block",
-    "a static call that does not show its class",
-    "a step to a block that is not reachable",
     "a temporary that keeps two results",
-    "a temporary without a type",
-    "a type parameter pack without its types",
     "a type without a name in the body",
-    "a type without the expected argument",
-    "a variable without a type",
-    "a written type without lifetimes",
-    "an activation without its borrow",
-    "an aggregate",
-    "an argument its declaration does not describe",
-    "an enum construction without its variant",
-    "an index into a",
-    "an index of a value",
-    "an instruction the check does not know",
-    "an object that the closure does not capture",
     "an operation on storage without its place",
-    "an operation the check does not know",
-    "an operation without its declaration",
-    "an override whose base joins two lifetimes",
-    "an override whose signature has another form",
-    "an override whose types are not those of its base",
-    "an update of a borrowed value",
-    "every body that the program needs was left out",
-    "operands of one step that conflict",
-    "the analysis ended before the check"
-   ]
+    "operands of one step that conflict"
+   ],
+   "read": false
   },
   {
    "why": "A guard on the conversion of a function or closure to a callable. Today's compiler lets only a target with exactly the callable's signature through (GTI-S2093, and GTI-S2076 for native callbacks), so the two signatures always have the same form and the same types. Tried on 5602f0016: 60 programs with other parameters, results, `mut`, defaults, generic targets, closures, nested pointers and native callbacks.",
@@ -124,20 +57,23 @@
     "a callable without its signature",
     "a conversion to a callable without its signature",
     "a signature with a lifetime that it does not bind"
-   ]
+   ],
+   "read": false
   },
   {
    "why": "Two objects have the same members when their types have the same class id: `sameShape` (types.cpp:3226) compares it, and `makeMembers` (types.cpp:1033) takes the members from the scheme of that class. `consume` (body.cpp:4405) comes here only after `sameShape`, and an exact specialization has an id of its own. A wrong object of the same class would need one template twice in a chain of bases, which GTI-S2040 refuses. Read on d734c353c.",
    "reasons": [
     "a consumed object with different members",
     "a consumed object with a different member"
-   ]
+   ],
+   "read": true
   },
   {
    "why": "Only a call, a construction and the initialization of a base read their arguments here (body.cpp:4285, 4813 and 6028), and each of them gets a point of its own after the end of its operands (body.cpp:153 to 158). Read on d734c353c.",
    "reasons": [
     "an invocation without a preceding operand boundary"
-   ]
+   ],
+   "read": true
   },
   {
    "why": "The check judges its own result a second time and compares (`confirmSettled` check.cpp:603, `confirmCreationNeeds` 572, `confirmAccepted` 666, and the list of callees at 1607). Both times it has the same program, so only a fault in the check leads there. A repair of the check is the only thing that a report of one can ask for. Read on d734c353c.",
@@ -147,50 +83,209 @@
     "needs of an object that are not enough for it",
     "a call of a body whose needs are unknown",
     "a call of a body that was not expected"
-   ]
+   ],
+   "read": true
   },
   {
    "why": "The needs of a body are numbers in the signature that the same analysis made of it (check.cpp:380 to 396, body.cpp:4093). Only a fault in the check gives a number that the signature does not have. Read on d734c353c.",
    "reasons": [
     "needs of a callee about lifetimes that it does not have",
     "a body that calls itself with needs that its other signature cannot say"
-   ]
+   ],
+   "read": true
   },
   {
    "why": "The check keeps books on its own steps: `arguments` enters each operand and the receiver before the call is judged (body.cpp:3994), and naming a place makes an access or passes the place on (body.cpp:2632 to 2643). Only a fault in the check leaves one out. Read on d734c353c.",
    "reasons": [
     "an invocation input without its operand preparation",
     "an operand whose place is named without an access"
-   ]
+   ],
+   "read": true
   },
   {
    "why": "An instance is judged from the list in which it is looked up here (check.cpp:876 to 896 and 3190 to 3207). Only an id without an entry leads there. Read on d734c353c.",
    "reasons": [
     "an object without its class",
     "a body without its source"
-   ]
+   ],
+   "read": true
   },
   {
    "why": "Only a namespace function or a closure without captures becomes a pointer (GTI-S2093, and GTI-S2039 or GTI-S2090 for a method; body.cpp:5333 to 5348 and 5546 are the only conversions). Neither has an object. Tried on d734c353c: 3 programs with a capturing closure, a method and a static method. Read on d734c353c.",
    "reasons": [
     "a conversion of a method that asks its object's type",
     "a conversion that needs something of the function's own object"
-   ]
+   ],
+   "read": true
   },
   {
    "why": "The bound lifetimes of the two objects are compared before the relations (override.cpp:97 to 103), and the positions are those that the same analysis gave the signatures. Tried on d734c353c: 5 programs with overrides that take, give and keep callables for any lifetime, all accepted. Read on d734c353c.",
    "reasons": [
     "an override without ordinary receiver and relation positions",
     "an override relation without its callable binder context"
-   ]
+   ],
+   "read": true
   },
   {
    "why": "The guard stands in `memberOf` (types.cpp:2620) for a class whose own type has one lifetime in two places of a callable (types.cpp:1090 to 1098). A type parameter that stands twice in the pattern of a class, as in `class H<R(A, A)>`, comes near it, but the check has no verdict on such an instance for other reasons before that. So this can change when that is repaired. Tried on d734c353c: 14 programs with patterns.",
    "reasons": [
     "a member whose signature has one lifetime for two of its object"
+   ],
+   "read": true
+  },
+  {
+   "read": true,
+   "why": "The check asks for the body and the instance of an address that it got from the same program (check.cpp:1185, body.cpp:3465 to 3530 and 6229). Read on d734c353c.",
+   "reasons": [
+    "a body that does not exist",
+    "a body without its instance"
+   ]
+  },
+  {
+   "read": true,
+   "why": "The signature of the callee is made with the result type that the call has, and a scheme without a result stops there already, with \"a result its scheme does not describe\" (types.cpp:1569). Read on d734c353c.",
+   "reasons": [
+    "a call whose result its scheme does not describe"
+   ]
+  },
+  {
+   "read": true,
+   "why": "A class has no field that is a pack: the parser refuses one (GTI-P0001). Read on d734c353c.",
+   "reasons": [
+    "a consumed object with a pack"
+   ]
+  },
+  {
+   "read": true,
+   "why": "A function or closure that becomes a pointer is handled before the general way of operations, which has this guard (body.cpp:5333, types.cpp:2541). Read on d734c353c.",
+   "reasons": [
+    "a conversion to a function pointer"
+   ]
+  },
+  {
+   "read": true,
+   "why": "The declaration of an operation is one that fits the arguments, or the flow has its own reason, \"no declaration fits the call\" (region_intrinsic_flow.cpp:176 to 184). Both come before these guards (types.cpp:2444 to 2473 and 2571 to 2584). Read on d734c353c.",
+   "reasons": [
+    "an argument its declaration does not describe",
+    "an operation without its declaration"
+   ]
+  },
+  {
+   "read": true,
+   "why": "The object of the base method has the lifetimes of its class, one number for each, so none stands twice (override.cpp:99 to 108). Read on d734c353c.",
+   "reasons": [
+    "an override whose base joins two lifetimes"
+   ]
+  },
+  {
+   "read": true,
+   "why": "These are no reasons of a body. They are texts of the report for an analysis that ended without bodies (check.cpp:3773 and 3782). Read on d734c353c.",
+   "reasons": [
+    "every body that the program needs was left out",
+    "the analysis ended before the check"
+   ]
+  },
+  {
+   "read": true,
+   "why": "The walk goes on to a target of a block's end only (body.cpp:3440). A target that is no block has \"a step to a block that is not reachable\" in the same body (body.cpp:188). Tried: a forged case with such targets got that one. Read on d734c353c.",
+   "reasons": [
+    "a scope that ends in no block"
+   ]
+  },
+  {
+   "read": true,
+   "why": "Values are related after a comparison of their types (body.cpp:2525 to 2586), and each type has one slot for each of its lifetimes, so both sides have as many (types.h:313). Read on d734c353c.",
+   "reasons": [
+    "a flow between types with different slots"
    ]
   }
  ],
+ "forged": {
+  "about": "Reasons that no program reaches, but a unit case in tests/unit/region_unreached_*.cpp does: it changes one fact that the compiler hands to the check. `proven`: the case fails when the check does not give the reason. Tried with the checker of d734c353c, in a build in which an environment variable leaves out one reason, with the setting of the switch off and on.",
+  "proven": [
+   "a base its class does not list",
+   "a base its class's scheme does not list",
+   "a base without its place",
+   "a block end with an operand that is not followed",
+   "a block without an end",
+   "a body without code to follow",
+   "a body without its variables' scopes",
+   "a borrow kept in a field that holds none",
+   "a borrow kept in a field that its initializer does not name",
+   "a borrow without its place",
+   "a borrowed call input that is not a reference",
+   "a borrowed call input with a destination",
+   "a call input without its operand",
+   "a call of a closure without its definition",
+   "a call that the source does not have",
+   "a call with a different number of arguments",
+   "a captured variable that its closure does not list",
+   "a class lifetime that its own type does not list",
+   "a class scheme that does not describe its application",
+   "a class scheme without its own type",
+   "a closure whose captures do not match its operands",
+   "a closure whose captures its type does not describe",
+   "a construction without a declared constructor",
+   "a constructor without its class",
+   "a constructor without its object",
+   "a consumed object without a place",
+   "a conversion without its closure",
+   "a conversion without its function",
+   "a drop without its place",
+   "a field initializer without its object",
+   "a field that its class describes differently",
+   "a global without a type",
+   "a global without declaration facts",
+   "a join that does not match its values",
+   "a lifetime written for a type parameter without its type",
+   "a loan without the instruction that makes it",
+   "a local of another type than its declaration writes",
+   "a macro whose statements are not known",
+   "a member without lifetimes",
+   "a pack element without its position",
+   "a pack parameter that differs from its elements",
+   "a parameter its scheme does not describe",
+   "a payload extraction without its payload",
+   "a payload its enum's scheme does not list",
+   "a place with an unknown root",
+   "a pointer whose slots are not its signature's",
+   "a raw borrow without matching pointee slots",
+   "a reference to a value without storage",
+   "a relation between a lifetime that a signature binds and one from outside",
+   "a result its scheme does not describe",
+   "a result with a lifetime that nothing else has",
+   "a return without its borrowed value",
+   "a scheme with a different number of parameters",
+   "a signature without lifetimes",
+   "a static call that does not show its class",
+   "a step to a block that is not reachable",
+   "a task that takes something",
+   "a task whose result nothing keeps",
+   "a task without a result type",
+   "a task without its function",
+   "a task without its value",
+   "a temporary without a type",
+   "a type parameter pack without its types",
+   "a type without the expected argument",
+   "a value that the body does not list",
+   "a variable without a type",
+   "a waker that borrows",
+   "a written type without lifetimes",
+   "an activation without its borrow",
+   "an aggregate",
+   "an enum construction without its variant",
+   "an index into a",
+   "an index of a value",
+   "an instruction the check does not know",
+   "an object that the closure does not capture",
+   "an operation the check does not know",
+   "an override whose signature has another form",
+   "an override whose types are not those of its base",
+   "an override without its owning class",
+   "an update of a borrowed value",
+   "the capture of a closure without its definition"
+  ]
+ },
  "before_the_switch": [
   "A setting of the compiler that makes the new checker the default. Without it the gate can't run the programs below as the switch will.",
   "With that setting `unsupported`, `not judged` and an internal error each end with an error and a status that isn't 0, for a program, a project, a package and an imported library.",
