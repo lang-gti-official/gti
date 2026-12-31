@@ -1,5 +1,7 @@
-// A shared base-constructor argument permits another read of the same receiver.
+// A constructor that gets the reference and the value apart gives both to its base.
 //@ check-pass
+// One that takes the owner and reads it for the base is refused with GTI-S2145
+// (#1417, scripts/debug/borrow_reports/gaps/constructor_accessor_base.gti).
 struct Shelf {
   mut int value = 3;
   Shelf() = default;
@@ -14,10 +16,10 @@ public:
 };
 class Derived : public Base {
 public:
-  Derived(mut Shelf& shelf) : Base(shelf.get(), shelf.read()) {}
+  Derived(int& e, int n) : Base(e, n) {}
 };
 int main() {
   mut Shelf shelf{};
-  Derived base{shelf};
-  return base.e;
+  Derived base{shelf.get(), shelf.read()};
+  return base.e - 6;
 }

@@ -209,6 +209,21 @@
    "name": "reviewer/lc9_capture_store_via_function",
    "got": "other",
    "report": "refused as not proven (GTI-S2145), in place of the conversion that breaks the rule"
+  },
+  {
+   "name": "constructor_accessor_base",
+   "got": "other",
+   "report": "#1417: a base initializer without its instruction is not proven"
+  },
+  {
+   "name": "callable_results",
+   "got": "other",
+   "report": "#1631: a callable type whose result does not write 'static' is not judged"
+  },
+  {
+   "name": "callable_text_results",
+   "got": "other",
+   "report": "#1631: a callable type whose result does not write 'static' is not judged"
   }
  ],
  "new": [
@@ -1341,6 +1356,21 @@
    "name": "i1566_read_before_end_move_in",
    "got": "ice",
    "report": "#1566"
+  },
+  {
+   "name": "constructor_accessor_base",
+   "got": "unsupported",
+   "report": "#1417: a base initializer without its instruction is not proven"
+  },
+  {
+   "name": "callable_results",
+   "got": "reject",
+   "report": "#1631: a callable type whose result does not write 'static' is not judged"
+  },
+  {
+   "name": "callable_text_results",
+   "got": "reject",
+   "report": "#1631: a callable type whose result does not write 'static' is not judged"
   }
  ]
 }
