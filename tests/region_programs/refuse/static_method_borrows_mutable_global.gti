@@ -1,0 +1,12 @@
+// A static method makes a global that borrows another one, which changes.
+//! module: the end of what a mutable global can lend for
+import std.string;
+import std.string_view;
+struct Settings {
+  std::string_view name;
+  Settings(std::string_view name) : name(name) {}
+  static Settings of(std::string_view name) { return Settings(name); }
+};
+mut std::string text = std::string("some text that is long");
+Settings kept = Settings::of(text.view());
+int main() { text = std::string("b"); return int(kept.name.size()) - 22; }

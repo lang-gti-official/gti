@@ -1,0 +1,19 @@
+// The conversion constructs an object without a place in the source. What it is
+// given belongs to the function, and is no default argument.
+import std.span;
+import std.vector;
+enum class Step<lifetime a> { items(std::span<int, a> held), end };
+struct Owner {
+  std::vector<int> own;
+  Owner() : own({3, 4}) {}
+  std::span<int, this> items() { return this.own.as_span(); }
+  expected<Step<this>, int> next() {
+    if (this.own.size() > 0) { return Step<this>::items(this.items()); }
+    return Step<this>::end;
+  }
+};
+int main() {
+  Owner owner = Owner();
+  auto step = owner.next();
+  return step.has_value() ? 0 : 1;
+}

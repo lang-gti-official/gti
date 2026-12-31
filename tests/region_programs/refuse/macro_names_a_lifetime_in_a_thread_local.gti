@@ -1,5 +1,5 @@
 // The same as in the initializer of a global, for a `thread_local`.
-//! a name in the body that can bring a lifetime: Always
+//! the end of its storage
 class View<lifetime a> { public: int&<a> number; View(int&<a> number) : number(number) {} };
 using Always = View<static>;
 #macro int look(int x) {

@@ -3023,25 +3023,12 @@ private:
   }
 
   const HirBody *writtenBody(const Key &key) const {
-    if (const HirBody *body = sourceBody(key))
-      return body;
+    if (key.first != MirBodyKind::StaticFieldInitializers)
+      return sourceBody(key);
     const auto &classes = hir.classInstances();
-    const HirClassInstance *const owner =
-        key.second && key.second <= classes.size() ? &classes[key.second - 1]
-                                                   : nullptr;
-    switch (key.first) {
-    case MirBodyKind::Module:
-      return &hir.module();
-    case MirBodyKind::StaticFieldInitializers:
-      return owner ? &owner->staticFieldInitializers : nullptr;
-    case MirBodyKind::ThreadLocalInitializer:
-      for (const auto &storage : hir.threadLocalStorage())
-        if (storage.symbol == key.second)
-          return &storage.initializer;
-      return nullptr;
-    default:
-      return nullptr;
-    }
+    return key.second && key.second <= classes.size()
+               ? &classes[key.second - 1].staticFieldInitializers
+               : nullptr;
   }
 
   // The HIR of a body that can name lifetimes.
@@ -3064,15 +3051,73 @@ private:
       return body(hir.findDestructorInstance(key.second));
     case MirBodyKind::Lambda:
       return body(hir.findLambda(key.second));
+    case MirBodyKind::Module:
+      return &hir.module();
+    case MirBodyKind::ThreadLocalInitializer:
+      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
+        if (storage.symbol == key.second)
+          return &storage.initializer;
+      return nullptr;
     default:
       return nullptr;
     }
+  }
+
+  // Each global and static field has an initializer in the module's body, and
+  // its own place for the names in there.
+  BodyWrites writesOfModule() {
+    const HirBody &body = hir.module();
+    std::vector<const HirProgramInitializationStep *> variables;
+    std::vector<std::vector<HirValueId>> roots;
+    for (const auto &step : hir.programInitializationPlan().steps)
+      if (step.initializer) {
+        variables.push_back(&step);
+        roots.push_back({*step.initializer});
+      }
+    const auto parts = hirInitializerReachabilityBatch(body, roots);
+    const auto places = [](const auto &all) {
+      std::unordered_map<std::size_t, std::size_t> at;
+      for (std::size_t i = 0; i < all.size(); ++i)
+        at.try_emplace(all[i].id, i);
+      return at;
+    };
+    const auto bindingAt = places(body.bindings);
+    const auto valueAt = places(body.values);
+    const auto statementAt = places(body.statements);
+    BodyWrites all;
+    SchemeRegion next = firstUnwritten;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      // What is left out stays without a judgement, and is searched.
+      if (!parts[i].complete)
+        continue;
+      HirBody part;
+      const auto take = [](const auto &all, const auto &at, const auto &ids,
+                           auto &into) {
+        for (const auto id : std::set(ids.begin(), ids.end()))
+          if (const auto known = at.find(id); known != at.end())
+            into.push_back(all[known->second]);
+      };
+      take(body.bindings, bindingAt, parts[i].bindings, part.bindings);
+      take(body.values, valueAt, parts[i].values, part.values);
+      take(body.statements, statementAt, parts[i].statements, part.statements);
+      BodyWrites own =
+          findWrites(part, {SchemeOwner::Kind::Variable, variables[i]->symbol},
+                     hir, schemes, nullptr, &next);
+      all.locals.merge(own.locals);
+      all.expressions.merge(own.expressions);
+      all.forwarded.merge(own.forwarded);
+      all.unknown.merge(own.unknown);
+      all.judged.merge(own.judged);
+    }
+    return all;
   }
 
   const BodyWrites &writesOf(const Key &key) {
     if (const auto known = writes.find(key); known != writes.end())
       return known->second;
     using Owner = SchemeOwner::Kind;
+    if (key.first == MirBodyKind::Module)
+      return writes.emplace(key, writesOfModule()).first->second;
     std::optional<SchemeOwner> owner;
     if (key.first == MirBodyKind::Function) {
       if (const auto *function = hir.findFunctionInstance(key.second))
@@ -3091,6 +3136,8 @@ private:
     } else if (key.first == MirBodyKind::FieldInitializers) {
       if (const auto *type = program.findClassInstance(key.second))
         owner = {Owner::Class, type->declaration};
+    } else if (key.first == MirBodyKind::ThreadLocalInitializer) {
+      owner = {Owner::Variable, key.second};
     }
     const HirBody *body = sourceBody(key);
     const HirLambda *closure =
@@ -3146,6 +3193,11 @@ private:
     const auto search = [&](const auto *instance) {
       WrittenTypes::Judged judged;
       addJudged(key, judged);
+      // Its text has the closures in the initializers of its `thread_local`
+      // variables, too, which those bodies make.
+      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
+        addJudged({MirBodyKind::ThreadLocalInitializer, storage.symbol},
+                  judged);
       result = instance ? writtenTypes.reason(instance->source,
                                               owner(instance->owner),
                                               instance->body, judged)

@@ -7878,7 +7878,6 @@ int main() { return 0; }
 
 // LC-3: a lifetime written in a body is the lifetime of that name.
 GTI_UNIT_TEST(region_check_written_lifetimes) {
-  constexpr std::string_view reason = "written in the body";
   return check("written lifetimes", R"(
 import std.functional;
 import std.vector;
@@ -8024,7 +8023,7 @@ int main() { return Fields().k; }
                 {"throughDefault", rejected, "must outlive static"},
                 {"Inside::own", rejected, "must outlive 'a'"},
                 {"Fields::fields", accepted},
-                {"module", unsupported, reason},
+                {"module", accepted},
                 {"plainAlias", accepted}}) +
          // A name that goes through a class (gti#1475). `V<static>::read`
          // needs `static`; without a lifetime each call chooses its own.

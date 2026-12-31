@@ -1,0 +1,13 @@
+// Nobody compares a lifetime that such a condition writes with what the class
+// or the function needs.
+//! main: a lifetime written in the body
+class Holder<lifetime a> {
+public:
+  int&<a> number;
+  Holder(int&<a> number) : number(number) {}
+  static constexpr int four() { return 4; }
+};
+int main() {
+  if constexpr (Holder<static>::four() == 4) { return 0; }
+  return 1;
+}

@@ -559,6 +559,9 @@ private:
     std::unordered_set<FunctionId> *demands;
   };
 
+  const ProgramInitializationStep &initialization(SymbolId variable) const;
+  static std::vector<std::string> namespaceOf(const SymbolRecord &variable);
+
   // What a body writes. `read` gets the frame its types are read in.
   void inBody(const SchemeOwner &body, const RegionSource &fresh,
               std::vector<SchemeOutlives> &bounds,
@@ -2822,6 +2825,7 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
                                          : SourceUnitId{},
                     enclosing != nullptr ? enclosing->namespaceScope
                     : owner != 0         ? impl.classInfo(owner).namespaceScope
+                    : lambda.place       ? lambda.place->namespaceScope
                                          : std::vector<std::string>{},
                     owner, {&parameters});
 
@@ -3965,6 +3969,27 @@ bool SemanticVisitor::Impl::RegionSchemes::dependsOnInstance(
 
 // ---- Lifetimes written in a body ------------------------------------------
 
+const ProgramInitializationStep &
+SemanticVisitor::Impl::RegionSchemes::initialization(SymbolId variable) const {
+  for (const auto *plan : {&impl.semanticModel.programInitializationPlan(),
+                           &impl.semanticModel.threadLocalInitializationPlan()})
+    for (const ProgramInitializationStep &step : plan->steps)
+      if (step.symbol == variable)
+        return step;
+  throw Incomplete{"the place of the variable is unknown"};
+}
+
+// The namespaces around a variable outside of a class.
+std::vector<std::string> SemanticVisitor::Impl::RegionSchemes::namespaceOf(
+    const SymbolRecord &variable) {
+  std::vector<std::string> result;
+  std::string_view rest = variable.qualifiedName;
+  for (std::size_t end; (end = rest.find("::")) != std::string_view::npos;
+       rest.remove_prefix(end + 2))
+    result.emplace_back(rest.substr(0, end));
+  return result;
+}
+
 void SemanticVisitor::Impl::RegionSchemes::inBody(
     const SchemeOwner &body, const RegionSource &fresh,
     std::vector<SchemeOutlives> &bounds,
@@ -4004,6 +4029,8 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     return;
   }
   const FunctionInfo *function = nullptr;
+  const SymbolRecord *variable = nullptr;
+  const LambdaInfo *lambda = nullptr;
   ClassId owner = 0;
   static const std::vector<GenericParameterInfo> none;
   const std::vector<GenericParameterInfo> *parameters = &none;
@@ -4012,7 +4039,7 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     function = impl.semanticModel.findFunction(body.id);
     break;
   case Kind::Lambda: {
-    const LambdaInfo *lambda = impl.semanticModel.findLambda(body.id);
+    lambda = impl.semanticModel.findLambda(body.id);
     if (lambda == nullptr)
       throw Incomplete{"the closure is unknown"};
     owner = lambda->ownerClass;
@@ -4038,15 +4065,28 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
   case Kind::Class:
     owner = body.id;
     break;
-  case Kind::Enum:
   case Kind::Variable:
+    variable = impl.semanticModel.database().findSymbol(body.id);
+    if (variable == nullptr)
+      throw Incomplete{"the variable is unknown"};
+    if (const ProgramInitializationStep &step = initialization(body.id);
+        step.kind == ProgramStorageKind::FunctionLocal) {
+      function = impl.semanticModel.findFunction(step.ownerFunction);
+      if (function == nullptr)
+        throw Incomplete{"the function around the variable is unknown"};
+    } else {
+      owner = step.ownerClass;
+    }
+    break;
+  case Kind::Enum:
     break;
   }
   if (function != nullptr) {
     owner = owner != 0 ? owner : function->ownerClass;
     parameters = &function->genericParameters;
   }
-  if (function == nullptr && owner == 0)
+  if (function == nullptr && owner == 0 && variable == nullptr &&
+      (lambda == nullptr || !lambda->place))
     throw Incomplete{"the place of a type in the body is unknown"};
 
   Frame frame;
@@ -4068,8 +4108,9 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
                                        : info.kind != SchemeRegionKind::Bound))
           names[info.name] = region;
     };
-    // A member starts with its class's regions, under the same numbers.
-    if (owner != 0)
+    // A member starts with its class's regions, under the same numbers. What
+    // lives as long as the program has no lifetime of the code around it.
+    if (owner != 0 && variable == nullptr)
       name(scheme({Kind::Class, owner}), frame.ownerNames);
     name(open, frame.names);
     // A definition outside its class can name the method's lifetimes anew.
@@ -4088,10 +4129,14 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     }
   }
   const Scope scope(impl,
-                    function != nullptr ? function->sourceUnit
-                                        : impl.classInfo(owner).sourceUnit,
-                    function != nullptr ? function->namespaceScope
-                                        : impl.classInfo(owner).namespaceScope,
+                    function != nullptr   ? function->sourceUnit
+                    : variable != nullptr ? variable->sourceUnit
+                    : owner != 0          ? impl.classInfo(owner).sourceUnit
+                                          : lambda->place->sourceUnit,
+                    function != nullptr   ? function->namespaceScope
+                    : owner != 0          ? impl.classInfo(owner).namespaceScope
+                    : variable != nullptr ? namespaceOf(*variable)
+                                          : lambda->place->namespaceScope,
                     owner, {parameters});
   read(frame);
 }

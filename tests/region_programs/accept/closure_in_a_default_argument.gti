@@ -1,0 +1,12 @@
+// A closure in a global or in a default argument names a class with lifetimes.
+int fixed = 3;
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+  static int number() { return 4; }
+};
+int made = []() -> int { return View<_>::number(); }();
+int seen = [](int& x) -> int { View<_> view = View<_>(x); return view.read(); }(fixed);
+int take(int x = []() -> int { return View<static>(fixed).read(); }()) { return x; }
+int main() { return made + seen + take() - 10; }

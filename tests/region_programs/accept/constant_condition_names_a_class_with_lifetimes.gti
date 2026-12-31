@@ -1,0 +1,33 @@
+// The compiler answers the condition of an `if constexpr` and of a
+// `static_assert`. A member of a class with lifetimes is no question there:
+// the program runs nothing of it, and nothing in it is shorter than `static`.
+class Holder<lifetime a> {
+public:
+  int&<a> number;
+  Holder(int&<a> number) : number(number) {}
+  static constexpr int four() { return 4; }
+  static constexpr int same(int x) { return x; }
+  static constexpr int size = 4;
+};
+int called() {
+  if constexpr (Holder<_>::four() == 4) { return 0; }
+  return 1;
+}
+int read() {
+  if constexpr (Holder<_>::size == 4) { return 0; }
+  return 1;
+}
+int given() {
+  constexpr int four = 4;
+  if constexpr (four == 4 && Holder<_>::same(four) == 4) { return 0; }
+  return 1;
+}
+int asserted() {
+  static_assert(Holder<_>::four() == 4);
+  return 0;
+}
+int open<T>(T x) {
+  if constexpr (Holder<_>::four() == 4) { return 0; }
+  return 1;
+}
+int main() { return called() + read() + given() + asserted() + open(1); }

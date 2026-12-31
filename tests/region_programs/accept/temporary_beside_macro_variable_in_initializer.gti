@@ -1,6 +1,5 @@
-// The initializer of a `thread_local` has no full expressions, so a temporary
-// in it has no known end. A variable of a macro there could keep a borrow of it.
-//! a temporary whose end is not known
+// The temporary ends with its full expression. The variable of the macro
+// borrows something else.
 struct Held<lifetime a> { int&<a> item; Held(int&<a> item) : item(item) {} int read() { return this.item; } };
 struct Num { int v; Num(int v) : v(v) {} };
 int peek(int& n) { return n; }
@@ -10,4 +9,6 @@ int peek(int& n) { return n; }
   return h.read();
 }
 thread_local int g = look!(3) + peek(Num(3).v);
-int main() { return g - 6; }
+int global = look!(3) + peek(Num(3).v);
+class Kept { public: static int field = look!(3) + peek(Num(3).v); };
+int main() { return g + global + Kept::field - 18; }

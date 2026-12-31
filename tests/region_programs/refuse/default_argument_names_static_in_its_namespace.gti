@@ -1,0 +1,10 @@
+// The alias is the one where the function is declared. The call sees another.
+//! the end of its value
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+using Held = View<_>;
+namespace deep {
+using Held = View<static>;
+int look(int seen = Held(Num(3).ref()).read()) { return seen; }
+}
+int main() { return deep::look() - 3; }

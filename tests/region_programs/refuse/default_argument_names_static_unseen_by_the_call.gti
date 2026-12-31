@@ -1,0 +1,9 @@
+// Where the call stands, nothing has the name of the alias.
+//! the end of its value
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+namespace deep {
+using Held = View<static>;
+struct Kept { int seen; Kept(int seen = Held(Num(3).ref()).read()) : seen(seen) {} };
+}
+int main() { return deep::Kept().seen - 3; }
