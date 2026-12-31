@@ -3078,6 +3078,10 @@ public:
   findFunction(const FunctionDecl &declaration) const;
 
   [[nodiscard]] const FunctionInfo *findFunction(FunctionId id) const;
+  // Enters what the callee says about its callable parameters into the call.
+  // The analysis does it for every call at its end; code that is lowered
+  // earlier, such as a constant, asks for its own copy.
+  void finalizeCallableArguments(ResolvedCallInfo &call) const;
   // Declaration records owned by this analysis layer. Inherited preamble
   // records belong to other source files and require no traversal here.
   struct RegisteredSignatures {
@@ -3743,8 +3747,6 @@ private:
   void finalizeOccurrences(const std::unordered_set<SourceUnitId> &units);
   [[nodiscard]] std::unordered_map<SourceUnitId, std::size_t>
   occurrenceCounts() const;
-
-  void finalizeCallableArguments(ResolvedCallInfo &call) const;
 
   void finalizeCallableArguments();
   // One late-demand batch: the calls it recorded and the occurrences of the

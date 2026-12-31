@@ -559,6 +559,10 @@ brk('a constant may not name a function as a value', 'src/compiler/mir_program_v
     '                program.isStagedForNativeCheck()) ||\n              target->linkage', '                (!BROKEN && program.isStagedForNativeCheck())) ||\n              target->linkage')
 brk('a constant may not give a closure to a function that it cannot run', 'src/compiler/mir_program_verifier.cpp',
     'const bool stops =\n            program.isStagedForNativeCheck()', 'const bool stops =\n            !BROKEN && program.isStagedForNativeCheck()')
+brk('a constant does not know what a callee does with a function', 'src/compiler/hir_lowering.cpp',
+    '        if (constantSignatures) {\n          // The analysis', '        if (constantSignatures && !BROKEN) {\n          // The analysis')
+brk('a constant does not know that a destructor can read text', 'src/compiler/semantic_constexpr.cpp',
+    '    return facts.lifecycleBoundBorrowCarrierFor(type);', '    return BROKEN ? SemanticInstanceProvider::lifecycleBoundBorrowCarrierFor(type) : facts.lifecycleBoundBorrowCarrierFor(type);')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
     '  return row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(', '  return !BROKEN && row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(')
 brk('a runtime constructor in a constant can change any global', 'src/compiler/regions/globals.cpp',

@@ -235,6 +235,10 @@ public:
     const StagedModelReading::Suspended own(reading);
     return facts.enumTypeFor(type);
   }
+  bool lifecycleBoundBorrowCarrierFor(const SemanticType &type) const override {
+    const StagedModelReading::Suspended own(reading);
+    return facts.lifecycleBoundBorrowCarrierFor(type);
+  }
   SemanticType computedType(SemanticType type) const override {
     const StagedModelReading::Suspended own(reading);
     return facts.computedType(std::move(type));

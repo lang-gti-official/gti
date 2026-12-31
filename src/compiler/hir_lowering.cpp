@@ -8879,7 +8879,15 @@ private:
           value.place =
               qualifyBorrowPlace(*value.borrowPlace, body.placeDomain);
         }
-        value.callableArguments = resolved->callableArguments;
+        if (constantSignatures) {
+          // The analysis enters the contracts of a callee into its calls at
+          // its end. A constant is lowered before that.
+          ResolvedCallInfo contracts = *resolved;
+          model.finalizeCallableArguments(contracts);
+          value.callableArguments = std::move(contracts.callableArguments);
+        } else {
+          value.callableArguments = resolved->callableArguments;
+        }
         if (resolved->intrinsic == IntrinsicKind::ThreadScope) {
           ensurePlaceDomain(body);
           if (resolved->scopedThreadTasks.size() !=
