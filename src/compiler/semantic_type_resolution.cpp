@@ -5841,8 +5841,34 @@ auto SemanticVisitor::Impl::validateReferenceBinding(
            "GTI-S2017");
     return;
   }
+  // A temporary may borrow storage that outlives it. A field that it stores
+  // by value ends with it all the same.
+  const auto temporaryField = [&] {
+    const Expr *object = initializer.get();
+    bool field = false;
+    for (;;) {
+      if (const auto *grouping = exprAs<Grouping>(object)) {
+        object = grouping->expression().get();
+        continue;
+      }
+      const auto *member = exprAs<Get>(object);
+      if (member == nullptr)
+        break;
+      const MemberInfo *resolved =
+          findMember(memberAccessObjectType(*member), member->name());
+      if (member->access().kind == TokenKind::ARROW || resolved == nullptr ||
+          resolved->symbol.type.kind == SemanticType::Reference)
+        return false;
+      field = true;
+      object = member->object().get();
+    }
+    const ExpressionInfo *base =
+        object ? semanticModel.findExpression(*object) : nullptr;
+    return field && base != nullptr && base->category == ValueCategory::Value &&
+           base->type.kind == SemanticType::Class;
+  };
   if (!expressionNeverReturns(initializer.get()) &&
-      !hasStableBorrowStorage(initializer)) {
+      (!hasStableBorrowStorage(initializer) || temporaryField())) {
     report(expressionToken(initializer),
            "Reference initializer is derived from temporary storage that "
            "does not outlive the binding.",
