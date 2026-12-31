@@ -311,5 +311,16 @@
       "write_after_use"
     ],
     "reason": "Not detectable at run time: only the callable's type asks for a static borrow. The callable keeps nothing, and what it reads is still alive."
+  },
+  {
+    "routes": [
+      "payload.*",
+      "payload_thread.*"
+    ],
+    "events": [
+      "none",
+      "write_after_use"
+    ],
+    "reason": "Not detectable at run time: only the lifetimes in the types are wrong. What is borrowed is still alive, and the callables keep nothing."
   }
 ]

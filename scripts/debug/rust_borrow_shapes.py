@@ -7986,6 +7986,167 @@ ADDED = Group(
      Shape("ended_object", ended_objects()), Shape("library_element", library_elements())))
 
 
+# What travels along a route, by the direction in which its lifetime may change: a view may get a
+# shorter one, a taker a longer one, and a cell none. `use` gives 1. `$K` is the class.
+PAYLOADS = {
+    "view": (("int&<a>", "return this.item;", "n"), ("&'a i32", "*self.item", "n")),
+    "taker": (("std::function_ptr<int(int&<a>)>", "return this.item(x);", "std::function_ptr<int(int&)>(value)"),
+              ("fn(&'a i32) -> i32", "(self.item)(x)", "value")),
+    "cell": (("std::function_ptr<int&<a>(int&<a>)>", "return this.item(x);", "std::function_ptr<int&(int&)>(same)"),
+             ("fn(&'a i32) -> &'a i32", "*(self.item)(x)", "same"))}
+PAYLOAD = (
+    "import std.functional;\nimport std.memory;\nimport std.optional;\nimport std.ref_cell;\nimport std.thread;\nimport std.utility;\n"
+    "int one = 1;\nint value(int& x) { return x; }\nint& same(int& x) { return x; }\n"
+    "[[unsafe_transfer, unsafe_share]] class $K<lifetime a> {\npublic:\n  $I item;\n  $K($I item) : item(item) {}\n"
+    "  int use(int&<a> x) { $U }\n};\n"
+    "$K<a> fresh<lifetime a>(int&<a> n) { return $K<a>($N); }\n$K<static> fixed() { return fresh(one); }\n"
+    "int need($K<static> k) { return k.use(one); }\n",
+    "use std::cell::RefCell;\nuse std::rc::Rc;\nstatic ONE: i32 = 1;\nfn value(x: &i32) -> i32 { *x }\nfn same(x: &i32) -> &i32 { x }\n"
+    "#[derive(Clone, Copy)]\nstruct $K<'a> { item: $I }\nimpl<'a> $K<'a> { fn use_(&self, x: &'a i32) -> i32 { $U } }\n"
+    "fn fresh<'a>(n: &'a i32) -> $K<'a> { $K { item: $N } }\nfn fixed() -> $K<'static> { fresh(&ONE) }\n"
+    "fn need(k: $K<'static>) -> i32 { k.use_(&ONE) }\n")
+# The way from `k`, a `$F`, to `back`, a `$T`, with what it declares.
+PAYLOAD_ROUTES = {
+    "assigned": (("", "$T back = k;"), ("", "let back: $T = k;")),
+    "replaced": (("", "mut $T back = fixed_or(k); back = k;"), ("", "let mut back: $T = fixed_or(k); back = k;")),
+    "called": (("$K<a> pass<lifetime a>($K<a> k) { return k; }\n", "$T back = pass(k);"),
+               ("fn pass<'a>(k: $K<'a>) -> $K<'a> { k }\n", "let back: $T = pass(k);")),
+    "generic": (("T pass<T>(T k) { return k; }\n", "$T back = pass(k);"), ("fn pass<T>(k: T) -> T { k }\n", "let back: $T = pass(k);")),
+    "field": (("class Box<lifetime a> {\npublic:\n  $K<a> k;\n  Box($K<a> k) : k(k) {}\n};\n",
+               "Box<$f> from = Box<$f>(k); Box<$t> into = from; $T back = into.k;"),
+              ("struct Box1<'a> { k: $K<'a> }\n", "let from: Box1<$f> = Box1 { k }; let into: Box1<$t> = from; let back: $T = into.k;")),
+    "generic_field": (("class Any<T> {\npublic:\n  T k;\n  Any(T k) : k(k) {}\n};\n",
+                       "Any<$F> from = Any<$F>(k); Any<$T> into = from; $T back = into.k;"),
+                      ("struct Any<T> { k: T }\n", "let from: Any<$F> = Any { k }; let into: Any<$T> = from; let back: $T = into.k;")),
+    "kept": (("void keep<lifetime a>(mut std::vector<$K<a>>& all, $K<a> k) { all.push_back(k); }\n",
+              "mut std::vector<$T> all{}; keep(all, k); $T back = all[0u64];"),
+             ("fn keep<'a>(all: &mut Vec<$K<'a>>, k: $K<'a>) { all.push(k); }\n",
+              "let mut all: Vec<$T> = Vec::new(); keep(&mut all, k); let back: $T = all[0];")),
+    "list": (("", "mut std::vector<$F> from{}; from.push_back(k); std::vector<$T> into = std::move(from); $T back = into[0u64];"),
+             ("", "let mut from: Vec<$F> = Vec::new(); from.push(k); let into: Vec<$T> = from; let back: $T = into[0];")),
+    "unique": (("", "mut std::unique_ptr<$F> from = std::make_unique<$F>(k); std::unique_ptr<$T> into = std::move(from); $T back = *into;"),
+               ("", "let from: Box<$F> = Box::new(k); let into: Box<$T> = from; let back: $T = *into;")),
+    "shared": (("", "mut std::shared_ptr<$F> from = std::make_shared<$F>(k); std::shared_ptr<$T> into = std::move(from); $T back = *into;"),
+               ("", "let from: Rc<$F> = Rc::new(k); let into: Rc<$T> = from; let back: $T = *into;")),
+    "optional": (("", "mut std::optional<$F> from{k}; std::optional<$T> into = std::move(from); $T back = into.value();"),
+                 ("", "let from: Option<$F> = Some(k); let into: Option<$T> = from; let back: $T = into.unwrap();")),
+    "ref_cell": (("", "std::ref_cell<$F> from{k}; auto now = from.borrow(); $T back = *now;"),
+                 ("", "let from: RefCell<$F> = RefCell::new(k); let now = from.borrow(); let back: $T = *now;")),
+    "captured": (("", "auto give = [k]() -> $F { return k; }; $T back = give();"), ("", "let give = move || -> $F { k }; let back: $T = give();")),
+    "virtual": (("class Source<lifetime a> {\npublic:\n  $K<a> k;\n  Source($K<a> k) : k(k) {}\n  virtual $K<a> get() { return this.k; }\n};\n"
+                 "class More<lifetime a> : public Source<a> {\npublic:\n  More($K<a> k) : Source<a>(std::move(k)) {}\n  $K<a> get() override { return this.k; }\n};\n"
+                 "$K<a> ask<lifetime a>(Source<a>& s) { return s.get(); }\n", "More<$f> more = More<$f>(k); $T back = ask(more);"),
+                ("trait Source<'a> { fn get(&self) -> $K<'a>; }\nstruct More<'a> { k: $K<'a> }\n"
+                 "impl<'a> Source<'a> for More<'a> { fn get(&self) -> $K<'a> { self.k } }\n"
+                 "fn ask<'a>(s: &dyn Source<'a>) -> $K<'a> { s.get() }\n",
+                 "let more: More<$f> = More { k }; let back: $T = ask(&more);")),
+    "erased_callable": (("", "std::function<$T()> give{[k]() -> $F { return k; }}; $T back = give();"),
+                        ("struct Give<'f, T> { f: Rc<dyn Fn() -> T + 'f> }\n", "let give: Give<$T> = Give { f: Rc::new(move || -> $F { k }) }; let back: $T = (give.f)();")),
+    # Storage that keeps what a function gets with another lifetime, and hands it out with its own.
+    "owned": (("class Own<lifetime a> {\n  mut std::uninitialized<$K<a>> raw{};\npublic:\n  Own() {}\n  void put<lifetime b>($K<b> k) mut requires $B {\n    unsafe {\n"
+               "      std::initialize_owned_at(std::typed_address<$K<b>>(std::erase_address(this.raw.data())), this, k);\n    }\n  }\n"
+               "  mut $K<a>&<this> get() mut { unsafe { return std::borrow_owned_mut_at(this.raw.data(), this); } }\n};\n",
+               "mut Own<$t> own_k = Own<$t>(); own_k.put(k); $T back = own_k.get();"),
+              ("struct Own<'a> { raw: Option<$K<'a>> }\nimpl<'a> Own<'a> {\n  fn put<'b>(&mut self, k: $K<'b>) where $B { self.raw = Some(k); }\n"
+               "  fn get(&mut self) -> &mut $K<'a> { self.raw.as_mut().unwrap() }\n}\n",
+               "let mut own_k: Own<$t> = Own { raw: None }; own_k.put(k); let back: $T = *own_k.get();")),
+    # An argument whose lifetime is not the one that the type of the base or callable names.
+    "virtual_argument": (("interface Target<T> { int invoke(T value); };\nclass Run<lifetime a> : public Target<$K<a>> {\npublic:\n  Run() {}\n"
+                          "  int invoke($K<a> k) override { return k.use(one); }\n};\n"
+                          "int ask<lifetime a, lifetime b>(Target<$K<a>>& target, $K<b> k) requires $B { return target.invoke(k); }\n",
+                          "Run<$t> run{}; int got = ask(run, k);"),
+                         ("trait Target<T> { fn invoke(&self, value: T) -> i32; }\nstruct Run;\nimpl<'a> Target<$K<'a>> for Run { fn invoke(&self, k: $K<'a>) -> i32 { k.use_(&ONE) } }\n"
+                          "fn ask<'a, 'b>(target: &dyn Target<$K<'a>>, k: $K<'b>) -> i32 where $B { target.invoke(k) }\n",
+                          "let run: &dyn Target<$T> = &Run; let got = ask(run, k);")),
+    # The same without a class that implements the interface: the fault is only in the call.
+    "interface_argument": (("interface Target<T> { int invoke(T value); };\n"
+                            "int ask<lifetime a, lifetime b>(Target<$K<a>>& target, $K<b> k) requires $B { return target.invoke(k); }\n",
+                            "int got = 1;"),
+                           ("trait Target<T> { fn invoke(&self, value: T) -> i32; }\n"
+                            "fn ask<'a, 'b>(target: &dyn Target<$K<'a>>, k: $K<'b>) -> i32 where $B { target.invoke(k) }\n",
+                            "let got = 1;")),
+    "callable_argument": (("int ask<lifetime a, lifetime b>(std::function<int($K<a>)>& target, $K<b> k) requires $B { return target(k); }\n",
+                           "std::function<int($T)> run{[]($K<_> k) -> int { return 1; }}; int got = ask(run, k);"),
+                          ("fn ask<'a, 'b>(target: &dyn Fn($K<'a>) -> i32, k: $K<'b>) -> i32 where $B { target(k) }\n",
+                           "let run: &dyn Fn($T) -> i32 = &|k| 1; let got = ask(run, k);")),
+    # Rust's `Any` is only for what is `static`, as the upcast and the downcast are.
+    "downcast": (("interface Slot { int id(); };\nclass Held<T> : public Slot {\npublic:\n  T k;\n  Held(T k) : k(k) {}\n  int id() override { return 1; }\n};\n",
+                  "auto from = std::upcast_shared<Slot, Held<$F>>(std::make_shared<Held<$F>>(k)); "
+                  "auto into = from.downcast<Held<$T>>(); if (!into) { return 2; } $T back = into->k;"),
+                 ("use std::any::Any;\nstruct Held<T> { k: T }\n",
+                  "let from: Rc<dyn Any> = Rc::new(Held::<$F> { k }); let into = from.downcast::<Held<$T>>().ok().unwrap(); let back: $T = into.k;")),
+}
+# A thread gives or gets only what is `static`.
+PAYLOAD_THREADS = {
+    "thread_result": (("", "mut auto task = std::thread_result<$T>(); [[discard]] task.start([]() -> $K<static> { return fixed(); }); "
+                           "auto done = task.join(); if (!done.has_value()) { return 2; } $T back = done.value();"),
+                      ("", "let task = std::thread::spawn(|| -> $K<'static> { fixed() }); let done = task.join().unwrap(); let back: $T = done;")),
+    "thread_function_result": (("", "mut auto task = std::thread_result<$T>(); [[discard]] task.start(fixed); "
+                                    "auto done = task.join(); if (!done.has_value()) { return 2; } $T back = done.value();"),
+                               ("", "let task = std::thread::spawn(fixed); let done = task.join().unwrap(); let back: $T = done;")),
+    "thread_generic_result": (("[[unsafe_transfer]] class Any<T> {\npublic:\n  T k;\n  Any(T k) : k(k) {}\n};\n",
+                               "mut auto task = std::thread_result<Any<$T>>(); [[discard]] task.start([]() -> Any<$K<static>> { return Any<$K<static>>(fixed()); }); "
+                               "auto done = task.join(); if (!done.has_value()) { return 2; } $T back = done.value().k;"),
+                              ("struct Any<T> { k: T }\n", "let task = std::thread::spawn(|| -> Any<$K<'static>> { Any { k: fixed() } }); "
+                               "let done: Any<$T> = task.join().unwrap(); let back: $T = done.k;")),
+}
+# GTI has no way yet to put a view in these owners, to return it from a closure or a virtual
+# method, or to get it from a thread.
+PAYLOAD_WITHOUT_VIEW = ("virtual", "erased_callable", "downcast", "unique", "shared", "ref_cell", "captured", *PAYLOAD_THREADS)
+# `own` lives longer than all of them, so that only the lifetimes in the types can be wrong.
+# Where `k` comes from and how `back` is used, and for which payloads that is right.
+PAYLOAD_ENDS = {
+    "same": (("static", "static"), ("$F k = fixed();", "int n = need(back);"), ("let k: $F = fixed();", "let n = need(back);"), ("view", "taker", "cell")),
+    "to_shorter": (("static", "_"), ("$F k = fixed();", "int n = back.use(own);"),
+                   ("let k: $F = fixed();", "let n = back.use_(&own);"), ("view",)),
+    "to_static": (("_", "static"), ("$F k = fresh(own);", "int n = need(back);"),
+                  ("let k: $F = fresh(&own);", "let n = need(back);"), ("taker",)),
+}
+
+# What `put` and `ask` say about the lifetime `b` of what they get and the lifetime `a` of where it goes.
+PAYLOAD_BOUNDS = {"same": ("outlives<b, a> && outlives<a, b>", "'b: 'a, 'a: 'b"), "to_shorter": ("outlives<b, a>", "'b: 'a"),
+                  "to_static": ("outlives<a, b>", "'a: 'b")}
+
+# Right, and refused so far, or refused without a verdict: the owner's rule (#1726), and a closure
+# behind `std::function` that returns what it captured (#1729).
+PAYLOAD_NOT_JUDGED = ("owned_taker_to_static", "erased_callable_cell_same", "erased_callable_taker_to_static", "erased_callable_cell_to_shorter")
+
+
+def payloads(threads: bool) -> tuple[Route, ...]:
+    """Each payload over each route, with a longer lifetime asked for, a shorter one and the same."""
+    routes, shape = [], "payload_thread" if threads else "payload"
+    for name, ways in (PAYLOAD_THREADS if threads else PAYLOAD_ROUTES).items():
+        for payload, forms in PAYLOADS.items():
+            for end, (lifetimes, *steps, right) in PAYLOAD_ENDS.items():
+                if (threads and end == "to_static") or (payload == "view" and name in PAYLOAD_WITHOUT_VIEW):
+                    continue
+                texts = []
+                for rust, (way, form_, (start, use)) in enumerate(zip(ways, forms, steps)):
+                    if " back" not in way[1]:
+                        use = ("int n = got;", "let n = got;")[rust]
+                    kind = "Payload"
+                    of = [f"'{x}" if rust else x for x in lifetimes]
+                    fill = {"$F": f"{kind}<{of[0]}>", "$T": f"{kind}<{of[1]}>", "$f": of[0], "$t": of[1], "$K": kind,
+                            "$I": form_[0], "$U": form_[1], "$N": form_[2], "$B": PAYLOAD_BOUNDS[end][rust]}
+                    first = ("$K<a> fixed_or<lifetime a>($K<a> k) { return k; }\n", "fn fixed_or<'a>(k: $K<'a>) -> $K<'a> { k }\n")[rust]
+                    declared = PAYLOAD[rust] + (first if "fixed_or" in way[1] else "") + way[0]
+                    body = "\n  ".join((("int own = 1;", "let own = 1;")[rust], *(() if threads else (start,)), way[1], use))
+                    texts.append(tuple(re.sub(r"\$[A-Za-z]", lambda m: fill[m[0]], text) for text in (declared, body)))
+                (gti, gti_body), (rust_text, rust_body) = texts
+                wrong = payload not in right
+                routes.append(variant(f"{name}_{payload}_{end}", T(gti, rust_text), NONE, T(gti_body, rust_body), Pair("n", "n"), None,
+                                      repeatable=False, inner=True, never=wrong, owners=("int",), holders=ONE, concurrent=threads,
+                                      required=f"{name}_{payload}_{end}" not in PAYLOAD_NOT_JUDGED, unrelated=wrong and "$B" in ways[0][0],
+                                      twin=f"{shape}.{name}_{payload}_same" if wrong else ""))
+    return tuple(routes)
+
+
+PAYLOAD_GROUP = Group(
+    "A class that holds a reference (view), a function pointer that takes one (taker) or one that takes and gives one (cell) is the same "
+    "struct in Rust, over the ways to store, return and pass a value. `std::thread_result` is the result of `std::thread::spawn`.",
+    (Shape("payload", payloads(False)), Shape("payload_thread", payloads(True))))
+
+
 GROUPS: dict[str, Group] = {
     "destructors": DESTRUCTORS, "closures": CLOSURES, "inheritance": INHERITANCE,
     "mut borrows": MUT_BORROWS, "own storage": OWN_STORAGE,
@@ -8010,6 +8171,7 @@ GROUPS: dict[str, Group] = {
         "dropped one ends. `std::async::cancel` only asks, so in Rust it returns the same future. In a comparison only the borrows count.",
         (Shape("kept_task", kept_tasks(), approximate="a Rust future starts later and may be dropped"),)),
     "closure pack": CLOSURE_PACKS,
+    "payload": PAYLOAD_GROUP,
     "parameter bound": PARAMETER_BOUNDS}
 # A program ends well if its last read gives 1. These routes read another number.
 VALUES = {
