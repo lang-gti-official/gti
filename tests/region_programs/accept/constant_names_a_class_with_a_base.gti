@@ -1,0 +1,53 @@
+// A constant that only names a class needs none of its bases, fields or
+// destructor, whatever they are.
+//! native
+import std.memory;
+import std.string;
+struct Shape {
+  int n;
+  Shape(int n) : n(n) {}
+};
+struct Square : public Shape {
+  Square(int n) : Shape(n) {}
+  static constexpr int sides() { return 4; }
+};
+struct Loud : public Shape {
+  Loud(int n) : Shape(n) {}
+  ~Loud() {}
+  static constexpr int sides() { return 5; }
+};
+class Drawn {
+  std::string name = std::string();
+
+public:
+  Drawn() {}
+  virtual int area() { return 1; }
+  static constexpr int edges = 6;
+};
+class Owner : public Drawn {
+  std::unique_ptr<int> kept = std::make_unique<int>(1);
+
+public:
+  Owner() {}
+  int area() override { return 2; }
+  static constexpr int sides() { return Drawn::edges + Loud::sides(); }
+  struct Inner {
+    static constexpr int sides() { return Square::sides(); }
+  };
+};
+struct Lent<lifetime a> : public Shape {
+  int&<a> at;
+  Lent(int&<a> at) : Shape(1), at(at) {}
+  static constexpr int sides() { return 7; }
+};
+static_assert(Square::sides() == 4);
+static_assert(Loud::sides() == 5);
+static_assert(Owner::sides() == 11);
+static_assert(Owner::Inner::sides() == 4);
+static_assert(Lent<_>::sides() == 7);
+
+int main() {
+  if constexpr (Owner::sides() == 11)
+    return 0;
+  return 1;
+}

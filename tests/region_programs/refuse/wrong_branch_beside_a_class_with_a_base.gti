@@ -1,0 +1,24 @@
+// The branch that the constant does not take is judged, and is what the error
+// is about, not the class.
+//! Cannot assign to storage while an overlapping borrow may still be live
+//! native
+struct Shape {
+  int n;
+  Shape(int n) : n(n) {}
+};
+struct Square : public Shape {
+  Square(int n) : Shape(n) {}
+  static constexpr int sides() { return 4; }
+};
+constexpr int go(bool now) {
+  if (now) {
+    mut int x = 1;
+    int& r = x;
+    x = 2;
+    return r;
+  }
+  return Square::sides();
+}
+static_assert(go(false) == 4);
+
+int main() { return 0; }

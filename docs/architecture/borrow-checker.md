@@ -107,7 +107,7 @@ macro call is judged by itself, and then it runs:
 - A constant has no objects of an interface, a union or a class that is
   polymorphic or has a base, and a body that uses one is refused, also on a path
   that is not taken. Such a class can still own a static member that the
-  constant uses. It is then lowered by name, without fields (`constantNamedClasses`
+  constant uses. It is then lowered by name, without fields or a lifecycle (`constantNamedClasses`
   in `hir_lowering.cpp`). An enum that the constant only asks about is lowered
   without its payloads (`constantNamedEnums`), because one can be such a class.
 - The evaluator can also interpret a body from its source, for constructs that
