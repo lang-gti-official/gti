@@ -2068,8 +2068,15 @@ int use() {
   expect(referenceReturn.canGenerateCode() &&
              gti_test::verifyMir(referenceReturn.mir).valid(),
          "a reference-returning helper preserves the current field referent");
-  if (referenceReturn.canGenerateCode()) {
-    auto forged = referenceReturn.mir;
+  // The forgery damages a loan's source, which only the earlier checker reads.
+  const auto records =
+      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+        return lang::Frontend(options).analyze(
+            "stored-carrier-replaced-reference-return.gti",
+            referenceReturnSource);
+      });
+  if (records.canGenerateCode()) {
+    auto forged = records.mir;
     bool changed = false;
     for (const auto &candidate : forged.functionInstances()) {
       auto &body = const_cast<lang::MirFunctionInstance &>(candidate).body;

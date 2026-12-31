@@ -42,9 +42,8 @@ void printDiagnostics(const lang::FrontendResult &result) {
     }
   }
 }
-lang::FrontendResult analyzeText(std::string source,
-                                 bool reachableOnly = false) {
-  lang::FrontendOptions options;
+lang::FrontendResult analyzeText(std::string source, bool reachableOnly = false,
+                                 lang::FrontendOptions options = {}) {
   options.lowerReachableOnly = reachableOnly;
   options.lowerLibraryReachableOnly = reachableOnly;
   if (reachableOnly)
@@ -52,6 +51,14 @@ lang::FrontendResult analyzeText(std::string source,
   return lang::Frontend(options).analyze(
       "ownerless-text-contracts.gti", std::move(source),
       {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
+}
+
+// For the tests that damage loans, or ask for the earlier checker's own proof
+// about them. The program itself is judged as every program is.
+lang::FrontendResult analyzeRecords(const std::string &source) {
+  return gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+    return analyzeText(source, false, options);
+  });
 }
 
 bool functionError(const lang::MirVerificationResult &result,
@@ -440,7 +447,7 @@ Derived make(std::string_view text) { return Derived(text); }
 )gti";
 
 void testMultipleTextOwners() {
-  const auto result = analyzeText(R"gti(
+  const auto result = analyzeRecords(R"gti(
 import std.string;
 import std.utility;
 struct Labels<lifetime a, lifetime b> {
@@ -548,7 +555,7 @@ int main() {
 }
 
 void testReplacementDependencyVerification() {
-  const auto result = analyzeText(R"gti(
+  const auto result = analyzeRecords(R"gti(
 import std.string;
 int main() {
   std::string owner{"text"};
@@ -723,7 +730,7 @@ void testInlineArrayCallSupplierSet() {
   for (const auto &arguments : {std::string{"first.view(), second.view()"},
                                 std::string{"\"first\", second.view()"},
                                 std::string{"first.view(), \"second\""}}) {
-    const auto result = analyzeText(R"gti(
+    const auto result = analyzeRecords(R"gti(
 import std.string;
 std::string_view<a>[2] paired<lifetime a>(std::string_view<a> first,
                                         std::string_view<a> second) {
@@ -732,7 +739,7 @@ std::string_view<a>[2] paired<lifetime a>(std::string_view<a> first,
 int main() {
   std::string first{"first"}; std::string second{"second"};
   auto values = paired()gti" + arguments +
-                                    R"gti();
+                                       R"gti();
   return values[0] == "first" ? 0 : 1;
 }
 )gti");
@@ -1337,7 +1344,7 @@ int main() {
 }
 
 void testGenericArrayElementReturnProof() {
-  const auto result = analyzeText(R"gti(
+  const auto result = analyzeRecords(R"gti(
 import std.string;
 struct Entries<T, uint64_t Capacity> {
   mut T values[Capacity];
@@ -1492,7 +1499,7 @@ int main() {
 }
 
 void testRetainingCallConditionalCleanupProof() {
-  const auto result = analyzeText(R"gti(
+  const auto result = analyzeRecords(R"gti(
 import std.string;
 struct Sink {
   mut std::string_view text;
@@ -1909,8 +1916,11 @@ int main() {
     return;
 }
 
+// This test and two below turn a borrow of owned storage into a raw borrow. The
+// earlier checker refuses that, because it asks which owner the contents have.
+// The lifetime check doesn't: unsafe code may write a raw borrow there.
 void testOwnedStorageReadWrapper() {
-  const auto result = analyzeText(R"gti(
+  const auto result = analyzeRecords(R"gti(
 import std.string;
 import std.memory;
 unsafe T&<a> read_slot<T, Owner, lifetime a>(const T* address, Owner&<a> owner) {
@@ -2034,7 +2044,7 @@ int main() {
 }
 
 void testOwnedStorageMultipleRecords() {
-  const auto result = analyzeText(R"gti(
+  const auto result = analyzeRecords(R"gti(
 import std.string;
 import std.memory;
 class Reading {
@@ -2327,7 +2337,7 @@ int main() {
 }
 
 void testOwnedStorageBorrowedRead() {
-  const auto result = analyzeText(R"gti(
+  const auto result = analyzeRecords(R"gti(
 import std.memory;
 import std.string;
 int main() {
