@@ -11,15 +11,18 @@ the breaks of the lifetime schemes: one build holds all of them, and the
 original sources stay unchanged. A break that changes nothing in the checker's
 answers is a finding by itself: the line it breaks may not be needed.
 
+Two rules can hide each other: with only one of them gone the answer is the
+same. `pair` names both and a case that fails without them. It only counts if
+that case passes with each one alone.
+
 Run it after changing the checker. A break is done with the first unit case
-that catches it. The exit status is 1 when none does, unless the list below
-says why the two cannot be told apart yet. Use --strict for switch qualification.
+that catches it in both modes. The exit status is 1 when none does, unless the
+list below says why the two cannot be told apart yet. Use --strict for switch
+qualification. The options are those of region_scheme_breaks.py.
 """
 
-import concurrent.futures
 import re
 import sys
-import time
 
 import region_scheme_breaks as shared
 
@@ -36,12 +39,17 @@ COVERAGE = {'an alias in an `#if` is overlooked',
             'a defaulted object is free of a callable',
             'a C callback has to serve a result that borrows from nothing'}
 known = {}  # name -> why no test can catch it yet
+pairs = []  # (name, name, case), see region_scheme_breaks.py
 
 
 def brk(name, path, anchor, replacement, unnoticed=None):
     breaks.append((name, path, anchor, replacement))
     if unnoticed:
         known[name] = unnoticed
+
+
+def pair(one, other, case):
+    pairs.append((one, other, case))
 
 
 # --- the flows of LC-3
@@ -1404,25 +1412,21 @@ brk('calls are known although a body is not whole', GLOBALS,
 brk('calls are known in a program that does not start here', GLOBALS,
     '  complete = program.hostedStartupPlan().has_value() &&', '  complete = (BROKEN || program.hostedStartupPlan().has_value()) &&')
 
-
-order = []
-
-
-def caught_by(binary, cases, number):
-    if number == 0:
-        # Without a break, all of them; the quickest are asked first later.
-        def timed(case):
-            start = time.monotonic()
-            return shared.fails(binary, case, 0, timeout=180), time.monotonic() - start, case
-        with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            results = sorted(pool.map(timed, cases), key=lambda result: result[1])
-        order[:] = [case for _, _, case in results]
-        return [case for failed, _, case in results if failed]
-    for case in order:
-        if shared.fails(binary, case, number, timeout=180):
-            return [case]
-    name = breaks[number - 1][0]
-    return [shared.NOTHING_YET + known[name]] if name in known else []
+# --- pairs: with only one of the two the answer is the same
+pair('an operand without an access goes unnoticed', 'an operand of an unknown kind is nothing',
+     'region_made_up_operand_of_an_unknown_kind')
+pair('a member of a union keeps its place', 'a consumed object lends what it owns behind a pointer',
+     'region_check_alternative_consumption')
+pair('a consumed object lends what one of its alternatives holds', 'a consumed object lends what it owns behind a pointer',
+     'region_check_alternative_consumption')
+pair('an operation that replaces the object in a storage is no access', 'a destructor writes nothing',
+     'region_check_replaced_in_a_storage')
+pair('the lifetime check has a store of verified programs', 'a stored expansion answers for the lifetime check',
+     'region_constants_from_no_saved_expansion')
+pair('a class that borrows only describes types', 'the arguments of every class can be open',
+     'region_made_up_signature_of_an_open_type')
+pair('a need that is new for such callables is no reason', 'a need that follows from two others is not asked',
+     'region_made_up_need_that_follows_from_two')
 
 
 # Every case about regions that region_scheme_breaks.py does not ask, so that a
@@ -1437,5 +1441,6 @@ if __name__ == "__main__":
     shared.OTHER = (re.compile(r"region_(?:algebra|scheme|choice|intrinsic)_\w+"), "region_scheme_breaks.py")
     shared.CASE = CASE
     shared.broken_sources = broken_sources
-    shared.caught_by = caught_by
+    shared.known = known
+    shared.pairs = pairs
     sys.exit(shared.main())
