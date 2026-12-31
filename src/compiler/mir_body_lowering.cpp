@@ -3638,6 +3638,11 @@ private:
                                MirProjectionKind::Dereference;
                       }))
         return;
+      // The storage of a program outlives every initializer. It is no local
+      // whose end bounds a loan, and a later step can't end an earlier one's.
+      if (programInitialization != nullptr &&
+          nonLexicalBindings.contains(place->binding))
+        return;
       const auto root = bindingPlaces.find(place->binding);
       const auto *binding = root == bindingPlaces.end()
                                 ? nullptr
