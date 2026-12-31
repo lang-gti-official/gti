@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace {
 using namespace lang;
@@ -1038,6 +1039,89 @@ GTI_UNIT_TEST(region_function_pointer_inside_a_foreign_result) {
         true);
   check("enum class Some { One(int f), None };", "Some", true);
   return failures;
+}
+
+// What a call through a pointer can run is known only if the whole program is
+// here. In a program with a part left out, the pointer can be to any function,
+// so nothing may stay borrowed that one can change.
+// Changed: one fact at a time says that a part is missing. The program itself
+// is accepted, for `run` can only be `other`. No build with the check leaves a
+// body out: Frontend asks for every body then, reuses none of an earlier build
+// and binds no package (frontend.cpp, where `borrowCheck.require` is read).
+GTI_UNIT_TEST(region_made_up_program_with_a_part_left_out) {
+  return inspect(
+      R"(import std.functional;
+class Num {
+public:
+  mut int v;
+  Num(int v) : v(v) {}
+  ~Num() {}
+};
+mut Num mine = Num(3);
+int other(int x) { return x; }
+int main() {
+  Num own = Num(1);
+  auto run = std::function_ptr<int(int)>(other);
+  int& held = mine.v;
+  int got = run(1);
+  return held + got + own.v - 5;
+}
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        int failures = 0;
+        const auto accepted = [&](const MirProgram &program) {
+          const auto report = checkRegions(hir, program, schemes);
+          return std::ranges::all_of(report.bodies, [](const auto &body) {
+            return body.name != "main" ||
+                   body.verdict == RegionVerdict::Accepted;
+          });
+        };
+        failures += expect(ClosedCalls(hir, mir).closed() && accepted(mir),
+                           "the real program is not known as a whole");
+        const auto open = [&](std::string_view what,
+                              const MirProgram &program) {
+          if (ClosedCalls(hir, program).closed() || accepted(program))
+            failures += expect(false, what);
+        };
+        const auto omitted = [&](std::string_view what, const auto &instances) {
+          if (instances.empty()) {
+            failures += expect(false, "nothing to leave out");
+            return;
+          }
+          auto &left = const_cast<bool &>(instances.back().bodyOmitted);
+          const bool before = std::exchange(left, true);
+          open(what, mir);
+          left = before;
+        };
+        omitted("a function without its body", hir.functionInstances());
+        omitted("a constructor without its body", hir.constructorInstances());
+        omitted("a destructor without its body", hir.destructorInstances());
+        const auto assumed = [&](std::string_view what, const auto &assume) {
+          MirProgram changed = mir;
+          assume(const_cast<HirProgram::AssumedPointerTargets &>(
+              changed.assumedPointerTargets()));
+          open(what, changed);
+        };
+        assumed("a function that another part points to",
+                [&](auto &targets) { targets.functions.insert(1); });
+        assumed("a closure that another part points to",
+                [&](auto &targets) { targets.lambdas.insert(1); });
+        assumed("a list of targets that is not whole",
+                [&](auto &targets) { targets.incomplete = true; });
+        assumed("a target without an instance",
+                [&](auto &targets) { targets.recorded.insert("other"); });
+        MirProgram changed = mir;
+        const_cast<std::vector<MirBodyAddress> &>(changed.incompleteBodies())
+            .push_back({MirBodyKind::Function, 1});
+        open("a body that is not whole", changed);
+        changed = mir;
+        const_cast<std::optional<MirHostedStartupPlan> &>(
+            changed.hostedStartupPlan())
+            .reset();
+        open("a program without a start", changed);
+        return failures;
+      });
 }
 
 // The element of a `constexpr for` is written by the compiler and brings no

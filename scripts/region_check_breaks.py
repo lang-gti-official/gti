@@ -1388,6 +1388,22 @@ brk('a need that follows from two others is not asked', CHECK,
     '    for (const MissingRelation &missing : solution.missing)\n      if (!BROKEN || std::ranges::none_of(solution.missing, [&](const auto &one) {\n            return one.longer == missing.longer && one.shorter != missing.shorter &&\n                   std::ranges::any_of(solution.missing, [&](const auto &two) {\n                     return two.longer == one.shorter && two.shorter == missing.shorter;\n                   });\n          }))\n      infer(key, generated, missing, report);',
     unnoticed='the caller puts the two together. Without both, region_made_up_need_that_follows_from_two fails')
 
+# What makes a program one whose calls are not all known. Each case changes one fact of a whole program.
+brk('calls are known although a function has no body here', GLOBALS,
+    '!omitted(hir.functionInstances())', '(BROKEN || !omitted(hir.functionInstances()))')
+brk('calls are known although a constructor has no body here', GLOBALS,
+    '!omitted(hir.constructorInstances())', '(BROKEN || !omitted(hir.constructorInstances()))')
+brk('calls are known although a destructor has no body here', GLOBALS,
+    '!omitted(hir.destructorInstances())', '(BROKEN || !omitted(hir.destructorInstances()))')
+brk('calls are known although another part assumes targets of pointers', GLOBALS,
+    'program.incompleteBodies().empty() && assumed.empty() &&', 'program.incompleteBodies().empty() && (BROKEN || assumed.empty()) &&')
+brk('calls are known although a recorded target has no instance', GLOBALS,
+    'assumed.recorded.empty() &&', '(BROKEN || assumed.recorded.empty()) &&')
+brk('calls are known although a body is not whole', GLOBALS,
+    'program.incompleteBodies().empty() &&', '(BROKEN || program.incompleteBodies().empty()) &&')
+brk('calls are known in a program that does not start here', GLOBALS,
+    '  complete = program.hostedStartupPlan().has_value() &&', '  complete = (BROKEN || program.hostedStartupPlan().has_value()) &&')
+
 
 order = []
 
