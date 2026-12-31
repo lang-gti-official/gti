@@ -269,9 +269,9 @@ brk('a default type argument is overlooked', WRITTEN, 'return !one.defaultType |
 # A case with changed facts catches it. No program was found that needs the line.
 brk('what `constexpr for` makes for an element counts as unknown', WRITTEN,
     'last.lexeme == "__constexpr_for_element")', 'last.lexeme == "__constexpr_for_element" && !BROKEN)')
-brk('the bytes of a file count as unknown', WRITTEN,
-    '  case TokenKind::EMBED_BYTES:\n    return true;', '    return true;\n  case TokenKind::EMBED_BYTES:\n    return !BROKEN;',
-    'the search never meets this name: `embed_bytes` is a keyword that only a call can have (parser.cpp, primary), and HIR has the `as_span` of the array in its place (semantic_body_analysis.cpp, analyzeEmbedBytes)')
+# A case with changed facts catches it. No program was found that gets there.
+brk('the bytes of a file are taken for granted', WRITTEN,
+    '  case TokenKind::EMBED_BYTES:\n    return false;', '  case TokenKind::EMBED_BYTES:\n    return BROKEN;')
 brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))')
 
 # --- what a body writes (LC-3)
