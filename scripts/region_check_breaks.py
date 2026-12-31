@@ -1070,7 +1070,7 @@ brk('override: `static` can always be asked for', OVERRIDE, '                   
 
 # --- types that name no value
 brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes',
-    'the layout refuses such an argument first. Without both, region_made_up_signature_of_an_open_type fails')
+    'the layout refuses such an argument first. Without both, region_made_up_signature_of_an_open_type fails. A pair with onlyNames() would show nothing, for that forgives the open type with or without this break')
 brk('every open type is allowed in a description', TYPES, 'if (scheme->describesType && isOpenType(type.arguments[i]))', 'if (scheme->describesType && (BROKEN || isOpenType(type.arguments[i])))')
 brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeProjection() && part.arguments.empty();', '             (BROKEN || !part.isAssociatedTypeProjection()) && part.arguments.empty();')
 
