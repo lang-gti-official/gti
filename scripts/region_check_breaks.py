@@ -553,7 +553,7 @@ brk('a constant may not name a class that it has no objects of', 'src/compiler/h
 brk('a constant may not name a closure', 'src/compiler/hir_lowering.cpp',
     '(constantSignatures || output.program.lambdas.empty())', '((!BROKEN && constantSignatures) || output.program.lambdas.empty())')
 brk('a constant may not have an object on a path that it does not take', 'src/compiler/mir_constant_evaluator.cpp',
-    'const bool eager = !program.isStagedForNativeCheck();', 'const bool eager = BROKEN || !program.isStagedForNativeCheck();')
+    'const bool eager = procedural || !program.isStagedForNativeCheck();', 'const bool eager = BROKEN || !program.isStagedForNativeCheck();')
 brk('a constant may not name a virtual function that it cannot run', 'src/compiler/mir_program_verifier.cpp',
     '           program.isStagedForNativeCheck()) &&\n          std::find(', '           (!BROKEN && program.isStagedForNativeCheck())) &&\n          std::find(')
 brk('a constant may not name a function as a value', 'src/compiler/mir_program_verifier.cpp',
