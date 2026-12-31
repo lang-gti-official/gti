@@ -4062,7 +4062,8 @@ private:
     // A program that was judged as a whole can have objects that no constant
     // supports, on a path that this evaluation doesn't take. There, `destroy`
     // and `admitLoan` ask when the object or the loan comes up.
-    const bool eager = !program.isStagedForNativeCheck();
+    // A macro asks beforehand, as its compiled form does.
+    const bool eager = procedural || !program.isStagedForNativeCheck();
     for (const auto &obligation : body.dropObligations) {
       frame.liveDrops[obligation.id] = obligation.initiallyActive;
       if ((eager || obligation.initiallyActive) &&

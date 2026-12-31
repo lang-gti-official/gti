@@ -33,6 +33,8 @@ def run(engine, main, steps=total):
 # (main, the macro's failure: 2 unsupported type)
 for main, failure in (('null_move.gti', 2), ('null_move_never.gti', 2),
                       ('aggregate_move.gti', 2)):
+    if sys.argv[2:] and main not in sys.argv[2:]:
+        continue
     interpreter, native = run("interpreter", main), run("aot", main)
     assert interpreter[:3] == native[:3], (main, interpreter, native)
     assert interpreter[0] == 65 and int(interpreter[3][2]) == failure, \
