@@ -1080,7 +1080,11 @@ brk('every open type is allowed in a description', TYPES, 'if (scheme->describes
 brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeProjection() && part.arguments.empty();', '             (BROKEN || !part.isAssociatedTypeProjection()) && part.arguments.empty();')
 
 # --- names in a body
-brk('written: a default argument has the names of its call', WRITTEN, 'std::exchange(scope, written->second);', 'BROKEN ? scope : std::exchange(scope, written->second);')
+brk('written: a default argument has the names of its call', WRITTEN, 'std::exchange(scope, *written);', 'BROKEN ? scope : std::exchange(scope, *written);')
+brk('written: the default of a field has the names of the body that runs it', WRITTEN,
+    'return field == fieldDefaults.end() || field->second.owner == running.owner', 'return BROKEN || field == fieldDefaults.end() || field->second.owner == running.owner')
+brk('written: the default of a field knows the lifetimes of its class', WRITTEN,
+    '    scope.lifetimes.clear();\n', '    if (!BROKEN) scope.lifetimes.clear();\n')
 brk('written: a selected branch is left out', WRITTEN, '              !selected.contains(branch.get()))', '              (BROKEN || !selected.contains(branch.get())))')
 brk('written: a value hides a type everywhere', WRITTEN, '            !values.contains(name->name().lexeme) &&', '            !BROKEN && !values.contains(name->name().lexeme) &&')
 brk('written: a called type is a field', WRITTEN, '             value.info.category == ValueCategory::Place;', '             (BROKEN || value.info.category == ValueCategory::Place);',
