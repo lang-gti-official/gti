@@ -1285,7 +1285,8 @@ concreteMirTypeTraits(const MirProgram &program, const SemanticType &type,
 
 // A base constructor's reference formal that a staged initializer may
 // forward: a passive scalar, or a class or enum object that the catalog
-// records as holding no borrowed state of its own.
+// records as holding no borrowed state of its own. The native judgment also
+// follows what the object borrows.
 [[nodiscard]] bool forwardableBaseReferent(const MirProgram &program,
                                            const SemanticType &referent) {
   if (isPassiveScalarValueType(referent))
@@ -1294,7 +1295,8 @@ concreteMirTypeTraits(const MirProgram &program, const SemanticType &type,
       referent.kind != SemanticType::Enum)
     return false;
   const auto traits = concreteMirTypeTraits(program, referent);
-  return traits && !traits->containsBorrowedState;
+  return traits && (program.requiresNativeBorrowProof() ||
+                    !traits->containsBorrowedState);
 }
 
 // Storage owns its element lifetime but carries no external-owner loan. Read

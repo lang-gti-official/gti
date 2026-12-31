@@ -1477,12 +1477,13 @@ private:
   bool constructorUnarmedTransfer = false;
 
   // A forwarded base reference names a passive scalar, or a class or enum
-  // object that holds no borrowed state of its own.
+  // object. The native judgment also follows what that object borrows.
   bool forwardableBaseReferent(const SemanticType &referent) const {
     return isPassiveScalarValueType(referent) ||
            ((referent.kind == SemanticType::Class ||
              referent.kind == SemanticType::Enum) &&
-            !resolvedTraits(referent).containsBorrowedState);
+            (nativeVerification ||
+             !resolvedTraits(referent).containsBorrowedState));
   }
 
   // The formal arguments whose external references the selected constructor

@@ -4306,6 +4306,44 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
          matches(site.instructions.back());
 }
 
+// A reference that a base constructor stores is published under field zero.
+// The body must hand this very reference to the constructor of a base.
+[[nodiscard]] bool publishesForwardedBaseReference(const MirBody &body,
+                                                   const MirLoan &loan) {
+  const auto *shell = body.findPlace(loan.source);
+  if (body.kind != MirBodyKind::Constructor || loan.storedField != 0 ||
+      loan.producedBy == 0 || shell == nullptr ||
+      shell->root != MirPlaceRootKind::Binding ||
+      shell->type.kind != SemanticType::Reference)
+    return false;
+  return std::ranges::any_of(body.blocks, [&](const MirBlock &block) {
+    return std::ranges::any_of(
+        block.instructions, [&](const MirInstruction &stage) {
+          return stage.kind == MirInstructionKind::InitializeBase &&
+                 std::ranges::any_of(
+                     stage.operands, [&](const MirOperand &argument) {
+                       const auto *input =
+                           argument.kind == MirOperandKind::Value
+                               ? mir_detail::definitionFor(body, argument.value)
+                               : nullptr;
+                       const auto *referent =
+                           input != nullptr &&
+                                   input->kind ==
+                                       MirInstructionKind::CallInput &&
+                                   input->constructorInitializer ==
+                                       stage.constructorInitializer &&
+                                   input->hirValue == loan.producedBy &&
+                                   input->operands.size() == 1
+                               ? body.findPlace(input->operands.front().place)
+                               : nullptr;
+                       return referent != nullptr &&
+                              referent->root == MirPlaceRootKind::Binding &&
+                              referent->binding == shell->binding;
+                     });
+        });
+  });
+}
+
 [[nodiscard]] MirVerificationResult verifyMirLoanState(
     const MirBody &body, std::size_t owner, const MirCarrierFlow &carried,
     std::span<const MirPersistentStorageAccess> hidden,
@@ -18833,7 +18871,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           body.loans[loan.parent - 1].storedDependency == loan.storedDependency;
       const bool publishedShellDependency =
           body.kind == MirBodyKind::Constructor &&
-          loan.kind == MirLoanKind::Stored && loan.storedField != 0 &&
+          loan.kind == MirLoanKind::Stored &&
+          (loan.storedField != 0 ||
+           (native && publishesForwardedBaseReference(body, loan))) &&
           loan.escapes && loan.parent == 0 &&
           abstractStoredEntry(body, dependency);
       const auto *source = body.findPlace(loan.source);
