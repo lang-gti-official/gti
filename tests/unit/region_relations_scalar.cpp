@@ -8,12 +8,14 @@
 #include "gti/frontend.h"
 #include "gti/lowered_program_builder.h"
 #include "gti/persistent_declaration.h"
+#include "gti/region_check.h"
 #include "gti/region_relations.h"
 #include "gti/source_loader.h"
 #include "unit_test.h"
 
 #include <algorithm>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 
 GTI_UNIT_TEST(region_relations_scalar_interface) {
@@ -148,4 +150,59 @@ GTI_UNIT_TEST(region_relations_scalar_interface) {
       expect(!row, "the caller sees a row that nothing determined");
   }
   return failures;
+}
+
+// A compiled function that did not prove that it leaves the globals alone may
+// change each of them, so no global can be borrowed while it runs.
+GTI_UNIT_TEST(region_relations_scalar_globals) {
+  using namespace lang;
+  using namespace lang::driver;
+  const auto root = gti_test::temporaryDirectory();
+  // Only the check in force records what an exported function was proven to do.
+  FrontendOptions options;
+  options.borrowCheck.enforce = true;
+  const auto built = Frontend(options).analyze(
+      root / "numbers.gti",
+      "export module numbers; mut int state = 1;\n"
+      "export int read(int& x) { return x; }\n"
+      "export int count(int& x) { state = state + 1; return x + state; }\n");
+  if (!built.canGenerateCode())
+    throw std::runtime_error("invalid producer");
+  const auto lowered = LoweredProgramBuilder().build(
+      built.program, built.semantics, built.hir, built.mir, built.mir, {},
+      TargetInfo::host(), {}, built.nativeRegionProof());
+  if (!lowered.valid())
+    throw std::runtime_error("the producer did not lower");
+  const std::vector<std::string> names{"read", "count"};
+  const auto selected = CompiledScalarUnitBuilder().selectExports(
+      *lowered.program, built.hir.functionInstances().front().sourceUnit,
+      {"numbers", "numbers", "numbers", ""}, names);
+  std::string source = "export module numbers;\n";
+  CompiledDeclarationFacts facts;
+  appendCompiledInterfaceSource(source, selected, facts);
+  const auto facade = root / "api.gti";
+  SourceLoader loader;
+  auto graph = loader.load(root / "main.gti",
+                           "import \"api.gti\"; mut int counter = 4;\n"
+                           "int proven() { return read(counter); }\n"
+                           "int unknown() { return count(counter); }\n"
+                           "int main() { return proven() + unknown(); }",
+                           {}, {{facade.string(), source}});
+  graph.markCompiledScalarInterface(graph.sourceUnitForPath(facade.string()),
+                                    std::move(facts));
+  std::map<std::string, RegionVerdict> verdicts;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    for (const RegionBodyReport &body : checkRegions(hir, mir, schemes).bodies)
+      verdicts[body.name] = body.verdict;
+  };
+  options.inspectionOnly = true;
+  (void)Frontend(options).analyzeLoaded(root / "main.gti", std::move(graph),
+                                        loader.sources());
+  if (verdicts["proven"] == RegionVerdict::Accepted &&
+      verdicts["unknown"] == RegionVerdict::Rejected)
+    return 0;
+  for (const auto &[name, verdict] : verdicts)
+    std::cerr << name << ": " << static_cast<int>(verdict) << '\n';
+  return 1;
 }

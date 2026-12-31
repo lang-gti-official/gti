@@ -87,11 +87,12 @@ FrontendResult analyze(const std::filesystem::path &root,
                        Inspect inspect = {},
                        const std::string &text = application,
                        bool inspectionOnly = true,
-                       SourceDebugProfile debug = SourceDebugProfile::None) {
+                       SourceDebugProfile debug = SourceDebugProfile::None,
+                       const std::string &kit = library) {
   const auto file = root / "kit.gti";
   SourceLoader loader;
-  auto graph = loader.load(root / "main.gti", text, {},
-                           {{file.string(), library}}, {}, std::nullopt,
+  auto graph = loader.load(root / "main.gti", text, {}, {{file.string(), kit}},
+                           {}, std::nullopt,
                            {{.identity = "kit-1",
                              .name = "kit",
                              .packageRoot = root,
@@ -448,6 +449,36 @@ int main() {
   changed.positions = determinedRegionRelations(numbering, {}).positions;
   check("numbered another way", changed, Unsupported, Unsupported);
   check("undetermined", {}, Unsupported, Unsupported);
+  // An interface writes out the lifetimes that its source left to elision. A
+  // body with written ones leaves nothing to its callers, so such a row only
+  // counts without pairs.
+  std::string written = library;
+  const std::string put = "put(mut Slot<_>& slot, View<_> next) {\n"
+                          "  if (100 / next.get() > 0) { slot.set(next); }\n";
+  const auto place = written.find(put);
+  if (place == std::string::npos)
+    return failures + 1;
+  written.replace(
+      place, put.size(),
+      "put<lifetime c, lifetime a, lifetime b>(mut Slot<a>&<c> "
+      "slot, View<b> next) {\n  if (100 / next.get() > slot.get()) {}\n");
+  RegionRelations named;
+  (void)analyze(
+      root, nullptr,
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        for (const RegionBodyReport &body :
+             checkRegions(hir, mir, schemes, true).bodies)
+          if (body.name == "put")
+            named = body.row;
+      },
+      text, true, SourceDebugProfile::None, written);
+  if (!named.determined || !named.pairs.empty() ||
+      named.positions == stored.positions)
+    fail("written lifetimes", "have no numbering of their own");
+  check("written out", named, Accepted, Accepted);
+  named.pairs = stored.pairs;
+  check("written out with a pair", named, Unsupported, Unsupported);
   return failures;
 }
 

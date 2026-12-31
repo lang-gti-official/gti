@@ -1,0 +1,16 @@
+// The class serves callers with a text of any lifetime. The initializer of its
+// field has an object for `static` texts only.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+class View<lifetime a> { public: std::string_view<a> t; View(std::string_view<a> t) : t(t) {} };
+class Marked<A> { mut A* p = nullptr; public: Marked() {} };
+Marked<T> marked<T>(Marked<T> t) requires outlives<T, static> { return t; }
+class Hook<R(A)> { Marked<A> kept = marked(Marked<A>()); public: Hook() {} int run(A a) { return 0; } };
+int main() {
+  Hook<int(View<_>)> hook{};
+  std::string own{"text"};
+  return hook.run(View<_>(own.view()));
+}
