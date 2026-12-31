@@ -1062,7 +1062,7 @@ private:
     if (local == writes.locals.end() || !naming)
       return {};
     const std::optional<Typed> written =
-        types.written(*naming, *local->second.type);
+        types.written(*naming, *local->second.type, &type);
     if (!written)
       return {};
     if (!sameShape(written->type, type) ||

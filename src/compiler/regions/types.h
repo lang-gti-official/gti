@@ -419,9 +419,11 @@ public:
   writtenCallable(const SemanticType &signature);
 
   // LC-3: a type written in a body with this signature, for its instance. Its
-  // own lifetimes have numbers beyond the signature's.
-  [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
-                                             const RegionType &type);
+  // own lifetimes have numbers beyond the signature's. `local` is the type of
+  // the variable that it is written for.
+  [[nodiscard]] std::optional<Typed>
+  written(const SignatureShape &body, const RegionType &type,
+          const SemanticType *local = nullptr);
   // What written bounds ask of that instance: one lifetime outlives another.
   [[nodiscard]] std::vector<std::pair<Region, Region>>
   writtenBounds(const SignatureShape &body,
