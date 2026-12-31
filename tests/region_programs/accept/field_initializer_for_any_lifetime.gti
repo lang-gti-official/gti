@@ -1,0 +1,14 @@
+// The object in the field's initializer is for any lifetime, as the class is.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+class View<lifetime a> { public: std::string_view<a> t; View(std::string_view<a> t) : t(t) {} };
+class Marked<A> { mut A* p = nullptr; public: Marked() {} };
+Marked<T> marked<T>(Marked<T> t) { return t; }
+class Hook<R(A)> { Marked<A> kept = marked(Marked<A>()); public: Hook() {} int run(A a) { return 0; } };
+int main() {
+  Hook<int(View<_>)> hook{};
+  std::string own{"text"};
+  return hook.run(View<_>(own.view()));
+}

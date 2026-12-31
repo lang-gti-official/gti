@@ -1291,7 +1291,7 @@ brk('every body is also for callables of any lifetime', CHECK,
     '    if (any == had)\n      return false;\n', '    if (BROKEN && had)\n      return false;\n    if (BROKEN && signature != signatures.end() && signature->second && signature->second->passesCallables)\n      any = true;\n    if (any == had)\n      return false;\n')
 brk('a need that is new for such callables is no reason', CHECK,
     '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n',
-    unnoticed='a callable that is kept can give back nothing borrowed yet (GTI-S2046, GTI-S2093)')
+    unnoticed='the shape for one lifetime relates all that this one does, so its callers provide it already')
 brk('a call may mix callables of one and of any lifetime', BODY,
     '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n',
     unnoticed='what the callee needs also ties such callables, and no program was found where it does not')
@@ -1308,8 +1308,7 @@ brk('every object made without a constructor in the MIR runs no code', GLOBALS,
 brk('a function type keeps its numbers at each place of a signature', TYPES,
     '  separateSignatures(type);\n', '  if (!BROKEN) separateSignatures(type);\n')
 brk('a compiled function that proved nothing touches no global', GLOBALS,
-    '          if (!program.importedWithoutAmbientStorage(callee->id))\n', '          if (!BROKEN && !program.importedWithoutAmbientStorage(callee->id))\n',
-    unnoticed='only the project test compiled_global_borrows uses a compiled library')
+    '          if (!program.importedWithoutAmbientStorage(callee->id))\n', '          if (!BROKEN && !program.importedWithoutAmbientStorage(callee->id))\n')
 brk('code of another part of the program changes no global of a library', GLOBALS,
     '      if (any || effects.accesses.chosenElsewhere)\n', '      if (!BROKEN && (any || effects.accesses.chosenElsewhere))\n')
 brk('a conflict is left to a program that never follows', CHECK,
@@ -1345,8 +1344,7 @@ brk('a virtual method that calls itself keeps the numbers of its other signature
         : known ? generateInOtherShape(key, *known) : GeneratedBody{};\n""")
 
 brk('a compiled body that asks something may have written its lifetimes or not', BODY,
-    '        if (!needs && row->pairs.empty() && !row->lends) {\n', '        if (!needs && (BROKEN || row->pairs.empty()) && !row->lends) {\n',
-    unnoticed='only a package has a row with needs, and its signature comes from the same source, so the first comparison fits')
+    '        if (!needs && row->pairs.empty() && !row->lends) {\n', '        if (!needs && (BROKEN || row->pairs.empty()) && !row->lends) {\n')
 
 brk('a library vouches for a function that the check did not settle', 'src/compiler/compiled_scalar_unit.cpp',
     '  if (!row || !row->determined)\n    return {};\n  if (!row->pairs.empty())',
