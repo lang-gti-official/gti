@@ -1789,6 +1789,11 @@
    "name": "i1573_swapped_class_alias_ok",
    "got": "reject",
    "report": "#1573"
+  },
+  {
+   "name": "global_ends_before_reader",
+   "got": "reject",
+   "report": "today's rule wants a view with a static owner; RFC 0021 accepts it"
   }
  ],
  "new": [
@@ -1866,11 +1871,6 @@
    "name": "i1219_awaited_object_owner_unchanged",
    "got": "reject",
    "report": "an older rule refuses it before the bodies are checked (GTI-S2017); it stays in force with the new checker (#1219)"
-  },
-  {
-   "name": "global_ends_before_reader",
-   "got": "accept",
-   "report": "accepting it is right: `text` is an immutable global and globals are never destroyed. The expected error is a rule of today's checker, and the Rust twin uses locals of `main`"
   },
   {
    "name": "i1351_callable_keeps_enum",
