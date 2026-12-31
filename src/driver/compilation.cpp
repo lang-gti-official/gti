@@ -176,9 +176,13 @@ analyzeOnce(const CompilationRequest &request, CompilationInputs inputs,
         bool before = worker::allowSaving(false);
         ~Unsaved() { worker::allowSaving(before); }
       } unsaved;
-      return Frontend(checked).analyzeLoaded(
-          request.entry(), inputs.sourceGraph, inputs.sources,
-          inputs.diagnostics, inputs.sourceValid);
+      // A package's compiled bodies must not stand in for its sources, which
+      // `records` would let them do.
+      auto graph = inputs.sourceGraph;
+      graph.clearVerifiedPackageBodies();
+      return Frontend(checked).analyzeLoaded(request.entry(), std::move(graph),
+                                             inputs.sources, inputs.diagnostics,
+                                             inputs.sourceValid);
     });
   // What a package or an earlier build defines is judged above, with everything
   // else. Here its rows stand in for it.
@@ -345,6 +349,14 @@ FrontendResult detail::analyzeForArtifact(
     const CompilationRequest &request, CompilationInputs inputs,
     ProgressObserver *progress,
     std::shared_ptr<const CheckedPackageEntries> application) {
+  // A library has to prove each of its bodies, and no program that uses it can
+  // define a function for it. Ask for the definitions at once, so that the
+  // error names the missing function and not the body that calls it.
+  if (request.borrowCheck().needsProof() && request.applicationBodies() &&
+      !request.requiresFunctionDefinitions())
+    return analyzeForArtifact(request.withDefinitionClosure(),
+                              std::move(inputs), progress,
+                              std::move(application));
   return analyze(request, std::move(inputs), progress, true,
                  request.backend() == BackendKind::Llvm,
                  std::move(application));

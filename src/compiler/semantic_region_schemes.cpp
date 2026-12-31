@@ -192,6 +192,9 @@ void collectRegions(const RegionType &type,
 struct CapabilityUse {
   RegionVariance variance = RegionVariance::Unused;
   bool held = false;
+  // The end of the value destroys one of the argument's (LC-8), which no
+  // member and no written destructor shows.
+  bool destroyed = false;
 };
 
 [[nodiscard]] CapabilityUse capabilityUse(CompilerCapabilityTypeKind kind) {
@@ -206,7 +209,7 @@ struct CapabilityUse {
   case CompilerCapabilityTypeKind::UniqueOwner:
   // LC-4: a task has the variance of its result.
   case CompilerCapabilityTypeKind::AsyncTask:
-    return {RegionVariance::Covariant, true};
+    return {RegionVariance::Covariant, true, true};
   // A signature describes a call; the pointer keeps no argument or result.
   case CompilerCapabilityTypeKind::FunctionPointer:
     return {RegionVariance::Covariant, false};
@@ -214,16 +217,18 @@ struct CapabilityUse {
   case CompilerCapabilityTypeKind::OptionalStorage:
   case CompilerCapabilityTypeKind::PolymorphicStorage:
   case CompilerCapabilityTypeKind::ThreadHandle:
-  case CompilerCapabilityTypeKind::AtomicStorage:
   case CompilerCapabilityTypeKind::MutexStorage:
-  case CompilerCapabilityTypeKind::MutexLockToken:
   case CompilerCapabilityTypeKind::SharedOwner:
+    return {RegionVariance::Invariant, true, true};
+  // Scalars, names of a value that another object owns, and storage whose
+  // owner has to destroy what it put there.
+  case CompilerCapabilityTypeKind::AtomicStorage:
+  case CompilerCapabilityTypeKind::MutexLockToken:
   case CompilerCapabilityTypeKind::UninitializedStorage:
   case CompilerCapabilityTypeKind::AsyncWaker:
   case CompilerCapabilityTypeKind::AsyncTaskGroup:
     return {RegionVariance::Invariant, true};
   }
-  return {RegionVariance::Invariant, true};
 }
 
 } // namespace
@@ -2787,20 +2792,28 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
       lambda.lexicalFunction == nullptr
           ? nullptr
           : impl.semanticModel.findFunction(*lambda.lexicalFunction);
+  const ConstructorInfo *constructor =
+      enclosing != nullptr || lambda.lexicalConstructor == nullptr
+          ? nullptr
+          : impl.semanticModel.findConstructor(*lambda.lexicalConstructor);
   const ClassId owner = lambda.ownerClass != 0 ? lambda.ownerClass
                         : enclosing != nullptr ? enclosing->ownerClass
                                                : 0;
   Frame frame = ownerFrame(scheme, owner);
   current = &scheme.regions;
   static const std::vector<GenericParameterInfo> none;
-  const auto &parameters =
-      enclosing != nullptr ? enclosing->genericParameters : none;
+  const auto &parameters = enclosing != nullptr ? enclosing->genericParameters
+                           : constructor != nullptr
+                               ? constructor->genericParameters
+                               : none;
   for (const GenericParameterInfo &parameter : parameters)
     if (!parameter.value)
       scheme.typeParameters.push_back(
           {.id = parameter.id, .pack = parameter.pack});
   if (enclosing != nullptr && enclosing->declaration != nullptr)
     addLifetimes(enclosing->declaration->lifetimeParameters(), frame);
+  if (constructor != nullptr)
+    addLifetimes(lambda.lexicalConstructor->lifetimeParameters(), frame);
   const Scope scope(impl,
                     enclosing != nullptr ? enclosing->sourceUnit
                     : owner != 0         ? impl.classInfo(owner).sourceUnit
@@ -3256,14 +3269,16 @@ void SemanticVisitor::Impl::RegionSchemes::describeMembers(Key key,
                            info.fields.empty() && info.bases.empty() &&
                            info.staticFields.empty();
     // Destroying a task destroys the variables of its body, which can use all
-    // that the task borrows.
-    scheme.destructor = {.written =
-                             info.compilerCapability ==
-                                 CompilerCapabilityTypeKind::AsyncTask ||
-                             (info.destructor.has_value() &&
+    // that the task borrows. The other types of the compiler only destroy what
+    // they hold.
+    const bool task =
+        info.compilerCapability == CompilerCapabilityTypeKind::AsyncTask;
+    scheme.destructor = {
+        .written =
+            use.destroyed || (info.destructor.has_value() &&
                               info.destructor->declaration != nullptr &&
                               info.destructor->declaration->body() != nullptr),
-                         .unobserved = info.unobservedDrop};
+        .unobserved = info.unobservedDrop || (use.destroyed && !task)};
     const ClassTypeInfo *published =
         impl.semanticModel.findClassType(key.second);
     if (published == nullptr)
@@ -4002,6 +4017,10 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     owner = lambda->ownerClass;
     if (lambda->lexicalFunction != nullptr)
       function = impl.semanticModel.findFunction(*lambda->lexicalFunction);
+    else if (lambda->lexicalConstructor != nullptr)
+      if (const ConstructorInfo *constructor =
+              impl.semanticModel.findConstructor(*lambda->lexicalConstructor))
+        parameters = &constructor->genericParameters;
     break;
   }
   case Kind::Constructor: {

@@ -1109,7 +1109,7 @@ public:
           continue;
         }
         MirBody replay = *body;
-        if (rewriteMirUnreachableBlock(replay, index + 1)) {
+        if (rewriteMirUnreachableBlock(replay, index + 1, &context.program)) {
           // A block may already be inert. Include derived facts and debug
           // metadata in the comparison because the rewrite also repairs them.
           if (replay == *body) {

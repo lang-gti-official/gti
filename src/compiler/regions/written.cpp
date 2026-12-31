@@ -746,16 +746,34 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
           const auto *call = exprAs<Call>(label.value.get());
           const auto *path = exprAs<QualifiedName>(call ? call->callee().get()
                                                         : label.value.get());
-          if (!path || !path->ownerType())
+          if (!path)
             continue;
-          addType(*path->ownerType(), found.judged);
+          if (path->ownerType())
+            addType(*path->ownerType(), found.judged);
+          for (const Token &segment : path->name().segments)
+            found.judged.insert(&segment);
           found.judged.insert(path);
         }
-  // A variable of this body is no type of its name.
+  // A variable of this body is no type of its name. A body around it searches
+  // its text, too, and knows only its own variables.
   std::unordered_set<SymbolId> bound;
-  for (const HirBinding &binding : body.bindings)
+  for (const HirBinding &binding : body.bindings) {
     if (binding.info.symbol != 0)
       bound.insert(binding.info.symbol);
+    if (binding.variable)
+      found.judged.insert(&binding.variable->name());
+    if (binding.parameter)
+      found.judged.insert(&binding.parameter->name);
+    if (binding.payloadPattern)
+      found.judged.insert(&*binding.payloadPattern);
+  }
+  if (closure && closure->source) {
+    for (const LambdaCaptureInfo &capture : closure->captures)
+      if (capture.bindingSymbol != 0)
+        bound.insert(capture.bindingSymbol);
+    for (const LambdaCapture &capture : closure->source->captures())
+      found.judged.insert(&capture.name);
+  }
   for (const HirValue &value : body.values)
     if (const auto *name = exprAs<Variable>(value.source);
         name && bound.contains(value.symbol)) {

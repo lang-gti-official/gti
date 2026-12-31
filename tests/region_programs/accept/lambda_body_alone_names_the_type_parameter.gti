@@ -1,0 +1,27 @@
+// The lambda's signature doesn't name `F`, but a type in its body does. The
+// variable's own type says what `F` stands for there.
+import std.functional;
+import std.memory;
+
+class Adder<lifetime data> {
+public:
+  int&<data> base;
+  Adder(int&<data> base) : base(base) {}
+  int operator()() { return this.base; }
+};
+
+int run<F, lifetime e>(F&<e> target) {
+  auto f = [](std::erased_object&<e> object) -> int {
+    unsafe {
+      F&<e> callable = std::restore_ref<F>(object);
+      return callable();
+    }
+  };
+  return f(std::erase_ref(target));
+}
+
+int main() {
+  int n = 2;
+  Adder a{n};
+  return run(a) - 2;
+}

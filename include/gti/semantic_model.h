@@ -1168,6 +1168,8 @@ struct LambdaInfo {
   std::vector<bool> inferredParameters;
   std::optional<SemanticType> environmentType;
   const FunctionDecl *lexicalFunction = nullptr;
+  // The constructor around it, whose initializers and body can both have one.
+  const ConstructorDecl *lexicalConstructor = nullptr;
   const Lambda *declaration = nullptr;
   // The lambda's type in the body that analyzed it. A model records one
   // LambdaInfo per written lambda, but a lambda written in generic code has

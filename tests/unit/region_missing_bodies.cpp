@@ -257,3 +257,36 @@ GTI_UNIT_TEST(region_constants_missing_body_stays) {
          last.diagnostics);
   return failures;
 }
+
+// The refusal says which body it lacked, so that the request can be repeated
+// with it.
+GTI_UNIT_TEST(region_constants_missing_body_is_named) {
+  const Files files;
+  const auto program = files.analyze({}, false);
+  expect(program.semanticValid, "the program is valid", program.diagnostics);
+  auto prefix = program.program.declarations();
+  prefix.resize(prefix.size() - 2); // `main` and `pass`
+  auto builder = visitorFor(program, TrustedBodyAnalysis::Complete, true);
+  const auto preamble = builder.buildPreamble(Program(prefix));
+  expect(preamble != nullptr, "no preamble", builder.errors());
+  if (failures != 0)
+    return failures;
+  const std::string name = "readable_dereference_declaration";
+  auto &session = (*preamble->state).*expose(SessionKey{});
+  expect(std::erase_if(session.preambleBodies,
+                       [&](const auto &body) {
+                         return body.first->name().lexeme == name;
+                       }) == 1,
+         "the library has no such function");
+  auto warm = visitorFor(program, TrustedBodyAnalysis::Reachable, true);
+  warm.adoptPreamble(preamble, prefix.size());
+  (void)warm.check(program.program);
+  const auto missing = warm.bodiesMissingInConstants();
+  expect(std::ranges::any_of(missing,
+                             [&](const FunctionDecl *body) {
+                               return body->name().lexeme == name;
+                             }),
+         "the refusal names " + std::to_string(missing.size()) +
+             " other bodies");
+  return failures;
+}

@@ -630,6 +630,54 @@ int alternative(const HirProgram &hir, MirProgram &mir, std::string_view name) {
   return edits;
 }
 
+// Two fields of a struct are apart, two members of a union are not. A field
+// that the object's class does not have is no place at all.
+GTI_UNIT_TEST(region_check_forged_union_members) {
+  const std::string source = R"(
+union Number { mut int whole; mut uint32_t bits; };
+struct Pair { mut int whole = 0; mut uint32_t bits = 0u32; Pair() = default; };
+struct Low { mut int first = 0; Low() = default; };
+struct High : public Low { mut int second = 0; High() = default; };
+int keep(mut Pair& pair) { int& whole = pair.whole; pair.bits = 2u32; return whole; }
+int inherited(mut High& high) { int& first = high.first; high.second = 2; return first; }
+int main() { Number number{}; mut Pair pair{}; mut High high{}; return keep(pair) + inherited(high); }
+)";
+  std::size_t replaced = 0;
+  const Edit members = [&](const HirProgram &hir, MirProgram &mir) {
+    const auto fields = [&](std::string_view name) {
+      for (const auto &owner : hir.classInstances())
+        if (owner.source && owner.source->name().lexeme == name)
+          return mir.findClassByType(owner.type)->declaredFields;
+      throw std::runtime_error("the fixture lost a type");
+    };
+    const auto to = fields("Number");
+    for (const auto &[body, from] :
+         {std::pair{"keep", fields("Pair")}, {"inherited", fields("High")}})
+      for (MirPlace &place : bodyOf(hir, mir, body).places)
+        for (auto &part : place.projections)
+          if (part.kind == MirProjectionKind::Field &&
+              part.field == from.back().symbol) {
+            part.field = to.back().symbol;
+            ++replaced;
+          }
+  };
+  int edits = 0;
+  const int failures =
+      check("fields of a struct", source,
+            {{"keep", accepted}, {"inherited", accepted}}) +
+      check("the struct as a union", source,
+            {{"keep", rejected}, {"inherited", accepted}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              edits = alternative(hir, mir, "Pair");
+            }) +
+      check(
+          "members of another type", source,
+          {{"keep", unsupported, "a field that its class does not have"},
+           {"inherited", unsupported, "a field that its class does not have"}},
+          members);
+  return failures + (edits != 1) + (replaced < 2);
+}
+
 GTI_UNIT_TEST(region_check_alternative_receiver) {
   const std::string source = R"(
 class Item { public: mut int value = 0; Item() = default;
@@ -4755,6 +4803,269 @@ int main() {
                {}, {}, true) != 0;
 }
 
+// A reference field of an enum without a copy takes only the address of its
+// argument. The field has its borrow from there on: what the initializer list
+// evaluates before it is free, and what comes after it is not.
+GTI_UNIT_TEST(region_check_address_for_a_field) {
+  const std::string tree = R"(
+import std.memory;
+import std.utility;
+enum Tree { leaf, node(std::unique_ptr<int> value), };
+void change(mut Tree& tree) { tree = Tree::leaf; }
+void see(const Tree* tree) {}
+void look(Tree& tree) {}
+)";
+  return check("the address for a reference field", tree + R"(
+class Whole { mut Tree& tree; public: Whole(mut Tree& tree) : tree((tree)) {} };
+class Read { Tree& tree; public: Read(Tree& tree) : tree(tree) {} };
+class Earlier {
+  Tree* at = nullptr; mut Tree& tree;
+public:
+  Earlier(mut Tree& tree) : at(&tree), tree(tree) {}
+};
+class Later {
+  mut Tree& tree; Tree* at = nullptr;
+public:
+  Later(mut Tree& tree) : tree(tree), at(&tree) {}
+};
+class Inside {
+  mut Tree& tree;
+public:
+  Inside(mut Tree& tree) : tree(tree) { see(&tree); change(this.tree); }
+};
+class Base { public: mut Tree& tree; Base(mut Tree& tree) : tree(tree) {} };
+class Derived : public Base { public: Derived(mut Tree& tree) : Base(tree) {} };
+class DerivedInside : public Base {
+public:
+  DerivedInside(mut Tree& tree) : Base(tree) { see(&tree); change(this.tree); }
+};
+int lent_before() {
+  mut Tree tree = Tree::leaf;
+  Tree& other = tree;
+  mut Whole whole{tree};
+  look(other);
+  return 0;
+}
+int main() {
+  mut Tree tree = Tree::leaf;
+  { mut Whole one{tree}; }
+  { mut Earlier one{tree}; }
+  { mut Derived one{tree}; }
+  { Read one{tree}; }
+  return 0;
+}
+)",
+               {{"Whole::constructor", accepted},
+                {"Read::constructor", accepted},
+                {"Earlier::constructor", accepted},
+                {"Later::constructor", rejected},
+                {"Inside::constructor", rejected},
+                {"Base::constructor", accepted},
+                {"Derived::constructor", accepted},
+                {"DerivedInside::constructor", rejected},
+                {"lent_before", rejected},
+                {"main", accepted}},
+               {}, {}, true) +
+         // Both fields would have the only mutable borrow.
+         check("one argument for two fields", tree + R"(
+class Two {
+  mut Tree& first; mut Tree& second;
+public:
+  Two(mut Tree& tree) : first(tree), second(tree) {}
+};
+int main() { return 0; }
+)",
+               {{"Two::constructor", rejected}}, {}, {}, true);
+}
+
+// MIR has its own list of what a cleanup runs. A destructor in it that the
+// lifetimes know nothing of would leave a borrow of the value unchecked.
+GTI_UNIT_TEST(region_check_cleanup_without_its_destructor) {
+  const std::string source = R"(
+import std.memory;
+import std.string;
+import std.vector;
+class Flat { public: std::string_view name; Flat(std::string_view name) : name(name) {} };
+class Loud { public: Loud() {} ~Loud() {} };
+void loud() { Loud one = Loud(); }
+void counted() { std::shared_ptr<int> one = std::make_shared<int>(3); }
+int main() {
+  mut std::string text{"a text"};
+  mut std::shared_ptr<Flat> kept{};
+  kept = std::make_shared<Flat>(Flat(text.view()));
+  mut std::vector<Flat> list{};
+  list.push_back(Flat(text.view()));
+  loud();
+  counted();
+  return 0;
+}
+)";
+  const Edit another = [](const HirProgram &hir, MirProgram &mir) {
+    const auto &from = bodyOf(hir, mir, "loud").dropObligations;
+    auto &to = const_cast<std::vector<MirDropObligation> &>(
+        bodyOf(hir, mir, "counted").dropObligations);
+    if (from.empty() || to.empty() || !from.front().dropType.destructor)
+      throw std::runtime_error("no cleanup to change");
+    for (MirDropObligation &duty : to)
+      duty.dropType.destructor = from.front().dropType.destructor;
+  };
+  return check(
+             "cleanups", source,
+             {{"loud", accepted}, {"counted", accepted}, {"main", accepted}}) +
+         check("a cleanup with another destructor", source,
+               {{"loud", accepted},
+                {"counted", unsupported,
+                 "a type whose destructor the lifetimes do not know of"}},
+               another);
+}
+
+// The address of a place is a read of it, wherever the place is. For one behind
+// a raw pointer, it is a read of the pointer.
+GTI_UNIT_TEST(region_check_addresses) {
+  return check("addresses", R"(
+struct Pair { mut int32_t left = 1; mut int32_t right = 2; Pair() = default; };
+mut int32_t counter = 1;
+mut Pair both{};
+
+bool local() {
+  mut int32_t x = 1;
+  mut int32_t& lent = x;
+  bool same = &x == &x;
+  lent = 2;
+  return same;
+}
+void global() {
+  mut int32_t& lent = counter;
+  int32_t* at = &counter;
+  lent = 2;
+}
+void global_field() {
+  mut int32_t& lent = both.left;
+  int32_t* at = &both.left;
+  lent = 2;
+}
+void field() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.left;
+  lent = 2;
+}
+void whole_of_a_field() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  Pair* at = &p;
+  lent = 2;
+}
+void element(int32_t i) {
+  mut int32_t cells[3] = {1, 2, 3};
+  mut int32_t& lent = cells[0];
+  int32_t* at = &cells[i];
+  lent = 2;
+}
+class Holder {
+  mut int32_t own = 1;
+public:
+  Holder() {}
+  void member() mut {
+    mut int32_t& lent = this.own;
+    int32_t* at = &this.own;
+    lent = 2;
+  }
+};
+void behind_a_reference(mut Pair& p) {
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.left;
+  lent = 2;
+}
+void captured() {
+  mut int32_t x = 1;
+  mut auto run = [mut &x]() -> void {
+    mut int32_t& lent = x;
+    int32_t* at = &x;
+    lent = 2;
+  };
+  run();
+}
+void pointer_itself() {
+  mut Pair p{};
+  mut Pair* to = &p;
+  mut Pair*& lent = to;
+  unsafe {
+    int32_t* at = &to->left;
+  }
+  lent = nullptr;
+}
+void looks() {
+  mut int32_t x = 1;
+  int32_t& lent = x;
+  int32_t* at = &x;
+  int32_t seen = lent;
+}
+void beside() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.right;
+  lent = 2;
+}
+int main() { return 0; }
+)",
+               {{"local", rejected, "a read"},
+                {"global", rejected, "global storage"},
+                {"global_field", rejected, "global storage"},
+                {"field", rejected, "a read"},
+                {"whole_of_a_field", rejected, "a read"},
+                {"element", rejected, "a read"},
+                {"Holder::member", rejected, "a read"},
+                {"behind_a_reference", rejected, "a read"},
+                {"closure 1", rejected, "a read"},
+                {"pointer_itself", rejected, "a read"},
+                {"looks", accepted},
+                {"beside", accepted}}) != 0;
+}
+
+// An instruction that names a place without a rule for it is an error, not
+// something that borrows nothing.
+GTI_UNIT_TEST(region_check_places_without_a_rule) {
+  const std::string source = R"(
+int make() {
+  mut int before = 4;
+  int seen = before;
+  return seen;
+}
+int main() { return make(); }
+)";
+  int failures = check("places as written", source, {{"make", accepted}});
+  std::size_t changed = 0;
+  const auto edit = [&](bool destination) -> Edit {
+    return [&, destination](const HirProgram &hir, MirProgram &mir) {
+      for (MirBlock &block : bodyOf(hir, mir, "make").blocks)
+        for (MirInstruction &one : block.instructions)
+          if (!one.tombstone && one.kind == MirInstructionKind::Load &&
+              !one.operands.empty() && one.operands.front().place != 0) {
+            if (destination)
+              one.destination = one.operands.front().place;
+            else
+              one.kind = MirInstructionKind::AllocateObject;
+            ++changed;
+            return;
+          }
+    };
+  };
+  failures +=
+      check("a destination of a read", source,
+            {{"make", unsupported, "with a destination that is not filled"}},
+            edit(true));
+  failures +=
+      check("an operand of an allocation", source,
+            {{"make", unsupported, "with a place that nothing accesses"}},
+            edit(false));
+  if (changed != 2) {
+    std::cerr << changed << " instructions changed\n";
+    ++failures;
+  }
+  return failures;
+}
+
 // A call through a function pointer gets and gives what its signature says, as
 // if nothing were written in it. What the function needs beyond that is lost at
 // such a call, so the pointer to it is not judged where it is made.
@@ -6587,6 +6898,123 @@ GTI_UNIT_TEST(region_check_destruction_of_types) {
         expect("boxed", true, {true}, false, "nest too deeply");
         return failures;
       });
+}
+
+// A destructor that promises not to look at the elements still destroys them.
+// Raw pointers to them say nothing, only the type arguments do.
+GTI_UNIT_TEST(region_check_destruction_behind_pointers) {
+  return askTypes(
+      R"(
+import std.memory;
+import std.mutex;
+import std.string;
+class View<lifetime a> { public: std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {} };
+class Peek<lifetime a> { public: std::string_view<a> value;
+  Peek(std::string_view<a> value) : value(value) {} ~Peek() { auto last = this.value.size(); } };
+interface Look<lifetime a> { int look(int&<a> at); };
+[[unsafe_drop_unobserved]] class Keep<T> { mut T* at = nullptr;
+  public: Keep() {} ~Keep() {} };
+class Chain<T> { mut Keep<Chain<T>> next; mut Keep<T> item;
+  public: Chain() {} };
+[[unsafe_drop_unobserved]] class Fixed<lifetime a> { mut Peek<a>* at = nullptr;
+  public: Fixed() {} ~Fixed() {} };
+[[unsafe_drop_unobserved]] class FixedView<lifetime a> {
+  mut View<a>* at = nullptr; public: FixedView() {} ~FixedView() {} };
+[[unsafe_drop_unobserved]] class Cursor<lifetime a> {
+  mut const Peek<a>* at = nullptr; public: Cursor() {} ~Cursor() {} };
+struct Slot<lifetime a> { mut std::uninitialized<Peek<a>> raw{}; Slot() {} };
+[[unsafe_drop_unobserved]] class Stored<lifetime a> { mut Slot<a> slot{};
+  public: Stored() {} ~Stored() {} };
+class Leaks<lifetime a> { mut Peek<a>* at = nullptr; public: Leaks() {} };
+class Shape<lifetime a> { public: std::string_view<a> value;
+  Shape(std::string_view<a> value) : value(value) {}
+  virtual int sides() { return 0; } };
+int lockedShape(std::mutex<Shape<_>>& x) { return 0; }
+int lockedShapes(std::mutex<Shape<_>[2]>& x) { return 0; }
+int sharedShape(std::shared_ptr<Shape<_>>& x) { return 0; }
+int fixed(Fixed<_>& x) { return 0; }
+int fixedView(FixedView<_>& x) { return 0; }
+int cursor(Cursor<_>& x) { return 0; }
+int stored(Stored<_>& x) { return 0; }
+int leaks(Leaks<_>& x) { return 0; }
+int lockedPlain(std::mutex<View<_>>& x) { return 0; }
+int locked(std::mutex<Peek<_>>& x) { return 0; }
+int quiet(Keep<View<_>>& x) { return 0; }
+int loud(Keep<Peek<_>>& x) { return 0; }
+int twice(Keep<Keep<Peek<_>>>& x) { return 0; }
+int any(Keep<Look<_>>& x) { return 0; }
+int shared(std::shared_ptr<Peek<_>>& x) { return 0; }
+int plain(std::shared_ptr<View<_>>& x) { return 0; }
+int chain(Chain<View<_>>& x) { return 0; }
+int loudChain(Chain<Peek<_>>& x) { return 0; }
+int main() { return 0; }
+)",
+      [](regions::TypeTable &types, const Named &named) {
+        int failures = 0;
+        for (const auto &[name, destroys] :
+             {std::pair("quiet", false), std::pair("loud", true),
+              std::pair("twice", true), std::pair("any", true),
+              std::pair("shared", true), std::pair("plain", false),
+              std::pair("chain", false), std::pair("loudChain", true),
+              std::pair("lockedShape", false), std::pair("lockedShapes", false),
+              std::pair("sharedShape", true), std::pair("fixed", true),
+              std::pair("fixedView", false), std::pair("cursor", false),
+              std::pair("stored", true), std::pair("leaks", false),
+              std::pair("lockedPlain", false), std::pair("locked", true)}) {
+          const SemanticType type =
+              named(name).parameterTypes.front().arguments[0];
+          // Both answers decide whether the end of a variable counts.
+          if (types.destroys(type) != destroys ||
+              types.observed(type) != std::vector{destroys}) {
+            std::cerr << name << ": another destruction "
+                      << types.destroys(type) << '\n';
+            ++failures;
+          }
+        }
+        return failures;
+      });
+}
+
+// The object behind the pointer may end before what its destructor reads, and
+// without such a destructor nothing is read.
+GTI_UNIT_TEST(region_check_shared_owner_ends) {
+  return check("shared owner ends", R"(
+import std.memory;
+import std.string;
+import std.utility;
+class View<lifetime a> { public: std::string_view<a> value;
+  View(std::string_view<a> value) : value(value) {} };
+class Peek<lifetime a> { public: std::string_view<a> value;
+  Peek(std::string_view<a> value) : value(value) {} ~Peek() { auto last = this.value.size(); } };
+[[unsafe_drop_unobserved]] class Keep<T> { mut T* at = nullptr;
+  public: Keep() {} ~Keep() {} void hold(T value) mut {} };
+void take(std::shared_ptr<Peek<_>> given) {}
+int held() { mut Keep<Peek<_>> kept{}; std::string x{"one"}; kept.hold(Peek<_>(x.view()));
+  return 0; }
+int heldQuietly() { mut Keep<View<_>> kept{}; std::string x{"one"};
+  kept.hold(View<_>(x.view())); return 0; }
+int late() { mut std::shared_ptr<Peek<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); return 0; }
+int inOrder() { std::string x{"one"}; mut std::shared_ptr<Peek<_>> kept{};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); return 0; }
+int quiet() { mut std::shared_ptr<View<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<View<_>>(View<_>(x.view())); return 0; }
+int givenAway() { mut std::shared_ptr<Peek<_>> kept{}; std::string x{"one"};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); take(std::move(kept));
+  return 0; }
+int changed() { mut std::string x{"one"}; mut std::shared_ptr<Peek<_>> kept{};
+  kept = std::make_shared<Peek<_>>(Peek<_>(x.view())); x = std::string("two"); return 0; }
+int main() { return held() + heldQuietly() + late() + inOrder() + quiet() +
+  givenAway() + changed(); }
+)",
+               {{"held", rejected},
+                {"heldQuietly", accepted},
+                {"late", rejected},
+                {"inOrder", accepted},
+                {"quiet", accepted},
+                {"givenAway", accepted},
+                {"changed", rejected, "conflicts with a borrow"}});
 }
 
 // LC-4: a type that is taken by something that is taken is given.
@@ -11583,6 +12011,8 @@ async int v_moved() {
   v.clear();
   return 0;
 }
+int wipe(mut std::string& s) { s.clear(); return 1; }
+async int v_same_statement() { mut std::string s{"a text"}; return await size(s) + wipe(s); }
 async int v_callable() {
   int by = 2;
   mut std::function<std::task<int>(int)> f{async [by](int n) -> int { await std::async::yield_now(); return n * by; }};
@@ -11629,6 +12059,7 @@ async int main() { Server s{std::function<std::task<int>()>(async []() -> int { 
                {{"v_twice", accepted},
                 {"v_after", accepted},
                 {"v_moved", accepted},
+                {"v_same_statement", accepted},
                 {"v_callable", accepted},
                 {"w_pending", rejected},
                 {"w_moved_text", rejected},
@@ -11645,6 +12076,40 @@ async int main() { Server s{std::function<std::task<int>()>(async []() -> int { 
                 {"w_given", rejected},
                 {"w_callable_escapes", rejected}},
                {}, {}, true);
+}
+
+// Code generation splits an async body into resumable parts. What the check
+// says is about the body before that.
+GTI_UNIT_TEST(region_check_resumed_body) {
+  const std::string source = R"(
+import std.async;
+async int one() { await std::async::yield_now(); return 1; }
+async int main() { return await one(); }
+)";
+  return check("a resumed body", source,
+               {{"one", unsupported, "the resumed form of an async body"},
+                {"main", unsupported}},
+               [](const HirProgram &hir, MirProgram &mir) {
+                 bodyOf(hir, mir, "one").asyncResume = true;
+               });
+}
+
+// A closure with `auto` parameters has one type for each kind of argument, with
+// the same captures. Types with other captures are not related that way.
+GTI_UNIT_TEST(region_check_generic_closure_captures) {
+  const std::string source = R"(
+int run(int& x) { auto f = [&x](n) { return x + int(n); }; return f(1) + f(2u64); }
+int main() { int x = 1; return run(x); }
+)";
+  std::size_t changed = 0;
+  return check("one closure", source, {{"run", accepted}}) +
+         check("closures with other captures", source, {{"run", unsupported}},
+               [&](const HirProgram &, MirProgram &mir) {
+                 for (const MirLambdaInstance &one : mir.lambdaInstances())
+                   if (!one.captureTypes.empty() && changed++ == 0)
+                     const_cast<MirLambdaInstance &>(one).captureTypes.clear();
+               }) +
+         (changed < 2);
 }
 
 // A callee knows the lifetimes in a type argument as ordinary ones. Given a

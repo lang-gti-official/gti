@@ -1303,11 +1303,27 @@ GTI_UNIT_TEST(region_scheme_destructor_facts) {
       {"Watch", {.written = true, .unobserved = false}},
       {"Quiet", {.written = false, .unobserved = false}},
       {"std::ref_cell", {.written = true, .unobserved = true}},
+      // What the compiler owns is destroyed without a destructor to read.
+      {"std::task", {.written = true, .unobserved = false}},
+      {"gti_internal::mutex_storage", {.written = true, .unobserved = true}},
+      {"gti_internal::mutex_lock_token",
+       {.written = false, .unobserved = false}},
+      {"gti_internal::polymorphic_storage",
+       {.written = true, .unobserved = true}},
+      {"gti_internal::shared_owner", {.written = true, .unobserved = true}},
+      {"gti_internal::thread_result_handle",
+       {.written = true, .unobserved = true}},
+      {"gti_internal::uninitialized_storage",
+       {.written = false, .unobserved = false}},
   };
   std::map<std::string, SchemeDestructor> found;
   const int failures = !analyze(
       R"(
+import std.memory;
+import std.mutex;
+import std.polymorphic;
 import std.ref_cell;
+import std.thread;
 class Watch {
   int& r;
 public:

@@ -133,7 +133,10 @@ other error did. Three details matter:
   of an array: without its value it can be any element, and the program checks
   it when it runs. It is also so for a concept that is asked about an open type
   of a generic body. No proof means there that the answer is not known yet, and
-  each concrete type asks again.
+  each concrete type asks again. The code that answers such a question can need
+  further constants, for an `if constexpr` for example. Those that depend on the
+  open type are asked again too, so they are no error either. One that does not
+  depend on it stays an error, because perhaps nobody asks for it again.
 
 The check of the whole program judges these bodies again. That is a second line
 of defence and no replacement: it comes after the constant was used.
