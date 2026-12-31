@@ -487,6 +487,67 @@ auto SemanticVisitor::Impl::storesCapturedText(const SemanticType &type,
              });
 }
 
+// Whether something stored in an object of this type may keep, behind a raw
+// pointer, a value of a generic argument that borrows. Its fields don't show
+// it. The object's own arguments are the caller's to judge (depth 0).
+auto SemanticVisitor::Impl::mayHideBorrowedArgument(const SemanticType &type,
+                                                    std::size_t depth) const
+    -> bool {
+  if (type.kind == SemanticType::Lambda) {
+    const auto captures = type.lambdaCaptureTypes();
+    return depth < 8 &&
+           std::ranges::any_of(
+               captures,
+               [&](const auto &capture) {
+                 return mayHideBorrowedArgument(capture, depth + 1);
+               });
+  }
+  if (type.kind == SemanticType::Array && type.arguments.size() == 1)
+    return depth < 8 &&
+           mayHideBorrowedArgument(type.arguments.front(), depth + 1);
+  if (type.kind != SemanticType::Class || classInfo(type) == nullptr)
+    return false;
+  const bool borrows =
+      std::ranges::any_of(type.arguments, [&](const SemanticType &argument) {
+        return argument.kind == SemanticType::Reference ||
+               containsBorrowedState(argument) ||
+               mayRetainText(argument, TextStorageCheck::StoredValue);
+      });
+  bool pointer = false;
+  std::vector<SemanticType> fields;
+  for (std::optional<SemanticType> current = type; current;) {
+    const ClassInfo *owner = classInfo(*current);
+    if (owner == nullptr)
+      break;
+    for (const FieldInfo &field : owner->fields) {
+      const auto member =
+          field.declaration == nullptr
+              ? owner->members.end()
+              : owner->members.find(field.declaration->name().lexeme);
+      if (member == owner->members.end())
+        continue;
+      auto held = substituteType(member->second.symbol.type,
+                                 classSubstitution(*current));
+      const SemanticType *element = &held;
+      while (element->kind == SemanticType::Array &&
+             element->arguments.size() == 1)
+        element = &element->arguments.front();
+      pointer = pointer || element->kind == SemanticType::RawPointer;
+      fields.push_back(std::move(held));
+    }
+    const auto *base = concreteBase(*owner);
+    current = base == nullptr ? std::nullopt
+                              : std::optional(substituteType(
+                                    base->type, classSubstitution(*current)));
+  }
+  return (depth != 0 && borrows && pointer) ||
+         (depth < 8 && std::ranges::any_of(
+                           fields,
+                           [&](const SemanticType &field) {
+                             return mayHideBorrowedArgument(field, depth + 1);
+                           }));
+}
+
 auto SemanticVisitor::Impl::asyncBorrowingParameters(
     std::span<const SemanticType> parameterTypes) const
     -> std::vector<std::size_t> {

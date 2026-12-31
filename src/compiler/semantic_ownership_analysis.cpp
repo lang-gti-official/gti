@@ -17341,7 +17341,7 @@ auto SemanticVisitor::Impl::inlinePolymorphicPayload(
          !traits.containsBorrowedState &&
          !mayRetainText(model, TextStorageCheck::Polymorphic) &&
          !storesTextLambda(model) && !storesCapturedText(model) &&
-         !requiresActiveCleanupFor(model) &&
+         !mayHideBorrowedArgument(model) && !requiresActiveCleanupFor(model) &&
          (traits.transferCapable || !erased.transferCapable) &&
          (traits.shareCapable || !erased.shareCapable);
 }

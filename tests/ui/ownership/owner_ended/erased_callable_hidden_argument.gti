@@ -1,0 +1,23 @@
+// A raw pointer may lead to a value of a borrowing type argument. An owned
+// callable can't take an object with such a field.
+import std.functional;
+class View {
+public:
+  int& item;
+  View(int& item) : item(item) {}
+};
+class Raw<Y> {
+public:
+  mut uint8_t* at = nullptr;
+  Raw() = default;
+};
+class Reader<Y> {
+  Raw<Y> raw;
+public:
+  Reader() : raw(Raw<Y>()) {}
+  int operator()(int step) { return step; }
+};
+int main() {
+  std::function<int(int)> call{Reader<View>()}; //~ ERROR GTI-S2019
+  return call(0);
+}

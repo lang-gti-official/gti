@@ -6414,6 +6414,8 @@ private:
   [[nodiscard]] bool lambdaHoldsText(const SemanticType &capture) const;
   [[nodiscard]] bool storesCapturedText(const SemanticType &type,
                                         std::size_t depth = 0) const;
+  [[nodiscard]] bool mayHideBorrowedArgument(const SemanticType &type,
+                                             std::size_t depth = 0) const;
   [[nodiscard]] bool storesTextLambda(const SemanticType &type,
                                       std::size_t depth = 0) const;
   // The parameters whose arguments a task of this signature borrows.
