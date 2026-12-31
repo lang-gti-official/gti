@@ -1,0 +1,28 @@
+// A pack element may be an enum whose alternatives store references.
+//! native
+import std.vector;
+enum class Choice {
+  none,
+  one(int& f),
+  two(int& f, int& g)
+};
+int read(Choice& v) {
+  switch (v) {
+  case Choice::none: return 0;
+  case Choice::one(auto& f): return f;
+  case Choice::two(auto& f, auto& g): return f + g;
+  }
+  return 99;
+}
+int main() {
+  int o = 7;
+  int q = 3;
+  mut std::vector<Choice> e{};
+  e.emplace_back(Choice::none);
+  e.emplace_back(Choice::one(o));
+  e.emplace_back(Choice::two(o, q));
+  Choice named = Choice::one(q);
+  e.emplace_back(named);
+  e.push_back(Choice::one(o));
+  return read(e[0]) + read(e[1]) + read(e[2]) + read(e[3]) + read(e[4]) - 27;
+}

@@ -1,0 +1,26 @@
+// Every reference of an alternative keeps its owner borrowed.
+//! after its owner
+//! native
+import std.vector;
+enum class Choice {
+  none,
+  one(int& f),
+  two(int& f, int& g)
+};
+int read(Choice& v) {
+  switch (v) {
+  case Choice::none: return 0;
+  case Choice::one(auto& f): return f;
+  case Choice::two(auto& f, auto& g): return f + g;
+  }
+  return 99;
+}
+int main() {
+  int o = 7;
+  mut std::vector<Choice> e{};
+  {
+    int q = 3;
+    e.emplace_back(Choice::two(o, q));
+  }
+  return read(e[0]) - 10;
+}

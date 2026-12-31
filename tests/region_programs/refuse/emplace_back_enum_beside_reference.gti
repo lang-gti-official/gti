@@ -1,0 +1,19 @@
+// An element keeps what its enum field borrows as well as its own reference.
+//! This stores 'm' in 'v'
+//! native
+import std.vector;
+enum class Choice<lifetime b> {
+  none,
+  one(int&<b> g)
+};
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> plain;
+  Choice<b> choice;
+  Pair(int&<a> plain, Choice<b> choice) : plain(plain), choice(choice) {}
+};
+void add<lifetime a, lifetime b, lifetime c>(mut std::vector<Pair<a, b>>& v,
+                                             Pair<a, c> m) {
+  v.emplace_back(m);
+}
+int main() { return 0; }
