@@ -7802,8 +7802,21 @@ private:
                  value->unsafeOperation == UnsafeOperationKind::RawMember) {
         place = rawPointerPlace(value->operands.front(), *value,
                                 MirProjectionKind::RawDereference);
-        output.places[place - 1].projections.push_back(
-            {.kind = MirProjectionKind::Field, .field = value->symbol});
+        const HirValue *pointer = findValue(value->operands.front());
+        if (nativeVerification &&
+            value->info.category != ValueCategory::Place && pointer &&
+            pointer->info.type.kind == SemanticType::RawPointer &&
+            pointer->info.type.arguments.size() == 1) {
+          // `pointer->method` names no storage of its own. Its receiver is
+          // the pointee, exactly as for `(*pointer).method`.
+          MirPlace &pointee = output.places[place - 1];
+          pointee.type = pointer->info.type.arguments.front();
+          pointee.access = pointer->info.type.pointerAccess;
+          pointee.traits = semanticTraits(pointee.type);
+        } else {
+          output.places[place - 1].projections.push_back(
+              {.kind = MirProjectionKind::Field, .field = value->symbol});
+        }
       } else if (!value->operands.empty()) {
         place = clonePlace(placeForValue(value->operands.front()), *value);
         // A class-valued temporary is an SSA value, not a pre-existing place.
