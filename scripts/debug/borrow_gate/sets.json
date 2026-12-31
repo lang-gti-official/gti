@@ -84,8 +84,8 @@
  {"set": "static_in_signature", "mode": "all", "about": "A signature writes `static` in a type argument, a default or a stored callable.",
   "programs": {
    "base_method_default": {"expect": "accept"},
-   "callable_alias": {"expect": "accept", "differs": "The written `static` is stricter than any function behind this callable, and the checker goes by what those need. If one of them needs `static`, the need reaches whoever gives the borrow: tests/project/region_check_callable_promise, and nineteen forms in one program that do keep it, all refused on dee6c9b21. Rust judges `run` by the written type alone (E0597). Safe, and it compiles today."},
-   "callable_type": {"expect": "accept", "differs": "The written `static` is stricter than any function behind this callable, and the checker goes by what those need. If one of them needs `static`, the need reaches whoever gives the borrow: tests/project/region_check_callable_promise, and nineteen forms in one program that do keep it, all refused on dee6c9b21. Rust judges `run` by the written type alone (E0597). Safe, and it compiles today."},
+   "callable_alias": {"expect": "reject", "in": ["run"]},
+   "callable_type": {"expect": "reject", "in": ["run"]},
    "class_lifetime_argument": {"expect": "reject", "in": ["Own::run"]},
    "class_lifetime_local": {"expect": "reject", "in": ["Own::run"]},
    "class_lifetime_reference": {"expect": "reject", "in": ["Own::run"]},
