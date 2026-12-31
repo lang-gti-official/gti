@@ -380,12 +380,37 @@ void testExistingBaseBoundaries() {
         std::pair{"llvm_dispatch_reference_base_input.gti", "ReadViaMutable"},
         std::pair{"llvm_dispatch_reference_base_input.gti",
                   "LiteralReferenceLeaf"},
-        std::pair{"llvm_dispatch_reference_base_input.gti",
+        std::pair{"llvm_dispatch_effectful_base_input.gti",
                   "EffectfulReferenceLeaf"},
         std::pair{"llvm_dispatch_reference_base_input.gti", "MutableLeaf"}}) {
-    const auto frontend = Frontend().analyze(
-        root / "tests/fixtures" / file, std::nullopt,
-        {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
+    // These two keep no instruction for the base initializer, so the lifetime
+    // check has nothing to judge and refuses them. The earlier checker leaves
+    // them to the backend, and shows what lowering made of them.
+    const bool unstaged = std::string_view(name) == "OwnerLeaf" ||
+                          std::string_view(name) == "EffectfulReferenceLeaf";
+    const auto analyze = [&](FrontendOptions options) {
+      return Frontend(std::move(options))
+          .analyze(root / "tests/fixtures" / file, std::nullopt,
+                   {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
+    };
+    FrontendOptions options;
+    if (unstaged) {
+      options.borrowCheck.enforce = true;
+      const auto refused = analyze(options);
+      expect(!refused.canGenerateCode() &&
+                 std::ranges::any_of(refused.diagnostics,
+                                     [&](const auto &diagnostic) {
+                                       return diagnostic.code == "GTI-S2145" &&
+                                              diagnostic.message.find(
+                                                  std::string(name) +
+                                                  "::constructor") !=
+                                                  std::string::npos;
+                                     }),
+             "the lifetime check cannot prove a base initializer that has no "
+             "instruction");
+      options.borrowCheck.enforce = false;
+    }
+    const auto frontend = analyze(options);
     expect(frontend.canGenerateCode(),
            "existing owning and transient-reference base inputs stay valid");
     if (!frontend.canGenerateCode()) {
@@ -398,8 +423,7 @@ void testExistingBaseBoundaries() {
     for (const auto &constructor : frontend.mir.constructorInstances())
       if (constructor.owner == owner.id) {
         found = true;
-        if (std::string_view(name) == "OwnerLeaf" ||
-            std::string_view(name) == "EffectfulReferenceLeaf") {
+        if (unstaged) {
           expect(!constructor.dispatchState,
                  "unstaged owning/effectful inputs do not acquire a false "
                  "entry anchor");
@@ -503,12 +527,14 @@ void testExistingBaseBoundaries() {
       }
     }
     if (std::string_view(name) == "ReferenceLeaf") {
-      const auto mutate = [&](const auto &edit) {
-        auto changed = frontend.mir;
+      const auto mutateIn = [&](const FrontendResult &analysis,
+                                const auto &edit) {
+        const auto &leaf = namedClass(analysis.mir, analysis.semantics, name);
+        auto changed = analysis.mir;
         auto &constructor = const_cast<MirConstructorInstance &>(*std::find_if(
             changed.constructorInstances().begin(),
             changed.constructorInstances().end(),
-            [&](const auto &row) { return row.owner == owner.id; }));
+            [&](const auto &row) { return row.owner == leaf.id; }));
         for (auto &block : constructor.body.blocks)
           for (auto &instruction : block.instructions)
             if (instruction.kind == MirInstructionKind::InitializeBase) {
@@ -516,6 +542,9 @@ void testExistingBaseBoundaries() {
               return changed;
             }
         throw std::runtime_error("missing forwarded-reference base stage");
+      };
+      const auto mutate = [&](const auto &edit) {
+        return mutateIn(frontend, edit);
       };
       for (const auto &changed :
            {mutate([](auto &, auto &stage) {
@@ -561,7 +590,13 @@ void testExistingBaseBoundaries() {
             })})
         expect(!gti_test::verifyMir(changed).valid(),
                "wrong reference type/access/extra projection rejects");
-      const auto wrongFormal = mutate([](auto &constructor, auto &stage) {
+      // The lifetime proof answers only for the MIR that it judged, so it
+      // refuses any change before the rule about the formal is asked. That rule
+      // is the same without the check.
+      options.borrowCheck.enforce = false;
+      const auto unproven = analyze(options);
+      const auto wrongFormal = mutateIn(unproven, [](auto &constructor,
+                                                     auto &stage) {
         auto *place = const_cast<MirPlace *>(constructor.body.findPlace(
             referenceInput(constructor, stage).operands.front().place));
         const auto formal = std::find_if(
@@ -579,9 +614,8 @@ void testExistingBaseBoundaries() {
           place->key->root = formal->symbol;
       });
       const auto sealed = LoweredProgramBuilder().build(
-          frontend.program, frontend.semantics, frontend.hir, wrongFormal,
-          wrongFormal, {}, TargetInfo::host(), {},
-          frontend.nativeRegionProof());
+          unproven.program, unproven.semantics, unproven.hir, wrongFormal,
+          wrongFormal, {}, TargetInfo::host());
       expect(!sealed.valid() &&
                  std::any_of(sealed.issues.begin(), sealed.issues.end(),
                              [](const auto &issue) {
