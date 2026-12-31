@@ -12,7 +12,8 @@ goes first. Its parts:
     borrow_gate/sets.json       hand-written programs, `borrow_gate/SET/PROGRAM.gti`
     borrow_gate/pairs.json      generated pairs, compared with the recorded verdicts of rustc.
                                 `must_compile` is a list of valid ones that users can compile
-                                today. None may be rejected at the switch, so no record excuses that
+                                today. None may be rejected at the switch, so no record excuses that,
+                                but see refused_both.json
     borrow_gate/projects.json   the projects of `examples/`, built with the check
     examples                    each program in `examples/` that is not in a project
     past bugs                   `borrow_reports.py run --checker new`
@@ -38,6 +39,9 @@ also fails for each program that isn't judged right and isn't in `borrow_gate/kn
 for each one there that got worse. `--record` writes that file from the run. It leaves out a
 set with an accepted wrong program or a crash. The list has to be empty before the switch, but
 for what is decided to stay unsupported.
+
+`borrow_gate/refused_both.json` lists programs of `must_compile` that neither checker accepts any
+more, each with its number and issue. They are printed at every run and count as no pass.
 
 What the checker can't prove must be an error once it is the default. `--default-setting NAME=VALUE`
 is the environment that makes it so, or an empty text if nothing is needed. With it the gate
@@ -95,11 +99,13 @@ from debug.rust_borrow_comparison import (ENFORCED_BORROW, GTI_BORROW, GTI_ICE, 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_gate"
 KNOWN, UNPROVEN = DATA / "known.json", DATA / "unproven.json"
+REFUSED_BOTH_FILE = DATA / "refused_both.json"
 DECIDED = "different from rustc, with a written argument"
+REFUSED_BOTH = "refused before and after the switch"   # No pass: a valid program that neither checker accepts.
 RIGHT, UNSUPPORTED, ELSEWHERE, SHARED = "right", "unsupported", "rejected elsewhere", "rejected in a shared function"
 FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", "not valid GTI", "crash", "WRONGLY ACCEPTED"
 # From harmless to worst. A program may stay where the list of known ones has it, or get better.
-RANK = {RIGHT: 0, DECIDED: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
+RANK = {RIGHT: 0, DECIDED: 0, REFUSED_BOTH: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
 NEVER_KNOWN = (INVALID, CRASH, ACCEPTED)
 PAST, BESIDE = "past-refusal ", "beside-error "
 NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop"
@@ -583,7 +589,7 @@ class Gate:
             f"\n  must {side}: {count[RIGHT]} of {count.total()} right"
             + "".join(f", {number} {what}" for what, number in sorted(count.items()) if what != RIGHT)
             for side, count in counts.items() if count), flush=True)
-        self.now[name] = {p: what for p, (what, _) in sorted(results.items()) if what not in (RIGHT, DECIDED)}
+        self.now[name] = {p: what for p, (what, _) in sorted(results.items()) if what not in (RIGHT, DECIDED, REFUSED_BOTH)}
         known = self.known.get(name, {})
         for program, (what, why) in results.items():
             for problem in worse(name, {program: what}, {} if self.args.record else known, self.strict):
@@ -970,13 +976,16 @@ class Gate:
                         self.decided.add(result["key"])
                     else:
                         self.problems.append(f"{name}: {result['key']}: reviewed decision does not match the complete comparison")
+            if stays and not self.strict:
+                self.problems += [f"{name}: {found_out}" for found_out in refused_before_and_after(
+                    results, found, json.loads(REFUSED_BOTH_FILE.read_text(encoding="utf-8")))]
             self.evidence[name + " completed comparisons"] = results
             self.report(name, {r["key"]: r["rust"]["kind"] for r in results}, found)
             self.problems += without_judged(name, {r["key"]: r["rust"]["kind"] for r in results}, {key: what for key, (what, _) in found.items()})
             if stays:
                 # Users compile these programs today. A record must not make it right that they no longer can.
                 self.problems += [f"{name}: {key}: {what}, and it compiles before the switch"
-                                  for key, (what, _) in found.items() if what not in (RIGHT, UNSUPPORTED, DECIDED)]
+                                  for key, (what, _) in found.items() if what not in (RIGHT, UNSUPPORTED, DECIDED, REFUSED_BOTH)]
                 behind = sum(r["new"]["kind"] in ("not reached", "ice") for r in results)
                 print(f"  judged behind an error of today's compiler: {behind}")
 
@@ -1248,6 +1257,26 @@ def without_judged(name: str, kinds: dict[str, str], outcomes: dict[str, str]) -
     wrong = [outcomes[key] for key, kind in kinds.items() if kind == "reject"]
     judged = sum(outcome not in (UNSUPPORTED, NOT_JUDGED, CRASH) for outcome in wrong)
     return [f"coverage: {name}: 0 of {len(wrong)} wrong programs are judged"] if wrong and not judged else []
+
+
+def refused_before_and_after(results: list[dict], found: dict[str, tuple[str, str]], listed: list[dict]) -> list[str]:
+    """Takes the programs of refused_both.json out of `found`, and prints them at every run.
+
+    Users could compile them when the list was made and cannot now, with either checker. So
+    the switch takes nothing from them, but they are no passes. An entry covers a program
+    only while the checker of before the switch refuses it too.
+    """
+    problems = []
+    for one in listed:
+        covered = [r["key"] for r in results if fnmatchcase(r["key"], one["programs"])
+                   and found[r["key"]][0] in (FALSE, NOT_JUDGED) and r["gti"]["kind"] != "accept"]
+        for key in covered:
+            found[key] = (REFUSED_BOTH, one["reason"])
+        if len(covered) != one["count"]:
+            problems.append(f"refused_both.json: {one['programs']}: {len(covered)} programs, not {one['count']}")
+        print(f"  {REFUSED_BOTH}: {len(covered)} programs, {one['programs']} ({one['issue']}): {one['reason']}"
+              + "".join(f"\n    {key}" for key in covered))
+    return problems
 
 
 def still_valid(result: dict) -> str:

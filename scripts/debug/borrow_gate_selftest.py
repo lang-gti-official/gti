@@ -248,6 +248,16 @@ class Judge(unittest.TestCase):
         for unknown in (said("not reached"), said("ice", beside="no MIR"), said("ice", refusal="accept")):
             self.assertEqual(unknown, NOT_JUDGED)
 
+    def test_a_program_that_no_checker_accepts_is_named_and_no_pass(self) -> None:
+        listed = [{"programs": "*.ref_*", "count": 1, "issue": "#1", "reason": "why"}]
+        for today, new, problems, outcome in (("reject", FALSE, 0, gate.REFUSED_BOTH), ("accept", FALSE, 1, FALSE), ("reject", RIGHT, 1, RIGHT)):
+            found = {"int/s.ref_a/once": (new, "")}
+            with self.subTest(today=today, new=new), contextlib.redirect_stdout(io.StringIO()) as printed:
+                said = gate.refused_before_and_after([{"key": "int/s.ref_a/once", "gti": {"kind": today}}], found, listed)
+                self.assertEqual((len(said), found["int/s.ref_a/once"][0]), (problems, outcome))
+                self.assertEqual("int/s.ref_a/once" in printed.getvalue(), not problems)
+        self.assertNotEqual(gate.REFUSED_BOTH, RIGHT)
+
     def test_reads_the_verdict(self) -> None:
         for status, output, kind in (
                 (0, GOOD, "accept"), (0, BAD, "reject"), (1, BAD + BORROW, "reject"),
