@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+from fnmatch import fnmatchcase
 import io
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -247,6 +249,67 @@ class Judge(unittest.TestCase):
         for unknown in (said("not reached"), said("ice", beside="no MIR"), said("ice", refusal="accept")):
             self.assertEqual(unknown, NOT_JUDGED)
 
+    def test_a_generic_function_without_a_judgment_needs_an_argument(self) -> None:
+        library = borrow_library_bodies
+        said = [f"a.gti: f: {library.NO_JUDGMENT}", f"a.gti: f: {library.NO_COVERAGE}"]
+        listed = {"open": [], "unjudged": [], "unused": [], "unborrowed": []}
+        argued = {**listed, "argued": [{"why": "It takes no value.", "functions": ["a.gti: f"]}]}
+        result = library.Result({})
+        self.assertEqual(library.compare(result, argued), ["a.gti: f: listed as argued, and it has a judgment"])
+        result.problems = said + ["a.gti: g: " + library.NO_JUDGMENT]
+        self.assertEqual(library.compare(result, listed), result.problems)
+        self.assertEqual(library.compare(result, argued), result.problems[2:])
+        self.assertEqual(library.record(result, argued)["argued"], argued["argued"])
+
+    def test_an_error_that_the_valid_twin_gets_too_is_no_verdict(self) -> None:
+        def result(name, rust, message="old rule", old="old rule", line=1):
+            site = {"code": "GTI-S2045", "line": line, "column": 1, "file": {"source": "entry"}}
+            return {"key": f"int/class/s.{name}/once/none/value", "rust": {"kind": rust},
+                    "gti": {"kind": "reject", "codes": ["GTI-S2045"], "message": old, "rejection_sites": [site]},
+                    "new": {"kind": "reject", "codes": ["GTI-S2045"], "message": message}}
+        wrong = result("a_changed_wrong", "reject")
+        key = wrong["key"]
+        for twin, alike in ((result("a_changed_right", "accept"), True), (result("a_changed_early_right", "accept"), True),
+                            (result("a_changed", "accept"), True), (result("b_right", "accept"), False),
+                            (result("a_changed_right", "accept", line=2), False),
+                            (result("a_changed_right", "accept", message="new rule"), False),
+                            (result("a_changed_right", "reject"), False)):
+            for outcome in (ELSEWHERE, RIGHT):
+                with self.subTest(twin=twin, outcome=outcome):
+                    said = gate.refused_like_the_twin([wrong, twin], {key: (outcome, ""), twin["key"]: (FALSE, "")}, lambda _: "one\ntwo",
+                                                      lambda _: "")
+                    self.assertEqual(key in said, alike)
+        # A route may name its twin, and an error that only the wrong program has is a verdict.
+        other = result("b", "accept")
+        found = {key: (RIGHT, ""), other["key"]: (FALSE, "")}
+        told = lambda one: gate.refused_like_the_twin([one, other], found, lambda _: "one\ntwo", lambda _: "s.b")
+        self.assertIn(key, told(wrong))
+        more = {**wrong, "gti": {**wrong["gti"], "rejection_sites": wrong["gti"]["rejection_sites"] + [
+            {"code": "GTI-S2017", "line": 2, "column": 1, "file": {"source": "entry"}}]}}
+        self.assertEqual(told(more), {})
+
+    def test_a_program_that_no_checker_accepts_is_named_and_no_pass(self) -> None:
+        listed = [{"programs": "*.ref_*", "count": 1, "issue": "#1", "reason": "why"}]
+        for today, new, problems, outcome in (("reject", FALSE, 0, gate.REFUSED_BOTH), ("accept", FALSE, 1, FALSE), ("reject", RIGHT, 1, RIGHT)):
+            found = {"int/s.ref_a/once": (new, "")}
+            with self.subTest(today=today, new=new), contextlib.redirect_stdout(io.StringIO()) as printed:
+                said = gate.refused_before_and_after([{"key": "int/s.ref_a/once", "gti": {"kind": today}}], found, listed)
+                self.assertEqual((len(said), found["int/s.ref_a/once"][0]), (problems, outcome))
+                self.assertEqual("int/s.ref_a/once" in printed.getvalue(), not problems)
+        self.assertNotEqual(gate.REFUSED_BOTH, RIGHT)
+
+    def test_each_known_entry_has_a_reason_and_each_reason_an_entry(self) -> None:
+        known = json.loads(gate.KNOWN.read_text(encoding="utf-8"))
+        reasons = json.loads((gate.DATA / "known_reasons.json").read_text(encoding="utf-8"))
+        used = set()
+        known.pop("projects")   # Packages outside the generated and hand-written sets. Their entries have no reason yet.
+        for name, programs in known.items():
+            for program, outcome in programs.items():
+                why = [i for i, one in enumerate(reasons) if fnmatchcase(name, one["set"]) and fnmatchcase(program, one["program"]) and one["outcome"] == outcome]
+                self.assertTrue(why, f"{name}: {program}: {outcome}")
+                used.add(why[0])
+        self.assertEqual([one for i, one in enumerate(reasons) if i not in used], [])
+
     def test_reads_the_verdict(self) -> None:
         for status, output, kind in (
                 (0, GOOD, "accept"), (0, BAD, "reject"), (1, BAD + BORROW, "reject"),
@@ -443,6 +506,15 @@ class Run(unittest.TestCase):
             with self.subTest(title), tempfile.TemporaryDirectory() as folder:
                 self.assertEqual(self.gate(Path(folder), files, listed, known, answers)[0], status)
 
+    def test_a_named_rule_about_types_may_stop_a_program(self) -> None:
+        type_rule = "region-check NOT JUDGED: refused today: no such operator. GTI-S2003 at x.gti:1:1\nx.gti:1:1: error[GTI-S2003]: no such operator\n"
+        known = {"s": {"bad": NOT_JUDGED}}
+        for title, entry, listed, status in (("named", {"stopped_by": "GTI-S2003"}, known, 0), ("not known", {"stopped_by": "GTI-S2003"}, {}, 1),
+                                             ("another rule", {"stopped_by": "GTI-S2029"}, known, 1), ("not named", {}, known, 1)):
+            with self.subTest(title), tempfile.TemporaryDirectory() as folder:
+                programs = {"bad": {"expect": "reject", "in": ["f"], **entry}}
+                self.assertEqual(self.gate(Path(folder), ["bad"], programs, listed, {"bad": (65, type_rule)})[0], status)
+
     def test_records_gaps_and_no_hole(self) -> None:
         listed = {"bad": {"expect": "reject"}, "good": {"expect": "accept"}}
         gap = {"bad": (1, BAD), "good": (0, report(("main", "unsupported", 0)))}
@@ -452,6 +524,65 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(self.gate(Path(folder), ["bad", "good"], listed, {}, {**gap, "bad": (0, GOOD)}, "--record")[0], 1)
             self.assertEqual(json.loads((Path(folder) / "gate/known.json").read_text()), {})
+
+    def test_the_enforcing_compiler_gives_the_verdict(self) -> None:
+        ice = "x.gti:1:1: error[GTI-B0001]: Internal compiler error: a shape\n"
+        frontend = "f.gti:1:9: error[GTI-S2127]: The bound parameter's region is not declared to outlive.\n"
+        beside = "f.gti:1:9: error[GTI-S2017]: borrowed\nf.gti:1:1: error[GTI-S2057]: not a constant\n"
+        no_proof = "f.gti:1:5: error[GTI-S2145]: Cannot prove the lifetime requirements of f.\n"
+        behind = {"past-refusals": (1, BAD.replace("region-check ", "past-refusal "))}
+        for title, today, enforcing, kind, default, functions in (
+                ("today's internal error hides nothing", {"": (1, ice)}, (0, report(("f", "accepted", 0), ("main", "accepted", 0))), "accept", "", set()),
+                ("nor a wrong program", {"": (1, ice)}, (65, BAD + BORROW), "reject", "", {"f"}),
+                ("an error before the bodies is a verdict", {"": (65, frontend)}, (65, frontend), "reject", "", {"f"}),
+                ("the report behind it gives a second place", {"": (65, frontend), **behind}, (65, frontend), "reject", "", {"f"}),
+                ("an error about types beside it", {"": (65, BAD)}, (65, beside), "reject", "", {"f"}),
+                ("no proof is no verdict", {"": (0, GOOD)}, (65, no_proof), "unsupported", "", {"f"}),
+                ("an internal error of its own is a crash", {"": (0, GOOD)}, (65, ice), CRASH, "unrelated", set()),
+                ("also beside a borrow error", {"": (0, GOOD)}, (65, BAD + BORROW + ice), CRASH, "unrelated", set())):
+            def answer(command, cwd):
+                words = " ".join(map(str, command))
+                if "--emit-mir" in words and command[-1] != os.devnull:
+                    Path(command[-1]).write_text(mir("3 0", "3 1"))
+                if "NEW=1" in words:
+                    return enforcing
+                return next((said for word, said in today.items() if word and word in words), today[""])
+            with self.subTest(title), tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, "invoke", answer):
+                source = Path(folder) / "f.gti"
+                source.write_text("int f() { return 1; }\nint main() { return f(); }\n")
+                check = gate.Gate(argparse.Namespace(compiler=source, default_setting="NEW=1"))
+                found = check.check(source, "all")
+                self.assertEqual(found.kind, kind)
+                self.assertIn(default, found.default) if default else self.assertEqual(found.default, "")
+                self.assertLessEqual(functions, {function for function, _ in found.places})
+
+    def test_an_enforced_pair_is_compared_by_its_functions(self) -> None:
+        def pair(new: str, elsewhere: bool = False) -> dict:
+            return {"accepted_wrong": False, "elsewhere": elsewhere, "rust": {"kind": "reject", "relation": True},
+                    "new": {"kind": new, "codes": ["GTI-S2045"], "enforced": True}}
+        self.assertEqual(gate.pair_outcome(pair("reject"), False), RIGHT)
+        self.assertEqual(gate.pair_outcome(pair("reject", True), False), ELSEWHERE)
+        self.assertEqual(gate.pair_outcome(pair("accept"), False), ACCEPTED)
+
+    def test_an_internal_error_of_an_enforced_pair_is_a_crash_that_no_list_excuses(self) -> None:
+        def pair(rust: str, enforced: bool = True, **forms: str) -> dict:
+            return {"accepted_wrong": False, "elsewhere": False, "rust": {"kind": rust, "relation": False},
+                    **{form: {"kind": kind, "codes": [gate.GTI_ICE] if kind == "ice" else [], "message": "m", "enforced": enforced,
+                              "behind_refusal": "", "beside_error": "unsupported"}
+                       for form, kind in ({"new": "accept"} | forms).items()}}
+        for rust in ("accept", "reject"):
+            with self.subTest(rust=rust):
+                self.assertEqual(gate.pair_outcome(pair(rust, new="ice"), False), CRASH)
+                self.assertEqual(gate.still_valid(pair(rust, new="ice")), CRASH)
+                # With the new checker beside today's one the error is today's.
+                self.assertEqual(gate.pair_outcome(pair(rust, enforced=False, new="ice"), False), NOT_JUDGED)
+        for form in ("new_flat", "new_beside"):
+            self.assertEqual(gate.pair_outcome(pair("accept", **{form: "ice"}), False), CRASH)
+        self.assertEqual(gate.pair_outcome(pair("accept", new_flat="accept"), False), RIGHT)
+        for listed in (NOT_JUDGED, UNSUPPORTED, CRASH):
+            self.assertEqual(len(gate.worse("s", {"p": CRASH}, {"p": listed})), 1)
+        for expect in ("accept", "reject"):
+            self.assertEqual(gate.outcome({"expect": expect}, [], gate.Found(CRASH)), CRASH)
 
     def test_nothing_selected_fails(self) -> None:
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, "opened", return_value=[]), \
@@ -629,6 +760,22 @@ class StrictQualification(unittest.TestCase):
                 path.write_text(json.dumps(invalid))
                 with self.assertRaises(ValueError):
                     gate.load_decisions(path)
+
+    def test_every_run_names_what_may_differ_from_rustc(self):
+        with tempfile.TemporaryDirectory() as folder:
+            compiler, path = Path(folder) / "gti", Path(folder) / "decisions.json"
+            compiler.touch()
+            path.write_text((gate.DATA / "decisions.json").read_text(encoding="utf-8"), encoding="utf-8")
+            listed = json.loads(path.read_text(encoding="utf-8"))
+            self.assertTrue(all(one["review"].startswith("written argument, evidence.md: ") for one in listed))
+            for judged in (set(), {listed[0]["key"]}):
+                check = gate.Gate(argparse.Namespace(compiler=compiler, decisions=path))
+                check.decided = judged
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    check.print_decisions()
+                self.assertIn(f"{len(listed)} programs that GTI accepts and rustc refuses, {len(judged)} of them judged", out.getvalue())
+                for one in listed:
+                    self.assertIn(f"{one['key']} ({one['review']})", out.getvalue())
 
     def test_strict_options_cannot_select_or_record(self):
         for option in (["--record"], ["--only", "valid"]):

@@ -12,7 +12,8 @@ goes first. Its parts:
     borrow_gate/sets.json       hand-written programs, `borrow_gate/SET/PROGRAM.gti`
     borrow_gate/pairs.json      generated pairs, compared with the recorded verdicts of rustc.
                                 `must_compile` is a list of valid ones that users can compile
-                                today. None may be rejected at the switch, so no record excuses that
+                                today. None may be rejected at the switch, so no record excuses that,
+                                but see refused_both.json
     borrow_gate/projects.json   the projects of `examples/`, built with the check
     examples                    each program in `examples/` that is not in a project
     past bugs                   `borrow_reports.py run --checker new`
@@ -29,7 +30,8 @@ goes first. Its parts:
 functions or lines the error is. rustc or the author of the program said so, never a checker.
 A rejection at another place proves nothing. `shared` names helpers that all programs of a set
 contain; a rejection there alone says nothing about the program. `differs` is the reason why GTI
-accepts what rustc refuses.
+accepts what rustc refuses. `stopped_by` is the code of a rule about types that refuses the program
+with either checker, so that it stays without a verdict.
 
 The gate fails if a wrong program is accepted, if the compiler crashes, if a set has fewer
 programs than it lists, or if GTI refuses a program for a reason that is not about borrows. It
@@ -38,10 +40,21 @@ for each one there that got worse. `--record` writes that file from the run. It 
 set with an accepted wrong program or a crash. The list has to be empty before the switch, but
 for what is decided to stay unsupported.
 
+It holds for a run with the new checker as the default. `borrow_gate/known_reasons.json` gives each
+entry its reason, and says what today's checker does.
+
+`borrow_gate/refused_both.json` lists programs of `must_compile` that neither checker accepts any
+more, each with its number and issue. They are printed at every run and count as no pass.
+
 What the checker can't prove must be an error once it is the default. `--default-setting NAME=VALUE`
 is the environment that makes it so, or an empty text if nothing is needed. With it the gate
 compiles each program a second time as a user does: one that isn't accepted has to end with an
 error, and an accepted one has to compile. Without it the gate says that this is not tested.
+A setting that isn't empty also gives the verdicts themselves: today's checker is off then, so its
+errors and internal errors hide nothing. If the compiler stops with a borrow error before there is a
+body to judge, that error is the verdict, as in `rust_borrow_comparison.py run --enforce`. A body
+that is rejected behind it gives a second place. An internal error is a crash then, so it fails the
+gate whatever the program should do, and no list can excuse it.
 
 Generated comparisons retain the exit value of each accepted program at O0 and O3.
 Use --replay-reviews with an independent review for each exact observation that
@@ -51,6 +64,10 @@ expected_exit (null except for an expected nonzero program result). Changes to
 a compiler, library, Rust record, tool, program, diagnostic location or result
 require a new review. Rust differences also require --decisions. No review
 can replace a missing verdict, construction failure, crash or failed build.
+
+`borrow_gate/decisions.json` is the list for --decisions. An entry holds a pair for which a written
+argument in evidence.md says why GTI may differ from rustc. That is no approval by the owner, and a
+new entry needs the reviewer's yes first. Each run with the list prints how many there are and their names.
 
 Beside its numbers the gate prints what no program covers (`rust_borrow_not_generated.json`).
 Set GTI_SWEEP_PAUSE to a file name to make it wait while that file exists.
@@ -79,17 +96,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_library_bodies, borrow_old_errors, borrow_replay, region_check
 from debug.borrow_reports import profile
 from debug.rust_borrow_model import find_route
-from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, audit_classes, cases, invoke, load_rust,
+from debug.rust_borrow_comparison import (ENFORCED_BORROW, GTI_BORROW, GTI_ICE, GTI_NO_PROOF, NOT_GENERATED, NOT_OURS, REJECT, UNSUPPORTED as NO_PROOF,
+                                          audit_classes, cases, classify_enforced, functions_at, invoke, load_rust,
                                           opened, print_not_generated, render)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_gate"
 KNOWN, UNPROVEN = DATA / "known.json", DATA / "unproven.json"
-DECIDED = "reviewed language difference"
+REFUSED_BOTH_FILE = DATA / "refused_both.json"
+DECIDED = "different from rustc, with a written argument"
+REFUSED_BOTH = "refused before and after the switch"   # No pass: a valid program that neither checker accepts.
 RIGHT, UNSUPPORTED, ELSEWHERE, SHARED = "right", "unsupported", "rejected elsewhere", "rejected in a shared function"
 FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", "not valid GTI", "crash", "WRONGLY ACCEPTED"
 # From harmless to worst. A program may stay where the list of known ones has it, or get better.
-RANK = {RIGHT: 0, DECIDED: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
+RANK = {RIGHT: 0, DECIDED: 0, REFUSED_BOTH: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
 NEVER_KNOWN = (INVALID, CRASH, ACCEPTED)
 PAST, BESIDE = "past-refusal ", "beside-error "
 NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop"
@@ -160,6 +180,22 @@ def judge(status: int, output: str, source: str = "", mir: str | None = None,
                  report=report, counted=mir is not None)
 
 
+def crashed_by_default(output: str) -> Found | None:
+    """An internal error with the new checker on. It is a crash, whatever the program should do."""
+    message = next(iter(re.findall(rf"error\[{GTI_ICE}\]: (.*)", output)), None)
+    return None if message is None else Found(CRASH, why=message[:200])
+
+
+def refused_by_default(status: int, output: str, source: str, name: str) -> Found | None:
+    """The verdict of a compiler with the new checker on that stops with borrow errors before a body is judged."""
+    verdict = classify_enforced(status, output)
+    if verdict.kind not in (REJECT, NO_PROOF):
+        return None
+    places = [(function, int(line)) for file, line, column in re.findall(r"^([^\n]+?):(\d+):(\d+): error\[GTI-", output, re.M) if Path(file).name == name
+              for function in functions_at(source, f":{line}:{column}: error[GTI-S0000]:") or [""]]
+    return Found("reject" if verdict.kind == REJECT else "unsupported", places, verdict.message, tuple(verdict.codes))
+
+
 def judge_beside(output: str, source: str = "") -> Found | None:
     """What the new checker says of the MIR that an internal error of today's compiler left behind. No verdict, but the same mistake as one."""
     if BESIDE + "summary" not in output:
@@ -197,9 +233,11 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
     if not status and codes:
         return "it reports an error but exits successfully"
     if found.kind == "accept":
-        return "accepted, and as the default it is refused" if status else ""
+        return "accepted, and as the default it is refused: " + ", ".join(sorted(codes)) if status else ""
     if not status:
         return f"it compiles although the checker says: {found.kind} {found.why[:120]}".rstrip()
+    if found.kind in (NOT_JUDGED, INVALID) and not strict and codes and GTI_ICE not in codes:
+        return ""   # Refused for another reason. The program stays on the list as not judged.
     allowed = set(STRICT_NATIVE_CODES.values()) if strict else diagnostics if diagnostics is not None else GTI_BORROW
     if not codes or not codes <= allowed or GTI_ICE in codes:
         return "the error is unrelated to this borrow proof: " + ", ".join(sorted(codes))
@@ -354,12 +392,15 @@ class Gate:
     def __init__(self, args: argparse.Namespace):
         self.args, self.compiler = args, str(args.compiler.resolve(strict=True))
         self.strict = getattr(args, "strict", False)
+        # The environment that makes the new checker the only one, for the verdicts too.
+        self.enforcing = [] if self.strict else (getattr(args, "default_setting", None) or "").split()
         self.evidence: dict[str, dict] = {}
         self.body_evidence: dict[str, dict] = {}
         self.body_refs: dict[str, str] = {}
         self.judged_instances: set[tuple[str, str, str]] = set()
         decisions = getattr(args, "decisions", None)
         self.decisions = load_decisions(decisions) if decisions else {}
+        self.decided: set[str] = set()
         self.reviews = borrow_replay.load_reviews(getattr(args, "replay_reviews", None))
         self.tool_commit = ""
         self.known: dict[str, dict[str, str]] = json.loads(KNOWN.read_text(encoding="utf-8")) if KNOWN.exists() else {}
@@ -378,27 +419,44 @@ class Gate:
         chosen = profile(source.read_text(encoding="utf-8"))
         text = source.read_text(encoding="utf-8")
 
-        def ask(words: str) -> Found:
+        def ask(words: str, enforcing: list[str]) -> Found:
             with tempfile.NamedTemporaryFile(prefix="gti-gate-", suffix=".mir") as mir:
-                status, output = invoke(["/usr/bin/env", f"GTI_REGION_CHECK={words}", self.compiler, source.name,
+                status, output = invoke(["/usr/bin/env", *enforcing, f"GTI_REGION_CHECK={words}", self.compiler, source.name,
                                          *arguments, "--emit-mir", "-o", mir.name], source.parent)
                 found = judge(status, output, text, Path(mir.name).read_text(encoding="utf-8") if status == 0 else None,
-                              GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])) | (set(STRICT_NATIVE_CODES.values()) if self.strict else set()), self.strict)
+                              GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])) | (set(STRICT_NATIVE_CODES.values()) if self.strict else set())
+                              | (ENFORCED_BORROW | {GTI_NO_PROOF} if enforcing else set()), self.strict)
+            if enforcing:
+                found = crashed_by_default(output) or found
+            if enforcing and found.kind == NOT_JUDGED:
+                found = refused_by_default(status, output, text, source.name) or found
             found.status, found.output = status, output
             found.beside = judge_beside(output, text) if found.kind == NOT_JUDGED else None
             return found
 
         for arguments in (chosen, ["--execution-profile", "concurrent"]):
-            found = ask("all")
+            found = ask("all", self.enforcing)
             if chosen or not re.search(r"error\[.*(execution.profile|concurrent)", found.output):
                 break
+        if self.enforcing and found.kind == "reject" and not found.report:
+            # The error came before the bodies. One of them may have the fault that is listed.
+            behind = ask("all,past-refusals,beside-errors", [])
+            if behind.kind == "reject" and behind.report:
+                found.places += behind.places
+                found.second = True
+        if self.enforcing and found.kind == NOT_JUDGED and ENFORCED_BORROW & set(re.findall(r"error\[(GTI-\w+)\]", found.output)):
+            # A borrow error, and an error about types beside it, often only its result. The report says where the fault is.
+            behind = ask("all,past-refusals,beside-errors", [])
+            if behind.kind == "reject":
+                behind.status, behind.output, behind.second = found.status, found.output, True
+                found = behind
         # The word `past-refusals` makes the check an analysis of its own, so only what today's checker stops gets it.
         if not self.strict and mode != "all" and found.status and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
-            found = ask("all," + mode.removeprefix("all,") + ",beside-errors")
+            found = ask("all," + mode.removeprefix("all,") + ",beside-errors", [])
             found.second = True
         if not self.strict and found.kind == NOT_JUDGED and found.beside is None and found.status:
             # The set does not ask for a verdict here, but an acceptance of a wrong program must not stay unseen.
-            other = ask("all,past-refusals,beside-errors")
+            other = ask("all,past-refusals,beside-errors", [])
             found.beside = other.beside if other.kind == NOT_JUDGED else other
         self.note(found.report)
         if self.args.default_setting is not None:
@@ -431,7 +489,11 @@ class Gate:
         return found
 
     def default_proof(self, found: Found, status: int, output: str, cwd: Path | None = None) -> str:
-        return as_default(found, status, output, set(getattr(self.args, "default_diagnostic", []) or GTI_BORROW), self.strict, cwd)
+        if self.enforcing and found.second and found.kind == "reject" and status in (1, 65):
+            codes = set(re.findall(r"error\[(GTI-\w+)\]", output))
+            return "" if ENFORCED_BORROW & codes and GTI_ICE not in codes else "the error is unrelated to this borrow proof: " + ", ".join(sorted(codes))
+        return as_default(found, status, output, set(getattr(self.args, "default_diagnostic", []) or (
+            GTI_BORROW | ENFORCED_BORROW | {GTI_NO_PROOF} if self.enforcing else GTI_BORROW)), self.strict, cwd)
 
     def note(self, report: region_check.Report | None) -> None:
         if report:
@@ -488,6 +550,8 @@ class Gate:
                     file = Path(folder) / f"unproven-{number}-{nth}.gti"
                     file.write_text(text, encoding="utf-8")
                     found = self.check(file, "all", negative_probe=True)
+                    if found.kind == CRASH:
+                        self.problems.append(f"unproven: {file.stem}: {found.why}")
                     if found.kind == one["kind"] and (found.kind == NOT_JUDGED or one["reason"] in found.why):
                         reached += 1
                         break
@@ -539,7 +603,7 @@ class Gate:
             f"\n  must {side}: {count[RIGHT]} of {count.total()} right"
             + "".join(f", {number} {what}" for what, number in sorted(count.items()) if what != RIGHT)
             for side, count in counts.items() if count), flush=True)
-        self.now[name] = {p: what for p, (what, _) in sorted(results.items()) if what not in (RIGHT, DECIDED)}
+        self.now[name] = {p: what for p, (what, _) in sorted(results.items()) if what not in (RIGHT, DECIDED, REFUSED_BOTH)}
         known = self.known.get(name, {})
         for program, (what, why) in results.items():
             for problem in worse(name, {program: what}, {} if self.args.record else known, self.strict):
@@ -577,7 +641,7 @@ class Gate:
         if not self.wanted("library"):
             return
         listed = json.loads(borrow_library_bodies.LISTED.read_text(encoding="utf-8"))
-        found = borrow_library_bodies.check(Path(self.compiler), self.args.library, self.args.jobs, listed["tests"])
+        found = borrow_library_bodies.check(Path(self.compiler), self.args.library, self.args.jobs, listed["tests"], tuple(self.enforcing))
         if self.args.record:
             listed = borrow_library_bodies.record(found, listed)
             borrow_library_bodies.LISTED.write_text(json.dumps(listed, indent=1) + "\n", encoding="utf-8")
@@ -680,7 +744,7 @@ class Gate:
         problems += [f"old_errors/{file.name} is not listed" for file in sorted(folder.glob("*.gti")) if file.stem not in named]
         for one in messages:
             if "program" in one:
-                status, output = self.compile(folder / f"{one['program']}.gti", [], self.args.default_setting or "")
+                status, output = self.compile(folder / f"{one['program']}.gti", [], "")
                 if status not in (1, 65):
                     problems.append(f"old_errors/{one['program']}: no normal compiler rejection")
                 if self.strict:
@@ -723,6 +787,10 @@ class Gate:
             there = [p for p, f in files.items() if f.exists()]
             with ThreadPoolExecutor(self.args.jobs) as pool:
                 found = dict(zip(there, pool.map(lambda p: self.check(files[p], one["mode"]), there)))
+            for p, f in found.items():
+                # A rule about types stops it with either checker, so it says nothing about borrows.
+                if f.kind == INVALID and "stopped_by" in listed[p] and f" {listed[p]['stopped_by']} at " in f.why:
+                    f.kind = NOT_JUDGED
             self.report(name, {p: listed[p]["expect"] for p in there}, {
                 p: (outcome(listed[p], one.get("shared", []), f),
                     " ".join(f"{function}:{line}" for function, line in f.places) or f.why) for p, f in found.items()})
@@ -798,7 +866,9 @@ class Gate:
         counts: Counter[str] = Counter()
         names: set[str] = set()
         for directory, arguments, library in steps:
-            status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, self.compiler, *arguments], directory, 300)
+            status, output = invoke(["/usr/bin/env", *self.enforcing, region_check.ENVIRONMENT, self.compiler, *arguments], directory, 300)
+            if self.enforcing and (crash := crashed_by_default(output)):
+                return crash.kind, f"{directory.name} {' '.join(arguments)}: {crash.why}"
             totals = [line for line in output.splitlines() if line.startswith(region_check.TOTAL)]
             if status or not totals or region_check.refusal(output) or re.search(r"\bunaccounted=[1-9]", output):
                 said = region_check.refusal(output) or next(iter(re.findall(r"error\[.*|^gti: .*", output, re.M)), "no report")
@@ -861,7 +931,7 @@ class Gate:
                     [sys.executable, Path(__file__).with_name("rust_borrow_comparison.py"), "run", "--compiler", str(getattr(self.args, "previous_compiler", None) or self.compiler),
                      "--new", self.compiler,
                      *(["--library", str(self.args.previous_library), "--new-library", str(self.args.library), "--execute-accepted"] if self.strict else []), "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
-                     "--jobs", str(self.args.jobs), "--json", file, "--problems", failed,
+                     "--jobs", str(self.args.jobs), "--json", file, "--problems", failed, *(["--enforce"] if self.enforcing else []),
                      *(["--replay-reviews", self.args.replay_reviews] if self.reviews else []),
                      *(["--decisions", self.args.decisions] if getattr(self.args, "decisions", None) else []),
                      *(["--keys", DATA / one["keys"]] if "keys" in one else ["--only", one["match"]])], capture_output=True, text=True)
@@ -907,7 +977,7 @@ class Gate:
                 self.problems.append(f"{name}: {len(results)} pairs, not {one['pairs']}: {(run.stdout + run.stderr)[-300:]}")
             stays = one.get("stays_valid", False)
             found = {r["key"]: (still_valid(r) if stays else pair_outcome(r, one.get("caller_blamed", False)),
-                                r["new"]["message"][:200] or " ".join(r["new"]["codes"])) for r in results}
+                                next(iter(crashed_forms(r)), r["new"]["message"])[:200] or " ".join(r["new"]["codes"])) for r in results}
             for result in results:
                 if self.strict and (audit := result.get("replay")) and audit.get("review") and not audit["unresolved"]:
                     review = audit["review"]
@@ -919,15 +989,25 @@ class Gate:
                     rendered = render(all_cases[result["key"]])
                     if decision_matches(result, decision, rendered.gti, rendered.rust) and (not stays or result["new"]["kind"] == "accept" or decision.get("compatibility_review", "").strip()):
                         found[result["key"]] = (DECIDED, decision["rationale"] + " (" + decision["review"] + ")")
+                        self.decided.add(result["key"])
                     else:
                         self.problems.append(f"{name}: {result['key']}: reviewed decision does not match the complete comparison")
+            if not stays and not self.strict:
+                alike = refused_like_the_twin(results, found, lambda key: render(all_cases[key]).gti,
+                                              lambda name: find_route(name).twin)
+                found.update({key: (NOT_JUDGED, "its valid twin gets the same error: " + why) for key, why in alike.items()})
+                for why, number in Counter(alike.values()).most_common():
+                    print(f"  not judged, because the valid twin gets the same error at the same place: {number}: {why}")
+            if stays and not self.strict:
+                self.problems += [f"{name}: {found_out}" for found_out in refused_before_and_after(
+                    results, found, json.loads(REFUSED_BOTH_FILE.read_text(encoding="utf-8")))]
             self.evidence[name + " completed comparisons"] = results
             self.report(name, {r["key"]: r["rust"]["kind"] for r in results}, found)
             self.problems += without_judged(name, {r["key"]: r["rust"]["kind"] for r in results}, {key: what for key, (what, _) in found.items()})
             if stays:
                 # Users compile these programs today. A record must not make it right that they no longer can.
                 self.problems += [f"{name}: {key}: {what}, and it compiles before the switch"
-                                  for key, (what, _) in found.items() if what not in (RIGHT, UNSUPPORTED, DECIDED)]
+                                  for key, (what, _) in found.items() if what not in (RIGHT, UNSUPPORTED, DECIDED, REFUSED_BOTH)]
                 behind = sum(r["new"]["kind"] in ("not reached", "ice") for r in results)
                 print(f"  judged behind an error of today's compiler: {behind}")
 
@@ -966,6 +1046,7 @@ class Gate:
             evidence = Path(folder) / "reports.json"
             command = [sys.executable, Path(__file__).with_name("borrow_reports.py"), "run", "--checker", "new",
                        "--compiler", self.compiler, "--compiler-env", region_check.ENVIRONMENT,
+                       *(part for setting in self.enforcing for part in ("--compiler-env", setting)),
                        "--jobs", str(self.args.jobs), "--json", evidence]
             if self.strict:
                 command.append("--strict")
@@ -997,6 +1078,14 @@ class Gate:
         print("past bugs: " + "\n".join(re.findall(r"^\d+ programs\b.*|^  must .*|^  \d+ .*", text, re.M)), flush=True)
         self.problems += [f"past bugs: {line}" for line in re.findall(r"^FAIL (.*)", text, re.M)]
 
+    def print_decisions(self) -> None:
+        """At every run, so that nobody reads the number above it as all that GTI accepts and rustc refuses."""
+        for side, words in (("accept", "GTI accepts and rustc refuses"), ("reject", "GTI refuses and rustc accepts")):
+            if listed := {key: one for key, one in self.decisions.items() if one["outcomes"]["gti"] == side}:
+                seen = sum(key in self.decided for key in listed)
+                print(f"  besides, {len(listed)} programs that {words}, {seen} of them judged in this run:"
+                      + "".join(f"\n    {key} ({one['review']})" for key, one in listed.items()))
+
     def run(self) -> int:
         if self.strict:
             self.tool_commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -1024,6 +1113,7 @@ class Gate:
         # Never the first number without the others: a checker that judges nothing accepts nothing.
         print(f"\nwithout the past bugs: {wrong[ACCEPTED]} wrong programs accepted, {wrong[RIGHT]} of {wrong.total()} rejected "
               f"at the fault; {right[RIGHT]} of {right.total()} valid ones accepted, {right[FALSE]} rejected")
+        self.print_decisions()
         print_not_generated(unwritten)
         if self.strict and (unwritten.get("not_generated") or unwritten.get("refused")):
             self.problems.append("coverage: the language form inventory still contains ungenerated or unproven forms")
@@ -1159,12 +1249,20 @@ def qualification_identity(args: argparse.Namespace, tool_commit: str) -> list[s
 BODY = {"relation-missing", "not-static"}
 
 
+def crashed_forms(result: dict) -> list[str]:
+    """The internal errors with the new checker on, also in the pair's other forms: without inheritance, or beside `unsafe`."""
+    forms = (result.get(form) for form in ("new", "new_flat", "new_beside"))
+    return [form["message"] for form in forms if form and form["kind"] == "ice" and form.get("enforced")]
+
+
 def pair_outcome(result: dict, caller_blamed: bool) -> str:
     """The outcome of a generated pair. LC-7 puts some errors at the call, where rustc has them in the body."""
     said, new = result["rust"]["kind"], result["new"]
     # What the checker accepts behind an error of today's compiler is no verdict, but the same mistake as one.
     if result["accepted_wrong"] or said == "reject" and "accept" in (new.get("behind_refusal"), new.get("beside_error")):
         return ACCEPTED
+    if crashed_forms(result):
+        return CRASH
     if new["kind"] in ("crash", "unsupported"):
         return CRASH if new["kind"] == "crash" else UNSUPPORTED
     if new["kind"].startswith("accept"):
@@ -1176,6 +1274,8 @@ def pair_outcome(result: dict, caller_blamed: bool) -> str:
     if result["elsewhere"]:
         return ELSEWHERE
     if caller_blamed and "lifetime-too-short" in new["codes"]:
+        return RIGHT
+    if new.get("enforced"):     # Its codes are the compiler's, and `elsewhere` has compared the functions.
         return RIGHT
     # A false rejection may come beside the right one.
     said_so = set(new["codes"]) & BODY if result["rust"]["relation"] else set(new["codes"]) - BODY
@@ -1189,9 +1289,76 @@ def without_judged(name: str, kinds: dict[str, str], outcomes: dict[str, str]) -
     return [f"coverage: {name}: 0 of {len(wrong)} wrong programs are judged"] if wrong and not judged else []
 
 
+# How the name of a wrong program becomes that of its valid twin.
+TWIN_NAMES = ("_wrong", "_right"), ("_wrong", ""), ("_before", "_after")
+
+
+def valid_twins(key: str, valid: dict[str, list[str]], twin_of) -> list[str]:
+    """The valid pairs that belong to the wrong pair `key`. `valid` has the keys for each route name."""
+    owner, holder, route = key.split("/")[:3]
+    names = [twin_of(route) or route] + [route.replace(*change) for change in TWIN_NAMES if change[0] in route]
+    # `NAME_changed_wrong` can stand beside `NAME_changed_early_right`.
+    names += [name for name in valid if route.endswith("_wrong") and name.startswith(route.removesuffix("_wrong") + "_")]
+    return [twin for name in dict.fromkeys([route, *names]) for twin in valid.get(name, ())
+            if twin.split("/")[1] == holder]
+
+
+def refused_like_the_twin(results: list[dict], found: dict[str, tuple[str, str]], text,
+                          twin_of) -> dict[str, str]:
+    """Wrong programs that a rule from before the switch refuses together with their valid twins.
+
+    The rule stands before the check. Every error of the wrong program is also in the twin, with
+    the same code at the same place, so the rejection says nothing about the fault. `text` gives
+    a pair's GTI source, and `twin_of` the route that a route names as its twin.
+    """
+    def rule(result: dict) -> set[tuple]:
+        old, new = result["gti"], result["new"]
+        if old["kind"] != "reject" or (old["codes"], old["message"]) != (new["codes"], new["message"]):
+            return set()
+        lines = text(result["key"]).splitlines()
+        return {(site["code"], site["column"], lines[site["line"] - 1]) for site in old.get("rejection_sites") or ()
+                if site["file"].get("source") == "entry" and site["line"] <= len(lines)}
+
+    refused: dict[str, dict] = {}
+    valid: dict[str, list[str]] = {}
+    for result in results:
+        if result["rust"]["kind"] == "accept" and result["new"]["kind"] == "reject":
+            refused[result["key"]] = result
+            valid.setdefault(result["key"].split("/")[2], []).append(result["key"])
+    said = {}
+    for result in results:
+        key = result["key"]
+        if result["rust"]["kind"] == "reject" and result["new"]["kind"] == "reject" and found[key][0] in (RIGHT, ELSEWHERE, SHARED):
+            if (here := rule(result)) and any(here <= rule(refused[twin]) for twin in valid_twins(key, valid, twin_of)):
+                said[key] = result["new"]["message"][:200]
+    return said
+
+
+def refused_before_and_after(results: list[dict], found: dict[str, tuple[str, str]], listed: list[dict]) -> list[str]:
+    """Takes the programs of refused_both.json out of `found`, and prints them at every run.
+
+    Users could compile them when the list was made and cannot now, with either checker. So
+    the switch takes nothing from them, but they are no passes. An entry covers a program
+    only while the checker of before the switch refuses it too.
+    """
+    problems = []
+    for one in listed:
+        covered = [r["key"] for r in results if fnmatchcase(r["key"], one["programs"])
+                   and found[r["key"]][0] in (FALSE, NOT_JUDGED) and r["gti"]["kind"] != "accept"]
+        for key in covered:
+            found[key] = (REFUSED_BOTH, one["reason"])
+        if len(covered) != one["count"]:
+            problems.append(f"refused_both.json: {one['programs']}: {len(covered)} programs, not {one['count']}")
+        print(f"  {REFUSED_BOTH}: {len(covered)} programs, {one['programs']} ({one['issue']}): {one['reason']}"
+              + "".join(f"\n    {key}" for key in covered))
+    return problems
+
+
 def still_valid(result: dict) -> str:
     """The outcome of a program that compiles today, also when today's compiler no longer builds it."""
     new = result["new"]
+    if crashed_forms(result):
+        return CRASH
     kind = (new["behind_refusal"] if new["kind"] == "not reached" else new["beside_error"] if new["kind"] == "ice" else new["kind"])
     return {"accept": RIGHT, "reject": FALSE, "unsupported": UNSUPPORTED, "crash": CRASH}.get(kind, NOT_JUDGED)
 
@@ -1218,7 +1385,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--previous-library", type=Path)
     parser.add_argument("--previous-sha256")
     parser.add_argument("--replay-reviews", type=Path, help="pinned explanations of complete generated comparisons")
-    parser.add_argument("--decisions", type=Path, help="exact reviewed language differences, separate from known gaps")
+    parser.add_argument("--decisions", type=Path, help="pairs that may differ from rustc, each with a written argument; every run names them")
     parser.add_argument("--source-commit", help="full commit identity of the clean compiler source")
     parser.add_argument("--compiler-sha256", help="sha256 of the compiler built from that source")
     args = parser.parse_args(arguments)

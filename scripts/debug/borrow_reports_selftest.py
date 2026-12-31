@@ -180,6 +180,11 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(problems("accept", "accept"), [])
         self.assertIn("changed from ice", problems("accept", "ice")[0])
         self.assertIn("is right now", problems("reject", "accept")[0])
+        # With the new checker as the default, no list excuses an internal error.
+        for got in ("ice", "crash"):
+            self.assertEqual(problems("ice", "ice"), [])
+            listed = {"a": {"name": "a", "got": got}}
+            self.assertIn("internal error", tool.judge(entries, {"a": got}, listed, enforcing=True)[0].problem)
         # Only a false error elsewhere rejects it, and the list says so.
         self.assertEqual(problems("reject", "reject"), [])
 

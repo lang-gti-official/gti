@@ -1,0 +1,18 @@
+class Inner {
+public:
+  mut int number = 1;
+  Inner() = default;
+  int& get() { return this.number; }
+};
+class View<lifetime a> {
+public:
+  int&<a> given;
+  mut int own = 1;
+  mut Inner inner{};
+  View(int&<a> given) : given(given) {}
+};
+int&<a> pass<lifetime a>(int&<a> x) { return x; }
+
+int&<a> f<lifetime a>(int&<a> other, View<a> v) { return pass(v.own); }
+
+int main() { return 0; }

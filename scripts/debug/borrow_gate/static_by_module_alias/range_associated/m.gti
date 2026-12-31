@@ -5,4 +5,3 @@ export void take<T>(T x) {}
 export concept observed<T> { typename element; int id(T source); };
 export class H { public: H() {} };
 for concept observed<H> { using element = V<static>; int id(H source) { return 1; } };
-

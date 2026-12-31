@@ -6,6 +6,6 @@ impl<'a> Store<'a> {
 }
 fn good() -> i32 { let first = 1; let mut s = Store::new(&first); let other = 2; s.add(&other); *s.keep.kept }
 fn main() {
-    
+
     std::process::exit(good() - 2);
 }

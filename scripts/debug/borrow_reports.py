@@ -78,9 +78,9 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
-from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
-                                          REJECT, NOT_REACHED, RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti,
-                                          classify_rust, invoke, judge_new, marked_lines)
+from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, ENFORCING, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
+                                          REJECT, NOT_REACHED, RESTRICTED, TAKEN_BACK, UNCHECKED, UNSUPPORTED, Verdict, classify_enforced,
+                                          classify_gti, classify_rust, functions_at, invoke, judge_new, marked_lines)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
@@ -238,11 +238,13 @@ def same_place(entry: Entry, pair: Entry) -> bool:
     """
     ours, theirs = (declarations(e.program.read_text(encoding="utf-8")) for e in (entry, pair))
     name = entry.place["in"]
+    if name == "module":   # the initializers outside of functions, for which the checker has one body
+        return entry.program.read_text(encoding="utf-8").splitlines()[1:] == pair.program.read_text(encoding="utf-8").splitlines()[1:]
     if name not in ours:
         raise ValueError(f"{entry.name}: the program has no function {name}")
     words = set(re.findall(r"\w+", " ".join(ours[name]))) | {name.split("::")[0]}
     visible = {other for other in ours if words & {other.split("::")[0], other.split("::")[-1]}}
-    # Globals are destroyed in the reverse of their order, so for one of them that counts too.
+    # Globals are initialized in their order, so for one of them that counts too.
     if ("(" not in ours[name][0] or INITIALIZED.match(ours[name][0])) and list(ours) != list(theirs):
         return False
     return all(ours[other] == theirs.get(other) for other in visible | {name})
@@ -308,7 +310,8 @@ def undiscriminating(entries: list[Entry], results: dict[str, str]) -> list[str]
             and results.get(e.pair) == REJECT]
 
 
-def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict], strict: bool = False) -> list[Finding]:
+def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict], strict: bool = False,
+          enforcing: bool = False) -> list[Finding]:
     findings = []
     for entry in entries:
         got, gap = results[entry.name], known.get(entry.name)
@@ -316,7 +319,10 @@ def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict],
             if got != entry.expect:
                 findings.append(Finding(entry, got, f"qualification requires {entry.expect}, got: {got}"))
             continue
-        if got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_FUNCTION):
+        if enforcing and got in BROKEN:
+            # Nothing else is left that could have caused it, so no list excuses it.
+            findings.append(Finding(entry, got, f"must be {entry.expect}ed, and the compiler ends with an internal error or a signal"))
+        elif got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_FUNCTION):
             findings.append(Finding(entry, got, f"must be {entry.expect}ed, got: {got}"
                                     if got == WRONG_FUNCTION else "the new checker did not judge it"))
         elif got == TAKEN_BACK and entry.expect == ACCEPT:
@@ -366,6 +372,17 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str,
     if report and accepts_wrong_function(entry, verdict.kind, report):
         return Verdict(WRONG_FUNCTION, message=f"{entry.place['in']} is accepted; {verdict.message}")
     return verdict
+
+
+def enforced_verdict(entry: Entry, status: int, output: str, source: str, name: str) -> Verdict | None:
+    """With the new checker alone, a borrow error before the bodies are judged is a rejection too."""
+    said = classify_enforced(status, output)
+    if said.kind != REJECT:
+        return Verdict(said.kind, message=said.message) if said.kind == UNSUPPORTED else None
+    return placed(entry, [region_check.Rejection(code, function, name, int(line))
+                          for file, line, column, code in re.findall(
+                              r"^([^\n]+?):(\d+):(\d+): error\[(GTI-\w+)\]:", output, re.M) if Path(file).name == name
+                          for function in functions_at(source, f":{line}:{column}: error[{code}]:") or [""]])
 
 
 def accepts_wrong_function(entry: Entry, kind: str, report: region_check.Report) -> bool:
@@ -465,6 +482,8 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
         verdict = shadow_verdict(
             entry, status, output, source,
             mir.read_text(encoding="utf-8") if mir.exists() else None, options.strict)
+        if verdict.kind == NOT_REACHED and not options.strict and ENFORCING in options.compiler:
+            verdict = enforced_verdict(entry, status, output, source, f"{name}.gti") or verdict
     primary = None
     if options.new:
         try:
@@ -540,7 +559,7 @@ def run(args: argparse.Namespace) -> int:
     both = undiscriminating(entries, results)
     if new:
         results |= dict.fromkeys(both, WITH_PAIR)
-    findings = judge(entries, results, known, strict)
+    findings = judge(entries, results, known, strict, new and ENFORCING in environment)
     if strict:
         for entry in entries:
             measured_entry = measured[entry.name]
