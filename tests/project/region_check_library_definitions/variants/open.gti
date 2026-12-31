@@ -1,0 +1,14 @@
+export module lib;
+namespace maps {
+export class Mapper<T> {
+public:
+  Mapper() = default;
+  int map(T& value);
+};
+}
+export int twice<T>(T& value) {
+  maps::Mapper<T> mapper = maps::Mapper<T>();
+  return mapper.map(value) * 2;
+}
+export interface Shape { int area(); };
+export int doubled(Shape& shape) { return shape.area() * 2; }

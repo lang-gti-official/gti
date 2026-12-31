@@ -334,7 +334,7 @@ private:
     // One side is an address without a type; checkRegained follows the other.
     Untyped,
     // The operand is a place that the operation takes apart: the accesses and
-    // the result speak for it.
+    // the result speak for it, and settlePlaces asks for an access.
     Place,
     // A staged receiver saves only its place here. Its call makes the borrow.
     DeferredReceiver,
@@ -351,12 +351,20 @@ private:
   std::optional<Unrelated> whole;
   // The operation has been reported already.
   bool reported = false;
+  // Whether the operand passes on a reference that exists already, and whether
+  // the operation fills its destination. Everything else that names a place
+  // needs an access to it.
+  bool passedOn = false;
+  bool filled = false;
+  std::size_t firstUse = 0;
 
   void begin() {
     reported = false;
     ++operation;
     owed.clear();
     evaluated = 0;
+    filled = false;
+    firstUse = output.globalAccesses.size();
     whole.reset();
     argumentPreparations.clear();
     firstLoan = output.problem.loans.size();
@@ -622,6 +630,22 @@ private:
         return unsupported(std::string(what) +
                            " that leaves a borrow without a relation");
   }
+  // An operand that names a place has an access from its evaluation, and the
+  // rest of the places are here. A place without a rule is an error.
+  void settlePlaces(const MirInstruction &instruction, std::string_view what) {
+    const bool used = output.globalAccesses.size() != firstUse;
+    const bool named =
+        (instruction.receiver && usesPlace(*instruction.receiver)) ||
+        std::ranges::any_of(instruction.operands, usesPlace);
+    if (named && !used &&
+        (whole == Unrelated::Place || whole == Unrelated::Nothing ||
+         whole == Unrelated::Ends))
+      unsupported(std::string(what) + " with a place that nothing accesses");
+    if (instruction.destination && !filled &&
+        !(used && (whole == Unrelated::Ends ||
+                   instruction.kind == MirInstructionKind::Modify)))
+      unsupported(std::string(what) + " with a destination that is not filled");
+  }
   void settle(const MirInstruction &instruction) {
     const std::string_view what =
         instruction.intrinsic != IntrinsicKind::None
@@ -639,6 +663,7 @@ private:
       owe(storages[valueStorage(*instruction.result)].typed);
     if (instruction.destination && !whole)
       owe(resolve(*instruction.destination).typed);
+    settlePlaces(instruction, what);
     settle(what);
   }
   void settle(const MirTerminator &terminator) {
@@ -795,8 +820,6 @@ private:
         region = group[region] = group[group[region]];
       return region;
     };
-    for (const auto &[first, second] : neededPairs)
-      group[groupOf(first)] = groupOf(second);
     for (const auto &[region, others] : related)
       for (const Region other : others)
         group[groupOf(region)] = groupOf(other);
@@ -1037,7 +1060,7 @@ private:
     if (local == writes.locals.end() || !naming)
       return {};
     const std::optional<Typed> written =
-        types.written(*naming, *local->second.type);
+        types.written(*naming, *local->second.type, &type);
     if (!written)
       return {};
     if (!sameShape(written->type, type) ||
@@ -1980,7 +2003,7 @@ private:
         // the base, where that base's destructor finds it too.
         if (!payload &&
             !throughBases(at.typed.type, step.field, at.place.projections))
-          unsupported("a field that no base of its class has");
+          unsupported("a field that its class does not have");
         if (any && inner.type.kind == Kind::Unknown)
           unsupported("a field its class's scheme does not list");
         at.typed = std::move(inner);
@@ -2056,11 +2079,13 @@ private:
     return places.emplace(id, std::move(at)).first->second;
   }
 
-  // Adds the steps from an object to the base that declares the field.
+  // Adds the steps from an object to the base that declares the field. False
+  // if neither its class nor a base of it does: such a field would seem to be
+  // memory of its own.
   bool throughBases(const SemanticType &type, SymbolId field,
                     std::vector<Projection> &path) const {
     const auto owner = program.findClassByType(type);
-    if (owner == program.classInstances().end() || owner->bases.empty())
+    if (owner == program.classInstances().end())
       return true;
     const auto &classes = hir.classInstances();
     const auto declares = [&](HirClassInstanceId id) {
@@ -2584,7 +2609,12 @@ private:
     const bool staged = stagedAt < stagedEnd && needsOperandPoint(operand) &&
                         &operand != receiverOperand;
     const Point evaluatedAt = staged ? stagedAt++ : at;
+    passedOn = false;
+    const std::size_t before = output.globalAccesses.size();
     Typed value = evaluateFor(operand, evaluatedAt, reserve, slot);
+    if (usesPlace(operand) && !passedOn &&
+        output.globalAccesses.size() == before)
+      unsupported("an operand whose place is named without an access");
     evaluation = 0;
     owe(value);
     const Point until = holdUntil.value_or(at);
@@ -2595,6 +2625,14 @@ private:
   Typed evaluate(const MirOperand &operand, Point at,
                  const SemanticType &slot) {
     return evaluate(operand, at, nullptr, &slot);
+  }
+
+  // What a loan names was borrowed before, here or by the caller. That borrow
+  // had the access.
+  Typed passOn(std::uint32_t storage, Point at) {
+    use(storage, at);
+    passedOn = true;
+    return storages[storage].typed;
   }
 
   Typed evaluateFor(const MirOperand &operand, Point at,
@@ -2625,8 +2663,10 @@ private:
     case MirOperandKind::Constant:
       return constant(operand.type);
     case MirOperandKind::Address: {
-      const Resolved &place = resolve(operand.place);
-      use(place.storage, at);
+      // Like `&raw const`: whatever is lent as `mut` cannot be looked at, and
+      // what is done through the address is for the unsafe code to answer.
+      const Resolved place = resolve(operand.place);
+      access(at, place, AccessKind::Read, "a read");
       Typed result{.type = operand.type, .regions = place.typed.regions};
       if (operand.type.kind != Kind::RawPointer)
         result.type = SemanticType::rawPointerTo(place.typed.type);
@@ -2668,8 +2708,7 @@ private:
     case MirOperandKind::Loan: {
       if (handedOn(operand)) {
         const std::uint32_t storage = loanStorage(operand.loan);
-        use(storage, at);
-        return storages[storage].typed;
+        return passOn(storage, at);
       }
       const MirLoan *loan = body.findLoan(operand.loan);
       AccessMode mode = loan ? loan->access : AccessMode::ReadOnly;
@@ -2691,6 +2730,7 @@ private:
         Resolved place = resolve(source->id);
         if (place.typed.type.kind != Kind::Reference) {
           use(place.storage, at);
+          passedOn = true;
           return place.typed;
         }
         stepThrough(place);
@@ -2701,16 +2741,14 @@ private:
           (returns && storages[storage].typed.type.kind == Kind::Reference)) {
         // The reference is handed on, not borrowed from again. The variable
         // that a return names has ended.
-        use(storage, at);
-        return storages[storage].typed;
+        return passOn(storage, at);
       }
       Resolved place{.storage = storage,
                      .place = {.root = storage},
                      .typed = storages[storage].typed};
       if (place.typed.type.kind != Kind::Reference) {
         // The holder itself is handed on.
-        use(storage, at);
-        return place.typed;
+        return passOn(storage, at);
       }
       stepThrough(place);
       return borrow(at, place, mode, reserve);
@@ -2806,6 +2844,20 @@ private:
   // Where each value is made, also if it borrows nothing.
   std::vector<std::pair<MirValueId, Point>> results;
 
+  // The cleanup of every value that ends here, of the elements that an
+  // operation destroys, and of what a store replaces.
+  void checkDestructions() {
+    for (const MirDropObligation &duty : body.dropObligations)
+      types.checkDestruction(duty.dropType);
+    for (const MirBlock &block : body.blocks)
+      for (const MirInstruction &one : block.instructions) {
+        if (one.elementCleanup)
+          types.checkDestruction(*one.elementCleanup);
+        if (one.replacementCleanup)
+          types.checkDestruction(*one.replacementCleanup);
+      }
+  }
+
   // A place whose object was dropped, or whose storage ended, is not there
   // any more. What the source evaluates before that must not be read or
   // borrowed after it: no destructor would conflict with such a borrow.
@@ -2888,6 +2940,7 @@ private:
   void store(MirPlaceId destination, Typed value, Point at, bool replaces,
              std::string_view what) {
     const Resolved target = resolve(destination);
+    filled = true;
     storages[target.storage].filled = true;
     if (replaces) {
       access(at, target, AccessKind::Write, "an assignment");
@@ -3663,7 +3716,9 @@ private:
       return;
     // A field that keeps a parameter's own reference has no store: the
     // parameter's loan names the field, and at most a read whose result is
-    // unused marks where the initializer runs.
+    // unused marks where the initializer runs. For an enum without a copy it is
+    // the address of that initializer's argument. The field has its borrow
+    // from there on.
     std::unordered_set<MirInstructionId> taken;
     for (const MirLoan &loan : body.loans) {
       const MirPlace *source = broughtIn(&loan);
@@ -3673,11 +3728,17 @@ private:
       const MirInstruction *mark = nullptr;
       for (const MirBlock &block : body.blocks)
         for (const MirInstruction &instruction : block.instructions) {
+          const bool address = instruction.operation == MirOperation::AddressOf;
           if (mark || instruction.tombstone ||
-              instruction.kind != MirInstructionKind::Load ||
               instruction.operands.size() != 1 ||
-              instruction.operands.front().kind != MirOperandKind::Copy ||
               taken.contains(instruction.id))
+            continue;
+          if (address ? instruction.operands.front().kind !=
+                                MirOperandKind::Address ||
+                            !fills(loan, instruction.hirValue)
+                      : instruction.kind != MirInstructionKind::Load ||
+                            instruction.operands.front().kind !=
+                                MirOperandKind::Copy)
             continue;
           const MirPlace *read =
               body.findPlace(instruction.operands.front().place);
@@ -3840,6 +3901,7 @@ private:
     checkRestored();
     checkRegained();
     checkEnded();
+    checkDestructions();
     retireLoans();
     findElementSource();
     // Until it is activated, a reserved borrow counts as a read-only one.
@@ -5724,7 +5786,7 @@ private:
     if (borrows(instruction.callInputKind)) {
       const bool exclusive = mutates(instruction.callInputKind);
       if (instruction.result && deferredReceiver(*instruction.result)) {
-        leaveOperands(Unrelated::Place);
+        leaveOperands(Unrelated::DeferredReceiver);
         // Only the selected place is saved. Its contents can change while
         // the arguments run, so the later borrow reads their slots.
         const std::uint32_t storage = valueStorage(*instruction.result);
@@ -5817,8 +5879,11 @@ private:
       // that borrows gets it with the value.
       if (instruction.destination)
         if (const Resolved kept = resolve(*instruction.destination);
-            kept.place.projections.empty() && types.slots(kept.typed.type) == 0)
+            kept.place.projections.empty() &&
+            types.slots(kept.typed.type) == 0) {
+          filled = true;
           define(kept.storage, at);
+        }
       break;
     case MirInstructionKind::Load:
       for (const MirOperand &operand : instruction.operands) {
@@ -5831,9 +5896,6 @@ private:
         else
           leave(value, Unrelated::Discarded);
       }
-      if (const auto stored = storedAfter.find(instruction.id);
-          stored != storedAfter.end())
-        storeParameter(*body.findLoan(stored->second), nextPoint());
       break;
     case MirInstructionKind::Move:
       for (const MirOperand &operand : instruction.operands) {
@@ -5851,6 +5913,7 @@ private:
            types.slots(resolve(*instruction.destination).typed.type) == 0)) {
         // A field without a default, or a constant kept outside MIR.
         leaveOperands(Unrelated::Nothing);
+        filled = true;
         break;
       }
       // A global that is computed while compiling is part of the program. So
@@ -5948,6 +6011,7 @@ private:
       }
       {
         const Resolved base = resolve(*instruction.destination);
+        filled = true;
         use(base.storage, at);
         if (const auto made =
                 make(instruction, constructorArguments(instruction, at),
@@ -5984,8 +6048,10 @@ private:
       // Its place is still empty. If the constructor fails, only the storage is
       // given back.
       leaveOperands(Unrelated::Nothing);
-      if (instruction.destination)
+      if (instruction.destination) {
+        filled = true;
         define(resolve(*instruction.destination).storage, at);
+      }
       if (instruction.result)
         defineResult(instruction, at, constant(instruction.info.type),
                      "an allocation");
@@ -6014,6 +6080,9 @@ private:
       unsupported("an instruction the check does not know");
       break;
     }
+    if (const auto stored = storedAfter.find(instruction.id);
+        stored != storedAfter.end())
+      storeParameter(*body.findLoan(stored->second), nextPoint());
     if (body.kind == MirBodyKind::Constructor && instruction.result)
       if (const MirConstructorInitializer *initializer =
               mirRecordPublishedConstructorInitializer(

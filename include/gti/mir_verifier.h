@@ -160,6 +160,14 @@ verifyMirBody(const MirBody &body, std::size_t owner = 0,
               mir_detail::VerificationSession *reuse = nullptr,
               const MirProgram *program = nullptr);
 
+// The same for a client that reads or rewrites one body of a program. A
+// program that needs the native borrow proof cannot give it for one body, so
+// there the body is judged on its own, with every borrow conflict still an
+// error; only the program's union members are known.
+[[nodiscard]] MirVerificationResult
+verifyMirBodyWithin(const MirBody &body, std::size_t owner,
+                    const MirProgram *program);
+
 // Whole-program verification can share converged helper summaries across its
 // body checks. The session supplies the immutable program it was created for.
 class MirCarrierAnalysis;

@@ -1,0 +1,26 @@
+// The lambda takes an object of any lifetime for one that lives as long as the
+// class says.
+//! closure 1: a lifetime in the type of parameter 1 must outlive 'e'
+class Adder<lifetime data> {
+public:
+  int&<data> base;
+  Adder(int&<data> base) : base(base) {}
+  int operator()() { return this.base; }
+};
+struct Has<lifetime e> {
+  mut int seen = 0;
+  Has<F>(F&<e> at) {
+    auto f = [](F& one) -> F&<e> {
+      F&<e> kept = one;
+      return kept;
+    };
+    F&<e> first = f(at);
+    this.seen = first();
+  }
+};
+int main() {
+  int number = 2;
+  Adder adder{number};
+  Has has{adder};
+  return has.seen - 2;
+}

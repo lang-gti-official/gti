@@ -1,0 +1,41 @@
+// The body `go` asks the concept about its open type. The function that answers
+// needs another constant to choose a branch, which has no value yet either.
+//! native
+constexpr bool leaf<T>() { return sizeof(T) >= uint64_t(4); }
+constexpr bool wide<T>() {
+  if constexpr (leaf<T>()) {
+    return true;
+  } else {
+    return false;
+  }
+}
+concept big<T> = wide<T>();
+int go<T>(T v) {
+  if constexpr (big<T>) {
+    return 1;
+  } else {
+    return 2;
+  }
+}
+class Box<T> {
+  T kept;
+
+public:
+  Box(T v) : kept(v) {}
+  int go() {
+    if constexpr (big<T>) {
+      return 1;
+    }
+    return 2;
+  }
+};
+
+int main() {
+  if (go(int32_t(5)) != 1 || go(int8_t(5)) != 2)
+    return 1;
+  Box<int64_t> large{int64_t(5)};
+  Box<int16_t> small{int16_t(5)};
+  if (large.go() != 1 || small.go() != 2)
+    return 2;
+  return 0;
+}

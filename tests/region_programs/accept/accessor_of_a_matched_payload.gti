@@ -1,0 +1,56 @@
+// What an accessor of a matched payload returns is the object that the payload borrows, not the slot of the call's result.
+//! native
+struct Pair<lifetime b> {
+  int&<b> second;
+  int&<b> get() { return this.second; }
+  Pair(int&<b> y) : second(y) {}
+};
+struct Slot<lifetime b> {
+  mut int&<b> cell;
+  mut int& open() mut { return this.cell; }
+  Slot(mut int&<b> cell) : cell(cell) {}
+};
+enum Choice<lifetime b> { none, some(Pair<b> value) };
+enum Place<lifetime b> { none, some(Slot<b> value) };
+int by_value<lifetime b>(Choice<b> choice) {
+  switch (choice) {
+  case Choice::none: return 0;
+  case Choice::some(auto& pair): return pair.get();
+  }
+}
+int by_reference<lifetime b>(Choice<b>& choice) {
+  switch (choice) {
+  case Choice::none: return 0;
+  case Choice::some(auto& pair): {
+    int seen = pair.get() + 1;
+    return seen + pair.get();
+  }
+  }
+}
+int&<b> passed_on<lifetime b>(Choice<b> choice, int&<b> other) {
+  switch (choice) {
+  case Choice::none: return other;
+  case Choice::some(auto& pair): return pair.get();
+  }
+}
+void written<lifetime b>(mut Place<b>& place) {
+  switch (place) {
+  case Place::none: return;
+  case Place::some(mut auto& slot): slot.open() = 9; return;
+  }
+}
+int main() {
+  int y = 20;
+  int other = 1;
+  if (by_value(Choice<_>::some(Pair<_>(y))) != 20) return 1;
+  Choice<_> kept = Choice<_>::some(Pair<_>(y));
+  if (by_reference(kept) != 41) return 2;
+  int& same = passed_on(Choice<_>::some(Pair<_>(y)), other);
+  if (same != 20 || &same != &y) return 3;
+  mut int cell = 5;
+  {
+    mut Place<_> place = Place<_>::some(Slot<_>(cell));
+    written(place);
+  }
+  return cell - 9;
+}

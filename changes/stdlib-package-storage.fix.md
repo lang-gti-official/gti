@@ -1,0 +1,1 @@
+A toolchain uses the standard library that it precompiled again. One function that may access program storage no longer makes the compiler refuse the whole archive and compile every function from source.

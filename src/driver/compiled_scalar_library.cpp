@@ -593,7 +593,10 @@ std::shared_ptr<const ToolchainPackage>
 toolchainPackage(const CompilationRequest &request,
                  const std::filesystem::path &runtime, std::string *unused) {
   const auto &target = request.target();
-  if (!request.standardLibrary().useInstalledBundles ||
+  // The package has no region rows, and a build that keeps rows needs those of
+  // every body. Such a build has cache keys of its own.
+  if (request.borrowCheck().records() != RegionRecordMode::Disabled ||
+      !request.standardLibrary().useInstalledBundles ||
       request.backend() != BackendKind::Llvm ||
       (request.optimization() != OptimizationLevel::O0 &&
        request.optimization() != OptimizationLevel::O3) ||
@@ -670,9 +673,14 @@ toolchainPackage(const CompilationRequest &request,
       requireLibraryBundleCompatibility(bundle, expected, {});
       reason = "its archive is damaged";
       auto package = readPackage(bundle);
-      if (package.nativeClosure.empty() || package.symbols.empty() ||
-          !package.storage.empty())
+      if (package.nativeClosure.empty() || package.symbols.empty()) {
+        reason = "its archive holds no usable functions";
         throw std::invalid_argument("incomplete toolchain package");
+      }
+      if (!package.storage.empty()) {
+        reason = "one of its functions may access program storage";
+        throw std::invalid_argument("toolchain package accesses storage");
+      }
       auto imports = runtimeImports(runtime, target, expected.runtime);
       imports.insert(imports.end(), package.foreignImports.begin(),
                      package.foreignImports.end());
@@ -1312,6 +1320,9 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     LlvmPackageCode code{.producer = true};
     code.allowBindings = true;
     code.inlineInConsumer = request.optimization() != OptimizationLevel::O0;
+    // Its consumers read no storage contract. One function that has one would
+    // make them refuse the whole archive.
+    code.omitStorageAccess = profile == LibraryProfile::ToolchainPackage;
     code.runtimeSymbols.insert(allowedImports.begin(), allowedImports.end());
     auto archive =
         snapshotPackage(inputs, *target, id.library, code, result.sourceFiles);

@@ -1,0 +1,27 @@
+// The variable has the lifetime of the function around the lambda, but nothing says that the argument lives that long.
+//! closure 1: a lifetime in the type of parameter 1 must outlive 'e'
+import std.functional;
+import std.memory;
+
+class Adder<lifetime data> {
+public:
+  int&<data> base;
+  Adder(int&<data> base) : base(base) {}
+  int operator()() { return this.base; }
+};
+
+int run<F, lifetime e>(F&<e> target) {
+  auto f = [](std::erased_object& object) -> int {
+    unsafe {
+      F&<e> callable = std::restore_ref<F>(object);
+      return callable();
+    }
+  };
+  return f(std::erase_ref(target));
+}
+
+int main() {
+  int n = 2;
+  Adder a{n};
+  return run(a) - 2;
+}

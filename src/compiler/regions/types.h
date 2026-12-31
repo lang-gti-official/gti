@@ -419,9 +419,11 @@ public:
   writtenCallable(const SemanticType &signature);
 
   // LC-3: a type written in a body with this signature, for its instance. Its
-  // own lifetimes have numbers beyond the signature's.
-  [[nodiscard]] std::optional<Typed> written(const SignatureShape &body,
-                                             const RegionType &type);
+  // own lifetimes have numbers beyond the signature's. `local` is the type of
+  // the variable that it is written for.
+  [[nodiscard]] std::optional<Typed>
+  written(const SignatureShape &body, const RegionType &type,
+          const SemanticType *local = nullptr);
   // What written bounds ask of that instance: one lifetime outlives another.
   [[nodiscard]] std::vector<std::pair<Region, Region>>
   writtenBounds(const SignatureShape &body,
@@ -459,6 +461,10 @@ public:
   [[nodiscard]] bool destroys(const SemanticType &type) {
     return !writingParts(type).empty();
   }
+  // Reports a value whose cleanup in MIR runs a destructor of the program's
+  // that `destroys` does not know of. MIR has it from the classes as they are
+  // built, not from the lifetimes that a declaration states.
+  void checkDestruction(const MirDropType &dropped);
 
 private:
   struct TypeHash {
@@ -516,6 +522,8 @@ private:
   void findNamed(const Typed &value, NamedSearch &search);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
+  std::map<std::pair<std::vector<HirDestructorInstanceId>, bool>, bool>
+      cleanups;
   std::unordered_map<SymbolId, std::pair<std::size_t, std::size_t>> payloads;
   std::set<BodyKey> binding;
   // Also by whether the body is in `binding`.
@@ -606,9 +614,20 @@ private:
   // Whether destroying the value runs a destructor of the program's.
   bool runsDestructor(const Typed &value, std::vector<SemanticType> &met,
                       std::size_t depth);
+  // For a destructor written `[[unsafe_drop_unobserved]]`: what it may destroy
+  // beside the members, and whether that runs a destructor of the program's.
+  struct Unseen {
+    Typed object;
+    // It is of exactly this type, not of a class derived from it.
+    bool exact = false;
+  };
+  std::vector<Unseen> destroyedUnseen(const Typed &value);
+  bool destroysUnseen(const Typed &value, std::vector<SemanticType> &met,
+                      std::size_t depth);
   void findWriters(const Typed &value, std::vector<Projection> &path,
                    std::vector<std::size_t> &classes,
                    std::vector<std::vector<Projection>> &found);
+  [[nodiscard]] bool cleanupRuns(const MirDropType &dropped);
 };
 
 // All of a signature that relations between its positions depend on, as text.

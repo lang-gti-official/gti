@@ -1,0 +1,25 @@
+// What an accessor of a matched payload returns keeps the lifetime of its own
+// field: it can't leave with the lifetime of the field beside it.
+//! GTI-S2127
+//! native
+struct Pair<lifetime b> {
+  int&<b> second;
+  int&<b> get() { return this.second; }
+  Pair(int&<b> y) : second(y) {}
+};
+struct Two<lifetime a, lifetime b> {
+  Pair<a> one;
+  Pair<b> two;
+  Two(Pair<a> one, Pair<b> two) : one(one), two(two) {}
+};
+enum Both<lifetime a, lifetime b> { none, some(Two<a, b> value) };
+int&<b> wrong<lifetime a, lifetime b>(Both<a, b> both, int&<b> other) {
+  switch (both) {
+  case Both::none: return other;
+  case Both::some(auto& held): return held.one.get();
+  }
+}
+int main() {
+  int z = 3;
+  return wrong(Both<_, _>::some(Two<_, _>(Pair<_>(z), Pair<_>(z))), z) - 3;
+}

@@ -162,12 +162,15 @@ GTI_UNIT_TEST(region_global_native_boundary) {
   // Without an entry this is a part of a program: another part can have given
   // C a function that writes the global.
   const auto result = Frontend(options).analyze("native-effects.gti", R"(
+using Hook = () -> void;
 extern "C" {
+  void hook(Hook f, int32_t* value);
   int32_t other_count(int32_t value);
   void observe(const int32_t* value);
   void notify();
 }
 void pointerCall(const int32_t* value) { unsafe { observe(value); } }
+void both(Hook f, int32_t* value) { unsafe { hook(f, value); } }
 mut int changed = 0;
 int borrowed() {
   int& ref = changed;
@@ -197,6 +200,12 @@ int forwarding() { return external(); }
         row.accesses.writesAll)
       return 3;
   }
+  // C can also write through the pointer, so it counts as any code, not only as
+  // what the program gave to C.
+  const auto &both = rows["both"];
+  if (!both.known || both.invokesNativeCallbacks || !both.accesses.readsAll ||
+      !both.accesses.writesAll)
+    return 7;
   bool guarded = false;
   for (const auto &body : report.bodies)
     if (body.name == "borrowed")
@@ -407,4 +416,46 @@ GTI_UNIT_TEST(region_global_certain_access_is_not_left_to_the_program) {
           fail(names + " + " + last.name + " depends on the grouping");
     }
   return failures;
+}
+
+// What a raw pointer leads to is left to the unsafe block, but the pointer
+// itself is read on the way.
+GTI_UNIT_TEST(region_global_pointer_on_the_way) {
+  using namespace lang;
+  std::map<std::string, RegionBodyReport> bodies;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    for (const auto &body : checkRegions(hir, mir, schemes).bodies)
+      bodies.emplace(body.name, body);
+  };
+  options.overlook = [](const Diagnostic &) { return true; };
+  (void)Frontend(options).analyze("pointer.gti", R"(
+struct Node { mut int value = 0; mut Node* next = nullptr; };
+mut Node* top = nullptr;
+int direct() { unsafe { return top->value; } }
+int nested() { unsafe { return top->next->value; } }
+void store() { unsafe { top->value = 2; } }
+int held() {
+  mut Node*& place = top;
+  int value = direct();
+  place = nullptr;
+  return value;
+}
+int main() { store(); return held() + nested(); }
+)");
+  for (const char *name : {"direct", "nested", "store"}) {
+    const auto body = bodies.find(name);
+    if (body == bodies.end() || !body->second.row.globals.known ||
+        body->second.row.globals.accesses.reads.size() != 1 ||
+        !body->second.row.globals.accesses.writes.empty()) {
+      std::cerr << name << " does not say that it reads the pointer\n";
+      return 1;
+    }
+  }
+  // The pointer is lent for a change while the call reads it.
+  const auto held = bodies.find("held");
+  return held == bodies.end() || held->second.verdict != RegionVerdict::Rejected
+             ? 2
+             : 0;
 }

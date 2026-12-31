@@ -1,0 +1,25 @@
+// The list behind the shared owner destroys its elements.
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+
+class Note {
+public:
+  std::string_view text;
+  Note(std::string_view text) : text(text) {}
+  ~Note() { std::println(this.text); }
+};
+
+int main() {
+  mut std::shared_ptr<std::vector<Note>> kept{};
+  {
+    std::string text{"a text long enough for the heap, so that it is freed"};
+    mut std::vector<Note> notes{};
+    notes.push_back(Note(text.view()));  //~ ERROR GTI-S2017
+    kept = std::make_shared<std::vector<Note>>(std::move(notes));
+  }
+  return 0;
+}

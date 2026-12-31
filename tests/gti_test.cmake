@@ -64,6 +64,8 @@ endif()
 # minute locally and its bound only catches hangs.
 # - gti_test_ui: the runner's self-test, `--tidy` over every root, and the
 #   tests/project and tests/lsp cases. Validation blocks cite this name.
+#   Those are whole builds: with two workers the entry needs 540-600 s, so its
+#   bound is higher than that of the shards.
 # - gti_test_ui_<i>: shard i of tests/ui (`gti-test --shard i/N`, by a stable
 #   hash of the path). Raise gti_test_ui_shards when a shard nears two
 #   minutes locally. At 6,800 files four shards took 118-137 s each locally
@@ -74,7 +76,7 @@ gti_test_report(gti_test_ui gti_test_ui_report)
 add_test(NAME gti_test_ui
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/runner/check.py"
     $<TARGET_FILE:gti-test> --jobs ${gti_test_workers} --without-ui ${gti_test_ui_report})
-set_tests_properties(gti_test_ui PROPERTIES PROCESSORS ${gti_test_workers} TIMEOUT 600
+set_tests_properties(gti_test_ui PROPERTIES PROCESSORS ${gti_test_workers} TIMEOUT 900
   ENVIRONMENT "GTI_TEST_TIME_SCALE=${gti_test_time_scale}")
 foreach(gti_test_ui_shard RANGE 1 ${gti_test_ui_shards})
   set(gti_test_ui_name gti_test_ui_${gti_test_ui_shard})

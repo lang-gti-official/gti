@@ -1,0 +1,17 @@
+import lib;
+class Widget { public: Widget() = default; };
+class maps::Mapper<Widget> {
+public:
+  Mapper() = default;
+  int map(Widget& value) { return 2; }
+};
+class Square : public Shape {
+public:
+  Square() = default;
+  int area() override { return 3; }
+};
+int main() {
+  Widget widget = Widget();
+  Square square = Square();
+  return twice(widget) + doubled(square) - 10;
+}

@@ -1,0 +1,35 @@
+// The members of a union inside an array or a vector are one memory.
+//@ check-fail
+import std.vector;
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+int same_constant_index() {
+  Number zero{};
+  mut Number numbers[2] = {zero, zero};
+  unsafe {
+    int& whole = numbers[0].whole;
+    numbers[0].bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int index_known_at_run_time(int index) {
+  Number zero{};
+  mut Number numbers[2] = {zero, zero};
+  unsafe {
+    int& whole = numbers[0].whole;
+    numbers[index].bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int in_vector() {
+  Number zero{};
+  mut std::vector<Number> numbers{};
+  numbers.push_back(zero);
+  unsafe {
+    int& whole = numbers[0u64].whole;
+    numbers[0u64].bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}

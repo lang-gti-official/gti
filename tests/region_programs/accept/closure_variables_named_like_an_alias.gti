@@ -1,0 +1,50 @@
+// The parameters, captures and variables of a closure can have the name of an
+// alias that names a lifetime. The search of the body around the closure reads
+// them, too, and must not take them for the alias.
+import std.string;
+class View<lifetime a> {
+public:
+  using Same = View<a>;
+  std::string_view<a> text;
+  View(std::string_view<a> text) : text(text) {}
+};
+enum Choice { none, some(int value), };
+int parameter() {
+  auto next = [](int Same) -> int { return Same + 1; };
+  return next(1);
+}
+int copied(int Same) {
+  auto next = [Same]() -> int { return Same + 1; };
+  return next();
+}
+int lent(int Same) {
+  auto next = [&Same]() -> int { return Same + 1; };
+  return next();
+}
+int called() {
+  auto Same = [](int x) -> int { return x + 1; };
+  auto next = [Same]() -> int { return Same(1); };
+  return next();
+}
+int nested(int x) {
+  auto outer = [x](int k) -> int {
+    int Same = x + k;
+    auto inner = [t = Same](int Same) -> int { return Same + t; };
+    return inner(Same);
+  };
+  return outer(1);
+}
+int matched() {
+  auto read = [](Choice& choice) -> int {
+    switch (choice) {
+    case Choice::none: return 0;
+    case Choice::some(auto& Same): return Same;
+    }
+  };
+  Choice choice = Choice::some(3);
+  return read(choice);
+}
+int main() {
+  return parameter() + copied(1) + lent(1) + called() + nested(1) +
+         matched() - 15;
+}

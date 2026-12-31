@@ -1,0 +1,66 @@
+// Taking the address of a place reads it, so nothing may have lent it as `mut`.
+struct Pair { mut int32_t left = 1; mut int32_t right = 2; Pair() = default; };
+mut int32_t counter = 1;
+mut Pair both{};
+
+bool local() {
+  mut int32_t x = 1;
+  mut int32_t& lent = x;
+  bool same = &x == nullptr;  //~ ERROR GTI-S2017
+  lent = 2;
+  return same;
+}
+void global() {
+  mut int32_t& lent = counter;
+  int32_t* at = &counter;  //~ ERROR GTI-S2017
+  lent = 2;
+}
+void global_field() {
+  mut int32_t& lent = both.left;
+  int32_t* at = &both.left;  //~ ERROR GTI-S2017
+  lent = 2;
+}
+void field() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.left;  //~ ERROR GTI-S2017
+  lent = 2;
+}
+void whole_of_a_field() {
+  mut Pair p{};
+  mut int32_t& lent = p.left;
+  Pair* at = &p;  //~ ERROR GTI-S2017
+  lent = 2;
+}
+void element(int32_t i) {
+  mut int32_t cells[3] = {1, 2, 3};
+  mut int32_t& lent = cells[0];
+  int32_t* at = &cells[i];  //~ ERROR GTI-S2017
+  lent = 2;
+}
+class Holder {
+  mut int32_t own = 1;
+public:
+  Holder() {}
+  void member() mut {
+    mut int32_t& lent = this.own;
+    int32_t* at = &this.own;  //~ ERROR GTI-S2017
+    lent = 2;
+  }
+};
+void behind_a_reference(mut Pair& p) {
+  mut int32_t& lent = p.left;
+  int32_t* at = &p.left;  //~ ERROR GTI-S2017
+  lent = 2;
+}
+// The pointer is read, not what it points to.
+void pointer_itself() {
+  mut Pair p{};
+  mut Pair* to = &p;
+  mut Pair*& lent = to;
+  unsafe {
+    int32_t* at = &to->left;  //~ ERROR GTI-S2017
+  }
+  lent = nullptr;
+}
+int main() { return 0; }
