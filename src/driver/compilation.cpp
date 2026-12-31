@@ -168,7 +168,8 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
         bool before = worker::allowSaving(false);
         ~Unsaved() { worker::allowSaving(before); }
       } unsaved;
-      // The library's compiled bodies would leave none to judge.
+      // A package's compiled bodies must not stand in for its sources, which
+      // `records` would let them do.
       auto graph = inputs.sourceGraph;
       graph.clearVerifiedPackageBodies();
       return Frontend(checked).analyzeLoaded(request.entry(), std::move(graph),

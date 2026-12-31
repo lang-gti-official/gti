@@ -1,6 +1,7 @@
-// The RFC 0021 check runs in the build's own analysis and leaves the program,
-// its objects and every cache key as they are without it, though it also judges
-// a constructor that nothing calls.
+// The RFC 0021 check leaves the program, its objects and every cache key as they
+// are without it, though it also judges a constructor that nothing calls. It
+// runs in the build's own analysis only if everything is built from source. With
+// the toolchain's compiled standard library, it makes an analysis of its own.
 $ gti build
 !stderr: region-check
 $ python3 files.py save
