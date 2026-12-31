@@ -125,6 +125,19 @@
     "a conversion to a callable without its signature",
     "a signature with a lifetime that it does not bind"
    ]
+  },
+  {
+   "why": "Two objects have the same members when their types have the same class id: `sameShape` (types.cpp:3226) compares it, and `makeMembers` (types.cpp:1033) takes the members from the scheme of that class. `consume` (body.cpp:4405) comes here only after `sameShape`, and an exact specialization has an id of its own. A wrong object of the same class would need one template twice in a chain of bases, which GTI-S2040 refuses. Read on d734c353c.",
+   "reasons": [
+    "a consumed object with different members",
+    "a consumed object with a different member"
+   ]
+  },
+  {
+   "why": "Only a call, a construction and the initialization of a base read their arguments here (body.cpp:4285, 4813 and 6028), and each of them gets a point of its own after the end of its operands (body.cpp:153 to 158). Read on d734c353c.",
+   "reasons": [
+    "an invocation without a preceding operand boundary"
+   ]
   }
  ],
  "before_the_switch": [
