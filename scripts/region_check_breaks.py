@@ -392,7 +392,7 @@ brk('a field borrows at the first address of its parameter', BODY,
     '!fills(loan, instruction.hirValue)', '(!BROKEN && !fills(loan, instruction.hirValue))')
 brk('an operand without an access goes unnoticed', BODY,
     '    if (usesPlace(operand) && !passedOn &&', '    if (!BROKEN && usesPlace(operand) && !passedOn &&',
-    unnoticed='every case of the switch above it makes an access, and a kind without a case is unsupported there (body.cpp, evaluateFor); this is for a case that comes later')
+    unnoticed='the switch above it knows no such kind either. Without both, region_made_up_operand_of_an_unknown_kind fails')
 brk('a field that its class does not have goes unnoticed', BODY, '            !throughBases(at.typed.type, step.field, at.place.projections))', '            !throughBases(at.typed.type, step.field, at.place.projections) && !BROKEN)')
 brk('two members of a forged union are apart', BODY, '                            owner->unionLayout.has_value();', '                            !BROKEN && owner->unionLayout.has_value();')
 brk('a skipped place goes unnoticed', BODY, '    if (named && !used &&\n', '    if (!BROKEN && named && !used &&\n')
@@ -1070,7 +1070,7 @@ brk('override: `static` can always be asked for', OVERRIDE, '                   
 
 # --- types that name no value
 brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes',
-    'shown from the code: it changes only type arguments that hold an open parameter, and the layout of the receiver, the parameters and the result refuses each of these first (types.cpp, `fail(openType)` in layout)')
+    'the layout refuses such an argument first. Without both, region_made_up_signature_of_an_open_type fails')
 brk('every open type is allowed in a description', TYPES, 'if (scheme->describesType && isOpenType(type.arguments[i]))', 'if (scheme->describesType && (BROKEN || isOpenType(type.arguments[i])))')
 brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeProjection() && part.arguments.empty();', '             (BROKEN || !part.isAssociatedTypeProjection()) && part.arguments.empty();')
 
@@ -1291,7 +1291,7 @@ brk('every body is also for callables of any lifetime', CHECK,
     '    if (any == had)\n      return false;\n', '    if (BROKEN && had)\n      return false;\n    if (BROKEN && signature != signatures.end() && signature->second && signature->second->passesCallables)\n      any = true;\n    if (any == had)\n      return false;\n')
 brk('a need that is new for such callables is no reason', CHECK,
     '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n',
-    unnoticed='no program was found. Of six wrong ones made against it three reach the line, and each is refused with the break, too')
+    unnoticed='what follows from two needs is asked as well. Without both, region_made_up_need_that_follows_from_two fails')
 brk('a call may mix callables of one and of any lifetime', BODY,
     '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n')
 brk('a virtual method may give out a callable of its object as one for any lifetime', BODY,
@@ -1374,6 +1374,19 @@ brk('a call without an owner may return a reference without a loan', LOWERING,
 brk('the loan of a pack element leaves out one reference that it stores', LOWERING,
     '            const AccessMode access = paths.front().reference.referenceAccess;\n            site.loans.push_back(',
     '            const AccessMode access = paths.front().reference.referenceAccess;\n            if (BROKEN && paths.size() > 1)\n              paths.pop_back();\n            site.loans.push_back(')
+
+# Each of these is half of a pair: with only one of the two the answer is the same.
+brk('an operand of an unknown kind is nothing', BODY,
+    '    unsupported("an operand of an unknown kind");', '    if (!BROKEN)\n      unsupported("an operand of an unknown kind");',
+    unnoticed='it has no access, which is noticed later. Without both, region_made_up_operand_of_an_unknown_kind fails')
+brk('the arguments of every class can be open', TYPES,
+    '        const Report outer = report;\n        if (scheme->describesType',
+    '        const Report outer = report;\n        if (BROKEN && !scheme->describesType && isOpenType(type.arguments[i]))\n          report = [&](std::string reason) {\n            if (outer && reason != openType)\n              outer(std::move(reason));\n          };\n        if (scheme->describesType',
+    unnoticed='the type argument itself is refused as well. Without both, region_made_up_signature_of_an_open_type fails')
+brk('a need that follows from two others is not asked', CHECK,
+    '    for (const MissingRelation &missing : solution.missing)\n      infer(key, generated, missing, report);',
+    '    for (const MissingRelation &missing : solution.missing)\n      if (!BROKEN || std::ranges::none_of(solution.missing, [&](const auto &one) {\n            return one.longer == missing.longer && one.shorter != missing.shorter &&\n                   std::ranges::any_of(solution.missing, [&](const auto &two) {\n                     return two.longer == one.shorter && two.shorter == missing.shorter;\n                   });\n          }))\n      infer(key, generated, missing, report);',
+    unnoticed='the caller puts the two together. Without both, region_made_up_need_that_follows_from_two fails')
 
 
 order = []

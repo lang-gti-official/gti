@@ -1040,13 +1040,14 @@ GTI_UNIT_TEST(region_function_pointer_inside_a_foreign_result) {
   return failures;
 }
 
-// What the compiler itself writes in a body brings no lifetime: the element of
-// a `constexpr for`, and the bytes of a file. Without that a valid program is
-// refused.
+// The element of a `constexpr for` is written by the compiler and brings no
+// lifetime. Without that a valid program is refused. The call of `embed_bytes`
+// is not in a lowered body, which has the array's `as_span` in its place
+// (SemanticVisitor::Impl::analyzeEmbedBytes, HirLowering::lowerExpression). If
+// it ever were, nothing would be known about it.
 // Changed: what the signatures' description has judged is held back, so that
-// the search of the body meets these names. No program was found: every one
-// that was tried has them in the description. The search never meets the call
-// of `embed_bytes`, for HIR has the array's `as_span` in its place.
+// the search of the body meets these names, and the second time the call of
+// `embed_bytes` counts as lowered. No program was found that gets there.
 GTI_UNIT_TEST(region_made_up_names_of_the_compiler) {
   const auto directory =
       std::filesystem::temp_directory_path() /
@@ -1058,19 +1059,19 @@ GTI_UNIT_TEST(region_made_up_names_of_the_compiler) {
 import std.meta;
 struct Two { int a; int b; Two(int a, int b) : a(a), b(b) {} };
 uint64_t size(std::span<uint8_t, static> data) { return data.size(); }
-uint64_t bytes() { return size(embed_bytes("ten.bin")); }
-int fields() {
+uint64_t read_ten() { return size(embed_bytes("ten.bin")); }
+int count_fields() {
   mut int n = 0;
   constexpr for (auto field : std::meta::fields_of<Two>()) { n += 1; }
   return n;
 }
-int main() { return bytes() == 10u64 ? fields() - 2 : 1; }
+int main() { return read_ten() == 10u64 ? count_fields() - 2 : 1; }
 )",
       [&](RegionSchemeProvider &schemes, const HirProgram &hir,
           const MirProgram &mir) {
         const WrittenTypes types(schemes.declarations(), hir, mir.target());
         int failures = 0;
-        for (const char *name : {"bytes", "fields"}) {
+        for (const char *name : {"read_ten", "count_fields"}) {
           const auto *one = function(hir, name);
           if (!one)
             return expect(false, "no function");
@@ -1078,9 +1079,155 @@ int main() { return bytes() == 10u64 ? fields() - 2 : 1; }
                   types.reason(one->source, nullptr, one->body, {}))
             failures += expect(false, (name + (": " + *reason)).c_str());
         }
-        return failures;
+        const auto *bytes = function(hir, "read_ten");
+        HirBody changed = bytes->body;
+        const auto *given = stmtAs<ReturnStmt>(
+            bytes->source->body()->statements().front().get());
+        const auto *outer =
+            given ? exprAs<Call>(given->value().get()) : nullptr;
+        const auto *read =
+            outer ? exprAs<Call>(outer->arguments().front().get()) : nullptr;
+        if (!read)
+          return expect(false, "no `embed_bytes`");
+        changed.values.push_back(changed.values.front());
+        changed.values.back().source = read;
+        const auto reason = types.reason(bytes->source, nullptr, changed, {});
+        return failures + expect(reason && reason->contains("embed_bytes"),
+                                 "a call of `embed_bytes` was not noticed");
       },
       {}, {}, "std/thread.gti", directory / "main.gti");
   std::filesystem::remove_all(directory);
   return failures;
+}
+
+// An operand of a kind that nobody knows has no access that could be judged.
+// Two rules say so: the switch over the kinds, and the one that asks every
+// operand with a place for its access.
+// Changed: the operand of a `return` has a number that is no kind. No source
+// program can have it: the switch in Generator::evaluateFor
+// (regions/body.cpp) has a case for each kind, and each with a place makes an
+// access.
+GTI_UNIT_TEST(region_made_up_operand_of_an_unknown_kind) {
+  return inspect(
+      R"(int one(int x) { return x; }
+int main() { return one(1) - 1; }
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        const auto *one = function(hir, "one");
+        if (!one)
+          return expect(false, "no function");
+        MirProgram changed = mir;
+        int operands = 0;
+        for (MirBlock &block : bodyOf(changed, *one).blocks)
+          if (block.terminator.value) {
+            block.terminator.value->kind = static_cast<MirOperandKind>(99);
+            ++operands;
+          }
+        const auto judged = [&](const MirProgram &program) {
+          TypeTable types(program, schemes);
+          return generateBody(hir, program, types,
+                              {MirBodyKind::Function, one->id}, {}, {},
+                              &one->body, {})
+              .unsupported;
+        };
+        const auto reasons = judged(changed);
+        return expect(operands != 0, "no operand to change") +
+               expect(judged(mir).empty(), "the real body is not judged") +
+               expect(reasons.contains("an operand of an unknown kind") ||
+                          reasons.contains("an operand whose place is named "
+                                           "without an access"),
+                      "an operand of an unknown kind was not noticed");
+      });
+}
+
+// A signature whose type argument nobody decided cannot be judged. Two rules
+// say so: the layout of the parameter, and that of the type argument itself,
+// which is only left out where no value has the type.
+// Changed: the instance `only<int>` is taken for `only<T>`. No program was
+// found: none that was tried has such an instance in MIR.
+GTI_UNIT_TEST(region_made_up_signature_of_an_open_type) {
+  return inspect(
+      R"(class Box<T> { public: T item; Box(T item) : item(item) {} };
+int only<T>(Box<T> box) { return 0; }
+int main() { return only(Box<int>(1)); }
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &,
+          const MirProgram &mir) {
+        const auto one = std::ranges::find_if(
+            mir.functionInstances(), [](const MirFunctionInstance &function) {
+              return function.typeArguments ==
+                         std::vector<SemanticType>{SemanticType::Int32} &&
+                     function.parameterTypes.size() == 1 &&
+                     function.parameterTypes.front().kind ==
+                         SemanticType::Class;
+            });
+        if (one == mir.functionInstances().end())
+          return expect(false, "no function");
+        const auto reasons = [&](MirFunctionInstance function,
+                                 const SemanticType &type) {
+          function.typeArguments = {type};
+          function.parameterTypes.front().arguments = {type};
+          TypeTable types(mir, schemes);
+          std::vector<std::string> found;
+          types.setReport(
+              [&](std::string reason) { found.push_back(std::move(reason)); });
+          if (!types.signature(
+                  {SchemeOwner::Kind::Function, function.declaration},
+                  MirBodyKind::Function, function.id, nullptr,
+                  function.typeArguments, function.parameterTypes,
+                  &function.returnType))
+            found.emplace_back("no signature");
+          types.setReport({});
+          return found;
+        };
+        for (const std::string &reason : reasons(*one, SemanticType::Int32))
+          std::cerr << reason << '\n';
+        return expect(reasons(*one, SemanticType::Int32).empty(),
+                      "the real signature is not known") +
+               expect(std::ranges::contains(
+                          reasons(*one, SemanticType::typeParameter(1)),
+                          std::string(openType)),
+                      "an open type was not noticed");
+      });
+}
+
+// `relay` keeps in `slot` what `pick` gives back. For a `pick` with one
+// lifetime it needs `n` to outlive that one, and that one what `slot` holds. So
+// `n` has to outlive what `slot` holds, and `relay` says that too. A `pick` for
+// any lifetime has no use for the first two, and the third must not get lost.
+// Two rules keep it: a body asks for what follows from two needs, and it is
+// only good for any lifetime if the callers know all that it then needs.
+// Overlooked: GTI-S2046, which refuses such a result of `pick` in any program.
+GTI_UNIT_TEST(region_made_up_need_that_follows_from_two) {
+  return inspect(
+      R"(import std.functional;
+import std.memory;
+class View<lifetime a> { public: int&<a> at; View(int&<a> at) : at(at) {} };
+int& same(int& n) { return n; }
+class Slot<lifetime o> {
+  mut View<o> kept;
+public:
+  Slot(View<o> kept) : kept(kept) {}
+  void put(View<o> next) mut { this.kept = next; }
+  int value() { return this.kept.at; }
+};
+void relay<F>(F pick, int& n, mut Slot& slot) { slot.put(View(pick(n))); }
+int main() {
+  int first = 1;
+  mut Slot slot{View(first)};
+  {
+    std::unique_ptr<int> boxed = std::make_unique<int>(2);
+    relay(std::function_ptr<int&(int&)>(same), *boxed, slot);
+  }
+  return slot.value();
+}
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        return expect(refused(checkRegions(hir, mir, schemes), "main",
+                              "conflicts with a borrow"),
+                      "a reference to a destroyed value was not noticed");
+      },
+      "GTI-S2046");
 }
