@@ -2131,15 +2131,24 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   for (const auto &[id, type] : substitution.types)
     renumber(shape.substitution.types.emplace(id, type).first->second);
   shape.substitution.values = substitution.values;
-  if (owner && owner->receiver && !scheme.receiver)
-    if (const RegionTypes self = schemes.substituteRegionTypes(
-            {*owner->receiver}, shape.substitution, {}, fresh);
-        !self.incomplete && self.types.size() == 1)
-      flatten(self.types.front(), shape.owner.emplace());
-  if (shape.owner && std::ranges::any_of(*shape.owner, [&](Region region) {
-        return region != boundRegion && region > shape.unwritten.size();
-      }))
-    shape.owner.reset();
+  // A call that writes the class, as `View<static>::make()` does, is held to
+  // these lifetimes. Without them it would be judged as if nothing was written.
+  if (owner && owner->receiver && !scheme.receiver) {
+    const RegionTypes self = schemes.substituteRegionTypes(
+        {*owner->receiver}, shape.substitution, {}, fresh);
+    if (self.incomplete || self.types.size() != 1) {
+      fail("a static method's class without lifetimes" +
+           (self.incomplete ? ": " + *self.incomplete : std::string()));
+      return std::nullopt;
+    }
+    flatten(self.types.front(), shape.owner.emplace());
+    if (std::ranges::any_of(*shape.owner, [&](Region region) {
+          return region != boundRegion && region > shape.unwritten.size();
+        })) {
+      fail("a static method's class with a lifetime from elsewhere");
+      return std::nullopt;
+    }
+  }
   shape.input.assign(shape.unwritten.size(), false);
   const auto bring = [&](const Typed &value) {
     for (const Region region : value.regions)
