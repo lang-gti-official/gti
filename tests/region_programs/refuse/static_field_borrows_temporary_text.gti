@@ -1,0 +1,10 @@
+// The function only passes the text on. Its owner ends with the initializer.
+//! The lifetime named here outlives this function
+//! native
+import std.string;
+import std.string_view;
+std::string_view<a> same<lifetime a>(std::string_view<a> s) { return s; }
+struct Names {
+  static std::string_view<static> first = same(std::string("a text that is long enough for the heap").view());
+};
+int main() { return int(Names::first.size()); }

@@ -8461,11 +8461,11 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       classInfo(*currentClass).genericParameters.empty()) {
     Diagnostic diagnostic = makeDiagnostic(
         "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
-        "A static field cannot be initialized with text that borrows a "
-        "global yet.");
+        "A static field cannot be initialized with text that is borrowed "
+        "from another value yet.");
     diagnostic.hints.emplace_back(
-        "Declare the view as a global of the namespace, or make the field an "
-        "owning std::string.");
+        "Make the field an owning std::string, or declare a view of a global "
+        "as a global of the namespace.");
     diagnostics.emplace_back(std::move(diagnostic));
   }
 
