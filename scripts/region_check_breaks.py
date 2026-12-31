@@ -438,6 +438,16 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
     '                         return step.kind == Projection::Kind::Part;', '                         return BROKEN || step.kind == Projection::Kind::Part;')
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
+brk('an update in place is no access', BODY,
+    '      access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment");', '      if (!BROKEN) { access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment"); }',
+    'an increment of a number or a pointer is a load, a sum and an assignment, and no program was found that MIR lowers to an update in place')
+brk('a reference read from a payload is no access', BODY,
+    '    case PayloadExtractionKind::CopyReference:\n      access(', '    case PayloadExtractionKind::CopyReference:\n      if (!BROKEN) access(')
+brk('a reference moved out of a payload is no access', BODY,
+    '    case PayloadExtractionKind::TransferReference:\n      access(', '    case PayloadExtractionKind::TransferReference:\n      if (!BROKEN) access(')
+brk('an operation that replaces the object in a storage is no access', BODY,
+    '          access(at, *holder, AccessKind::Exclusive, "a construction");', '          if (!BROKEN) access(at, *holder, AccessKind::Exclusive, "a construction");',
+    'only the standard library can name these operations, and the class that does keeps no borrow of its private storage')
 brk('a consumed object lends what one of its alternatives holds', BODY,
     '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
     unnoticed='no program borrows from a payload but through the reference of a pattern')
