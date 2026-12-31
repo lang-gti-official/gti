@@ -1065,6 +1065,15 @@ isImplicitScalarInitializationConversion(const SemanticType &target,
          source.pointerAccess == AccessMode::Mutable;
 }
 
+// Whether a value of type `source` can start storage of type `target`. The
+// store itself makes an implicit scalar conversion; nothing else changes a
+// type.
+[[nodiscard]] inline bool isInitializationType(const SemanticType &target,
+                                               const SemanticType &source) {
+  return source == target ||
+         isImplicitScalarInitializationConversion(target, source);
+}
+
 // Primitive by-value inputs have no loan or cleanup to transfer across an
 // in-place construction preflight. Classes, enums, text and pointers are not
 // admitted by representation similarity to a primitive.
