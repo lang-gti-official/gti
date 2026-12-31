@@ -1098,7 +1098,10 @@
  },
  "stops_at_a_guard": {
   "callable_gives_text_dead": "rejected elsewhere",
-  "callable_gives_text_ok": "wrongly rejected"
+  "callable_gives_text_ok": "wrongly rejected",
+  "pattern_names_a_parameter_twice_changed": "unsupported",
+  "pattern_names_a_parameter_twice_in_a_signature_ok": "unsupported",
+  "pattern_names_a_parameter_twice_ok": "unsupported"
  },
  "task_signature_widened": {
   "function_argument_narrowed": "wrongly rejected",
