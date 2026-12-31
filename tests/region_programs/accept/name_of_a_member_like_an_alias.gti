@@ -16,7 +16,7 @@ public:
 struct K {
   mut int item;
   constexpr K(int item) : item(item) {}
-  int length() { return item; }
+  constexpr int length() { return item; }
 };
 int read(K& one) { return one.item + one.length(); }
 int main() {
@@ -27,5 +27,7 @@ int main() {
   std::unique_ptr<K> other = std::make_unique<K>(3);
   constexpr K fixed = K(2);
   static_assert(fixed.item == 2);
+  // No operation tells which function a folded call runs.
+  static_assert(fixed.length() == 2);
   return int(text.size()) + read(one) + other->item + other->length() - 19;
 }
