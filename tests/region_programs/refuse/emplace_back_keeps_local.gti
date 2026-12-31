@@ -1,0 +1,26 @@
+// The vector of the caller would keep a reference to a local.
+//! outlives this function
+//! native
+import std.vector;
+enum class Choice {
+  none,
+  one(int& f),
+  two(int& f, int& g)
+};
+int read(Choice& v) {
+  switch (v) {
+  case Choice::none: return 0;
+  case Choice::one(auto& f): return f;
+  case Choice::two(auto& f, auto& g): return f + g;
+  }
+  return 99;
+}
+void put(mut std::vector<Choice>& e) {
+  int o = 7;
+  e.emplace_back(Choice::one(o));
+}
+int main() {
+  mut std::vector<Choice> e{};
+  put(e);
+  return read(e[0]) - 7;
+}

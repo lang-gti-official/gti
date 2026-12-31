@@ -1,0 +1,21 @@
+// The result borrows the argument while it lives, whatever the relation says.
+//@ check-fail
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+mut int&<a> pass<lifetime a, lifetime b>(mut int&<b> x, View<b>&<a> hint) {
+  return x;
+}
+
+int main() {
+  mut int o = 1;
+  int p = 2;
+  View<_> v{p};
+  mut int& r = pass(o, v);
+  o = 5; //~ ERROR GTI-S2017 Cannot assign to storage while an overlapping borrow may still be live.
+  r = 2;
+  return o;
+}

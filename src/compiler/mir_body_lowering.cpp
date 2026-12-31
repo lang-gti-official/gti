@@ -1477,12 +1477,13 @@ private:
   bool constructorUnarmedTransfer = false;
 
   // A forwarded base reference names a passive scalar, or a class or enum
-  // object that holds no borrowed state of its own.
+  // object. The native judgment also follows what that object borrows.
   bool forwardableBaseReferent(const SemanticType &referent) const {
     return isPassiveScalarValueType(referent) ||
            ((referent.kind == SemanticType::Class ||
              referent.kind == SemanticType::Enum) &&
-            !resolvedTraits(referent).containsBorrowedState);
+            (nativeVerification ||
+             !resolvedTraits(referent).containsBorrowedState));
   }
 
   // The formal arguments whose external references the selected constructor
@@ -11063,10 +11064,19 @@ private:
         }
       return appendPlace(projected);
     };
+    // A closure only reads through a `mut` reference that a captured object
+    // stores when it captured the object read-only or is itself only read.
+    const bool behindSharedCapture =
+        nativeVerification && lambda != nullptr && origin->capture != 0 &&
+        origin->capture <= lambda->captures.size() &&
+        (lambda->captures[origin->capture - 1].mode ==
+             LambdaCaptureMode::BorrowRead ||
+         lambda->capability == CallableInvocationCapability::Read);
     const auto dereference = [&] {
       if (projected.type.kind == SemanticType::Reference &&
           projected.type.arguments.size() == 1) {
-        projected.access = projected.type.referenceAccess;
+        projected.access = behindSharedCapture ? AccessMode::ReadOnly
+                                               : projected.type.referenceAccess;
         SemanticType referent = projected.type.arguments.front();
         projected.type = std::move(referent);
         projected.projections.push_back(
@@ -26749,10 +26759,20 @@ private:
                                       listedSupplier)))
               storedFieldAlias.reset();
           }
+          // `int& kept = Look<_>(x).n;` borrows from what an object stores.
+          // Its producing borrow reads that Stored loan, which a Return loan
+          // made in place would no longer name as its parent.
+          const bool behindStoredReference = [&] {
+            const MirLoan &loan = output.loans[borrow.loan - 1];
+            const MirLoan *stored = output.findLoan(loan.parent);
+            return nativeVerification && loan.kind == MirLoanKind::Local &&
+                   loan.storedDependency == 0 && stored != nullptr &&
+                   stored->kind == MirLoanKind::Stored && !stored->entry;
+          }();
           if ((output.loans[borrow.loan - 1].kind == MirLoanKind::CallResult ||
                output.loans[borrow.loan - 1].kind == MirLoanKind::Stored ||
                output.loans[borrow.loan - 1].referenceSelection ||
-               storedFieldAlias ||
+               storedFieldAlias || behindStoredReference ||
                callerOwnedReferenceChild(output.loans[borrow.loan - 1])) &&
               output.loans[borrow.loan - 1].producedBy != 0) {
             // A returned reference binding may alias the producing call's

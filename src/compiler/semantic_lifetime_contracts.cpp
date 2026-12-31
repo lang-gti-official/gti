@@ -383,6 +383,38 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
         regions.push_back(candidate);
     }
   }
+  // `X<b>&<a>` is well formed only when `b` outlives `a`, as in Rust. A `mut`
+  // result that no parameter written in its own region can lend needs this
+  // relation to name its supplier. Every other signature keeps the contract
+  // of its written relations.
+  if (syntax.returnType().reference && !result.classBinder &&
+      syntax.returnMutability() == Mutability::Mutable) {
+    const auto positions = positionsFor(suppliersOf(name));
+    if (!positions.empty() &&
+        std::ranges::all_of(positions, [&](const std::size_t position) {
+          return expanded[position].kind == SemanticType::Reference &&
+                 expanded[position].referenceAccess == AccessMode::ReadOnly;
+        })) {
+      for (const auto &parameter : parameters) {
+        if (parameter.pack || !parameter.type.reference ||
+            !parameter.type.referenceLifetime ||
+            parameter.type.referenceLifetime->name.kind !=
+                TokenKind::IDENTIFIER)
+          continue;
+        TypeRef referent = parameter.type;
+        referent.reference.reset();
+        referent.referenceLifetime.reset();
+        std::vector<std::string> carried;
+        collectRegionNames(referent, carried);
+        for (const auto &region : carried)
+          if (region != "_") {
+            outlives.emplace_back(
+                region, parameter.type.referenceLifetime->name.lexeme);
+            candidates.push_back(region);
+          }
+      }
+    }
+  }
   for (const auto &each : regions) {
     auto positions = positionsFor(suppliersOf(each));
     for (const std::size_t position : positions)

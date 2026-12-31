@@ -1,0 +1,22 @@
+// The object must live as long as the reference that the base stores.
+//! This stores 'x' in 'this'
+//! native
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Base<lifetime a, lifetime b> {
+public:
+  View<b>&<a> view;
+  Base(View<b>&<a> view) : view(view) {}
+};
+class Own<lifetime a, lifetime b> : public Base<a, b> {
+public:
+  Own<lifetime c>(View<b>&<c> x) : Base<a, b>(x) {}
+};
+int main() {
+  int o = 1;
+  View<_> w{o};
+  Own<_, _> d{w};
+  return d.view.value - 1;
+}

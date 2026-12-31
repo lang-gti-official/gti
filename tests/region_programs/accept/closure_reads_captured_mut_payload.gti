@@ -1,0 +1,44 @@
+// A closure may read through a `mut` reference that a captured enum stores.
+//! native
+enum class Slot {
+  none,
+  held(mut int& value)
+};
+int read(Slot& slot) {
+  switch (slot) {
+  case Slot::none: return 100;
+  case Slot::held(auto& value): return value;
+  }
+}
+int by_parameter(Slot& slot) {
+  auto call = [&slot]() -> int { return read(slot); };
+  return call();
+}
+int main() {
+  mut int number = 7;
+  {
+    Slot slot = Slot::held(number);
+    auto idle = [&slot]() -> int { return 7; };
+    auto reads = [&slot]() -> int { return read(slot); };
+    auto selects = [&slot]() -> int {
+      switch (slot) {
+      case Slot::none: return 1;
+      case Slot::held(auto& value): return value;
+      }
+    };
+    if (idle() + reads() + selects() + by_parameter(slot) != 28) { return 1; }
+    auto owns = [slot = std::move(slot)]() -> int { return read(slot); };
+    if (owns() != 7) { return 2; }
+  }
+  mut Slot other = Slot::held(number);
+  mut auto writes = [mut &other]() -> int {
+    switch (other) {
+    case Slot::none: return 1;
+    case Slot::held(mut auto& value):
+      value = 9;
+      return value;
+    }
+  };
+  if (writes() != 9) { return 3; }
+  return number - 9;
+}

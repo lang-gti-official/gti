@@ -1285,7 +1285,8 @@ concreteMirTypeTraits(const MirProgram &program, const SemanticType &type,
 
 // A base constructor's reference formal that a staged initializer may
 // forward: a passive scalar, or a class or enum object that the catalog
-// records as holding no borrowed state of its own.
+// records as holding no borrowed state of its own. The native judgment also
+// follows what the object borrows.
 [[nodiscard]] bool forwardableBaseReferent(const MirProgram &program,
                                            const SemanticType &referent) {
   if (isPassiveScalarValueType(referent))
@@ -1294,7 +1295,8 @@ concreteMirTypeTraits(const MirProgram &program, const SemanticType &type,
       referent.kind != SemanticType::Enum)
     return false;
   const auto traits = concreteMirTypeTraits(program, referent);
-  return traits && !traits->containsBorrowedState;
+  return traits && (program.requiresNativeBorrowProof() ||
+                    !traits->containsBorrowedState);
 }
 
 // Storage owns its element lifetime but carries no external-owner loan. Read
@@ -26567,9 +26569,40 @@ verifyMirProgramContracts(const MirProgram &program,
           const bool referenceElement = type.kind == SemanticType::Reference;
           const bool textElement = type.kind == SemanticType::StringView ||
                                    type.kind == SemanticType::CString;
-          const auto storedPaths = findStoredCarrierReferences(program, type);
+          auto storedPaths = findStoredCarrierReferences(program, type);
+          // That query knows no reference which only one alternative of an
+          // enum stores. The entry loan names the alternative's own path.
+          const bool alternativeCarrier = program.requiresNativeBorrowProof() &&
+                                          storedPaths.empty() &&
+                                          (type.kind == SemanticType::Class ||
+                                           type.kind == SemanticType::Enum);
+          if (alternativeCarrier)
+            if (auto inventory =
+                    findStoredCarrierReferenceInventory(program, type))
+              storedPaths = std::move(*inventory);
           const bool storedCarrier =
-              type.kind == SemanticType::Class && !storedPaths.empty();
+              (type.kind == SemanticType::Class || alternativeCarrier) &&
+              !storedPaths.empty();
+          // One entry loan stands for the whole element: it must name every
+          // reference that any alternative stores, and each exactly once.
+          const auto namesEveryStoredPath = [&](const MirLoan &loan) {
+            const auto names = [](const auto &dependency, const auto &path) {
+              return dependency.designatedFields == path.fields &&
+                     dependency.conditions == path.conditions &&
+                     dependency.access == path.reference.referenceAccess;
+            };
+            return loan.additionalDependencies.size() + 1 ==
+                       storedPaths.size() &&
+                   std::ranges::all_of(storedPaths, [&](const auto &path) {
+                     return std::ranges::count_if(loan.additionalDependencies,
+                                                  [&](const auto &dependency) {
+                                                    return names(dependency,
+                                                                 path);
+                                                  }) +
+                                (names(loan, path) ? 1 : 0) ==
+                            1;
+                   });
+          };
           // Each reference lane requires the same independently typed content
           // entry as an ordinary reference formal, whether or not it returns
           // a borrow. Stored-entry verification checks all field paths and
@@ -26628,8 +26661,10 @@ verifyMirProgramContracts(const MirProgram &program,
                 (referenceElement && loan.kind == MirLoanKind::Parameter &&
                  loan.access == type.referenceAccess) ||
                 (storedCarrier && loan.kind == MirLoanKind::Stored &&
-                 loan.access ==
-                     storedPaths.front().reference.referenceAccess) ||
+                 (alternativeCarrier
+                      ? namesEveryStoredPath(loan)
+                      : loan.access ==
+                            storedPaths.front().reference.referenceAccess)) ||
                 (textElement && loan.kind == MirLoanKind::Stored &&
                  loan.access == AccessMode::ReadOnly &&
                  loan.designatedFields.empty() &&

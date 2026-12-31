@@ -1,0 +1,50 @@
+// A base is constructed once, also from a reference to an object that borrows.
+//! native
+mut int constructed = 0;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Base<lifetime a, lifetime b> {
+public:
+  View<b>&<a> view;
+  mut int ran;
+  Base(View<b>&<a> view) : view(view), ran(5) {
+    ran += 2;
+    unsafe { constructed += 1; }
+  }
+};
+class Own<lifetime a, lifetime b> : public Base<a, b> {
+public:
+  int own;
+  Own(View<b>&<a> x) : Base<a, b>(x), own(3) {}
+};
+class Far<lifetime a, lifetime b> : public Own<a, b> {
+public:
+  Far(View<b>&<a> x) : Own<a, b>(x) {}
+};
+class Count {
+public:
+  mut int ran;
+  Count(View<_>& view) : ran(view.value) {
+    ran += 4;
+    unsafe { constructed += 1; }
+  }
+};
+class Counted : public Count {
+public:
+  Counted(View<_>& x) : Count(x) {}
+};
+int main() {
+  int o = 1;
+  View<_> w{o};
+  Own<_, _> d{w};
+  if (d.ran != 7 || d.own != 3 || d.view.value != 1) { return 1; }
+  unsafe { if (constructed != 1) { return 2; } }
+  Far<_, _> f{w};
+  if (f.ran != 7 || f.own != 3 || f.view.value != 1) { return 3; }
+  unsafe { if (constructed != 2) { return 4; } }
+  Counted c{w};
+  if (c.ran != 5) { return 5; }
+  unsafe { return constructed - 3; }
+}

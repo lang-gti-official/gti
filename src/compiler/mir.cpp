@@ -4306,6 +4306,44 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
          matches(site.instructions.back());
 }
 
+// A reference that a base constructor stores is published under field zero.
+// The body must hand this very reference to the constructor of a base.
+[[nodiscard]] bool publishesForwardedBaseReference(const MirBody &body,
+                                                   const MirLoan &loan) {
+  const auto *shell = body.findPlace(loan.source);
+  if (body.kind != MirBodyKind::Constructor || loan.storedField != 0 ||
+      loan.producedBy == 0 || shell == nullptr ||
+      shell->root != MirPlaceRootKind::Binding ||
+      shell->type.kind != SemanticType::Reference)
+    return false;
+  return std::ranges::any_of(body.blocks, [&](const MirBlock &block) {
+    return std::ranges::any_of(
+        block.instructions, [&](const MirInstruction &stage) {
+          return stage.kind == MirInstructionKind::InitializeBase &&
+                 std::ranges::any_of(
+                     stage.operands, [&](const MirOperand &argument) {
+                       const auto *input =
+                           argument.kind == MirOperandKind::Value
+                               ? mir_detail::definitionFor(body, argument.value)
+                               : nullptr;
+                       const auto *referent =
+                           input != nullptr &&
+                                   input->kind ==
+                                       MirInstructionKind::CallInput &&
+                                   input->constructorInitializer ==
+                                       stage.constructorInitializer &&
+                                   input->hirValue == loan.producedBy &&
+                                   input->operands.size() == 1
+                               ? body.findPlace(input->operands.front().place)
+                               : nullptr;
+                       return referent != nullptr &&
+                              referent->root == MirPlaceRootKind::Binding &&
+                              referent->binding == shell->binding;
+                     });
+        });
+  });
+}
+
 [[nodiscard]] MirVerificationResult verifyMirLoanState(
     const MirBody &body, std::size_t owner, const MirCarrierFlow &carried,
     std::span<const MirPersistentStorageAccess> hidden,
@@ -11810,42 +11848,42 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
     std::size_t event = 0;
     MirLifecycleState state;
   } cursor;
-  const auto feasibleAvailable = [&](MirBlockId blockId,
-                                     MirInstructionId instructionId,
-                                     std::size_t eventIndex,
-                                     MirDropObligationId obligation) {
-    if (!feasibleEntries) {
-      feasibleEntries.emplace(body.blocks.size());
-      (*feasibleEntries)[body.entry - 1] = initial;
-      convergeFromEntry(*feasibleEntries, true);
-      enterArms(*feasibleEntries);
-    }
-    const auto &entry = (*feasibleEntries)[blockId - 1];
-    if (!entry)
-      return false; // Unclassified blocks retain structural validation.
-    if (cursor.block != blockId)
-      cursor = {.block = blockId, .state = *entry};
-    const auto &instructions = body.blocks[blockId - 1].instructions;
-    // Queries follow validation order. Replaying each prefix incrementally
-    // avoids quadratic rescanning when a block consumes many distinct owners.
-    while (cursor.instruction < instructions.size()) {
-      const auto &instruction = instructions[cursor.instruction];
-      const bool target = instruction.id == instructionId;
-      const std::size_t limit =
-          target ? eventIndex : instruction.lifecycle.size();
-      if (limit > instruction.lifecycle.size() || cursor.event > limit)
+  const auto feasibleAvailable =
+      [&](MirBlockId blockId, MirInstructionId instructionId,
+          std::size_t eventIndex, MirDropObligationId obligation) {
+        if (!feasibleEntries) {
+          feasibleEntries.emplace(body.blocks.size());
+          (*feasibleEntries)[body.entry - 1] = initial;
+          convergeFromEntry(*feasibleEntries, true);
+          enterArms(*feasibleEntries);
+        }
+        const auto &entry = (*feasibleEntries)[blockId - 1];
+        if (!entry)
+          return false; // Unclassified blocks retain structural validation.
+        if (cursor.block != blockId)
+          cursor = {.block = blockId, .state = *entry};
+        const auto &instructions = body.blocks[blockId - 1].instructions;
+        // Queries follow validation order. Replaying each prefix incrementally
+        // avoids quadratic rescanning when a block consumes many distinct
+        // owners.
+        while (cursor.instruction < instructions.size()) {
+          const auto &instruction = instructions[cursor.instruction];
+          const bool target = instruction.id == instructionId;
+          const std::size_t limit =
+              target ? eventIndex : instruction.lifecycle.size();
+          if (limit > instruction.lifecycle.size() || cursor.event > limit)
+            return false;
+          while (cursor.event < limit)
+            advanceLifecycleState(cursor.state,
+                                  instruction.lifecycle[cursor.event++]);
+          if (target)
+            return cursor.state[obligation - 1].definitely(
+                OwnershipState::Available);
+          ++cursor.instruction;
+          cursor.event = 0;
+        }
         return false;
-      while (cursor.event < limit)
-        advanceLifecycleState(cursor.state,
-                              instruction.lifecycle[cursor.event++]);
-      if (target)
-        return cursor.state[obligation - 1].definitely(
-            OwnershipState::Available);
-      ++cursor.instruction;
-      cursor.event = 0;
-    }
-    return false;
-  };
+      };
   // Keep the callback non-owning: ordinary bodies must not allocate a closure
   // or build a second dataflow merely because this optional proof is available.
   availableOnFeasiblePath = std::cref(feasibleAvailable);
@@ -18841,7 +18879,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           body.loans[loan.parent - 1].storedDependency == loan.storedDependency;
       const bool publishedShellDependency =
           body.kind == MirBodyKind::Constructor &&
-          loan.kind == MirLoanKind::Stored && loan.storedField != 0 &&
+          loan.kind == MirLoanKind::Stored &&
+          (loan.storedField != 0 ||
+           (native && publishesForwardedBaseReference(body, loan))) &&
           loan.escapes && loan.parent == 0 &&
           abstractStoredEntry(body, dependency);
       const auto *source = body.findPlace(loan.source);
