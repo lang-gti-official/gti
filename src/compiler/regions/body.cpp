@@ -5377,7 +5377,13 @@ private:
         instruction.result ? valueType(*instruction.result).first
                            : SemanticType(Kind::Void));
     if (kind == IntrinsicKind::FunctionPointerInvoke && shape.signature) {
-      if (!borrowsNothing(values, instruction))
+      if (borrowsNothing(values, instruction))
+        return;
+      // Slots that do not fit the signature would give each lifetime a wrong
+      // place in the call.
+      if (shape.incomplete)
+        unsupported("a call through a function pointer: " + *shape.incomplete);
+      else
         (void)applyCall(instruction, values, *shape.signature,
                         {MirBodyKind::Lambda, staticSlotPosition},
                         shape.result.type, at);
