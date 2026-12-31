@@ -1,5 +1,5 @@
 {
- "about": "Which functions of the library got no verdict, or none that says much. A build judges only what a program reaches, so the gate compiles each file of the library for its plain functions, and the programs in `library/` and `tests` for its generic ones. `unjudged` are plain functions without a verdict, `open` those that the checker rejects or doesn't support, `unused` generic ones that no program uses, and `unborrowed` exported generic ones that every program uses only with types that hold no borrow. The number counts functions of the same name. The gate fails if one is missing here, or listed and no longer so.",
+ "about": "Which functions of the library got no verdict, or none that says much. A build judges only what a program reaches, so the gate compiles each file of the library for its plain functions, and the programs in `library/` and `tests` for its generic ones. `unjudged` are plain functions without a verdict, `open` those that the checker rejects or doesn't support, `unused` generic ones that no program uses, and `unborrowed` exported generic ones that every program uses only with types that hold no borrow. The number counts functions of the same name. The gate fails if one is missing here, or listed and no longer so. `argued` are generic ones that a program uses and that get no judgment, each with the reason why they need none.",
  "tests": [
   "examples/073-constructor-local-generics.gti",
   "examples/076-scalar-atomics.gti",
@@ -101,6 +101,15 @@
   "tests/ui/stdlib/string/index_range.gti",
   "tests/ui/types/payload_enums/composed_payloads.gti",
   "tests/ui/types/payload_enums/equality/values.gti"
+ ],
+ "argued": [
+  {
+   "why": "Its body is one compiler intrinsic that answers a question about a type. It takes no value, returns a `bool` and works at compile time, so no borrow takes part.",
+   "functions": [
+    "std/meta.gti: type::is_raw_pointer",
+    "std/meta.gti: is_same"
+   ]
+  }
  ],
  "open": [
   {
@@ -218,7 +227,7 @@
     "std/detail/memory_storage.gti: prefix_slots::swap_elements": 1,
     "std/detail/memory_storage.gti: raw_buffer::try_allocate": 1,
     "std/detail/memory_storage.gti: sparse_iterator::operator": 2,
-    "std/detail/memory_storage.gti: sparse_mut_iterator::operator": 6,
+    "std/detail/memory_storage.gti: sparse_mut_iterator::operator": 5,
     "std/detail/memory_storage.gti: sparse_slots::shift_left": 1,
     "std/detail/memory_storage.gti: sparse_slots::shift_right": 1,
     "std/resource.gti: resource_storage::begin_mut": 1,
@@ -265,7 +274,7 @@
    }
   },
   {
-   "why": "Today's compiler refuses a view in a `ref_cell` (GTI-S2045), and a class with a reference isn't `std::storage_element` (GTI-S2029).",
+   "why": "A rule that stays in force refuses a view in a `ref_cell` (GTI-S2045), and a class with a reference isn't `std::storage_element` (GTI-S2029).",
    "functions": {
     "std/ref_cell.gti: ref_cell::borrow": 1,
     "std/ref_cell.gti: ref_cell::borrow_mut": 1,
@@ -407,7 +416,7 @@
    }
   },
   {
-   "why": "Today's compiler refuses a view there (GTI-S2045, a construction that keeps its argument) and a class with a reference (GTI-S2018, `Unique allocation cannot retain checked borrowed state`).",
+   "why": "A rule that stays in force refuses a view there (GTI-S2045, a construction that keeps its argument) and a class with a reference (GTI-S2018, `Unique allocation cannot retain checked borrowed state`).",
    "functions": {
     "std/deque.gti: deque::at": 2,
     "std/deque.gti: deque::back": 2,
@@ -521,18 +530,10 @@
    }
   },
   {
-   "why": "Today's compiler refuses it for a view and for a class with a reference (GTI-S2018).",
+   "why": "A rule that stays in force refuses it for a view and for a class with a reference (GTI-S2018).",
    "functions": {
     "std/detail/memory_core.gti: unique_ptr::operator": 3,
     "std/detail/memory_core.gti: unique_ptr::swap": 1
-   }
-  },
-  {
-   "why": "Today's compiler refuses an element that borrows in this container (GTI-S2018, `Unique allocation cannot retain checked borrowed state`).",
-   "functions": {
-    "std/detail/memory_storage.gti: prefix_owner::try_allocate": 1,
-    "std/detail/memory_storage.gti: sparse_iterator::operator": 1,
-    "std/detail/memory_storage.gti: sparse_mut_iterator::operator": 2
    }
   },
   {
@@ -576,6 +577,7 @@
   {
    "why": "Open: an overload or a part that no program here uses with a view. The rest of the type is judged with views.",
    "functions": {
+    "std/detail/memory_storage.gti: sparse_iterator::operator": 1,
     "std/experimental/optional.gti: optional::operator": 2,
     "std/experimental/optional.gti: optional::value": 1,
     "std/memory.gti: allocator::try_storage": 1,
@@ -583,22 +585,14 @@
     "std/memory.gti: weak_ptr::operator": 1,
     "std/optional.gti: optional::operator": 1,
     "std/optional.gti: optional::reset": 1,
+    "std/resource_vector.gti: resource_vector::back": 1,
+    "std/resource_vector.gti: resource_vector::front": 1,
+    "std/resource_vector.gti: resource_vector::operator": 1,
     "std/unordered_map.gti: unordered_map::constructor": 1,
     "std/unordered_set.gti: unordered_set::bucket": 1,
     "std/unordered_set.gti: unordered_set::collection_init": 1,
     "std/unordered_set.gti: unordered_set::collection_insert": 1,
     "std/vector.gti: vector::resize": 1
-   }
-  },
-  {
-   "why": "An internal error of today's compiler (GTI-B0001) when an element that is a view is read. A class with a reference isn't `std::storage_element` (GTI-S2029).",
-   "functions": {
-    "std/resource_vector.gti: resource_vector::back": 2,
-    "std/resource_vector.gti: resource_vector::front": 2,
-    "std/resource_vector.gti: resource_vector::get": 1,
-    "std/resource_vector.gti: resource_vector::get_unchecked": 1,
-    "std/resource_vector.gti: resource_vector::get_unchecked_mut": 1,
-    "std/resource_vector.gti: resource_vector::operator": 2
    }
   },
   {
@@ -733,18 +727,6 @@
    }
   },
   {
-   "why": "An internal error of today's compiler (GTI-B0001) with elements that are views.",
-   "functions": {
-    "std/span.gti: mutable_span::operator": 1
-   }
-  },
-  {
-   "why": "Today's compiler refuses a closure that returns something that borrows (GTI-S2045 for a view, GTI-S2027 for a reference).",
-   "functions": {
-    "std/algorithm.gti: transform": 1
-   }
-  },
-  {
    "why": "Open: no program here uses it with a type that borrows.",
    "functions": {
     "std/detail/memory_core.gti: assume_c_string": 1,
@@ -755,6 +737,7 @@
     "std/detail/memory_core.gti: typed_address": 1,
     "std/detail/memory_core.gti: uninitialized::data": 1,
     "std/detail/memory_storage.gti: prefix_owner::address": 1,
+    "std/detail/memory_storage.gti: prefix_owner::try_allocate": 1,
     "std/detail/memory_storage.gti: raw_buffer::publish_grown_region": 1
    }
   },

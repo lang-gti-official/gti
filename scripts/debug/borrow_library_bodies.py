@@ -337,6 +337,10 @@ def generic_uses(run: Run, library: Path) -> list[GenericUse]:
     return uses
 
 
+NO_JUDGMENT = "reached generic instances lack a qualified judgment"
+NO_COVERAGE = "actual generic argument lifetime coverage is unresolved"
+
+
 def count_generics(result: Result, library: Path, files: list[str], runs: list[Run]) -> tuple[int, int]:
     uses = [use for run in runs for use in generic_uses(run, library)]
     generic = exported = 0
@@ -359,10 +363,10 @@ def count_generics(result: Result, library: Path, files: list[str], runs: list[R
                 continue
             if any(not use.judged and not use.empty for use in reached):
                 result.generic_unjudged[name] += 1
-                result.problems.append(f"{name}: reached generic instances lack a qualified judgment")
+                result.problems.append(f"{name}: {NO_JUDGMENT}")
             if any(use.borrowed is None for use in reached):
                 result.unknown_arguments[name] += 1
-                result.problems.append(f"{name}: actual generic argument lifetime coverage is unresolved")
+                result.problems.append(f"{name}: {NO_COVERAGE}")
             elif function.exported and not any(use.borrowed for use in reached):
                 result.unborrowed[name] += 1
     return generic, exported
@@ -397,8 +401,16 @@ def check(compiler: Path, library: Path, jobs: int, tests: list[str], setting: t
 
 
 def compare(result: Result, listed: dict) -> list[str]:
-    """What the list and the run say differently."""
-    problems = list(result.problems)
+    """What the list and the run say differently.
+
+    A generic function that was used without a judgment is a problem, unless the list gives the
+    argument why it needs none.
+    """
+    argued = {name for group in listed.get("argued", ()) for name in group["functions"]}
+    without = {f"{name}: {what}": name for name in argued for what in (NO_JUDGMENT, NO_COVERAGE)}
+    problems = [problem for problem in result.problems if problem not in without]
+    problems += [f"{name}: listed as argued, and it has a judgment"
+                 for name in sorted(argued - {without[problem] for problem in result.problems if problem in without})]
     known = {name: group["why"] for group in listed["open"] for name in group["functions"]}
     for name, why in result.open.items():
         if name not in known:
@@ -419,7 +431,7 @@ def record(result: Result, listed: dict) -> dict:
     groups: dict[str, list[str]] = {}
     for name, why in sorted(result.open.items()):
         groups.setdefault(why, []).append(name)
-    new = {"about": listed.get("about", ""), "tests": listed.get("tests", []), "open": [{"why": why, "functions": names} for why, names in sorted(groups.items())]}
+    new = {"about": listed.get("about", ""), "tests": listed.get("tests", []), "argued": listed.get("argued", []), "open": [{"why": why, "functions": names} for why, names in sorted(groups.items())]}
     for part, now in (("unjudged", result.unjudged), ("unused", result.unused), ("unborrowed", result.unborrowed)):
         why = {name: group["why"] for group in listed.get(part, ()) for name in group["functions"]}
         order = [group["why"] for group in listed.get(part, ())]

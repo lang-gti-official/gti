@@ -248,6 +248,18 @@ class Judge(unittest.TestCase):
         for unknown in (said("not reached"), said("ice", beside="no MIR"), said("ice", refusal="accept")):
             self.assertEqual(unknown, NOT_JUDGED)
 
+    def test_a_generic_function_without_a_judgment_needs_an_argument(self) -> None:
+        library = borrow_library_bodies
+        said = [f"a.gti: f: {library.NO_JUDGMENT}", f"a.gti: f: {library.NO_COVERAGE}"]
+        listed = {"open": [], "unjudged": [], "unused": [], "unborrowed": []}
+        argued = {**listed, "argued": [{"why": "It takes no value.", "functions": ["a.gti: f"]}]}
+        result = library.Result({})
+        self.assertEqual(library.compare(result, argued), ["a.gti: f: listed as argued, and it has a judgment"])
+        result.problems = said + ["a.gti: g: " + library.NO_JUDGMENT]
+        self.assertEqual(library.compare(result, listed), result.problems)
+        self.assertEqual(library.compare(result, argued), result.problems[2:])
+        self.assertEqual(library.record(result, argued)["argued"], argued["argued"])
+
     def test_a_program_that_no_checker_accepts_is_named_and_no_pass(self) -> None:
         listed = [{"programs": "*.ref_*", "count": 1, "issue": "#1", "reason": "why"}]
         for today, new, problems, outcome in (("reject", FALSE, 0, gate.REFUSED_BOTH), ("accept", FALSE, 1, FALSE), ("reject", RIGHT, 1, RIGHT)):
