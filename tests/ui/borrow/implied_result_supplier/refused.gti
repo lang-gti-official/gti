@@ -1,0 +1,18 @@
+// Without the reference to a borrowing object, or with it the other way round,
+// nothing says that the argument lives as long as the result.
+//@ check-fail
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+mut int&<a> unrelated<lifetime a, lifetime b>(mut int&<b> x, int&<a> hint) {
+  return x; //~ ERROR GTI-S2127 The returned parameter's region 'b' is not declared to outlive the result's region 'a'.
+}
+
+mut int&<a> opposite<lifetime a, lifetime b>(mut int&<b> x, View<a>&<b> hint) {
+  return x; //~ ERROR GTI-S2127 The returned parameter's region 'b' is not declared to outlive the result's region 'a'.
+}
+
+int main() { return 0; }
