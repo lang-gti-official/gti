@@ -988,6 +988,58 @@ int main() { int x = 1; return keeps(View<_>(x)) - 1; }
       });
 }
 
+// What a C function gives back can be a function pointer from nowhere, however
+// deep it is inside. The check says so itself.
+// Overlooked: the rule that no such type is in the signature of a C function
+// (GTI-S2054). With it no program gets there.
+GTI_UNIT_TEST(region_function_pointer_inside_a_foreign_result) {
+  const auto closed = [](const std::string &declarations,
+                         const std::string &result) {
+    bool known = false;
+    const int failures = inspect(
+        "import std.functional;\n" + declarations + "\nextern \"C\" { " +
+            result + " chosen(); }\nint main() { " + result +
+            " got = unsafe { chosen() }; return 0; }\n",
+        [&](RegionSchemeProvider &, const HirProgram &hir,
+            const MirProgram &mir) {
+          known = ClosedCalls(hir, mir).closed();
+          return 0;
+        },
+        "GTI-S2054");
+    return failures == 0 ? std::optional(known) : std::nullopt;
+  };
+  const std::string pointer = "std::function_ptr<int(int)>";
+  const std::string holder = "class Holder { public: " + pointer +
+                             " f; Holder(" + pointer + " f) : f(f) {} };\n";
+  int failures = 0;
+  const auto check = [&](const std::string &declarations,
+                         const std::string &result, bool expected) {
+    if (closed(declarations, result) == expected)
+      return;
+    std::cerr << "wrong answer for " << result << '\n';
+    ++failures;
+  };
+  check("", pointer, false);
+  check("", pointer + "*", false);
+  check(holder, "Holder", false);
+  check(holder + "class Outer { public: Holder h; Outer(Holder h) : h(h) {} };",
+        "Outer", false);
+  check(holder + "class Child : public Holder { public: Child(" + pointer +
+            " f) : Holder(f) {} };",
+        "Child", false);
+  check("enum class Some { One(" + pointer + " f), None };", "Some", false);
+  check("class Box<T> { public: int n; Box(int n) : n(n) {} };",
+        "Box<" + pointer + ">", false);
+  check("", "int", true);
+  check(
+      "class Pair { public: int a; int* b = nullptr; Pair(int a) : a(a) {} };",
+      "Pair", true);
+  check("class Box<T> { public: int n; Box(int n) : n(n) {} };", "Box<int>",
+        true);
+  check("enum class Some { One(int f), None };", "Some", true);
+  return failures;
+}
+
 // What the compiler itself writes in a body brings no lifetime: the element of
 // a `constexpr for`, and the bytes of a file. Without that a valid program is
 // refused.
