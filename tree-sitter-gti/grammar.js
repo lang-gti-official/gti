@@ -840,14 +840,18 @@ module.exports = grammar({
     function_contract_attribute: ($) =>
       seq(
         "[[",
-        choice($._test_attribute, "noreturn", "track_caller", "discardable", "thread_confined_callback", "inline", "cold", "noinline", $._unborrowed_attribute),
-        repeat(seq(",", choice($._test_attribute, "noreturn", "track_caller", "discardable", "thread_confined_callback", "inline", "cold", "noinline", $._unborrowed_attribute))),
+        choice($._test_attribute, "noreturn", "track_caller", "discardable", "thread_confined_callback", "inline", "cold", "noinline", $._unborrowed_attribute, $._destroys_only_attribute),
+        repeat(seq(",", choice($._test_attribute, "noreturn", "track_caller", "discardable", "thread_confined_callback", "inline", "cold", "noinline", $._unborrowed_attribute, $._destroys_only_attribute))),
         "]]",
       ),
 
     // `[[unborrowed(task)]]`: the argument for this parameter borrows nothing.
     _unborrowed_attribute: ($) =>
       seq("unborrowed", "(", field("parameter", $.identifier), ")"),
+
+    // `[[destroys_only(T)]]`: the function only destroys complete objects of T.
+    _destroys_only_attribute: ($) =>
+      seq("destroys_only", "(", field("type_parameter", $.identifier), ")"),
 
     _function_declaration_body: ($) =>
       seq(
