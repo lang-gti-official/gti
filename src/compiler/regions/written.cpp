@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <set>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -760,6 +762,9 @@ bool leavesDefaults(const FunctionDecl &callee, const Call &call) {
 
 // The parts of a body whose text stands somewhere else.
 struct Elsewhere {
+  // A default argument belongs to the declaration that the call selects.
+  std::unordered_map<HirValueId, SchemeOwner> values;
+  std::unordered_map<HirBindingId, SchemeOwner> bindings;
   // The initializer of a `thread_local`, which is a body of its own.
   std::unordered_set<HirValueId> ownValues;
   std::unordered_set<HirBindingId> ownBindings;
@@ -773,8 +778,60 @@ struct Elsewhere {
   }
 };
 
-Elsewhere writtenElsewhere(const HirBody &body) {
+Elsewhere writtenElsewhere(const HirBody &body, const HirProgram &hir) {
+  std::vector<std::vector<HirValueId>> roots;
+  std::vector<SchemeOwner> owners;
+  const auto add = [&](const HirConstructorInstance *callee,
+                       std::span<const HirValueId> arguments) {
+    if (!callee || arguments.empty())
+      return;
+    roots.emplace_back(arguments.begin(), arguments.end());
+    owners.push_back({SchemeOwner::Kind::Constructor, callee->declaration});
+  };
+  // The elements that empty braces make. They only have default arguments, and
+  // the HIR does not mark those.
+  std::unordered_set<HirValueId> elements;
+  for (const HirValue &value : body.values)
+    if (const auto *braces = exprAs<ArrayInitializer>(value.source);
+        value.kind == HirValueKind::ArrayInitializer &&
+        (!value.source || (braces && braces->elements().empty())))
+      elements.insert(value.operands.begin(), value.operands.end());
+  for (const HirValue &value : body.values) {
+    if (value.constructorTarget)
+      add(hir.findConstructorInstance(*value.constructorTarget),
+          elements.contains(value.id) ? value.operands
+                                      : value.defaultArguments);
+    else if (value.functionTarget && !value.defaultArguments.empty())
+      if (const auto *callee =
+              hir.findFunctionInstance(*value.functionTarget)) {
+        roots.push_back(value.defaultArguments);
+        owners.push_back({SchemeOwner::Kind::Function, callee->declaration});
+      }
+  }
+  for (const HirConstructorInstance &constructor : hir.constructorInstances())
+    if (&constructor.body == &body)
+      for (const HirConstructorInitializer &initializer :
+           constructor.initializers)
+        if (initializer.constructorTarget)
+          add(hir.findConstructorInstance(*initializer.constructorTarget),
+              std::span(initializer.arguments)
+                  .subspan(std::min(initializer.explicitArgumentCount,
+                                    initializer.arguments.size())));
   Elsewhere result;
+  std::vector<HirInitializerReachability> parts =
+      hirInitializerReachabilityBatch(body, roots);
+  // One default argument can call something with another one, which is the
+  // smaller part and belongs to that callee.
+  std::vector<std::size_t> order(parts.size());
+  std::iota(order.begin(), order.end(), std::size_t{0});
+  std::ranges::stable_sort(
+      order, {}, [&](std::size_t i) { return parts[i].values.size(); });
+  for (const std::size_t i : order) {
+    for (const HirValueId value : parts[i].values)
+      result.values.try_emplace(value, owners[i]);
+    for (const HirBindingId binding : parts[i].bindings)
+      result.bindings.try_emplace(binding, owners[i]);
+  }
   std::vector<HirValueId> own;
   for (const HirStatement &statement : body.statements)
     if (const auto *variable = stmtAs<VariableDecl>(statement.source);
@@ -796,6 +853,17 @@ Elsewhere writtenElsewhere(const HirBody &body) {
   return result;
 }
 
+// Whether a type or a lifetime names one of a declaration's own parameters.
+bool namesParameter(const RegionType &type);
+bool isParameter(SchemeRegion region) {
+  return region != staticSchemeRegion && region < firstUnwritten;
+}
+bool namesParameter(const RegionType &type) {
+  return type.erased.kind == SemanticType::TypeParameter ||
+         std::ranges::any_of(type.regions, isParameter) ||
+         std::ranges::any_of(type.arguments, namesParameter);
+}
+
 } // namespace
 
 BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
@@ -814,15 +882,20 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
     addType(closure->source->returnType(), found.judged);
   }
   const RegionSource fresh = [&numbers] { return numbers++; };
-  const Elsewhere elsewhere = writtenElsewhere(body);
+  const Elsewhere elsewhere = writtenElsewhere(body, hir);
   for (const HirBinding &binding : body.bindings) {
     // The variables of an initializer are the fields, which the class
     // describes.
     if (!binding.variable || owner.kind == SchemeOwner::Kind::Class)
       continue;
-    WrittenLocal type =
-        schemes.writtenLocalType(owner, *binding.variable, fresh);
-    if (type.incomplete)
+    const auto place = elsewhere.bindings.find(binding.id);
+    const bool called = place != elsewhere.bindings.end();
+    WrittenLocal type = schemes.writtenLocalType(called ? place->second : owner,
+                                                 *binding.variable, fresh);
+    // The parameters of a callee mean nothing in this body.
+    if (type.incomplete ||
+        (called &&
+         ((type.type && namesParameter(*type.type)) || !type.bounds.empty())))
       continue;
     if (type.type && !elsewhere.leavesOut(binding))
       found.locals.emplace(binding.variable, std::move(type));
@@ -900,9 +973,15 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
     if ((!call && !cast && !path) || callees.contains(value.source) ||
         !asked.insert(value.source).second)
       continue;
-    WrittenRegions written =
-        schemes.writtenRegions(owner, *value.source, fresh);
-    if (written.incomplete) {
+    const auto place = elsewhere.values.find(value.id);
+    const bool called = place != elsewhere.values.end();
+    WrittenRegions written = schemes.writtenRegions(
+        called ? place->second : owner, *value.source, fresh);
+    if (written.incomplete ||
+        (called && ((written.type && namesParameter(*written.type)) ||
+                    std::ranges::any_of(written.arguments, namesParameter) ||
+                    std::ranges::any_of(written.lifetimes, isParameter) ||
+                    !written.forwarded.empty() || !written.bounds.empty()))) {
       found.unknown.insert(value.source);
       continue;
     }

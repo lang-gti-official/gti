@@ -1,0 +1,13 @@
+// Each default argument has the names of its own function.
+//! the end of its value
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+namespace deep {
+using Held = View<static>;
+int look(int seen = Held(Num(3).ref()).read()) { return seen; }
+}
+namespace near {
+using Held = View<_>;
+int more(int seen = deep::look() + Held(Num(3).ref()).read()) { return seen; }
+}
+int main() { return near::more() - 6; }

@@ -1,0 +1,10 @@
+// The constructor of the base has the default argument.
+//! the end of its value
+struct Num { int v; Num(int v) : v(v) {} ~Num() {} int& ref() { return this.v; } };
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+namespace deep {
+using Held = View<static>;
+class Kept { public: int seen; Kept(int seen = Held(Num(3).ref()).read()) : seen(seen) {} };
+}
+class Made : public deep::Kept { public: Made() {} };
+int main() { return Made().seen - 3; }

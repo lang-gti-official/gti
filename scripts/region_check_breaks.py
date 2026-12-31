@@ -294,8 +294,8 @@ brk('written: a lifetime argument of a call', BODY, 'equate(at, own(signature.li
 brk('written: the type of a value', BODY, 'equate(at, made.regions, type->regions);', 'if (!BROKEN)\n      equate(at, made.regions, type->regions);')
 brk('written: what no operation shows is overlooked', BODY, 'if (!written.inherits && !writtenExpressions.contains(expression) &&\n', 'if (!BROKEN && !written.inherits && !writtenExpressions.contains(expression) &&\n')
 brk('written: a default type argument that the call relies on', WRITTEN, 'if (i >= call.typeArguments().size() && !decided(parameters[i].name))', 'if (!BROKEN && i >= call.typeArguments().size() && !decided(parameters[i].name))')
-brk('written: a type that nobody describes counts as judged', WRITTEN, 'if (type.incomplete)\n      continue;', 'if (type.incomplete && !BROKEN)\n      continue;')
-brk('written: an expression that nobody describes counts as judged', WRITTEN, 'if (written.incomplete) {', 'if (written.incomplete && !BROKEN) {')
+brk('written: a type that nobody describes counts as judged', WRITTEN, 'if (type.incomplete ||\n        (called', 'if ((!BROKEN && type.incomplete) ||\n        (called')
+brk('written: an expression that nobody describes counts as judged', WRITTEN, 'if (written.incomplete ||\n        (called', 'if ((!BROKEN && written.incomplete) ||\n        (called')
 brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.source && !seen.contains(value.source))', 'if (value.source && !seen.contains(value.source) && !BROKEN)')
 
 # --- the two places of an error
@@ -1120,6 +1120,21 @@ brk('what a function runs itself is left to the initializer that runs it, too', 
     'both run the same default argument, and the initializer has the same names for it')
 brk('a function has to judge the closures of its `thread_local` variables', CHECK,
     '      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())\n        addJudged(', '      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())\n        if (!BROKEN) addJudged(')
+brk('a default argument has the names of its call', WRITTEN,
+    '        called ? place->second : owner, *value.source, fresh);', '        !BROKEN && called ? place->second : owner, *value.source, fresh);')
+brk('a variable in a default argument has the names of the call', WRITTEN,
+    'schemes.writtenLocalType(called ? place->second : owner,', 'schemes.writtenLocalType(!BROKEN && called ? place->second : owner,')
+brk('a default argument that runs another one has the names for both', WRITTEN,
+    '      order, {}, [&](std::size_t i) { return parts[i].values.size(); });', '      order, {}, [&](std::size_t i) { return BROKEN ? ~parts[i].values.size() : parts[i].values.size(); });')
+brk('the default argument of a base has the names of the derived class', WRITTEN,
+    '        if (initializer.constructorTarget)', '        if (!BROKEN && initializer.constructorTarget)')
+brk('the default argument of an element has the names around the braces', WRITTEN,
+    '          elements.contains(value.id) ? value.operands\n', '          !BROKEN && elements.contains(value.id) ? value.operands\n')
+brk('what a call gives to a constructor counts as its default arguments', WRITTEN,
+    '                                      : value.defaultArguments);', '                                      : BROKEN ? value.operands : value.defaultArguments);')
+brk('a default argument can name the lifetimes of its function', WRITTEN,
+    '  return region != staticSchemeRegion && region < firstUnwritten;', '  return !BROKEN && region != staticSchemeRegion && region < firstUnwritten;',
+    'it only borrows what is `static` or a temporary, and any lifetime of the caller tells the two apart')
 brk('what two initializers leave open is one lifetime', CHECK,
     '                     hir, schemes, nullptr, &next);', '                     hir, schemes, nullptr, BROKEN ? nullptr : &next);')
 brk('an initializer that is not known as a whole is described in part', CHECK,
