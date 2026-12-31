@@ -99,7 +99,9 @@ bool exactDataInitializer(const MirThreadLocalStorage &storage) {
 
 // Whether the text that an initializer returns borrows nothing. Text of an
 // owner carries the owner's loan to where it is returned, whatever calls and
-// conversions it went through. Text without a loan is static.
+// conversions it went through. Text without a loan is static. This is a second
+// line: the native check judges the returned text itself, and refuses text of an
+// owner without it as well.
 bool returnsOwnerlessText(const MirBody &body) {
   std::unordered_map<MirValueId, const MirInstruction *> definitions;
   for (const auto &block : body.blocks)
