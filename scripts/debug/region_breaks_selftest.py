@@ -94,6 +94,22 @@ class RegionBreakTest(unittest.TestCase):
                     self.assertRaisesRegex(SystemExit, "in all the others"):
                 module.broken_sources()
 
+    def test_an_anchor_stands_exactly_once(self):
+        for module in (checker, schemes):
+            path = module.breaks[0][1].replace(".cpp|h", ".h")
+            for anchor, reason in (("#include", "applies to [0-9]+ places"), ("no such text", "no longer applies")):
+                with self.subTest(module=module.__name__, anchor=anchor), \
+                        mock.patch.object(module, "breaks", [("name", path, anchor, "BROKEN")]), \
+                        self.assertRaisesRegex(SystemExit, reason):
+                    module.broken_sources()
+            # An earlier break can write the text of a later one.
+            first = module.breaks[0][2]
+            twice = [("one", path, first, f"BROKEN {first} {first}"), ("two", path, first, "BROKEN")]
+            with self.subTest(module=module.__name__), mock.patch.object(module, "breaks", twice), \
+                    self.assertRaisesRegex(SystemExit, "two.*applies to 2 places"):
+                module.broken_sources()
+            module.broken_sources()
+
     def test_a_pattern_without_a_case_is_an_error(self):
         with mock.patch.object(schemes, "FILES", ["region_*.cpp", "no_such_file.cpp"]), \
                 self.assertRaisesRegex(SystemExit, "no_such_file.cpp has no case"):

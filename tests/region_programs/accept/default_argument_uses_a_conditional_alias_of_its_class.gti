@@ -1,0 +1,9 @@
+// The same with an alias that only some targets have.
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+using Mine = View<static>;
+struct Box {
+#if defined(__APPLE__) || !defined(__APPLE__)
+  using Mine = int;
+#endif
+  int v; Box(int v) : v(v) {} static int make(int x = Mine(4)) { return x; } };
+int main() { return Box::make() - 4; }

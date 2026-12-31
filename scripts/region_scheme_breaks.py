@@ -175,15 +175,35 @@ brk("method: receiver's lifetimes fresh",'receiver.arguments.push_back(self);\n'
 brk('consuming method: receiver fresh','      scheme.receiver = self;\n','      scheme.receiver = self;\n      if (BROKEN) '+FRESH % 'scheme.receiver->regions'+'\n')
 brk('elided result: fresh','''    if (supplied)
       return *supplied;
+    if (relay)
 ''','''    if (BROKEN) return unwritten();
     if (supplied)
       return *supplied;
+    if (relay)
+''')
+brk('closure\'s elided result: fresh','''    if (supplied)
+      return *supplied;
+    std::vector<const RegionType *> inputs;
+''','''    if (BROKEN) return unwritten();
+    if (supplied)
+      return *supplied;
+    std::vector<const RegionType *> inputs;
 ''')
 brk('elided result: static','''    if (supplied)
       return *supplied;
+    if (relay)
 ''','''    if (BROKEN) return staticSchemeRegion;
     if (supplied)
       return *supplied;
+    if (relay)
+''')
+brk('closure\'s elided result: static','''    if (supplied)
+      return *supplied;
+    std::vector<const RegionType *> inputs;
+''','''    if (BROKEN) return staticSchemeRegion;
+    if (supplied)
+      return *supplied;
+    std::vector<const RegionType *> inputs;
 ''')
 brk('elided result: lifetimes behind raw pointers ignored','    freeTerms(*input, all, true);','    freeTerms(*input, all, !BROKEN);')
 brk('elided result: a raw pointer counts beside other inputs','    if (!terms.regions.empty()) {\n      merge(strong, terms, input->packExpansion);\n      continue;','    if (BROKEN) freeTerms(*input, terms, true);\n    if (!terms.regions.empty()) {\n      merge(strong, terms, input->packExpansion);\n      continue;')
@@ -191,11 +211,53 @@ brk('elided result: a raw pointer is ignored where a type parameter could supply
 brk('elided result: a type parameter behind a raw pointer counts', '    all.parameters.clear();', '    if (!BROKEN) all.parameters.clear();')
 brk('elided result: parameters before the receiver','return *(supplied = receiverRegion);','{ std::vector<const RegionType *> in; for (const RegionType &p : scheme.parameters) in.push_back(&p); const Suppliers h = resultSuppliers(in); return *(supplied = BROKEN && !h.regions.empty() ? h.regions.front() : *receiverRegion); }')
 brk('elided result of several inputs: no bounds','''    for (const SchemeRegion longer : suppliers.regions)
-      addBound(scheme.declared, longer, region);''','''    if (!BROKEN) for (const SchemeRegion longer : suppliers.regions)
-      addBound(scheme.declared, longer, region);''')
+      addBound(scheme.declared, longer, region);
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  // What a task made of these inputs holds''','''    if (!BROKEN)
+    for (const SchemeRegion longer : suppliers.regions)
+      addBound(scheme.declared, longer, region);
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  // What a task made of these inputs holds''')
 brk('elided result: type parameter bound missing','''    for (const GenericParameterId longer : suppliers.parameters)
-      addBound(scheme.declared, longer, region);''','''    if (!BROKEN) for (const GenericParameterId longer : suppliers.parameters)
-      addBound(scheme.declared, longer, region);''')
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  // What a task made of these inputs holds''','''    if (!BROKEN)
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  // What a task made of these inputs holds''')
+brk('closure\'s elided result of several inputs: no bounds','''    for (const SchemeRegion longer : suppliers.regions)
+      addBound(scheme.declared, longer, region);
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  frame.elide = ''','''    if (!BROKEN)
+    for (const SchemeRegion longer : suppliers.regions)
+      addBound(scheme.declared, longer, region);
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  frame.elide = ''')
+brk('closure\'s elided result: type parameter bound missing','''    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  frame.elide = ''','''    if (!BROKEN)
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  frame.elide = ''')
 brk('computed result: only the call\'s borrow','      freeTerms(source, suppliers);\n    const SchemeRegion other','      if (!BROKEN) freeTerms(source, suppliers);\n    const SchemeRegion other')
 brk('task: receiver missing','''    if (scheme.receiver && (tied == nullptr || tied->receiver))
       add(*scheme.receiver);''','''    if (scheme.receiver && (tied == nullptr || tied->receiver) && !BROKEN)
@@ -297,8 +359,8 @@ brk('storage: the name alone declares','''  return impl.isStorageLibraryUnit(inf
 brk('storage: its elements are not held','                        RegionVariance::Covariant, true, *scheme, changed);','                        RegionVariance::Covariant, !(BROKEN && owns), *scheme, changed);')
 # --- classes without storage
 brk('empty: none is recognized','    scheme.storesNothing = storesNothing(key.second);','    scheme.storesNothing = !BROKEN && storesNothing(key.second);')
-brk('empty: a class with a field counts','info.fields.empty() &&','(BROKEN || info.fields.empty()) &&')
-brk('empty: a class with a base counts','info.bases.empty() &&','(BROKEN || info.bases.empty()) &&')
+brk('empty: a class with a field counts','CompilerTypeKind::None && info.fields.empty() &&','CompilerTypeKind::None && (BROKEN || info.fields.empty()) &&')
+brk('empty: a class with a base counts','info.bases.empty() && info.staticFields.empty() &&','(BROKEN || info.bases.empty()) && info.staticFields.empty() &&')
 brk('empty: a virtual class counts','!info.polymorphic &&','(BROKEN || !info.polymorphic) &&')
 brk('empty: compiler-owned storage counts','  return info.compilerCapability == CompilerCapabilityTypeKind::None &&','  return (BROKEN || info.compilerCapability == CompilerCapabilityTypeKind::None) &&')
 brk('empty: a computed type counts','info.compilerType == CompilerTypeKind::None &&','(BROKEN || info.compilerType == CompilerTypeKind::None) &&')
@@ -341,7 +403,7 @@ brk('body: a constructor call has no type', '            if (isType(*path)) {', 
 brk('body: an alias without arguments writes nothing', '              if (writes || impl.resolveTypeAliasPath(*path, space)) {', '              if (writes || (!BROKEN && impl.resolveTypeAliasPath(*path, space))) {')
 brk('body: the type before `::` is not told', '    if (name.ownerType())\n      type = *name.ownerType();', '    if (name.ownerType() && !BROKEN)\n      type = *name.ownerType();')
 brk('body: a type argument is not told', '              result.arguments.push_back(describe(argument, frame));\n          if (lifetimes', '              if (!BROKEN) result.arguments.push_back(describe(argument, frame));\n          if (lifetimes')
-brk('body: a bound on a type parameter is lost','  read(frame);\n','  read(frame);\n  if (BROKEN) bounds.clear();\n')
+brk('body: a bound on a type parameter is lost','                    owner, {parameters});\n  read(frame);\n','                    owner, {parameters});\n  read(frame);\n  if (BROKEN) bounds.clear();\n')
 brk('signature: a stored callable mention is lost', '(signature && variance != RegionVariance::Unused)', '(!BROKEN && signature && variance != RegionVariance::Unused)')
 
 
@@ -362,14 +424,23 @@ def selected(number, name, replacement):
     return replacement.replace("BROKEN", f"regionBreak({number})")
 
 
+def apply(texts, number, name, path, anchor, replacement):
+    """Puts a break into the copy of its source, at the only place with its anchor."""
+    source = (ROOT / path).read_text()
+    text = texts.get(path) or source
+    for places in (source.count(anchor), text.count(anchor)):
+        if not places:
+            sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
+        if places > 1:
+            sys.exit(f"error: break {number} ({name}) applies to {places} places in {path}")
+    texts[path] = text.replace(anchor, selected(number, name, replacement))
+
+
 def broken_sources():
     """The text of each source with every break in it."""
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
-        text = texts.get(path) or (ROOT / path).read_text()
-        if anchor not in text:
-            sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
-        texts[path] = text.replace(anchor, selected(number, name, replacement), 1)
+        apply(texts, number, name, path, anchor, replacement)
     return {path: SELECT + text for path, text in texts.items()}
 
 

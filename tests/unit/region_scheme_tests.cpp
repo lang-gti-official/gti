@@ -872,6 +872,10 @@ int main() {
   auto f = [held](std::string_view other) -> std::string_view { return held; };
   return 0;
 }
+void open<T>(T one) {
+  std::string_view held = "x";
+  auto f = [held](T other) -> std::string_view { return held; };
+}
 )",
       {{"function run",
         "call: (std::function_ref<for<'1> int32_t&<'1>(int32_t&<'1>), '2>) -> "
@@ -885,7 +889,11 @@ int main() {
        {"lambda at line 9",
         "receiver: [string_view<'1>] for<'5, '6 where '6: '5, '1: '5> "
         "string_view<'5>(string_view<'6>)&<'this>"},
-       {"lambda at line 9", "capture held: string_view<'1>"}});
+       {"lambda at line 9", "capture held: string_view<'1>"},
+       // What fills a type parameter can lend the result, too.
+       {"lambda at line 14",
+        "receiver: [string_view<'1>] for<'4 where '1: '4, T: '4> "
+        "string_view<'4>(T)&<'this>"}});
 }
 
 // What must borrow nothing says so in its scheme: the declared parameter of a
@@ -2757,6 +2765,7 @@ void closures<lifetime a>(View<a> x) {
     View<_> open = x;
     std::string_view<static> text = "t";
     View<a> outer = x;
+    View<this> none = x;
     return 1;
   };
   [[discard]] inner();
@@ -2844,6 +2853,9 @@ int main() {
            {"Holder::outside local one", "View<'m>"},
            {"Holder::outside local two", "View<'n>"},
            {"closure local open", "nothing"},
+           // The function around it has no `this`, and its own is no name.
+           {"closure local none",
+            "incomplete: lifetime 'this' is not declared here"},
            {"closure local outer", "View<'a>"},
            {"closure local text", "string_view<'static>"},
            {"main call View", "nothing"},
