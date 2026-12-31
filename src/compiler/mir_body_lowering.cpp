@@ -22242,8 +22242,6 @@ private:
                              .hirValue = valueId,
                              .loan = sourceLoan});
     removeLoanFromState(sourceLoan, scopes, bindingLoans);
-    output.loans[published - 1].escapes = true;
-    constructorPublishedLoans.push_back(published);
     return sourceLoan;
   }
 
@@ -22322,6 +22320,19 @@ private:
     MirLoan &loan = output.loans[borrow.loan - 1];
     loan.kind = MirLoanKind::Stored;
     loan.access = access;
+  [[nodiscard]] bool copiedParameterNamedAgain(const HirValue &stored) const {
+    const HirValue *named = &stored;
+    while (named != nullptr && named->kind == HirValueKind::Grouping &&
+           !named->operands.empty())
+      named = findValue(named->operands.front());
+    return named != nullptr && named->kind == HirValueKind::Variable &&
+           stored.info.traits.copyable &&
+           std::ranges::count_if(source.values, [&](const HirValue &value) {
+             return value.kind == HirValueKind::Variable &&
+                    value.symbol == named->symbol;
+           }) > 1;
+  }
+
     loan.storedField = field;
     loan.escapes = true;
     constructorPublishedLoans.push_back(loan.id);
@@ -22359,6 +22370,12 @@ private:
                                      !constructor->generatedDefault &&
                                      (constructor->source == nullptr ||
                                       constructor->source->body() == nullptr);
+    output.loans[published - 1].escapes = true;
+    constructorPublishedLoans.push_back(published);
+    // A copied parameter that the constructor names again still holds what the
+    // caller lent it, for a second field or the body.
+    if (nativeVerification && !constructed && copiedParameterNamedAgain(*value))
+      return 0;
     return bodylessFunction || bodylessConstructor;
   }
 
