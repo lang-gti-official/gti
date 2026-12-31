@@ -980,12 +980,13 @@ THREAD_RESULT = '''    relate(at, result, {result.type, {kept.begin() + 1, kept.
 def slots(longer, shorter):
     return f'''    for (std::size_t i = 0; BROKEN && i < result.regions.size(); ++i)
       flow(at, {longer}, {shorter}, "the result of a new thread");
-    if (!BROKEN)
+    if (BROKEN) {{
+    }} else
 ''' + THREAD_RESULT
 brk("the handle of a thread only goes to its result", BODY, THREAD_RESULT,
     slots("kept[i + 1]", "result.regions[i]"))
 brk("a callable in the result of a thread is lost", BODY, THREAD_RESULT, '''    if (BROKEN)
-      types.flows(
+      (void)types.flows(
           result, {result.type, {kept.begin() + 1, kept.end()}},
           [&](Region longer, Region shorter) {
             flow(at, longer, shorter, "the result of a new thread");
@@ -1003,11 +1004,11 @@ def covariant(longer, shorter):
           flow(at, {longer}.regions[i], {shorter}.regions[i], "an operation");
       }} else
 ''' + MOVE
-brk("what an owner stores or hands out is not kept", BODY, MOVE, '      if (!BROKEN)\n' + MOVE)
+brk("what an owner stores or hands out is not kept", BODY, MOVE, '      if (BROKEN) {\n      } else\n' + MOVE)
 brk("what an owner stores or hands out only gives", BODY, MOVE, covariant("one", "other"))
 brk("what an owner stores or hands out only takes", BODY, MOVE, covariant("other", "one"))
 brk("a callable that an owner stores or hands out is lost", BODY, MOVE, '''      if (BROKEN)
-        types.flows(
+        (void)types.flows(
             renamed(from, regions), renamed(to, regions),
             [&](Region longer, Region shorter) {
               flow(at, longer, shorter, "an operation");
