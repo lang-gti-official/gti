@@ -1,0 +1,16 @@
+// The constant takes the other path. A closure that borrows and is made in the
+// call is lent to a function that a constant can't run.
+//! native
+import std.functional;
+
+int apply<F>(F& f) { return f(1); }
+
+constexpr int called(bool now) {
+  if (now)
+    return 4;
+  int n = 1;
+  return apply([&n](int x) -> int { return n * x; });
+}
+static_assert(called(true) == 4);
+
+int main() { return called(false) - 1; }
