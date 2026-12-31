@@ -21746,25 +21746,35 @@ private:
       // chain keeps every link up to it live.
       const auto retainProjectedCallResult =
           [&](MirLoanId ancestor) -> std::optional<MirOperand> {
-        if (existing != 0 &&
+        const MirPlace *projected = output.findPlace(placeForValue(valueId));
+        // The referent of a reference field in that subobject
+        // (`rows[0][0].value`) has no other address either. Its owner is the
+        // stored dependency of the chain, which the native judgment follows.
+        const bool behindReference =
+            nativeVerification && projected != nullptr &&
+            bindingReferenceAccess(binding) == AccessMode::ReadOnly &&
+            std::ranges::any_of(projected->projections, [](const auto &part) {
+              return part.kind == MirProjectionKind::Dereference;
+            });
+        if (existing != 0 && !behindReference &&
             (ancestor != 0 ||
              output.loans[existing - 1].kind != MirLoanKind::Stored))
           return std::nullopt;
-        const MirPlace *projected = output.findPlace(placeForValue(valueId));
         if (projected == nullptr || projected->root != MirPlaceRootKind::Loan ||
             projected->projections.empty() ||
             !std::all_of(projected->projections.begin(),
                          projected->projections.end(),
-                         [](const MirPlaceProjection &projection) {
+                         [&](const MirPlaceProjection &projection) {
                            return projection.kind == MirProjectionKind::Field ||
-                                  projection.kind == MirProjectionKind::Index;
+                                  projection.kind == MirProjectionKind::Index ||
+                                  behindReference;
                          }))
           return std::nullopt;
         const MirLoan *selected = output.findLoan(projected->loan);
         if (selected == nullptr ||
             !projectedCallResultChain(selected->id, ancestor,
                                       bindingReferenceAccess(binding),
-                                      existing))
+                                      behindReference ? 0 : existing))
           return std::nullopt;
         bindCarrier(selected->id, binding);
         return MirOperand{.kind = MirOperandKind::Loan,
