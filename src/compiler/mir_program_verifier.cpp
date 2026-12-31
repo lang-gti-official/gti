@@ -346,6 +346,25 @@ mirFieldProjectionType(const MirProgram &program, const SemanticType &receiver,
     const MirStoredCarrierReference &path, std::size_t depth = 0);
 
 // Each dynamically borrowed text field must be justified independently by the
+// A payload alternative's field is projected like a class field; the place's
+// variant guard is a dependency condition, not part of its path.
+[[nodiscard]] std::optional<SemanticType>
+payloadFieldType(const MirProgram &program, const SemanticType &owner,
+                 SymbolId field) {
+  const auto *enumeration = program.findPayloadEnum(owner);
+  if (enumeration == nullptr)
+    return std::nullopt;
+  std::optional<SemanticType> result;
+  for (const auto &variant : enumeration->variants)
+    for (std::size_t index = 0; index < variant.payloadSymbols.size(); ++index)
+      if (variant.payloadSymbols[index] == field) {
+        if (result || index >= variant.payloadTypes.size())
+          return std::nullopt;
+        result = variant.payloadTypes[index];
+      }
+  return result;
+}
+
 // constructor's initializer. The first mapping supplies the primary origin;
 // further mappings retain additional owners in the same shared loan group.
 [[nodiscard]] bool
@@ -4143,29 +4162,10 @@ projectedMirType(const MirProgram &program, SemanticType current,
       }
     };
     dereference();
-    // A payload alternative's field is projected like a class field; the
-    // place's variant guard is a dependency condition, not part of its path.
-    const auto payloadFieldType =
-        [&](const SemanticType &owner,
-            SymbolId field) -> std::optional<SemanticType> {
-      const auto *enumeration = program.findPayloadEnum(owner);
-      if (enumeration == nullptr)
-        return std::nullopt;
-      std::optional<SemanticType> result;
-      for (const auto &variant : enumeration->variants)
-        for (std::size_t index = 0; index < variant.payloadSymbols.size();
-             ++index)
-          if (variant.payloadSymbols[index] == field) {
-            if (result || index >= variant.payloadTypes.size())
-              return std::nullopt;
-            result = variant.payloadTypes[index];
-          }
-      return result;
-    };
     for (const auto field : fields) {
       auto member = mirFieldProjectionType(program, expected.type, field);
       if (!member)
-        member = payloadFieldType(expected.type, field);
+        member = payloadFieldType(program, expected.type, field);
       if (!member)
         return 0;
       expected.type = *member;
@@ -29371,13 +29371,6 @@ verifyMirProgramContracts(const MirProgram &program,
             // admit arbitrary borrowed SSA values merely because their type
             // is passive: retain an independently checkable lifetime witness.
             const auto *load = linearDefinition(instance.body, value.id);
-            const auto *source =
-                load && load->kind == MirInstructionKind::Load &&
-                        load->operands.size() == 1 &&
-                        load->operands.front().kind == MirOperandKind::Copy
-                    ? instance.body.findPlace(load->operands.front().place)
-                    : nullptr;
-            if (block.id != instance.body.entry ||
             // The result of a call is as good a witness: its own loan names
             // the owner, and must last until the base is constructed.
             if (load && load->kind == MirInstructionKind::Call &&
