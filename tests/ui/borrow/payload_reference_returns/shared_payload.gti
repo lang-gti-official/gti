@@ -1,0 +1,16 @@
+// A method returns the read-only reference that a payload stores, with the lifetime of its class.
+//@ run-pass
+import std.panic;
+enum Slot<T> { filled(T item), empty };
+class Box<lifetime data> {
+  mut Slot<int&<data>> slot;
+public:
+  Box(int&<data> v) : slot(Slot<int&>::filled(v)) {}
+  int&<data> get() {
+    switch (this.slot) {
+    case Slot<int&>::filled(auto& value): return value;
+    case Slot<int&>::empty: std::panic("none");
+    }
+  }
+};
+int main() { int x = 7; Box b{x}; int& r = b.get(); return r - 7; }
