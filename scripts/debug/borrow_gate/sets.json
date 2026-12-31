@@ -84,6 +84,8 @@
  {"set": "static_in_signature", "mode": "all", "about": "A signature writes `static` in a type argument, a default or a stored callable.",
   "programs": {
    "base_method_default": {"expect": "accept"},
+   "method_result_of_a_global_ok": {"expect": "accept"},
+   "override_result_ok": {"expect": "accept", "stopped_by": "GTI-S2042"},
    "callable_alias": {"expect": "reject", "in": ["run"]},
    "callable_type": {"expect": "reject", "in": ["run"]},
    "class_lifetime_argument": {"expect": "reject", "in": ["Own::run"]},
@@ -925,5 +927,18 @@
    "static_async_method_ok": {"expect": "accept"},
    "async_generic_function_bad": {"expect": "reject", "in": ["main"]},
    "async_generic_function_ok": {"expect": "accept"}
+  }},
+ {"set": "result_of_the_receiver", "mode": "all,past-refusals", "about": "A method returns the text of a field and names no lifetime for it, so the text ends with the object. Today's checker follows it to its owner and compiles all of these: they stop at the switch. rustc 1.99.0 refuses a translation of each. `_ok` names the field's lifetime, and rustc accepts it.",
+  "programs": {
+   "argument_passed_on": {"expect": "reject", "in": ["main"]},
+   "argument_passed_on_ok": {"expect": "accept"},
+   "argument_stored": {"expect": "reject", "in": ["main"]},
+   "argument_stored_ok": {"expect": "accept"},
+   "argument_for_static": {"expect": "reject", "in": ["main"]},
+   "argument_for_static_ok": {"expect": "accept"},
+   "temporary_passed_on": {"expect": "reject", "in": ["main"]},
+   "temporary_passed_on_ok": {"expect": "accept"},
+   "temporary_stored": {"expect": "reject", "in": ["main"]},
+   "temporary_stored_ok": {"expect": "accept"}
   }}
 ]
