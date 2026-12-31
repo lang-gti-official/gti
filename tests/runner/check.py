@@ -589,6 +589,19 @@ def reporting_self_test(runner):
     expect(code == 2 and "holds a line break" in out and "Traceback" not in out,
            "an argument with a line break is a usage error", out)
 
+    code, out = run(runner, FIXTURES / "pass", "--filter", "matches-no-test")
+    expect(code == 1 and "RESULT fail: 0 passed" in out and
+           "no tests selected" in out and "RESULT ok" not in out,
+           "a run that selects no test does not report success", out)
+    missing = FIXTURES / "pass/missing"
+    code, out = run(runner, missing, FIXTURES / "pass")
+    expect(code == 2 and f"'{missing}' is no file or directory" in out and
+           "RESULT" not in out,
+           "a path that does not exist is named, beside one that does", out)
+    code, out = run(runner, FIXTURES / "pass", "run_exit", "run_output", "--list")
+    expect(code == 0 and len(out.splitlines()) == 2,
+           "each argument that is no path selects tests by name", out)
+
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory) / "ui"
         (work / "x").mkdir(parents=True)

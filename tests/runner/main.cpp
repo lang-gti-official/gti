@@ -164,7 +164,8 @@ void usage(std::ostream &out) {
          "                SOURCE|PROJECT_DIRECTORY...\n"
          "Runs every test under tests/ui, tests/project and tests/lsp (or\n"
          "--root DIR). A positional argument that names a file or directory\n"
-         "selects it; any other selects tests whose path contains it.\n"
+         "selects it; any other selects tests whose path contains it, and is\n"
+         "an error when there is none.\n"
          "--changed: tests whose file, expected files or directory differ "
          "from\n"
          "the merge base with BASE (default origin/main), held to half their\n"
@@ -854,6 +855,7 @@ int main(int argc, char **argv) {
   }
   std::set<fs::path> seen;
   std::vector<TestFile> tests;
+  std::vector<bool> matched(substrings.size(), false);
   for (const fs::path &root : roots) {
     if (!fs::exists(root)) {
       std::cerr << "gti-test: no such test root " << root << '\n';
@@ -866,11 +868,11 @@ int main(int argc, char **argv) {
       if (!seen.insert(absolute).second)
         continue;
       const std::string display = displayPath(absolute);
-      if (!substrings.empty() &&
-          std::none_of(substrings.begin(), substrings.end(),
-                       [&](const std::string &s) {
-                         return display.find(s) != std::string::npos;
-                       }))
+      bool named = substrings.empty();
+      for (std::size_t index = 0; index < substrings.size(); ++index)
+        if (display.find(substrings[index]) != std::string::npos)
+          named = matched[index] = true;
+      if (!named)
         continue;
       if (filter && !std::regex_search(display, *filter))
         continue;
@@ -895,6 +897,16 @@ int main(int argc, char **argv) {
         continue;
       tests.push_back(std::move(test));
     }
+  }
+  // A misspelled path would otherwise silently narrow the other arguments.
+  if (const auto unmatched = std::find(matched.begin(), matched.end(), false);
+      unmatched != matched.end()) {
+    std::cerr
+        << "gti-test: '"
+        << substrings[static_cast<std::size_t>(unmatched - matched.begin())]
+        << "' is no file or directory, and no selected test's path "
+           "contains it\n";
+    return 2;
   }
   if ((changed || previousFailures) && tests.empty()) {
     std::cout << "RESULT ok: no " << (changed ? "changed" : "failed")
@@ -1335,8 +1347,8 @@ int main(int argc, char **argv) {
                              counts[static_cast<int>(Status::Ice)] +
                              counts[static_cast<int>(Status::Crash)] +
                              counts[static_cast<int>(Status::Timeout)];
-  std::cout << "RESULT " << (failed == 0 ? "ok" : "fail") << ": "
-            << counts[static_cast<int>(Status::Pass)] << " passed, "
+  std::cout << "RESULT " << (failed == 0 && !tests.empty() ? "ok" : "fail")
+            << ": " << counts[static_cast<int>(Status::Pass)] << " passed, "
             << counts[static_cast<int>(Status::Fail)] << " failed, "
             << counts[static_cast<int>(Status::Ice)] << " ice, "
             << counts[static_cast<int>(Status::Timeout)] << " timeout, "
