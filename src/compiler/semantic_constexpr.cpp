@@ -2176,8 +2176,8 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
   } depthGuard{*context.work, enclosingDepth, context.work->headroom};
   context.work->stagingDepth += context.callDepth + 1;
   context.work->stagingChain.push_back(
-      {stagedTarget, reanalysisKey ? std::optional(*reanalysisKey)
-                                   : std::nullopt});
+      {stagedTarget,
+       reanalysisKey ? std::optional(*reanalysisKey) : std::nullopt});
   const auto nesting = context.work->stagingChain.size();
   auto &headroom = context.work->headroom;
   headroom = {compileLimits.constexprDepth - context.work->stagingDepth,
