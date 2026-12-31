@@ -34,6 +34,16 @@ void expect(bool condition, const std::string &message) {
   }
 }
 
+// For the tests that damage loans, or that ask when a loan begins and ends.
+// Only the earlier checker's loans say it. The program itself is judged as
+// every program is.
+lang::FrontendResult analyzeRecords(const std::string &name,
+                                    const std::string &source) {
+  return gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+    return lang::Frontend(options).analyze(name, source);
+  });
+}
+
 const lang::MirBody *findFunction(const lang::FrontendResult &frontend,
                                   const std::string &name) {
   for (const lang::HirFunctionInstance &instance :
@@ -288,9 +298,9 @@ void testCheckedIntegerContract() {
          "checked unsigned arithmetic should match every uint8_t input pair");
 }
 
-void testMirIntegrityAndIdentityPipeline() {
+void testMirIntegrityAndIdentityPipeline(lang::FrontendOptions options = {}) {
   const lang::FrontendResult frontend =
-      lang::Frontend().analyze("optimizer-foundation.gti", R"(
+      lang::Frontend(options).analyze("optimizer-foundation.gti", R"(
 extern "C" {
 int32_t native_probe(int32_t value);
 }
@@ -808,216 +818,225 @@ int main() {
                        });
   };
 
-  if (aliasHir != nullptr && aliasMir != nullptr && aliasLoan != nullptr &&
-      aliasReturnLoan != nullptr) {
-    lang::MirBody missingFormalCarrier = aliasMir->body;
-    lang::MirLoan &missingCarrier =
-        missingFormalCarrier.loans[aliasLoan->id - 1];
-    std::erase(missingCarrier.carriers, aliasHir->parameterBindings.front());
-    const lang::MirVerificationResult missingCarrierResult =
-        lang::verifyMirBody(missingFormalCarrier);
-    expect(!missingCarrierResult.valid() &&
-               std::any_of(missingCarrierResult.errors.begin(),
-                           missingCarrierResult.errors.end(),
-                           [](const lang::MirVerificationError &error) {
-                             return error.message.find(
-                                        "remains one of its carriers") !=
-                                    std::string::npos;
-                           }),
-           "the verifier should reject an entry loan that drops its formal "
-           "source binding from the carrier set");
+  // These damage loans and the summaries of what a call borrows, which only the
+  // earlier checker reads. Its own analysis gets them.
+  if (frontend.mir.requiresNativeBorrowProof()) {
+    options.borrowCheck.enforce = false;
+    testMirIntegrityAndIdentityPipeline(options);
+  } else {
+    if (aliasHir != nullptr && aliasMir != nullptr && aliasLoan != nullptr &&
+        aliasReturnLoan != nullptr) {
+      lang::MirBody missingFormalCarrier = aliasMir->body;
+      lang::MirLoan &missingCarrier =
+          missingFormalCarrier.loans[aliasLoan->id - 1];
+      std::erase(missingCarrier.carriers, aliasHir->parameterBindings.front());
+      const lang::MirVerificationResult missingCarrierResult =
+          lang::verifyMirBody(missingFormalCarrier);
+      expect(!missingCarrierResult.valid() &&
+                 std::any_of(missingCarrierResult.errors.begin(),
+                             missingCarrierResult.errors.end(),
+                             [](const lang::MirVerificationError &error) {
+                               return error.message.find(
+                                          "remains one of its carriers") !=
+                                      std::string::npos;
+                             }),
+             "the verifier should reject an entry loan that drops its formal "
+             "source binding from the carrier set");
 
-    lang::MirProgram wrongFormalCarrier = frontend.mir;
-    auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
-        wrongFormalCarrier.functionInstances());
-    lang::MirFunctionInstance &wrongAlias = functions[aliasHir->id - 1];
-    // The entry loan is the summarized formal source that also carries the
-    // local aliases; the published Return loan carries nothing.
-    lang::MirLoan &wrongLoan = wrongAlias.body.loans[aliasLoan->id - 1];
-    const auto localCarrier =
-        std::find_if(wrongLoan.carriers.begin(), wrongLoan.carriers.end(),
-                     [&](lang::HirBindingId binding) {
-                       return binding != aliasHir->parameterBindings.front();
-                     });
-    const lang::HirBindingId localAlias =
-        localCarrier == wrongLoan.carriers.end() ? 0 : *localCarrier;
-    const auto aliasPlace = std::find_if(
-        wrongAlias.body.places.begin(), wrongAlias.body.places.end(),
-        [&](const lang::MirPlace &place) {
-          return place.root == lang::MirPlaceRootKind::Binding &&
-                 place.binding == localAlias;
-        });
-    if (aliasPlace != wrongAlias.body.places.end()) {
-      wrongLoan.source = aliasPlace->id;
+      lang::MirProgram wrongFormalCarrier = frontend.mir;
+      auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
+          wrongFormalCarrier.functionInstances());
+      lang::MirFunctionInstance &wrongAlias = functions[aliasHir->id - 1];
+      // The entry loan is the summarized formal source that also carries the
+      // local aliases; the published Return loan carries nothing.
+      lang::MirLoan &wrongLoan = wrongAlias.body.loans[aliasLoan->id - 1];
+      const auto localCarrier =
+          std::find_if(wrongLoan.carriers.begin(), wrongLoan.carriers.end(),
+                       [&](lang::HirBindingId binding) {
+                         return binding != aliasHir->parameterBindings.front();
+                       });
+      const lang::HirBindingId localAlias =
+          localCarrier == wrongLoan.carriers.end() ? 0 : *localCarrier;
+      const auto aliasPlace = std::find_if(
+          wrongAlias.body.places.begin(), wrongAlias.body.places.end(),
+          [&](const lang::MirPlace &place) {
+            return place.root == lang::MirPlaceRootKind::Binding &&
+                   place.binding == localAlias;
+          });
+      if (aliasPlace != wrongAlias.body.places.end()) {
+        wrongLoan.source = aliasPlace->id;
+      }
+      expect(
+          localCarrier != wrongLoan.carriers.end() &&
+              aliasPlace != wrongAlias.body.places.end() &&
+              hasProgramVerificationMessage(
+                  wrongFormalCarrier,
+                  "does not originate from the summarized formal parameter"),
+          "additional aliases may be carriers, but the verifier should reject "
+          "one substituted for the summarized formal source");
     }
-    expect(localCarrier != wrongLoan.carriers.end() &&
-               aliasPlace != wrongAlias.body.places.end() &&
-               hasProgramVerificationMessage(
-                   wrongFormalCarrier,
-                   "does not originate from the summarized formal parameter"),
-           "additional aliases may be carriers, but the verifier should reject "
-           "one substituted for the summarized formal source");
-  }
 
-  if (relayMir != nullptr) {
-    lang::MirProgram invalidSummary = frontend.mir;
-    auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
-        invalidSummary.functionInstances());
-    functions[relayMir->id - 1].returnBorrowParameter =
-        functions[relayMir->id - 1].parameterTypes.size();
-    expect(hasProgramVerificationMessage(invalidSummary,
-                                         "outside the formal parameters"),
-           "the verifier should reject an out-of-range return dependency "
-           "summary index");
+    if (relayMir != nullptr) {
+      lang::MirProgram invalidSummary = frontend.mir;
+      auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
+          invalidSummary.functionInstances());
+      functions[relayMir->id - 1].returnBorrowParameter =
+          functions[relayMir->id - 1].parameterTypes.size();
+      expect(hasProgramVerificationMessage(invalidSummary,
+                                           "outside the formal parameters"),
+             "the verifier should reject an out-of-range return dependency "
+             "summary index");
 
-    lang::MirProgram wrongReturnSource = frontend.mir;
-    auto &wrongReturnFunctions =
-        const_cast<std::vector<lang::MirFunctionInstance> &>(
-            wrongReturnSource.functionInstances());
-    lang::MirFunctionInstance &wrongRelay =
-        wrongReturnFunctions[relayMir->id - 1];
-    const lang::HirBindingId wrongBinding = wrongRelay.parameterBindings[1];
-    const auto wrongPlace = std::find_if(
-        wrongRelay.body.places.begin(), wrongRelay.body.places.end(),
-        [&](const lang::MirPlace &place) {
-          return place.root == lang::MirPlaceRootKind::Binding &&
-                 place.binding == wrongBinding;
-        });
-    if (wrongPlace != wrongRelay.body.places.end()) {
-      for (lang::MirLoan &loan : wrongRelay.body.loans) {
-        if (loan.kind == lang::MirLoanKind::Return && loan.escapes) {
-          loan.source = wrongPlace->id;
-          loan.carriers = {wrongBinding};
+      lang::MirProgram wrongReturnSource = frontend.mir;
+      auto &wrongReturnFunctions =
+          const_cast<std::vector<lang::MirFunctionInstance> &>(
+              wrongReturnSource.functionInstances());
+      lang::MirFunctionInstance &wrongRelay =
+          wrongReturnFunctions[relayMir->id - 1];
+      const lang::HirBindingId wrongBinding = wrongRelay.parameterBindings[1];
+      const auto wrongPlace = std::find_if(
+          wrongRelay.body.places.begin(), wrongRelay.body.places.end(),
+          [&](const lang::MirPlace &place) {
+            return place.root == lang::MirPlaceRootKind::Binding &&
+                   place.binding == wrongBinding;
+          });
+      if (wrongPlace != wrongRelay.body.places.end()) {
+        for (lang::MirLoan &loan : wrongRelay.body.loans) {
+          if (loan.kind == lang::MirLoanKind::Return && loan.escapes) {
+            loan.source = wrongPlace->id;
+            loan.carriers = {wrongBinding};
+          }
         }
       }
+      expect(wrongPlace != wrongRelay.body.places.end() &&
+                 hasProgramVerificationMessage(
+                     wrongReturnSource,
+                     "does not originate from the summarized formal parameter"),
+             "the verifier should reject an escaping return loan whose source "
+             "is a different formal parameter");
     }
-    expect(wrongPlace != wrongRelay.body.places.end() &&
-               hasProgramVerificationMessage(
-                   wrongReturnSource,
-                   "does not originate from the summarized formal parameter"),
-           "the verifier should reject an escaping return loan whose source "
-           "is a different formal parameter");
-  }
 
-  if (mainMir != nullptr && relayCall != nullptr && relayCall->loan) {
-    lang::MirProgram wrongCallSource = frontend.mir;
-    auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
-        wrongCallSource.functionInstances());
-    lang::MirFunctionInstance &wrongMain = functions[mainHir->id - 1];
-    lang::MirInstruction *wrongCall = nullptr;
-    for (lang::MirBlock &block : wrongMain.body.blocks) {
-      const auto call = std::find_if(
-          block.instructions.begin(), block.instructions.end(),
-          [&](const lang::MirInstruction &instruction) {
-            return instruction.kind == lang::MirInstructionKind::Call &&
-                   instruction.functionTarget == relayHir->id;
-          });
-      if (call != block.instructions.end()) {
-        wrongCall = &*call;
-        break;
+    if (mainMir != nullptr && relayCall != nullptr && relayCall->loan) {
+      lang::MirProgram wrongCallSource = frontend.mir;
+      auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
+          wrongCallSource.functionInstances());
+      lang::MirFunctionInstance &wrongMain = functions[mainHir->id - 1];
+      lang::MirInstruction *wrongCall = nullptr;
+      for (lang::MirBlock &block : wrongMain.body.blocks) {
+        const auto call = std::find_if(
+            block.instructions.begin(), block.instructions.end(),
+            [&](const lang::MirInstruction &instruction) {
+              return instruction.kind == lang::MirInstructionKind::Call &&
+                     instruction.functionTarget == relayHir->id;
+            });
+        if (call != block.instructions.end()) {
+          wrongCall = &*call;
+          break;
+        }
       }
-    }
-    if (wrongCall != nullptr && wrongCall->loan) {
-      lang::MirLoan &loan = wrongMain.body.loans[*wrongCall->loan - 1];
-      const auto different = std::find_if(
-          wrongMain.body.places.begin(), wrongMain.body.places.end(),
-          [&](const lang::MirPlace &place) {
-            return place.id != loan.source &&
-                   place.root == lang::MirPlaceRootKind::Binding;
-          });
-      if (different != wrongMain.body.places.end()) {
-        loan.source = different->id;
+      if (wrongCall != nullptr && wrongCall->loan) {
+        lang::MirLoan &loan = wrongMain.body.loans[*wrongCall->loan - 1];
+        const auto different = std::find_if(
+            wrongMain.body.places.begin(), wrongMain.body.places.end(),
+            [&](const lang::MirPlace &place) {
+              return place.id != loan.source &&
+                     place.root == lang::MirPlaceRootKind::Binding;
+            });
+        if (different != wrongMain.body.places.end()) {
+          loan.source = different->id;
+        }
       }
+      expect(wrongCall != nullptr &&
+                 hasProgramVerificationMessage(
+                     wrongCallSource,
+                     "does not preserve the selected receiver or argument "
+                     "source identity"),
+             "the verifier should reject call-result metadata whose loan loses "
+             "the selected caller-side source identity");
     }
-    expect(wrongCall != nullptr &&
-               hasProgramVerificationMessage(
-                   wrongCallSource,
-                   "does not preserve the selected receiver or argument "
-                   "source identity"),
-           "the verifier should reject call-result metadata whose loan loses "
-           "the selected caller-side source identity");
-  }
 
-  if (mainMir != nullptr && viewConstruct != nullptr && viewConstruct->loan &&
-      viewConstructorHir != nullptr) {
-    lang::MirProgram wrongConstructParameter = frontend.mir;
-    auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
-        wrongConstructParameter.functionInstances());
-    lang::MirFunctionInstance &wrongMain = functions[mainHir->id - 1];
-    lang::MirInstruction *wrongConstruct = nullptr;
-    for (lang::MirBlock &block : wrongMain.body.blocks) {
-      const auto construct = std::find_if(
-          block.instructions.begin(), block.instructions.end(),
-          [&](const lang::MirInstruction &instruction) {
-            return instruction.kind == lang::MirInstructionKind::Construct &&
-                   instruction.constructorTarget == viewConstructorHir->id;
-          });
-      if (construct != block.instructions.end()) {
-        wrongConstruct = &*construct;
-        break;
+    if (mainMir != nullptr && viewConstruct != nullptr && viewConstruct->loan &&
+        viewConstructorHir != nullptr) {
+      lang::MirProgram wrongConstructParameter = frontend.mir;
+      auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
+          wrongConstructParameter.functionInstances());
+      lang::MirFunctionInstance &wrongMain = functions[mainHir->id - 1];
+      lang::MirInstruction *wrongConstruct = nullptr;
+      for (lang::MirBlock &block : wrongMain.body.blocks) {
+        const auto construct = std::find_if(
+            block.instructions.begin(), block.instructions.end(),
+            [&](const lang::MirInstruction &instruction) {
+              return instruction.kind == lang::MirInstructionKind::Construct &&
+                     instruction.constructorTarget == viewConstructorHir->id;
+            });
+        if (construct != block.instructions.end()) {
+          wrongConstruct = &*construct;
+          break;
+        }
       }
+      const auto ignoredBinding = std::find_if(
+          mainHir->body.bindings.begin(), mainHir->body.bindings.end(),
+          [](const lang::HirBinding &binding) {
+            return binding.variable != nullptr &&
+                   binding.variable->name().lexeme == "ignored";
+          });
+      const auto ignoredPlace =
+          ignoredBinding == mainHir->body.bindings.end()
+              ? wrongMain.body.places.end()
+              : std::find_if(
+                    wrongMain.body.places.begin(), wrongMain.body.places.end(),
+                    [&](const lang::MirPlace &place) {
+                      return place.root == lang::MirPlaceRootKind::Binding &&
+                             place.binding == ignoredBinding->id;
+                    });
+      if (wrongConstruct != nullptr && wrongConstruct->loan &&
+          ignoredPlace != wrongMain.body.places.end()) {
+        wrongConstruct->borrowArgument = 0;
+        wrongMain.body.loans[*wrongConstruct->loan - 1].source =
+            ignoredPlace->id;
+      }
+      expect(wrongConstruct != nullptr &&
+                 ignoredBinding != mainHir->body.bindings.end() &&
+                 ignoredPlace != wrongMain.body.places.end() &&
+                 hasProgramVerificationMessage(
+                     wrongConstructParameter,
+                     "does not match the target constructor summary"),
+             "the verifier should reject a Construct that substitutes a "
+             "different argument and source for the selected constructor "
+             "dependency");
     }
-    const auto ignoredBinding = std::find_if(
-        mainHir->body.bindings.begin(), mainHir->body.bindings.end(),
-        [](const lang::HirBinding &binding) {
-          return binding.variable != nullptr &&
-                 binding.variable->name().lexeme == "ignored";
-        });
-    const auto ignoredPlace =
-        ignoredBinding == mainHir->body.bindings.end()
-            ? wrongMain.body.places.end()
-            : std::find_if(
-                  wrongMain.body.places.begin(), wrongMain.body.places.end(),
-                  [&](const lang::MirPlace &place) {
-                    return place.root == lang::MirPlaceRootKind::Binding &&
-                           place.binding == ignoredBinding->id;
-                  });
-    if (wrongConstruct != nullptr && wrongConstruct->loan &&
-        ignoredPlace != wrongMain.body.places.end()) {
-      wrongConstruct->borrowArgument = 0;
-      wrongMain.body.loans[*wrongConstruct->loan - 1].source = ignoredPlace->id;
-    }
-    expect(wrongConstruct != nullptr &&
-               ignoredBinding != mainHir->body.bindings.end() &&
-               ignoredPlace != wrongMain.body.places.end() &&
-               hasProgramVerificationMessage(
-                   wrongConstructParameter,
-                   "does not match the target constructor summary"),
-           "the verifier should reject a Construct that substitutes a "
-           "different argument and source for the selected constructor "
-           "dependency");
-  }
 
-  if (viewConstructorMir != nullptr && viewConstructorHir != nullptr &&
-      viewConstructorMir->parameterBindings.size() == 2) {
-    lang::MirProgram wrongStoredSource = frontend.mir;
-    auto &constructors =
-        const_cast<std::vector<lang::MirConstructorInstance> &>(
-            wrongStoredSource.constructorInstances());
-    lang::MirConstructorInstance &wrongConstructor =
-        constructors[viewConstructorHir->id - 1];
-    const auto wrongParameterPlace = std::find_if(
-        wrongConstructor.body.places.begin(),
-        wrongConstructor.body.places.end(), [&](const lang::MirPlace &place) {
-          return place.root == lang::MirPlaceRootKind::Binding &&
-                 place.binding == wrongConstructor.parameterBindings[0];
-        });
-    const auto storedLoan = std::find_if(
-        wrongConstructor.body.loans.begin(), wrongConstructor.body.loans.end(),
-        [](const lang::MirLoan &loan) {
-          return loan.kind == lang::MirLoanKind::Stored && loan.escapes;
-        });
-    if (wrongParameterPlace != wrongConstructor.body.places.end() &&
-        storedLoan != wrongConstructor.body.loans.end()) {
-      storedLoan->source = wrongParameterPlace->id;
+    if (viewConstructorMir != nullptr && viewConstructorHir != nullptr &&
+        viewConstructorMir->parameterBindings.size() == 2) {
+      lang::MirProgram wrongStoredSource = frontend.mir;
+      auto &constructors =
+          const_cast<std::vector<lang::MirConstructorInstance> &>(
+              wrongStoredSource.constructorInstances());
+      lang::MirConstructorInstance &wrongConstructor =
+          constructors[viewConstructorHir->id - 1];
+      const auto wrongParameterPlace = std::find_if(
+          wrongConstructor.body.places.begin(),
+          wrongConstructor.body.places.end(), [&](const lang::MirPlace &place) {
+            return place.root == lang::MirPlaceRootKind::Binding &&
+                   place.binding == wrongConstructor.parameterBindings[0];
+          });
+      const auto storedLoan = std::find_if(
+          wrongConstructor.body.loans.begin(),
+          wrongConstructor.body.loans.end(), [](const lang::MirLoan &loan) {
+            return loan.kind == lang::MirLoanKind::Stored && loan.escapes;
+          });
+      if (wrongParameterPlace != wrongConstructor.body.places.end() &&
+          storedLoan != wrongConstructor.body.loans.end()) {
+        storedLoan->source = wrongParameterPlace->id;
+      }
+      expect(wrongParameterPlace != wrongConstructor.body.places.end() &&
+                 storedLoan != wrongConstructor.body.loans.end() &&
+                 hasProgramVerificationMessage(
+                     wrongStoredSource,
+                     "does not originate from the summarized formal parameter"),
+             "the verifier should reject a constructor body whose escaping "
+             "stored-reference loan is redirected to another formal binding");
     }
-    expect(wrongParameterPlace != wrongConstructor.body.places.end() &&
-               storedLoan != wrongConstructor.body.loans.end() &&
-               hasProgramVerificationMessage(
-                   wrongStoredSource,
-                   "does not originate from the summarized formal parameter"),
-           "the verifier should reject a constructor body whose escaping "
-           "stored-reference loan is redirected to another formal binding");
   }
 
   const auto external =
@@ -4786,7 +4805,7 @@ int main() {
 
 void testCopiedCarrierPublicationProof() {
   const lang::FrontendResult frontend =
-      lang::Frontend().analyze("copied-carrier-publication.gti", R"gti(
+      analyzeRecords("copied-carrier-publication.gti", R"gti(
 struct Shared {
   int& value;
   Shared(int& source) : value(source) {}
@@ -5007,7 +5026,7 @@ int main() {
 
 void testAbstractStoredReferentReborrow() {
   const auto frontend =
-      lang::Frontend().analyze("abstract-stored-referent-reborrow.gti", R"gti(
+      analyzeRecords("abstract-stored-referent-reborrow.gti", R"gti(
 struct Leaf {
   mut int value = 4;
   mut int& get() mut { return this.value; }
@@ -5110,9 +5129,10 @@ void testLifecycleCarrierAbstractEntry() {
   target.runtimeCapabilities.threads = true;
   const auto standardLibrary =
       std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
-  const auto frontend =
-      lang::Frontend({.target = target})
-          .analyze("lifecycle-carrier-abstract-entry.gti", R"gti(
+  const auto frontend = gti_test::earlierRecords(
+      [&](const lang::FrontendOptions &options) {
+        return lang::Frontend(options).analyze(
+            "lifecycle-carrier-abstract-entry.gti", R"gti(
 import std.mutex;
 int32_t observe(std::mutex_guard<int32_t>& guard) { return guard.get(); }
 void update(mut std::mutex_guard<int32_t>& guard) {
@@ -5131,7 +5151,9 @@ int main() {
   return observe(guard) - 2;
 }
 )gti",
-                   {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+            {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+      },
+      {.target = target});
   expect(frontend.canGenerateCode() &&
              gti_test::verifyMir(frontend.mir).valid(),
          "noncopyable lifecycle carriers preserve caller-owned abstract "
@@ -5749,7 +5771,7 @@ void testCarrierShellDependencyMirFlow() {
 
 void testExclusiveReborrowMirFlow() {
   const lang::FrontendResult frontend =
-      lang::Frontend().analyze("exclusive-reborrow-mir.gti", R"(
+      analyzeRecords("exclusive-reborrow-mir.gti", R"(
 // Each accessor's checked addition keeps it failure-capable, so its
 // receiver-tied call result also has a failure route to clean up.
 class Pair {
@@ -7034,7 +7056,7 @@ void update(mut Box& box) {
 
 void testTransientBorrowNormalization() {
   const lang::FrontendResult frontend =
-      lang::Frontend().analyze("transient-borrow-normalization.gti", R"(
+      analyzeRecords("transient-borrow-normalization.gti", R"(
 class Leaf {
 public:
   mut int value = 1;
@@ -7284,8 +7306,10 @@ void testExactValueRootBorrowProducerIdentity() {
   const std::filesystem::path standardLibrary = repository / "stdlib";
   // expected<T, E>::value() is a source accessor whose result borrows its
   // named carrier, so a fresh by-value call result supplies the Value root.
-  const lang::FrontendResult frontend = lang::Frontend().analyze(
-      "value-root-borrow-producer.gti", R"(
+  const lang::FrontendResult frontend =
+      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+        return lang::Frontend(options).analyze(
+            "value-root-borrow-producer.gti", R"(
 class Reader {
   int value = 7;
 public:
@@ -7301,7 +7325,8 @@ int main() {
   return first + second - 14;
 }
 )",
-      {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+            {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+      });
   const lang::HirFunctionInstance *main = findHirFunction(frontend, "main");
   const lang::MirFunctionInstance *mirMain =
       main == nullptr ? nullptr : frontend.mir.findFunctionInstance(main->id);
@@ -9589,9 +9614,10 @@ int main() {
 void testPointerViewMethodLoanSources() {
   const auto standardLibrary =
       std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
-  const auto frontend =
-      lang::Frontend({.target = lang::TargetInfo::host()})
-          .analyze("pointer-view-method-loans.gti", R"gti(
+  const auto frontend = gti_test::earlierRecords(
+      [&](const lang::FrontendOptions &options) {
+        return lang::Frontend(options).analyze(
+            "pointer-view-method-loans.gti", R"gti(
 import std.string;
 import std.memory;
 class Hv {
@@ -9621,7 +9647,9 @@ int raw() {
 }
 int main() { return direct() + through_call() + raw(); }
 )gti",
-                   {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+            {standardLibrary / "prelude.gti"}, {}, {standardLibrary});
+      },
+      {.target = lang::TargetInfo::host()});
   expect(frontend.canGenerateCode() &&
              gti_test::verifyMir(frontend.mir).valid(),
          "view methods through smart and raw pointers should lower to "
