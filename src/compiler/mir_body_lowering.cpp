@@ -9061,6 +9061,22 @@ private:
            slot->type.kind == SemanticType::Reference;
   }
 
+  // Whether `place` is a field or element of the object that the by-reference
+  // capture with this entry loan names.
+  [[nodiscard]] bool capturedSubobject(const MirPlace &place,
+                                       const MirLoan &entry) const {
+    const MirPlace *slot = output.findPlace(entry.source);
+    return slot != nullptr && place.root == MirPlaceRootKind::Symbol &&
+           place.symbol == slot->symbol && place.capture == slot->capture &&
+           place.projections.size() > 1 &&
+           place.projections.front().kind == MirProjectionKind::Dereference &&
+           std::all_of(place.projections.begin() + 1, place.projections.end(),
+                       [](const MirPlaceProjection &part) {
+                         return part.kind == MirProjectionKind::Field ||
+                                part.kind == MirProjectionKind::Index;
+                       });
+  }
+
   // Whether `loan` is a local physical borrow below one by-reference
   // capture's entry loan: a chain of active, non-escaping accessor-result or
   // local links that reaches that entry and grants `access`.
@@ -9510,6 +9526,36 @@ private:
                             ? MirOperandKind::BorrowWrite
                             : MirOperandKind::BorrowRead,
                 .place = runtimePlace,
+                .type = parameter};
+      }
+      // The entry loan of a by-reference capture stands for the whole object.
+      // A field that itself holds a borrow is lent by a loan of its own below
+      // that entry, as a local alias of the capture is.
+      if (nativeVerification && exactPlace &&
+          capturedReferenceEntry(output.loans[existing - 1]) &&
+          capturedSubobject(*resolved, output.loans[existing - 1]) &&
+          (parameter.referenceAccess == AccessMode::ReadOnly ||
+           output.loans[existing - 1].access == AccessMode::Mutable)) {
+        const ExpressionInfo info = findValue(id)->info;
+        const MirLoanId loan =
+            createLoan(MirLoanKind::Local, runtimePlace,
+                       parameter.referenceAccess, id, 0, 0, existing);
+        output.loans[loan - 1].storedDependency =
+            output.loans[existing - 1].storedDependency;
+        (void)appendInstruction({.kind = MirInstructionKind::Borrow,
+                                 .hirValue = id,
+                                 .operands = {{.kind = MirOperandKind::Loan,
+                                               .place = runtimePlace,
+                                               .loan = existing,
+                                               .type = info.type}},
+                                 .loan = loan,
+                                 .info = info});
+        if (!scopes.empty())
+          scopes.back().loans.push_back(loan);
+        valueLoans.insert_or_assign(id, loan);
+        return {.kind = MirOperandKind::Loan,
+                .place = runtimePlace,
+                .loan = loan,
                 .type = parameter};
       }
       return {.kind = MirOperandKind::Loan,

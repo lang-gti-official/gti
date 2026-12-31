@@ -1,0 +1,29 @@
+// A result borrows the field that it came from.
+//! Cannot create a mutable borrow while an overlapping
+//! native
+class Box<lifetime a> {
+public:
+  int&<a> v;
+  Box(int&<a> v) : v(v) {}
+};
+class Keep<lifetime a> {
+public:
+  mut Box<a> box;
+  mut int k;
+  Keep(Box<a> box) : box(box), k(1) {}
+};
+int read(Box<_>& box) { return box.v; }
+Box<a>&<b> same<lifetime a, lifetime b>(Box<a>&<b> box) { return box; }
+void set<lifetime a>(mut Box<a>& box, Box<a> other) { box = other; }
+int main() {
+  mut int number = 7;
+  mut Keep<_> keep{Box<_>(number)};
+  int o = 3;
+  Box<_> other{o};
+  mut auto call = [mut &keep, other]() -> int {
+    Box<_>& kept = same(keep.box);
+    set(keep.box, other);
+    return kept.v;
+  };
+  return call() - 7;
+}
