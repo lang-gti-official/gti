@@ -1,5 +1,6 @@
 // Moving std::copy's cursor into another copy keeps its element borrow exclusive.
 //@ check-fail
+//@ slow
 import std.algorithm;
 import std.vector;
 import std.list;
