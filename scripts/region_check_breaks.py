@@ -1081,6 +1081,8 @@ brk('safe code answers for the callbacks that C kept', GLOBALS,
 brk('an `unsafe` block says nothing about a C call without pointers', GLOBALS,
     'instruction.vouchedForeignCall ||', '(!BROKEN && instruction.vouchedForeignCall) ||')
 
+brk('what a macro writes in an initializer is not searched', WRITTEN,
+    '  search.visitRest(body, owner == nullptr);', '  search.visitRest(body, !BROKEN && owner == nullptr);')
 brk('every type of a local is the type of a number', WRITTEN,
     '        if (isPassiveScalarValueType(binding.info.type))', '        if (BROKEN || isPassiveScalarValueType(binding.info.type))')
 brk('a call through a callable never ties it to what the call is given', BODY,
