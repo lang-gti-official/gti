@@ -8384,10 +8384,20 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       ++suppressLoanPlaceAccessDepth;
       ++programStoragePlaceUseDepth;
     }
+    // A designated construction that omits a field expands its default there.
+    const Expr *enclosingDefaultRoot = currentDefaultArgumentRoot;
+    if (instanceField && stmt.initializer()) {
+      currentDefaultArgumentRoot = stmt.initializer().get();
+      defaultArgumentSyntax.insert_or_assign(
+          currentDefaultArgumentRoot,
+          RequestSessionState::DefaultSyntax{.location = stmt.name(),
+                                             .field = true});
+    }
     // Constant and synthesized range-element bindings keep exact types.
     initializerType =
         analyzeInitializer(initializer, declaredType, true,
                            !stmt.isConstexpr() && !stmt.isRangeBinding());
+    currentDefaultArgumentRoot = enclosingDefaultRoot;
     if (declaredType.kind == SemanticType::Reference &&
         declaredType.referenceAccess == AccessMode::Mutable) {
       recordMutableBindingUse(initializer);
@@ -11739,6 +11749,7 @@ auto SemanticVisitor::Impl::analyzeDesignatedInitializer(
                "GTI-S2091");
         valid = false;
       } else {
+        recordDefaultArgumentDependencies(std::span(&inputs[index], 1));
         const SemanticType actual = semanticModel.typeOf(*inputs[index]);
         if (owner->storedReference)
           arguments[index] = {.type = actual,
@@ -16135,22 +16146,29 @@ auto SemanticVisitor::Impl::validateDefaultArgumentCycles() -> void {
         for (const Expr *node : cycle) {
           reportedDefaultArgumentCycles.insert(node);
         }
-        const ParameterDefault *primary =
-            defaultArgumentSyntax.at(cycle.front());
+        const auto &primary = defaultArgumentSyntax.at(cycle.front());
+        const bool fields = std::ranges::any_of(cycle, [&](const Expr *node) {
+          return defaultArgumentSyntax.at(node).field;
+        });
         Diagnostic diagnostic = makeDiagnostic(
-            "GTI-S2077", DiagnosticPhase::Semantics, primary->equal,
-            "Default arguments form a recursive expansion cycle.");
+            "GTI-S2077", DiagnosticPhase::Semantics, primary.location,
+            fields ? "Default initializers form a recursive expansion cycle."
+                   : "Default arguments form a recursive expansion cycle.");
         for (std::size_t index = 1; index < cycle.size(); ++index) {
-          const ParameterDefault *syntax =
-              defaultArgumentSyntax.at(cycle[index]);
+          const auto &syntax = defaultArgumentSyntax.at(cycle[index]);
           diagnostic.related.push_back(
-              {tokenSpan(syntax->equal),
-               "This default argument participates in the cycle."});
+              {tokenSpan(syntax.location),
+               syntax.field
+                   ? "The default of this field participates in the cycle."
+                   : "This default argument participates in the cycle."});
         }
         diagnostic.hints.emplace_back(
-            "Break the cycle by supplying an argument in the nested call "
-            "or by moving the shared computation into a non-defaulted "
-            "helper.");
+            fields ? "Break the cycle by initializing the field in the nested "
+                     "initializer or by moving the shared computation into a "
+                     "function."
+                   : "Break the cycle by supplying an argument in the nested "
+                     "call or by moving the shared computation into a "
+                     "non-defaulted helper.");
         diagnostics.emplace_back(std::move(diagnostic));
       }
     }
@@ -16199,7 +16217,9 @@ auto SemanticVisitor::Impl::analyzeParameterDefaults(
 
     const ParameterDefault &syntax = *parameter.defaultArgument;
     if (validateDeclarationRules) {
-      defaultArgumentSyntax.insert_or_assign(syntax.expression.get(), &syntax);
+      defaultArgumentSyntax.insert_or_assign(
+          syntax.expression.get(),
+          RequestSessionState::DefaultSyntax{.location = syntax.equal});
     }
     if (validateDeclarationRules && !defaultsPermitted) {
       Diagnostic diagnostic =

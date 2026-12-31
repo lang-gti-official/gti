@@ -8991,8 +8991,13 @@ private:
         conditionalRelayReturns;
     ValueFlowState valueFlow;
     std::unordered_set<std::string> reportedCompilerPrivateAccess;
-    std::unordered_map<const Expr *, const ParameterDefault *>
-        defaultArgumentSyntax;
+    // Every default that is written once and expanded where it is omitted: the
+    // default of a parameter by its '=', the default of a field by its name.
+    struct DefaultSyntax {
+      Token location;
+      bool field = false;
+    };
+    std::unordered_map<const Expr *, DefaultSyntax> defaultArgumentSyntax;
     std::unordered_map<const Expr *, std::vector<const Expr *>>
         defaultArgumentDependencies;
     std::unordered_set<const Expr *> reportedDefaultArgumentCycles;
@@ -9316,7 +9321,7 @@ private:
       &genericDefaultConstants = requestSession.genericDefaultConstants;
   std::vector<GenericDefaultConstantUse> &genericDefaultConstantUses =
       requestSession.genericDefaultConstantUses;
-  std::unordered_map<const Expr *, const ParameterDefault *>
+  std::unordered_map<const Expr *, RequestSessionState::DefaultSyntax>
       &defaultArgumentSyntax = requestSession.defaultArgumentSyntax;
   std::unordered_map<const Expr *, std::vector<const Expr *>>
       &defaultArgumentDependencies = requestSession.defaultArgumentDependencies;
