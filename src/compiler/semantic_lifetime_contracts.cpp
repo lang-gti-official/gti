@@ -980,6 +980,26 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
     }
     return;
   }
+  // A raw pointer borrows nothing, so no call can say what owns a reference
+  // that was read through one.
+  if (lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+      !lifetime.classBinder && !lifetime.parameters.empty() &&
+      function.returnType.kind == SemanticType::Reference &&
+      std::ranges::all_of(lifetime.parameters, [&](std::size_t parameter) {
+        return parameter < function.parameterTypes.size() &&
+               function.parameterTypes[parameter].kind ==
+                   SemanticType::RawPointer;
+      })) {
+    if (const auto region = resultRegion(syntax.returnType())) {
+      Diagnostic diagnostic =
+          makeDiagnostic("GTI-S2127", DiagnosticPhase::Semantics, *region,
+                         "A raw pointer cannot supply the region '" +
+                             lifetime.region + "' of a returned reference.");
+      diagnostic.hints.emplace_back("Take the object by reference.");
+      diagnostics.emplace_back(std::move(diagnostic));
+    }
+    return;
+  }
   if (lifetime.kind != ExplicitLifetimeResult::Kind::Region ||
       lifetime.classBinder || !lifetime.parameters.empty() ||
       !contains(bound, lifetime.region))
