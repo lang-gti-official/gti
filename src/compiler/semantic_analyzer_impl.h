@@ -7189,6 +7189,8 @@ private:
                               const SemanticType &subject) const;
   [[nodiscard]] bool
   metaHasStableDeclarations(const SemanticType &subject) const;
+  [[nodiscard]] bool mayNameLifetime(const SemanticType &type,
+                                     std::vector<SemanticType> &visiting) const;
   [[nodiscard]] std::string
   objectTypeIdentity(const SemanticType &subject) const;
   [[nodiscard]] std::optional<ConstantValue>

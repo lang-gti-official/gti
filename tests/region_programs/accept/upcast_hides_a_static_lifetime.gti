@@ -1,0 +1,20 @@
+// The base shows nothing of a lifetime that is `static`.
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+void keep(std::string_view<static> text) { slot = text; }
+class Taker<lifetime a> : public Base {
+  std::function_ptr<void(std::string_view<a>)> f;
+public:
+  Taker(std::function_ptr<void(std::string_view<a>)> f) : Base(), f(f) {}
+  int id() override { return 1; }
+  void run(std::string_view<a> text) { this.f(text); }
+};
+std::shared_ptr<Base> hide(Taker<static> taker) {
+  return std::upcast_shared<Base, Taker<static>>(std::make_shared<Taker<static>>(taker));
+}
+int main() { return 0; }

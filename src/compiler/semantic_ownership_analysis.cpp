@@ -14289,10 +14289,77 @@ auto SemanticVisitor::Impl::metaQueryAcceptsOpenSubject(
   return metaTypeKind(subject) != 0;
 }
 
+// Whether a type can name a lifetime, written or not. Unlike `mayCarryBorrow`
+// this counts one that only a callable's signature mentions.
+bool SemanticVisitor::Impl::mayNameLifetime(
+    const SemanticType &type, std::vector<SemanticType> &visiting) const {
+  if (std::ranges::find(visiting, type) != visiting.end())
+    return false;
+  if (nonDecreasingNominalRecurrence(type, visiting))
+    return true;
+  visiting.push_back(type);
+  const auto part = [&](const SemanticType &inner) {
+    return mayNameLifetime(inner, visiting);
+  };
+  const auto calculate = [&]() -> bool {
+    switch (type.kind) {
+    case SemanticType::Unknown:
+    case SemanticType::TypeName:
+    case SemanticType::TypeParameter:
+    case SemanticType::TypePack:
+    case SemanticType::Function:
+    case SemanticType::FunctionItem:
+    case SemanticType::Lambda:
+    case SemanticType::Reference:
+    case SemanticType::StringView:
+    case SemanticType::CString:
+      return true;
+    case SemanticType::Enum: {
+      const auto enumeration = enumTypeFor(type);
+      if (!enumeration || !enumeration->declaration ||
+          !enumeration->declaration->lifetimeParameters().empty())
+        return true;
+      for (const auto &variant : enumeration->enumerators)
+        if (std::ranges::any_of(variant.payloadTypes, part))
+          return true;
+      break;
+    }
+    case SemanticType::Class: {
+      const auto *info = classInfo(type);
+      if (!info || !info->declaration ||
+          !info->declaration->lifetimeParameters().empty())
+        return true;
+      const auto substitution = classSubstitution(type);
+      for (const auto &base : info->bases)
+        if (part(substituteType(base.type, substitution)))
+          return true;
+      for (const auto &field : info->fields) {
+        if (!field.declaration)
+          continue;
+        const auto member =
+            info->members.find(field.declaration->name().lexeme);
+        if (member == info->members.end() ||
+            part(substituteType(member->second.symbol.type, substitution)))
+          return true;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+    return std::ranges::any_of(type.arguments, part);
+  };
+  const bool found = calculate();
+  visiting.pop_back();
+  return found;
+}
+
 // Rebinding an erased address requires equality of complete types. Display
 // names, hashes and per-analysis symbol ordinals are not such a proof. Encode
 // declaration provenance with unambiguous lengths and no digest. A type
-// without a reproducible recipe gets no key.
+// without a reproducible recipe gets no key. Neither does one with a callable
+// that takes or returns something with a lifetime: types are erased here, so
+// the key could not tell a callable for `static` from one for any lifetime.
 std::string
 SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
   std::string key = "T1";
@@ -14410,9 +14477,13 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     case SemanticType::Array:
       number(expected.arrayLength = type.arrayLength);
       break;
-    case SemanticType::FunctionSignature:
+    case SemanticType::FunctionSignature: {
+      std::vector<SemanticType> visiting;
+      if (mayNameLifetime(type, visiting))
+        return false;
       number(expected.signatureReceiver = type.signatureReceiver);
       break;
+    }
     default:
       number(expected.nativeCScalar = type.nativeCScalar);
       break;

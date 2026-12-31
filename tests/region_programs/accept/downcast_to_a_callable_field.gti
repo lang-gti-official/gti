@@ -1,0 +1,32 @@
+// A callable as a field: the class says what it takes. This is the way out where
+// a type argument has no identity.
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+void keep(std::string_view<static> text) { slot = text; }
+class Taker : public Base {
+  std::function_ptr<void(std::string_view<static>)> f;
+public:
+  Taker(std::function_ptr<void(std::string_view<static>)> f) : Base(), f(f) {}
+  int id() override { return 1; }
+  std::function_ptr<void(std::string_view<static>)>& get() { return this.f; }
+};
+std::shared_ptr<Base> make() {
+  std::function_ptr<void(std::string_view<static>)> p{keep};
+  return std::upcast_shared<Base, Taker>(std::make_shared<Taker>(p));
+}
+int main() {
+  std::shared_ptr<Base> base = make();
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    std::shared_ptr<Taker> back = base.downcast<Taker>();
+    if (back) { back->get()("text"); }
+  }
+  std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH TO LIVE THERE"};
+  std::println(slot);
+  return 0;
+}

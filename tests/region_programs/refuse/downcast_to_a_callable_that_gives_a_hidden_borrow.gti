@@ -1,0 +1,15 @@
+// The class writes no lifetime, but its field has one.
+//! The target needs an exact type identity
+//! native
+import std.functional;
+import std.memory;
+import std.string_view;
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+class Taker<lifetime a> { public: std::function_ptr<void(std::string_view<a>)> f; Taker(std::function_ptr<void(std::string_view<a>)> f) : f(f) {} };
+struct Wrapped { Taker<_> taker; Wrapped(Taker<_> taker) : taker(taker) {} };
+class Output<F> : public Base { F f; public: Output(F f) : Base(), f(f) {} int id() override { return 1; } };
+int main() {
+  std::shared_ptr<Base> stored{};
+  auto hit = stored.downcast<Output<std::function_ptr<void(Wrapped)>>>();
+  return hit ? 1 : 0;
+}

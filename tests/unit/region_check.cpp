@@ -5257,11 +5257,14 @@ int main() { return 0; }
 
 // LC-7: a requirement about a type argument is checked at every call that
 // names one, also if no value has the type. An argument whose lifetimes the
-// call doesn't show is not judged. `n_given` shows them with its value.
+// call doesn't show is not judged. `n_given` shows them with its value, and
+// `v_result` with a result whose type names the same parameter.
 GTI_UNIT_TEST(region_check_hidden_requirements) {
   const std::string_view hidden =
       "a requirement on a type argument that the call does not show";
   return check("requirements on type arguments", R"(
+import std.functional;
+int seven = 7;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 class Box<T> { public: T v; Box(T v) : v(v) {} };
 void need<T>() requires outlives<T, static> {}
@@ -5270,6 +5273,10 @@ void order<lifetime a, lifetime b>() requires outlives<a, b> {}
 void below<T, lifetime a>(int&<a> x) requires outlives<T, a> {}
 class Tool { public: Tool() {} void ask<T>() requires outlives<T, static> {} static void say<T>() requires outlives<T, static> {} };
 class Kept<T> { public: int k; Kept() requires outlives<T, static> : k(1) {} };
+class Two<A, B> { public: int k; Two() : k(1) {} void take(A a, B b) {} };
+Two<T, T> twice<T>() requires outlives<T, static> { return Two<T, T>(); }
+V<static> other<T>() requires outlives<T, static> { return V<static>(seven); }
+using Same = std::function_ptr<int&(int&)>;
 void u_free<T>(T x) { need<T>(); }
 void u_nested<T>(T x) { need<Box<T>>(); }
 void u_method<T>(T x) { Tool t{}; t.ask<T>(); }
@@ -5283,7 +5290,10 @@ void w_made<lifetime a>(V<a> v) { Kept<V<a>> k = Kept<V<a>>(); }
 void u_below<T>(T x) { int k = 1; below<T>(k); }
 void v_order<lifetime a, lifetime b>(V<a> v, V<b> w) requires outlives<a, b> { order<a, b>(); }
 void v_named() { need<V<static>>(); need<int>(); Kept<int> k{}; }
-int seven = 7;
+void v_result() { auto t = twice<V<_>>(); V<static> v = V<static>(seven); t.take(v, v); }
+void w_result() { auto t = twice<V<_>>(); int k = 1; t.take(V<static>(seven), V<_>(k)); }
+void u_other() { V<_> v = other<V<_>>(); }
+void u_callable() { auto t = twice<Same>(); }
 void user() { V<static> v = V<static>(seven); u_free(v); u_nested(v); u_method(v); u_static(v); u_made(v); u_said(v); n_given(v); u_below(v); w_named(v); w_order(v, v); w_made(v); v_order(v, v); }
 int main() { user(); return 0; }
 )",
@@ -5300,6 +5310,10 @@ int main() { user(); return 0; }
                 {"u_below", unsupported, hidden},
                 {"v_order", accepted},
                 {"v_named", accepted},
+                {"v_result", accepted},
+                {"w_result", rejected, "the end of its storage"},
+                {"u_other", unsupported, hidden},
+                {"u_callable", unsupported, hidden},
                 {"user", unsupported}},
                {}, {}, true) != 0;
 }
