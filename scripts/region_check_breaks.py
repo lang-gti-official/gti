@@ -439,6 +439,19 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
     '                         return step.kind == Projection::Kind::Part;', '                         return BROKEN || step.kind == Projection::Kind::Part;')
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
+brk('an update in place is no access', BODY,
+    '      access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment");', '      if (!BROKEN) { access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment"); }',
+    'an increment is a load, a sum and an assignment. No update in place was made for `++` and `--`, before and after, of a '
+    'local, a parameter, a field, a static field, a global, a `thread_local`, a reference, a type parameter, a payload, an '
+    'element of a fixed array (nested, and of a field) or of a vector, and what a unique_ptr or a pointer leads to, for int8_t, '
+    'int, uint64_t, float, double and pointers. An increment of a pointer behind a pointer is not lowered at all (issue 1692)')
+brk('a reference read from a payload is no access', BODY,
+    '    case PayloadExtractionKind::CopyReference:\n      access(', '    case PayloadExtractionKind::CopyReference:\n      if (!BROKEN) access(')
+brk('a reference moved out of a payload is no access', BODY,
+    '    case PayloadExtractionKind::TransferReference:\n      access(', '    case PayloadExtractionKind::TransferReference:\n      if (!BROKEN) access(')
+brk('an operation that replaces the object in a storage is no access', BODY,
+    '          access(at, *holder, AccessKind::Exclusive, "a construction");', '          if (!BROKEN) access(at, *holder, AccessKind::Exclusive, "a construction");',
+    'only the standard library can name these operations, and the class that does keeps no borrow of its private storage')
 brk('a consumed object lends what one of its alternatives holds', BODY,
     '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
     unnoticed='no program borrows from a payload but through the reference of a pattern')
@@ -922,7 +935,7 @@ brk('a field initializer only holds for one lifetime', BODY, '            storag
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
 brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))',
     'a class without a concrete use has no objects')
-brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, body, judged);')
+brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, fields, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, fields, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);',
     'the initializer around it is refused for the same text')
 
@@ -1077,6 +1090,12 @@ brk('safe code answers for the callbacks that C kept', GLOBALS,
 brk('an `unsafe` block says nothing about a C call without pointers', GLOBALS,
     'instruction.vouchedForeignCall ||', '(!BROKEN && instruction.vouchedForeignCall) ||')
 
+brk('what a macro writes in an initializer is not searched', WRITTEN,
+    '      if (macrosToo && value.kind', '      if (!BROKEN && macrosToo && value.kind')
+brk('the declarations beside an initializer belong to it', WRITTEN,
+    '      return run.statements.contains(statement.id);', '      return BROKEN || run.statements.contains(statement.id);')
+brk('the macros of a field are searched beside the constructor', WRITTEN,
+    '  search.visitInitializers(body, !fields);', '  search.visitInitializers(body, BROKEN || !fields);')
 brk('every type of a local is the type of a number', WRITTEN,
     '        if (isPassiveScalarValueType(binding.info.type))', '        if (BROKEN || isPassiveScalarValueType(binding.info.type))')
 brk('a call through a callable never ties it to what the call is given', BODY,

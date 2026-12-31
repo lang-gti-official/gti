@@ -1,0 +1,10 @@
+// The result of a constant function can be the type of a reflected field.
+//@ run-pass
+import std.meta;
+struct P {
+  int a;
+  int64_t b;
+};
+constexpr std::meta::field_type<T, 0> zero<T>(int n) { return std::meta::field_type<T, 0>(n); }
+constexpr int z = zero<P>(4);
+int main() { return z - 4; }

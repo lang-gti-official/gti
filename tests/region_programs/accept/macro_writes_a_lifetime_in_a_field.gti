@@ -1,0 +1,14 @@
+// A macro in the initializer of a field writes a lifetime that its value has.
+// The constructor runs it and judges it.
+import std.string;
+#macro int fits(int v) {
+  std::string_view<static> x = "abc";
+  return v + int(x.size());
+}
+class Holder {
+public:
+  std::string_view<static> text = "ab";
+  int size = fits!(1);
+  Holder() {}
+};
+int main() { return Holder().size - 4; }

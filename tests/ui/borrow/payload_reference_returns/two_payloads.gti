@@ -1,0 +1,15 @@
+// Two alternatives that both store a reference of the class's lifetime are not told apart yet.
+//@ check-fail
+enum Slot<T> { filled(T item), spare(T item) };
+class Box<lifetime data> {
+  mut Slot<int&<data>> slot;
+public:
+  Box(int&<data> v) : slot(Slot<int&>::filled(v)) {}
+  int&<data> get() {
+    switch (this.slot) {
+    case Slot<int&>::filled(auto& value): return value;  //~ ERROR GTI-S2127
+    case Slot<int&>::spare(auto& value): return value;  //~ ERROR GTI-S2127
+    }
+  }
+};
+int main() { int x = 7; Box b{x}; int& r = b.get(); return r - 7; }

@@ -2243,9 +2243,180 @@ int main() {
       "#1268 an unresolved producer cannot certify ownerlessness");
 }
 
+// The shape of an instruction, a place and a type is no question of lifetimes.
+// Each wrong shape is refused whichever checker judges the program's loans.
+void checkShapesUnderBothBorrowCheckers(bool lifetimes) {
+  const auto library =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
+  lang::FrontendOptions options;
+  options.borrowCheck.enforce = lifetimes;
+  const auto frontend =
+      lang::Frontend(options).analyze("shapes.gti", R"(
+import std.string;
+import std.utility;
+class Big {
+public:
+  int a = 1;
+  mut std::string name{"n"};
+  Big() = default;
+};
+int&<a> larger<lifetime a>(int&<a> x, int&<a> y) {
+  if (x > y) { return x; }
+  return y;
+}
+int main() {
+  int x = 40;
+  mut Big big{};
+  double y = 2.5;
+  int z = x;
+  bool ok = y > 2.0;
+  int field = big.a;
+  std::string taken = std::move(big.name);
+  int most = larger(x, z);
+  [[discard]] larger(x, z);
+  return ok && taken.size() == 1 ? most - 40 + field - 1 : 1;
+}
+)",
+                                      {library / "prelude.gti"}, {}, {library});
+  const std::string mode = lifetimes ? " (lifetimes)" : " (earlier checker)";
+  for (const auto &diagnostic : frontend.diagnostics)
+    std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  expect(frontend.canGenerateCode() &&
+             gti_test::verifyMir(frontend.mir).valid(),
+         "shape baseline verifies" + mode);
+  if (!frontend.canGenerateCode())
+    return;
+
+  // Applies `change` at every place of the program where it can, one at a
+  // time. It returns whether it changed the body.
+  const auto refused = [&](const std::string &what, auto change,
+                           std::string_view reason = {}) {
+    std::size_t sites = 0;
+    for (std::size_t f = 0; f < frontend.mir.functionInstances().size(); ++f) {
+      const auto *source = frontend.hir.findFunctionInstance(
+          frontend.mir.functionInstances()[f].id);
+      if (source == nullptr ||
+          source->sourceUnit != frontend.sourceGraph.entryUnit())
+        continue;
+      for (std::size_t at = 0;; ++at) {
+        auto malformed = frontend.mir;
+        auto &body = writable(malformed.functionInstances()[f]).body;
+        std::size_t left = at;
+        if (!change(malformed, body, left))
+          break;
+        ++sites;
+        expect(lang::rebuildMirValueUses(body), what + " keeps its values");
+        const auto result = gti_test::verifyMir(malformed);
+        expect(!result.valid(), what + " is refused" + mode);
+        expect(reason.empty() || (!result.valid() &&
+                                  result.errors.front().message.find(reason) !=
+                                      std::string::npos),
+               what + " is refused for its own reason" + mode + ": " +
+                   (result.valid() ? "" : result.errors.front().message));
+      }
+    }
+    expect(sites != 0, what + " has a site" + mode);
+  };
+  const auto eachInstruction = [](lang::MirBody &body, std::size_t &left,
+                                  auto edit) {
+    for (auto &block : body.blocks)
+      for (auto &instruction : block.instructions)
+        if (edit(instruction, left))
+          return true;
+    return false;
+  };
+  const auto withoutProjections = [&](lang::MirOperandKind operand) {
+    return [&, operand](const lang::MirProgram &, lang::MirBody &body,
+                        std::size_t &left) {
+      return eachInstruction(body, left, [&](auto &instruction, auto &rest) {
+        for (const auto &source : instruction.operands)
+          for (auto &place : body.places)
+            if (source.kind == operand && place.id == source.place &&
+                place.root == lang::MirPlaceRootKind::Binding &&
+                !place.projections.empty() && rest-- == 0) {
+              place.projections.clear();
+              place.key.reset();
+              return true;
+            }
+        return false;
+      });
+    };
+  };
+  refused("a copy that lost its projections",
+          withoutProjections(lang::MirOperandKind::Copy));
+  refused("a move that lost its projections",
+          withoutProjections(lang::MirOperandKind::Move));
+  refused("a binding with another type",
+          [](const lang::MirProgram &, lang::MirBody &body, std::size_t &left) {
+            for (auto &place : body.places)
+              if (place.root == lang::MirPlaceRootKind::Binding &&
+                  place.projections.empty() &&
+                  place.type != lang::SemanticType(lang::SemanticType::Int32) &&
+                  left-- == 0) {
+                place.type = lang::SemanticType::Int32;
+                return true;
+              }
+            return false;
+          });
+  refused(
+      "an Initialize with a value of another type",
+      [&](const lang::MirProgram &, lang::MirBody &body, std::size_t &left) {
+        std::vector<lang::MirOperand> values;
+        for (const auto &block : body.blocks)
+          for (const auto &instruction : block.instructions)
+            if (instruction.kind == lang::MirInstructionKind::Initialize &&
+                instruction.operands.size() == 1 &&
+                instruction.operands[0].kind == lang::MirOperandKind::Value)
+              values.push_back(instruction.operands[0]);
+        return eachInstruction(body, left, [&](auto &instruction, auto &rest) {
+          if (instruction.kind != lang::MirInstructionKind::Initialize ||
+              instruction.operands.size() != 1 ||
+              instruction.operands[0].kind != lang::MirOperandKind::Value)
+            return false;
+          const auto *target = body.findPlace(*instruction.destination);
+          for (const auto &value : values)
+            if (!lang::isInitializationType(target->type, value.type) &&
+                rest-- == 0) {
+              instruction.operands[0] = value;
+              return true;
+            }
+          return false;
+        });
+      });
+  // Without the loan, code generation took the address for the value. All of
+  // the loan goes, as if lowering had never made it.
+  refused(
+      "a call that returns a reference without its loan",
+      [&](const lang::MirProgram &, lang::MirBody &body, std::size_t &left) {
+        if (body.loans.empty() || left != 0)
+          return false;
+        const auto last = body.loans.back().id;
+        bool found = false;
+        for (auto &block : body.blocks) {
+          for (auto &instruction : block.instructions)
+            if (instruction.kind == lang::MirInstructionKind::Call &&
+                instruction.result && instruction.loan == last) {
+              instruction.loan.reset();
+              found = true;
+            }
+          if (found)
+            std::erase_if(block.instructions, [&](const auto &instruction) {
+              return instruction.kind == lang::MirInstructionKind::EndBorrow &&
+                     instruction.loan == last;
+            });
+        }
+        if (found)
+          body.loans.pop_back();
+        return found;
+      },
+      lifetimes ? "a call returns a reference without its loan" : "");
+}
+
 } // namespace
 
 int main() {
+  checkShapesUnderBothBorrowCheckers(false);
+  checkShapesUnderBothBorrowCheckers(true);
   checkOwnerlessTextTemporaryArguments();
   checkByValueStoredFieldAliasReturn();
   checkStoredCarrierReferenceReturns();

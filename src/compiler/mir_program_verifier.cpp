@@ -29712,9 +29712,8 @@ verifyMirProgramContracts(const MirProgram &program,
             instruction.operands.size() == 1 && sourceValue != nullptr &&
             sourceValue->sourceValue == initializer.arguments.front() &&
             sourceValue->info.type == instruction.operands.front().type &&
-            (instruction.operands.front().type == initializer.targetType ||
-             isImplicitScalarInitializationConversion(
-                 initializer.targetType, instruction.operands.front().type)) &&
+            isInitializationType(initializer.targetType,
+                                 instruction.operands.front().type) &&
             instruction.info.type == initializer.targetType &&
             destination != nullptr &&
             destination->root == MirPlaceRootKind::This &&

@@ -1,0 +1,19 @@
+//! main: a move
+// The pattern takes the reference out of an object that is still lent.
+import std.utility;
+enum Changing<lifetime a> { none, some(mut int&<a> number), };
+int seen(Changing<_>& changing) {
+  switch (changing) {
+  case Changing<_>::none: return 0;
+  case Changing<_>::some(auto& number): return number;
+  }
+}
+int main() {
+  mut int own = 1;
+  mut Changing<_> changing = Changing<_>::some(own);
+  Changing<_>& other = changing;
+  switch (std::move(changing)) {
+  case Changing<_>::none: return 0;
+  case Changing<_>::some(number): return seen(other);
+  }
+}

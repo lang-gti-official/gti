@@ -555,7 +555,29 @@ public:
     noteSuspects();
   }
   // What the body runs and its source does not show.
-  void visitRest(const HirBody &body, bool statements) {
+  void visitRest(const HirBody &body) {
+    visitValues(body, [](const HirStatement &) { return true; });
+  }
+  // Of the statements beside an initializer, only those of its macros belong to
+  // it. The others are declarations, which are judged by themselves.
+  void visitInitializers(const HirBody &body, bool macrosToo) {
+    std::vector<HirValueId> macros;
+    for (const HirValue &value : body.values)
+      if (macrosToo && value.kind == HirValueKind::ScopedResult)
+        macros.push_back(value.id);
+    const HirInitializerReachability run =
+        hirInitializerReachability(body, macros);
+    if (!run.complete)
+      note("a macro whose statements are not known");
+    visitValues(body, [&](const HirStatement &statement) {
+      return run.statements.contains(statement.id);
+    });
+  }
+
+  std::optional<std::string> result() const { return found; }
+
+private:
+  template <typename Runs> void visitValues(const HirBody &body, Runs runs) {
     for (const HirValue &value : body.values)
       if (const auto written = names.defaultArguments.find(value.source);
           written != names.defaultArguments.end() &&
@@ -564,18 +586,15 @@ public:
         visit(*value.source);
         scope = around;
       }
-    if (statements)
-      for (const HirStatement &statement : body.statements)
-        if (statement.source && !seenStatements.contains(statement.source))
-          visit(*statement.source);
+    for (const HirStatement &statement : body.statements)
+      if (statement.source && !seenStatements.contains(statement.source) &&
+          runs(statement))
+        visit(*statement.source);
     for (const HirValue &value : body.values)
       if (value.source && !seen.contains(value.source))
         visit(*value.source);
   }
 
-  std::optional<std::string> result() const { return found; }
-
-private:
   // Names that are types with a lifetime somewhere, and may be variables here.
   std::vector<const Token *> suspects;
   void noteSuspects() {
@@ -616,7 +635,7 @@ std::optional<std::string> WrittenTypes::reason(const FunctionDecl *source,
     if (source->body())
       search.visit(*source->body());
   }
-  search.visitRest(body, true);
+  search.visitRest(body);
   return search.result();
 }
 
@@ -633,7 +652,7 @@ std::optional<std::string> WrittenTypes::reason(const ConstructorDecl *source,
     if (source->body())
       search.visit(*source->body());
   }
-  search.visitRest(body, true);
+  search.visitRest(body);
   return search.result();
 }
 
@@ -644,15 +663,18 @@ std::optional<std::string> WrittenTypes::reason(const DestructorDecl *source,
   Search search(*names, owner, body, judged);
   if (source && source->body())
     search.visit(*source->body());
-  search.visitRest(body, true);
+  search.visitRest(body);
   return search.result();
 }
 
 std::optional<std::string>
-WrittenTypes::initializerReason(const ClassDecl *owner, const HirBody &body,
+WrittenTypes::initializerReason(const ClassDecl *owner, bool fields,
+                                const HirBody &body,
                                 const Judged &judged) const {
   Search search(*names, owner, body, judged);
-  search.visitRest(body, false);
+  // The constructors have the initializers of the fields too, with what a macro
+  // writes there, and know the lifetimes of the class.
+  search.visitInitializers(body, !fields);
   return search.result();
 }
 
