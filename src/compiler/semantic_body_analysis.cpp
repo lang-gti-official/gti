@@ -13594,6 +13594,7 @@ auto SemanticVisitor::Impl::checkLambda(
           .environmentType =
               environment ? std::optional{environment->type} : std::nullopt,
           .lexicalFunction = currentFunctionDeclaration,
+          .lexicalConstructor = currentConstructorDeclaration,
           .declaration = &expr,
           .type = currentType,
           .ownerClass = currentClass.value_or(0),

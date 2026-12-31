@@ -1,0 +1,37 @@
+// One lambda calls the object at once and writes its lifetime, another calls it
+// later through the pointer that the object with that lifetime keeps.
+import std.functional;
+import std.memory;
+class Adder<lifetime data> {
+public:
+  int&<data> base;
+  Adder(int&<data> base) : base(base) {}
+  int operator()() { return this.base; }
+};
+struct Keeper<lifetime e> {
+  std::erased_object&<e> object;
+  std::function_ptr<int(std::erased_object&<e>)> invoke;
+  mut int first = 0;
+  Keeper<F>(F&<e> target)
+      : object(std::erase_ref(target)),
+        invoke(std::function_ptr<int(std::erased_object&<e>)>(
+            [](std::erased_object&<e> object) -> int {
+              unsafe {
+                F& callable = std::restore_ref<F>(object);
+                return callable();
+              }
+            })) {
+    auto now = [](F&<e> one) -> int {
+      F&<e> kept = one;
+      return kept();
+    };
+    this.first = now(target);
+  }
+  int run() { return this.invoke(this.object); }
+};
+int main() {
+  int number = 2;
+  Adder adder{number};
+  Keeper keeper{adder};
+  return keeper.run() - keeper.first;
+}
