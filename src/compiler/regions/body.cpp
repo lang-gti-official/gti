@@ -2395,24 +2395,20 @@ private:
       return Typed{.type = target, .regions = object.regions};
     if (object.type.kind != Kind::Class)
       return std::nullopt;
-    const auto owner = program.findClassByType(object.type);
-    if (owner == program.classInstances().end())
-      return std::nullopt;
-    for (std::size_t i = 0; i < owner->bases.size(); ++i) {
-      const std::vector<std::pair<SchemeMember, Typed>> members =
-          types.members(object);
-      for (const auto &[member, inner] : members)
-        if (member.kind == SchemeMember::Kind::Base && member.selection == i)
-          if (auto found = asBase(at, inner, target, hidden, what)) {
-            for (const Region region : object.regions)
-              if (std::find(found->regions.begin(), found->regions.end(),
-                            region) == found->regions.end())
-                hides(at, region, hidden, what);
-            // From here on, its virtual methods can run.
-            meetCreationNeeds(object, at);
-            return found;
-          }
-    }
+    // The program can lack an instance of a class that a call only names.
+    const std::vector<std::pair<SchemeMember, Typed>> members =
+        types.members(object);
+    for (const auto &[member, inner] : members)
+      if (member.kind == SchemeMember::Kind::Base)
+        if (auto found = asBase(at, inner, target, hidden, what)) {
+          for (const Region region : object.regions)
+            if (std::find(found->regions.begin(), found->regions.end(),
+                          region) == found->regions.end())
+              hides(at, region, hidden, what);
+          // From here on, its virtual methods can run.
+          meetCreationNeeds(object, at);
+          return found;
+        }
     return std::nullopt;
   }
 

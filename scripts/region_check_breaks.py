@@ -61,6 +61,11 @@ brk('why the types of a call through a pointer are not known is not read', BODY,
     '      if (shape.incomplete)\n        unsupported("a call through a function pointer: "',
     '      if (shape.incomplete && !BROKEN)\n        unsupported("a call through a function pointer: "')
 
+brk('a class without an instance shows no base', BODY,
+    '    // The program can lack an instance of a class that a call only names.\n',
+    '    if (BROKEN && program.findClassByType(object.type) ==\n'
+    '                      program.classInstances().end())\n'
+    '      return std::nullopt;\n')
 brk('a class that does not supply the static method is not noticed', BODY,
     '      if (!type || signature.owner->size() != type->regions.size()) {\n',
     '      if (BROKEN && !type)\n        return shown;\n'
@@ -1285,8 +1290,8 @@ brk('a C callback has to serve a result that borrows from nothing', BODY,
 
 # --- what an object needs, wherever its type is named
 brk('an object can get anything before it is seen as its base', BODY,
-    '            // From here on, its virtual methods can run.\n            meetCreationNeeds(object, at);\n',
-    '            if (!BROKEN) meetCreationNeeds(object, at);\n')
+    '          // From here on, its virtual methods can run.\n          meetCreationNeeds(object, at);\n',
+    '          if (!BROKEN) meetCreationNeeds(object, at);\n')
 brk('an object can have got anything when it ends', BODY,
     '    meetCreationNeeds(place.typed, at);\n', '    if (!BROKEN) meetCreationNeeds(place.typed, at);\n')
 brk('a call does not prove what its callee counts on', BODY,

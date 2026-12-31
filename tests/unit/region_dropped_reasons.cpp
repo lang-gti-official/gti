@@ -136,4 +136,50 @@ int main() { std::atomic<int> a{1}; return a.load() - 1; }
       });
 }
 
+// An editor looks at one file, so the program has no instance of a class that
+// only another module declares and a static call names. The lifetime that the
+// class writes for its base counts even so.
+GTI_UNIT_TEST(region_static_call_through_a_class_of_another_module) {
+  const auto root = std::filesystem::current_path() / "static-call-fixture";
+  const auto keeper = root / "keeper.gti";
+  const auto library = std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib";
+  const SourceOwnerDescriptor owner{.identity = "test",
+                                    .name = "test",
+                                    .packageRoot = root,
+                                    .sourceRoot = root,
+                                    .modules = {{"keeper", keeper}}};
+  FrontendOptions options;
+  options.lowerEntryUnitOnly = true;
+  options.borrowCheck.enforce = true;
+  const auto valid = [&](const std::string &main) {
+    const auto result = Frontend(options).analyze(
+        root / "main.gti", "import keeper;\n" + main, {library / "prelude.gti"},
+        {{keeper.string(), R"(
+export module keeper;
+export class Keep<lifetime a> {
+public:
+  static int put(int&<a> value) { return value; }
+};
+export class Under : public Keep<static> {};
+)"}},
+        {library}, {owner});
+    for (const Diagnostic &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.code << ' ' << diagnostic.message << '\n';
+    return result.mirValid;
+  };
+  const bool good =
+      valid("int one = 1;\nint main() { return Under::put(one) - 1; }\n");
+  const bool bad =
+      valid("int main() { int k = 1; return Under::put(k) - 1; }\n");
+  if (!good)
+    std::cerr << "a reference to a global was refused\n";
+  if (bad)
+    std::cerr << "a reference to a local was accepted\n";
+  return (good ? 0 : 1) + (bad ? 1 : 0);
+}
+
 } // namespace

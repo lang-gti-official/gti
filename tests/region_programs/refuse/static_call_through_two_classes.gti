@@ -1,0 +1,22 @@
+// The class in the middle hands on `static`, and has a method of the same name.
+//! main: the end of its storage
+class Keep<lifetime a> {
+public:
+  int&<a> held;
+  Keep(int&<a> held) : held(held) {}
+  static int put(int&<a> value) { return value; }
+  static Keep<a> make(int&<a> value) { return Keep<a>(value); }
+};
+class Middle<lifetime m> : public Keep<m> {
+public:
+  Middle(int&<m> value) : Keep(value) {}
+  static int put(int&<m> value, int more) { return value + more; }
+};
+class Below : public Middle<static> {
+public:
+  Below(int&<static> value) : Middle(value) {}
+};
+int main() {
+  int local = 1;
+  return Below::put(local) - 1;
+}
