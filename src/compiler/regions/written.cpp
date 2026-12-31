@@ -746,9 +746,12 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
           const auto *call = exprAs<Call>(label.value.get());
           const auto *path = exprAs<QualifiedName>(call ? call->callee().get()
                                                         : label.value.get());
-          if (!path || !path->ownerType())
+          if (!path)
             continue;
-          addType(*path->ownerType(), found.judged);
+          if (path->ownerType())
+            addType(*path->ownerType(), found.judged);
+          for (const Token &segment : path->name().segments)
+            found.judged.insert(&segment);
           found.judged.insert(path);
         }
   // A variable of this body is no type of its name.
