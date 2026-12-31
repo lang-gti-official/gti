@@ -1,0 +1,10 @@
+// A reference read from an element of an array through a method is returned in an object.
+//@ run-pass
+struct View<lifetime b> { int&<b> second; View(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+struct Pair<lifetime b> { int&<b> second; Pair(int&<b> y) : second(y) {} int&<b> get() { return this.second; } };
+int noise(int n) { int a = n * 3; int b = a + 11; int c = b * 5; return a + b + c - a - b - c; }
+View<b> run<lifetime b>(Pair<b> q, int&<b> o) { Pair<b>[2] a = {q, q}; Pair<b> p = a[1]; return View<b>(p.get()); }
+int main() {
+  int y = 2; int o = 7;
+  View<_> r = run(Pair<_>(y), o); int n = noise(3); return r.second + n == 2 ? 0 : 1;
+}

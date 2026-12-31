@@ -1,7 +1,12 @@
 // A by-value parameter ends with the call, after the locals of the body. What
 // its destructor reads must not be borrowed from one of them.
 //@ check-fail
-import std;
+import std.io;
+import std.memory;
+import std.optional;
+import std.string;
+import std.string_view;
+import std.vector;
 import std.async;
 
 class Guard {

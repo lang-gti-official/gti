@@ -224,6 +224,11 @@
    "name": "callable_text_results",
    "got": "other",
    "report": "#1631: a callable type whose result does not write 'static' is not judged"
+  },
+  {
+   "name": "invocation_pointer_targets",
+   "got": "reject",
+   "report": "#1676: a function pointer whose text result borrows from its argument cannot be passed on"
   }
  ],
  "new": [
@@ -1371,6 +1376,11 @@
    "name": "callable_text_results",
    "got": "reject",
    "report": "#1631: a callable type whose result does not write 'static' is not judged"
+  },
+  {
+   "name": "invocation_pointer_targets",
+   "got": "reject",
+   "report": "#1676: a function pointer whose text result borrows from its argument cannot be passed on"
   }
  ]
 }

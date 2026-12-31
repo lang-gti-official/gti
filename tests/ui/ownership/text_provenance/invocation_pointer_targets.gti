@@ -12,8 +12,10 @@ std::string_view tag(std::string_view s) {
   if (s.empty()) { return "empty"; }
   return "full";
 }
-std::string_view call(std::function_ptr<std::string_view(std::string_view)> pointer,
-                      std::string_view text) {
+// `call` names the lifetime. Without it the pointer's type is refused
+// (#1676, scripts/debug/borrow_reports/gaps/invocation_pointer_targets.gti).
+std::string_view<a> call<lifetime a>(std::function_ptr<std::string_view<a>(std::string_view<a>)> pointer,
+                                     std::string_view<a> text) {
   return pointer(text);
 }
 int main() {
