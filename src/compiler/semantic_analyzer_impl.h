@@ -3082,6 +3082,10 @@ private:
   nonDecreasingNominalRecurrence(const SemanticType &type,
                                  std::span<const SemanticType> active) const;
 
+  [[nodiscard]] bool
+  growingNominalRecurrence(const SemanticType &type,
+                           std::span<const SemanticType> active) const;
+
   [[nodiscard]] SemanticTypeTraits
   lambdaTraitsForCaptures(std::span<const SemanticType> captureTypes) const;
 

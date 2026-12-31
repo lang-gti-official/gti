@@ -276,6 +276,28 @@ auto SemanticVisitor::Impl::nonDecreasingNominalRecurrence(
   return false;
 }
 
+// Whether expanding a type may never end: its primary grew several times in
+// what is under examination. Growth once is no proof. unique_ptr<Left<int>>
+// may hold a unique_ptr<Right<int, int>>: there are finitely many such types,
+// and the walk stops at the first exact repeat.
+auto SemanticVisitor::Impl::growingNominalRecurrence(
+    const SemanticType &type, std::span<const SemanticType> active) const
+    -> bool {
+  if (!nonDecreasingNominalRecurrence(type, active))
+    return false;
+  if (active.size() >= 64)
+    return true;
+  const std::size_t complexity = semanticTypeComplexity(type);
+  constexpr std::ptrdiff_t growthLimit = 4;
+  return std::ranges::count_if(active, [&](const SemanticType &outer) {
+           return outer.kind == type.kind &&
+                  (type.kind == SemanticType::Class
+                       ? outer.classId == type.classId
+                       : outer.enumId == type.enumId) &&
+                  semanticTypeComplexity(outer) < complexity;
+         }) >= growthLimit;
+}
+
 auto SemanticVisitor::Impl::lambdaTraitsForCaptures(
     std::span<const SemanticType> captureTypes) const -> SemanticTypeTraits {
   SemanticTypeTraits result;
@@ -4553,7 +4575,7 @@ auto SemanticVisitor::Impl::borrowCapacity(
     // Substituting a recursive generic field can grow its type at every
     // step without ever repeating an exact type. Reuse the same structural
     // termination rule as cleanup and capability queries.
-    if (nonDecreasingNominalRecurrence(current, capacityVisiting))
+    if (growingNominalRecurrence(current, capacityVisiting))
       return true;
     if (containsBorrowedState(current) ||
         current.kind == SemanticType::StringView ||
@@ -4649,7 +4671,7 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
       if (current.kind == SemanticType::Enum) {
         const auto enumeration = enumTypeFor(current);
         if (!enumeration || !enumeration->payload ||
-            nonDecreasingNominalRecurrence(current, visiting))
+            growingNominalRecurrence(current, visiting))
           return true;
         visiting.push_back(current);
         bool bound = false;
@@ -4666,7 +4688,7 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
       // keeps the environment bound.
       if (current.kind == SemanticType::Lambda) {
         if (!current.hasLambdaShape() ||
-            nonDecreasingNominalRecurrence(current, visiting))
+            growingNominalRecurrence(current, visiting))
           return true;
         visiting.push_back(current);
         bool bound = false;
@@ -4689,8 +4711,7 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
       // a destructor declared [[unsafe_drop_unobserved]]. A value kept in
       // such storage is observed by its own cleanup, which drop checking
       // reaches through the element type.
-      if (owner == nullptr ||
-          nonDecreasingNominalRecurrence(current, visiting) ||
+      if (owner == nullptr || growingNominalRecurrence(current, visiting) ||
           owner->compilerCapability != CompilerCapabilityTypeKind::None ||
           isDefaultLibraryMutexGuardCarrier(*owner) ||
           (hasSourceDestructorBody(*owner) && !owner->unobservedDrop))

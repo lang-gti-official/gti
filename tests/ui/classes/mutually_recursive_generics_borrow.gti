@@ -1,0 +1,23 @@
+// A generic class that owns another one keeps the borrow of its argument.
+import std.memory;
+class Left<T> {
+public:
+  T item;
+  mut std::unique_ptr<Right<T>> right;
+  Left(T item) : item(item), right(nullptr) {}
+};
+class Right<T> {
+public:
+  std::unique_ptr<Left<T>> left;
+  Right(std::unique_ptr<Left<T>> left) : left(std::move(left)) {}
+};
+struct View {
+  int& at;
+  View(int& at) : at(at) {}
+};
+int main() {
+  mut int number = 4;
+  Left<View> view = Left<View>(View(number));
+  number = 5; //~ ERROR GTI-S2017 overlapping borrow
+  return view.item.at;
+}

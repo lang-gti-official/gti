@@ -1,0 +1,38 @@
+// Two generic classes that own each other are finitely many types, also when
+// one has more arguments than the other.
+//@ run-pass
+import std.memory;
+class Left<T> {
+public:
+  T item;
+  mut std::unique_ptr<Right<T>> right;
+  Left(T item) : item(item), right(nullptr) {}
+};
+class Right<T> {
+public:
+  std::unique_ptr<Left<T>> left;
+  Right(std::unique_ptr<Left<T>> left) : left(std::move(left)) {}
+};
+class One<T> {
+public:
+  mut int value = 3;
+  mut std::unique_ptr<Two<T, T>> other;
+  One() : other(nullptr) {}
+};
+class Two<T, U> {
+public:
+  mut std::unique_ptr<One<T>> other;
+  Two() : other(nullptr) {}
+};
+struct View {
+  int& at;
+  View(int& at) : at(at) {}
+};
+int main() {
+  mut Left<int> left = Left<int>(5);
+  left.right = std::make_unique<Right<int>>(std::make_unique<Left<int>>(7));
+  One<int> one = One<int>();
+  int number = 4;
+  Left<View> view = Left<View>(View(number));
+  return left.item + one.value + view.item.at - 12;
+}
