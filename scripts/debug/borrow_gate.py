@@ -42,6 +42,10 @@ What the checker can't prove must be an error once it is the default. `--default
 is the environment that makes it so, or an empty text if nothing is needed. With it the gate
 compiles each program a second time as a user does: one that isn't accepted has to end with an
 error, and an accepted one has to compile. Without it the gate says that this is not tested.
+A setting that isn't empty also gives the verdicts themselves: today's checker is off then, so its
+errors and internal errors hide nothing. If the compiler stops with a borrow error before there is a
+body to judge, that error is the verdict, as in `rust_borrow_comparison.py run --enforce`. A body
+that is rejected behind it gives a second place.
 
 Generated comparisons retain the exit value of each accepted program at O0 and O3.
 Use --replay-reviews with an independent review for each exact observation that
@@ -79,7 +83,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import borrow_library_bodies, borrow_old_errors, borrow_replay, region_check
 from debug.borrow_reports import profile
 from debug.rust_borrow_model import find_route
-from debug.rust_borrow_comparison import (GTI_BORROW, GTI_ICE, NOT_GENERATED, NOT_OURS, audit_classes, cases, invoke, load_rust,
+from debug.rust_borrow_comparison import (ENFORCED_BORROW, GTI_BORROW, GTI_ICE, GTI_NO_PROOF, NOT_GENERATED, NOT_OURS, REJECT, UNSUPPORTED as NO_PROOF,
+                                          audit_classes, cases, classify_enforced, functions_at, invoke, load_rust,
                                           opened, print_not_generated, render)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -160,6 +165,16 @@ def judge(status: int, output: str, source: str = "", mir: str | None = None,
                  report=report, counted=mir is not None)
 
 
+def refused_by_default(status: int, output: str, source: str, name: str) -> Found | None:
+    """The verdict of a compiler with the new checker on that stops with borrow errors before a body is judged."""
+    verdict = classify_enforced(status, output)
+    if verdict.kind not in (REJECT, NO_PROOF):
+        return None
+    places = [(function, int(line)) for file, line, column in re.findall(r"^([^\n]+?):(\d+):(\d+): error\[GTI-", output, re.M) if Path(file).name == name
+              for function in functions_at(source, f":{line}:{column}: error[GTI-S0000]:") or [""]]
+    return Found("reject" if verdict.kind == REJECT else "unsupported", places, verdict.message, tuple(verdict.codes))
+
+
 def judge_beside(output: str, source: str = "") -> Found | None:
     """What the new checker says of the MIR that an internal error of today's compiler left behind. No verdict, but the same mistake as one."""
     if BESIDE + "summary" not in output:
@@ -200,6 +215,8 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
         return "accepted, and as the default it is refused" if status else ""
     if not status:
         return f"it compiles although the checker says: {found.kind} {found.why[:120]}".rstrip()
+    if found.kind in (NOT_JUDGED, INVALID) and not strict and codes and GTI_ICE not in codes:
+        return ""   # Refused for another reason. The program stays on the list as not judged.
     allowed = set(STRICT_NATIVE_CODES.values()) if strict else diagnostics if diagnostics is not None else GTI_BORROW
     if not codes or not codes <= allowed or GTI_ICE in codes:
         return "the error is unrelated to this borrow proof: " + ", ".join(sorted(codes))
@@ -354,6 +371,8 @@ class Gate:
     def __init__(self, args: argparse.Namespace):
         self.args, self.compiler = args, str(args.compiler.resolve(strict=True))
         self.strict = getattr(args, "strict", False)
+        # The environment that makes the new checker the only one, for the verdicts too.
+        self.enforcing = [] if self.strict else (getattr(args, "default_setting", None) or "").split()
         self.evidence: dict[str, dict] = {}
         self.body_evidence: dict[str, dict] = {}
         self.body_refs: dict[str, str] = {}
@@ -378,27 +397,42 @@ class Gate:
         chosen = profile(source.read_text(encoding="utf-8"))
         text = source.read_text(encoding="utf-8")
 
-        def ask(words: str) -> Found:
+        def ask(words: str, enforcing: list[str]) -> Found:
             with tempfile.NamedTemporaryFile(prefix="gti-gate-", suffix=".mir") as mir:
-                status, output = invoke(["/usr/bin/env", f"GTI_REGION_CHECK={words}", self.compiler, source.name,
+                status, output = invoke(["/usr/bin/env", *enforcing, f"GTI_REGION_CHECK={words}", self.compiler, source.name,
                                          *arguments, "--emit-mir", "-o", mir.name], source.parent)
                 found = judge(status, output, text, Path(mir.name).read_text(encoding="utf-8") if status == 0 else None,
-                              GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])) | (set(STRICT_NATIVE_CODES.values()) if self.strict else set()), self.strict)
+                              GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])) | (set(STRICT_NATIVE_CODES.values()) if self.strict else set())
+                              | (ENFORCED_BORROW | {GTI_NO_PROOF} if enforcing else set()), self.strict)
+            if enforcing and found.kind == NOT_JUDGED:
+                found = refused_by_default(status, output, text, source.name) or found
             found.status, found.output = status, output
             found.beside = judge_beside(output, text) if found.kind == NOT_JUDGED else None
             return found
 
         for arguments in (chosen, ["--execution-profile", "concurrent"]):
-            found = ask("all")
+            found = ask("all", self.enforcing)
             if chosen or not re.search(r"error\[.*(execution.profile|concurrent)", found.output):
                 break
+        if self.enforcing and found.kind == "reject" and not found.report:
+            # The error came before the bodies. One of them may have the fault that is listed.
+            behind = ask("all,past-refusals,beside-errors", [])
+            if behind.kind == "reject" and behind.report:
+                found.places += behind.places
+                found.second = True
+        if self.enforcing and found.kind == NOT_JUDGED and ENFORCED_BORROW & set(re.findall(r"error\[(GTI-\w+)\]", found.output)):
+            # A borrow error, and an error about types beside it, often only its result. The report says where the fault is.
+            behind = ask("all,past-refusals,beside-errors", [])
+            if behind.kind == "reject":
+                behind.status, behind.output, behind.second = found.status, found.output, True
+                found = behind
         # The word `past-refusals` makes the check an analysis of its own, so only what today's checker stops gets it.
         if not self.strict and mode != "all" and found.status and (found.kind == NOT_JUDGED or region_check.TAKEN_BACK in found.causes):
-            found = ask("all," + mode.removeprefix("all,") + ",beside-errors")
+            found = ask("all," + mode.removeprefix("all,") + ",beside-errors", [])
             found.second = True
         if not self.strict and found.kind == NOT_JUDGED and found.beside is None and found.status:
             # The set does not ask for a verdict here, but an acceptance of a wrong program must not stay unseen.
-            other = ask("all,past-refusals,beside-errors")
+            other = ask("all,past-refusals,beside-errors", [])
             found.beside = other.beside if other.kind == NOT_JUDGED else other
         self.note(found.report)
         if self.args.default_setting is not None:
@@ -431,7 +465,11 @@ class Gate:
         return found
 
     def default_proof(self, found: Found, status: int, output: str, cwd: Path | None = None) -> str:
-        return as_default(found, status, output, set(getattr(self.args, "default_diagnostic", []) or GTI_BORROW), self.strict, cwd)
+        if self.enforcing and found.second and found.kind == "reject" and status in (1, 65):
+            codes = set(re.findall(r"error\[(GTI-\w+)\]", output))
+            return "" if ENFORCED_BORROW & codes and GTI_ICE not in codes else "the error is unrelated to this borrow proof: " + ", ".join(sorted(codes))
+        return as_default(found, status, output, set(getattr(self.args, "default_diagnostic", []) or (
+            GTI_BORROW | ENFORCED_BORROW | {GTI_NO_PROOF} if self.enforcing else GTI_BORROW)), self.strict, cwd)
 
     def note(self, report: region_check.Report | None) -> None:
         if report:
@@ -861,7 +899,7 @@ class Gate:
                     [sys.executable, Path(__file__).with_name("rust_borrow_comparison.py"), "run", "--compiler", str(getattr(self.args, "previous_compiler", None) or self.compiler),
                      "--new", self.compiler,
                      *(["--library", str(self.args.previous_library), "--new-library", str(self.args.library), "--execute-accepted"] if self.strict else []), "--rust-verdicts", self.args.rust_verdicts, "--memory", "none",
-                     "--jobs", str(self.args.jobs), "--json", file, "--problems", failed,
+                     "--jobs", str(self.args.jobs), "--json", file, "--problems", failed, *(["--enforce"] if self.enforcing else []),
                      *(["--replay-reviews", self.args.replay_reviews] if self.reviews else []),
                      *(["--decisions", self.args.decisions] if getattr(self.args, "decisions", None) else []),
                      *(["--keys", DATA / one["keys"]] if "keys" in one else ["--only", one["match"]])], capture_output=True, text=True)
@@ -966,6 +1004,7 @@ class Gate:
             evidence = Path(folder) / "reports.json"
             command = [sys.executable, Path(__file__).with_name("borrow_reports.py"), "run", "--checker", "new",
                        "--compiler", self.compiler, "--compiler-env", region_check.ENVIRONMENT,
+                       *(part for setting in self.enforcing for part in ("--compiler-env", setting)),
                        "--jobs", str(self.args.jobs), "--json", evidence]
             if self.strict:
                 command.append("--strict")
@@ -1176,6 +1215,8 @@ def pair_outcome(result: dict, caller_blamed: bool) -> str:
     if result["elsewhere"]:
         return ELSEWHERE
     if caller_blamed and "lifetime-too-short" in new["codes"]:
+        return RIGHT
+    if new.get("enforced"):     # Its codes are the compiler's, and `elsewhere` has compared the functions.
         return RIGHT
     # A false rejection may come beside the right one.
     said_so = set(new["codes"]) & BODY if result["rust"]["relation"] else set(new["codes"]) - BODY

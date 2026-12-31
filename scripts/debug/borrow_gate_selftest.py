@@ -8,6 +8,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -452,6 +453,44 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(self.gate(Path(folder), ["bad", "good"], listed, {}, {**gap, "bad": (0, GOOD)}, "--record")[0], 1)
             self.assertEqual(json.loads((Path(folder) / "gate/known.json").read_text()), {})
+
+    def test_the_enforcing_compiler_gives_the_verdict(self) -> None:
+        ice = "x.gti:1:1: error[GTI-B0001]: Internal compiler error: a shape\n"
+        frontend = "f.gti:1:9: error[GTI-S2127]: The bound parameter's region is not declared to outlive.\n"
+        beside = "f.gti:1:9: error[GTI-S2017]: borrowed\nf.gti:1:1: error[GTI-S2057]: not a constant\n"
+        no_proof = "f.gti:1:5: error[GTI-S2145]: Cannot prove the lifetime requirements of f.\n"
+        behind = {"past-refusals": (1, BAD.replace("region-check ", "past-refusal "))}
+        for title, today, enforcing, kind, default, functions in (
+                ("today's internal error hides nothing", {"": (1, ice)}, (0, report(("f", "accepted", 0), ("main", "accepted", 0))), "accept", "", set()),
+                ("nor a wrong program", {"": (1, ice)}, (65, BAD + BORROW), "reject", "", {"f"}),
+                ("an error before the bodies is a verdict", {"": (65, frontend)}, (65, frontend), "reject", "", {"f"}),
+                ("the report behind it gives a second place", {"": (65, frontend), **behind}, (65, frontend), "reject", "", {"f"}),
+                ("an error about types beside it", {"": (65, BAD)}, (65, beside), "reject", "", {"f"}),
+                ("no proof is no verdict", {"": (0, GOOD)}, (65, no_proof), "unsupported", "", {"f"}),
+                ("an internal error of its own is none", {"": (0, GOOD)}, (65, ice), NOT_JUDGED, "unrelated", set())):
+            def answer(command, cwd):
+                words = " ".join(map(str, command))
+                if "--emit-mir" in words and command[-1] != os.devnull:
+                    Path(command[-1]).write_text(mir("3 0", "3 1"))
+                if "NEW=1" in words:
+                    return enforcing
+                return next((said for word, said in today.items() if word and word in words), today[""])
+            with self.subTest(title), tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, "invoke", answer):
+                source = Path(folder) / "f.gti"
+                source.write_text("int f() { return 1; }\nint main() { return f(); }\n")
+                check = gate.Gate(argparse.Namespace(compiler=source, default_setting="NEW=1"))
+                found = check.check(source, "all")
+                self.assertEqual(found.kind, kind)
+                self.assertIn(default, found.default) if default else self.assertEqual(found.default, "")
+                self.assertLessEqual(functions, {function for function, _ in found.places})
+
+    def test_an_enforced_pair_is_compared_by_its_functions(self) -> None:
+        def pair(new: str, elsewhere: bool = False) -> dict:
+            return {"accepted_wrong": False, "elsewhere": elsewhere, "rust": {"kind": "reject", "relation": True},
+                    "new": {"kind": new, "codes": ["GTI-S2045"], "enforced": True}}
+        self.assertEqual(gate.pair_outcome(pair("reject"), False), RIGHT)
+        self.assertEqual(gate.pair_outcome(pair("reject", True), False), ELSEWHERE)
+        self.assertEqual(gate.pair_outcome(pair("accept"), False), ACCEPTED)
 
     def test_nothing_selected_fails(self) -> None:
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, "opened", return_value=[]), \

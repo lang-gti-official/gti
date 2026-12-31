@@ -78,9 +78,9 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from debug import region_check
-from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
-                                          REJECT, NOT_REACHED, RESTRICTED, TAKEN_BACK, UNCHECKED, Verdict, classify_gti,
-                                          classify_rust, invoke, judge_new, marked_lines)
+from debug.rust_borrow_comparison import (ACCEPT, BROKEN, CRASHED, ENFORCING, GTI_BORROW, INCOMPLETE, NOT_JUDGED, OTHER,
+                                          REJECT, NOT_REACHED, RESTRICTED, TAKEN_BACK, UNCHECKED, UNSUPPORTED, Verdict, classify_enforced,
+                                          classify_gti, classify_rust, functions_at, invoke, judge_new, marked_lines)
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_reports"
@@ -368,6 +368,17 @@ def shadow_verdict(entry: Entry, status: int, output: str, source: str,
     return verdict
 
 
+def enforced_verdict(entry: Entry, status: int, output: str, source: str, name: str) -> Verdict | None:
+    """With the new checker alone, a borrow error before the bodies are judged is a rejection too."""
+    said = classify_enforced(status, output)
+    if said.kind != REJECT:
+        return Verdict(said.kind, message=said.message) if said.kind == UNSUPPORTED else None
+    return placed(entry, [region_check.Rejection(code, function, name, int(line))
+                          for file, line, column, code in re.findall(
+                              r"^([^\n]+?):(\d+):(\d+): error\[(GTI-\w+)\]:", output, re.M) if Path(file).name == name
+                          for function in functions_at(source, f":{line}:{column}: error[{code}]:") or [""]])
+
+
 def accepts_wrong_function(entry: Entry, kind: str, report: region_check.Report) -> bool:
     return bool(entry.place and not kind.startswith(ACCEPT) and kind != TAKEN_BACK
                 and region_check.accepts(report, entry.place["in"]))
@@ -465,6 +476,8 @@ def measure(entry: Entry, options: Options, work: Path) -> Measured:
         verdict = shadow_verdict(
             entry, status, output, source,
             mir.read_text(encoding="utf-8") if mir.exists() else None, options.strict)
+        if verdict.kind == NOT_REACHED and not options.strict and ENFORCING in options.compiler:
+            verdict = enforced_verdict(entry, status, output, source, f"{name}.gti") or verdict
     primary = None
     if options.new:
         try:
