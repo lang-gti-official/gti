@@ -253,6 +253,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   instanceAnalysisActive = false;
   instanceBaseModel = nullptr;
   reanalysisBase = nullptr;
+  reanalysisKey = nullptr;
   currentFunctionDeclaration = nullptr;
   currentConstructorDeclaration = nullptr;
   currentProgramEffectOwner = {};
@@ -16897,7 +16898,10 @@ auto SemanticVisitor::Impl::evaluateConstexprConstruction(
           "argument.");
     }
     ConstexprEvaluation argument =
-        evaluateConstexprExpression(*argumentExpressions[index], context);
+        index < argumentExpressions.size() - resolved.defaultArguments.size()
+            ? evaluateConstexprExpression(*argumentExpressions[index], context)
+            : evaluateConstexprDefaultArgument(*argumentExpressions[index],
+                                               callSite, context);
     if (!argument) {
       return argument;
     }
@@ -17938,6 +17942,25 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
                           ConstantEvaluationFailure::UnsupportedExpression);
 }
 
+// Written arguments nest only as deep as the source. A default can call its own
+// function again before any body runs, so its nesting has a limit of its own.
+auto SemanticVisitor::Impl::evaluateConstexprDefaultArgument(
+    const Expr &argument, const Token &callSite, ConstexprInterpreter &context)
+    -> ConstexprEvaluation {
+  if (context.callDepth + context.defaultDepth >=
+      compileLimits.constexprDepth) {
+    recordLimitExhaustion(context, &CompileLimits::constexprDepth);
+    return constexprFailure(
+        callSite, ConstantEvaluationFailure::ResourceLimit,
+        "The constexpr call depth exceeded the compiler limit of " +
+            std::to_string(compileLimits.constexprDepth) + ".");
+  }
+  ++context.defaultDepth;
+  ConstexprEvaluation result = evaluateConstexprExpression(argument, context);
+  --context.defaultDepth;
+  return result;
+}
+
 auto SemanticVisitor::Impl::evaluateConstexprCall(
     const Expr &source, const ResolvedCallInfo &call,
     const Expr *receiverExpression,
@@ -18134,7 +18157,10 @@ auto SemanticVisitor::Impl::evaluateConstexprCall(
           "The resolved constexpr call has a missing default argument.");
     }
     ConstexprEvaluation argument =
-        evaluateConstexprExpression(*argumentExpressions[index], context);
+        index < explicitArguments.size()
+            ? evaluateConstexprExpression(*argumentExpressions[index], context)
+            : evaluateConstexprDefaultArgument(*argumentExpressions[index],
+                                               callSite, context);
     if (!argument) {
       if (declaration->isConsteval() && !argument.genericDependency) {
         argument.detail =
