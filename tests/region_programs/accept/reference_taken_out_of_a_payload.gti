@@ -1,0 +1,25 @@
+// A pattern that takes a reference out of a payload reads the payload's place,
+// or moves out of it.
+import std.utility;
+enum Lent<lifetime a> { none, some(int&<a> number), };
+enum Changing<lifetime a> { none, some(mut int&<a> number), };
+int copied(Lent<_>& lent) {
+  switch (lent) {
+  case Lent<_>::none: return 0;
+  case Lent<_>::some(number): return number;
+  }
+}
+int moved(int start) {
+  mut int own = start;
+  mut Changing<_> changing = Changing<_>::some(own);
+  switch (std::move(changing)) {
+  case Changing<_>::none: return 0;
+  case Changing<_>::some(number): { number = number + 1; break; }
+  }
+  return own;
+}
+int main() {
+  int own = 2;
+  Lent<_> lent = Lent<_>::some(own);
+  return copied(lent) + moved(1) - 4;
+}
