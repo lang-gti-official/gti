@@ -1,0 +1,23 @@
+// A read-only receiver lends a mutable reference that a payload stores no longer than it is borrowed itself.
+//@ check-fail
+import std.panic;
+import std.utility;
+enum Slot<T> { filled(T item), empty };
+class Box<lifetime data> {
+  mut Slot<mut int&<data>> slot;
+public:
+  Box(mut int&<data> v) : slot(Slot<mut int&>::filled(v)) {}
+  int&<data> get() {
+    switch (this.slot) {
+    case Slot<mut int&>::filled(auto& value): return value;  //~ ERROR GTI-S2127
+    case Slot<mut int&>::empty: std::panic("none");
+    }
+  }
+  void put(int n) mut {
+    switch (this.slot) {
+    case Slot<mut int&>::filled(mut auto& value): { value = n; return; }
+    case Slot<mut int&>::empty: return;
+    }
+  }
+};
+int main() { mut int x = 7; mut Box b{x}; { int& r = b.get(); if (r != 7) return 1; } b.put(8); return b.get() - 8; }
