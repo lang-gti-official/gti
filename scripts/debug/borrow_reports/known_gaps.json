@@ -1828,11 +1828,6 @@
    "report": "an older rule refuses it before the bodies are checked (GTI-S2045); it stays in force with the new checker"
   },
   {
-   "name": "i941_span_of_temporary_field",
-   "got": "ice",
-   "report": "#1355, without the new checker too"
-  },
-  {
    "name": "i989_erased_object_returned",
    "got": "not reached",
    "report": "an older rule refuses it before the bodies are checked (GTI-S2019); it stays in force with the new checker"
@@ -1841,11 +1836,6 @@
    "name": "i1187_uncalled_constructor_other_lifetime",
    "got": "wrong place",
    "report": "refused in the constructor (GTI-S2127); the entry expects the error at a call that the program does not have"
-  },
-  {
-   "name": "i1315_enum_of_local_emplace",
-   "got": "ice",
-   "report": "#1315, without the new checker too"
   },
   {
    "name": "i1343_reference_to_view_field",
@@ -1910,7 +1900,7 @@
   {
    "name": "i1417_base_gets_text_ok",
    "got": "unsupported",
-   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). Today's checker accepts it, so the switch loses it"
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). It builds with neither checker: without the new one it stops with GTI-B0003"
   },
   {
    "name": "i1417_base_gets_reference",
@@ -1930,7 +1920,7 @@
   {
    "name": "i1417_base_arguments_conflict_ok",
    "got": "unsupported",
-   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). Today's checker accepts it, so the switch loses it"
+   "report": "no proof for a base initializer that takes a borrowing object (GTI-S2145, #1417). It builds with neither checker: without the new one it stops with GTI-B0003"
   },
   {
    "name": "i1438_destructor_beside_method",
@@ -1984,8 +1974,8 @@
   },
   {
    "name": "reviewer/lc8_erased_looker_ok",
-   "got": "ice",
-   "report": "#1363, without the new checker too"
+   "got": "unsupported",
+   "report": "no proof for the library's callable (GTI-S2145). rustc refuses its equivalent (E0597). Before the repair of #1363 it was an internal error with either checker, so the switch loses nothing"
   },
   {
    "name": "reviewer/lc9_capture_store_via_function",

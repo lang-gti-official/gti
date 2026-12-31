@@ -308,7 +308,8 @@ def undiscriminating(entries: list[Entry], results: dict[str, str]) -> list[str]
             and results.get(e.pair) == REJECT]
 
 
-def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict], strict: bool = False) -> list[Finding]:
+def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict], strict: bool = False,
+          enforcing: bool = False) -> list[Finding]:
     findings = []
     for entry in entries:
         got, gap = results[entry.name], known.get(entry.name)
@@ -316,7 +317,10 @@ def judge(entries: list[Entry], results: dict[str, str], known: dict[str, dict],
             if got != entry.expect:
                 findings.append(Finding(entry, got, f"qualification requires {entry.expect}, got: {got}"))
             continue
-        if got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_FUNCTION):
+        if enforcing and got in BROKEN:
+            # Nothing else is left that could have caused it, so no list excuses it.
+            findings.append(Finding(entry, got, f"must be {entry.expect}ed, and the compiler ends with an internal error or a signal"))
+        elif got in (NOT_JUDGED, UNCHECKED, CRASHED, WRONG_FUNCTION):
             findings.append(Finding(entry, got, f"must be {entry.expect}ed, got: {got}"
                                     if got == WRONG_FUNCTION else "the new checker did not judge it"))
         elif got == TAKEN_BACK and entry.expect == ACCEPT:
@@ -553,7 +557,7 @@ def run(args: argparse.Namespace) -> int:
     both = undiscriminating(entries, results)
     if new:
         results |= dict.fromkeys(both, WITH_PAIR)
-    findings = judge(entries, results, known, strict)
+    findings = judge(entries, results, known, strict, new and ENFORCING in environment)
     if strict:
         for entry in entries:
             measured_entry = measured[entry.name]

@@ -53,7 +53,8 @@ error, and an accepted one has to compile. Without it the gate says that this is
 A setting that isn't empty also gives the verdicts themselves: today's checker is off then, so its
 errors and internal errors hide nothing. If the compiler stops with a borrow error before there is a
 body to judge, that error is the verdict, as in `rust_borrow_comparison.py run --enforce`. A body
-that is rejected behind it gives a second place.
+that is rejected behind it gives a second place. An internal error is a crash then, so it fails the
+gate whatever the program should do, and no list can excuse it.
 
 Generated comparisons retain the exit value of each accepted program at O0 and O3.
 Use --replay-reviews with an independent review for each exact observation that
@@ -179,6 +180,12 @@ def judge(status: int, output: str, source: str = "", mir: str | None = None,
                  report=report, counted=mir is not None)
 
 
+def crashed_by_default(output: str) -> Found | None:
+    """An internal error with the new checker on. It is a crash, whatever the program should do."""
+    message = next(iter(re.findall(rf"error\[{GTI_ICE}\]: (.*)", output)), None)
+    return None if message is None else Found(CRASH, why=message[:200])
+
+
 def refused_by_default(status: int, output: str, source: str, name: str) -> Found | None:
     """The verdict of a compiler with the new checker on that stops with borrow errors before a body is judged."""
     verdict = classify_enforced(status, output)
@@ -226,7 +233,7 @@ def as_default(found: Found, status: int, output: str, diagnostics: set[str] | N
     if not status and codes:
         return "it reports an error but exits successfully"
     if found.kind == "accept":
-        return "accepted, and as the default it is refused" if status else ""
+        return "accepted, and as the default it is refused: " + ", ".join(sorted(codes)) if status else ""
     if not status:
         return f"it compiles although the checker says: {found.kind} {found.why[:120]}".rstrip()
     if found.kind in (NOT_JUDGED, INVALID) and not strict and codes and GTI_ICE not in codes:
@@ -419,6 +426,8 @@ class Gate:
                 found = judge(status, output, text, Path(mir.name).read_text(encoding="utf-8") if status == 0 else None,
                               GTI_BORROW | set(getattr(self.args, "default_diagnostic", [])) | (set(STRICT_NATIVE_CODES.values()) if self.strict else set())
                               | (ENFORCED_BORROW | {GTI_NO_PROOF} if enforcing else set()), self.strict)
+            if enforcing:
+                found = crashed_by_default(output) or found
             if enforcing and found.kind == NOT_JUDGED:
                 found = refused_by_default(status, output, text, source.name) or found
             found.status, found.output = status, output
@@ -541,6 +550,8 @@ class Gate:
                     file = Path(folder) / f"unproven-{number}-{nth}.gti"
                     file.write_text(text, encoding="utf-8")
                     found = self.check(file, "all", negative_probe=True)
+                    if found.kind == CRASH:
+                        self.problems.append(f"unproven: {file.stem}: {found.why}")
                     if found.kind == one["kind"] and (found.kind == NOT_JUDGED or one["reason"] in found.why):
                         reached += 1
                         break
@@ -855,7 +866,9 @@ class Gate:
         counts: Counter[str] = Counter()
         names: set[str] = set()
         for directory, arguments, library in steps:
-            status, output = invoke(["/usr/bin/env", region_check.ENVIRONMENT, self.compiler, *arguments], directory, 300)
+            status, output = invoke(["/usr/bin/env", *self.enforcing, region_check.ENVIRONMENT, self.compiler, *arguments], directory, 300)
+            if self.enforcing and (crash := crashed_by_default(output)):
+                return crash.kind, f"{directory.name} {' '.join(arguments)}: {crash.why}"
             totals = [line for line in output.splitlines() if line.startswith(region_check.TOTAL)]
             if status or not totals or region_check.refusal(output) or re.search(r"\bunaccounted=[1-9]", output):
                 said = region_check.refusal(output) or next(iter(re.findall(r"error\[.*|^gti: .*", output, re.M)), "no report")
@@ -964,7 +977,7 @@ class Gate:
                 self.problems.append(f"{name}: {len(results)} pairs, not {one['pairs']}: {(run.stdout + run.stderr)[-300:]}")
             stays = one.get("stays_valid", False)
             found = {r["key"]: (still_valid(r) if stays else pair_outcome(r, one.get("caller_blamed", False)),
-                                r["new"]["message"][:200] or " ".join(r["new"]["codes"])) for r in results}
+                                next(iter(crashed_forms(r)), r["new"]["message"])[:200] or " ".join(r["new"]["codes"])) for r in results}
             for result in results:
                 if self.strict and (audit := result.get("replay")) and audit.get("review") and not audit["unresolved"]:
                     review = audit["review"]
@@ -1236,12 +1249,20 @@ def qualification_identity(args: argparse.Namespace, tool_commit: str) -> list[s
 BODY = {"relation-missing", "not-static"}
 
 
+def crashed_forms(result: dict) -> list[str]:
+    """The internal errors with the new checker on, also in the pair's other forms: without inheritance, or beside `unsafe`."""
+    forms = (result.get(form) for form in ("new", "new_flat", "new_beside"))
+    return [form["message"] for form in forms if form and form["kind"] == "ice" and form.get("enforced")]
+
+
 def pair_outcome(result: dict, caller_blamed: bool) -> str:
     """The outcome of a generated pair. LC-7 puts some errors at the call, where rustc has them in the body."""
     said, new = result["rust"]["kind"], result["new"]
     # What the checker accepts behind an error of today's compiler is no verdict, but the same mistake as one.
     if result["accepted_wrong"] or said == "reject" and "accept" in (new.get("behind_refusal"), new.get("beside_error")):
         return ACCEPTED
+    if crashed_forms(result):
+        return CRASH
     if new["kind"] in ("crash", "unsupported"):
         return CRASH if new["kind"] == "crash" else UNSUPPORTED
     if new["kind"].startswith("accept"):
@@ -1336,6 +1357,8 @@ def refused_before_and_after(results: list[dict], found: dict[str, tuple[str, st
 def still_valid(result: dict) -> str:
     """The outcome of a program that compiles today, also when today's compiler no longer builds it."""
     new = result["new"]
+    if crashed_forms(result):
+        return CRASH
     kind = (new["behind_refusal"] if new["kind"] == "not reached" else new["beside_error"] if new["kind"] == "ice" else new["kind"])
     return {"accept": RIGHT, "reject": FALSE, "unsupported": UNSUPPORTED, "crash": CRASH}.get(kind, NOT_JUDGED)
 

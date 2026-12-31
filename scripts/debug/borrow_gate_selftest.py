@@ -538,7 +538,8 @@ class Run(unittest.TestCase):
                 ("the report behind it gives a second place", {"": (65, frontend), **behind}, (65, frontend), "reject", "", {"f"}),
                 ("an error about types beside it", {"": (65, BAD)}, (65, beside), "reject", "", {"f"}),
                 ("no proof is no verdict", {"": (0, GOOD)}, (65, no_proof), "unsupported", "", {"f"}),
-                ("an internal error of its own is none", {"": (0, GOOD)}, (65, ice), NOT_JUDGED, "unrelated", set())):
+                ("an internal error of its own is a crash", {"": (0, GOOD)}, (65, ice), CRASH, "unrelated", set()),
+                ("also beside a borrow error", {"": (0, GOOD)}, (65, BAD + BORROW + ice), CRASH, "unrelated", set())):
             def answer(command, cwd):
                 words = " ".join(map(str, command))
                 if "--emit-mir" in words and command[-1] != os.devnull:
@@ -562,6 +563,26 @@ class Run(unittest.TestCase):
         self.assertEqual(gate.pair_outcome(pair("reject"), False), RIGHT)
         self.assertEqual(gate.pair_outcome(pair("reject", True), False), ELSEWHERE)
         self.assertEqual(gate.pair_outcome(pair("accept"), False), ACCEPTED)
+
+    def test_an_internal_error_of_an_enforced_pair_is_a_crash_that_no_list_excuses(self) -> None:
+        def pair(rust: str, enforced: bool = True, **forms: str) -> dict:
+            return {"accepted_wrong": False, "elsewhere": False, "rust": {"kind": rust, "relation": False},
+                    **{form: {"kind": kind, "codes": [gate.GTI_ICE] if kind == "ice" else [], "message": "m", "enforced": enforced,
+                              "behind_refusal": "", "beside_error": "unsupported"}
+                       for form, kind in ({"new": "accept"} | forms).items()}}
+        for rust in ("accept", "reject"):
+            with self.subTest(rust=rust):
+                self.assertEqual(gate.pair_outcome(pair(rust, new="ice"), False), CRASH)
+                self.assertEqual(gate.still_valid(pair(rust, new="ice")), CRASH)
+                # With the new checker beside today's one the error is today's.
+                self.assertEqual(gate.pair_outcome(pair(rust, enforced=False, new="ice"), False), NOT_JUDGED)
+        for form in ("new_flat", "new_beside"):
+            self.assertEqual(gate.pair_outcome(pair("accept", **{form: "ice"}), False), CRASH)
+        self.assertEqual(gate.pair_outcome(pair("accept", new_flat="accept"), False), RIGHT)
+        for listed in (NOT_JUDGED, UNSUPPORTED, CRASH):
+            self.assertEqual(len(gate.worse("s", {"p": CRASH}, {"p": listed})), 1)
+        for expect in ("accept", "reject"):
+            self.assertEqual(gate.outcome({"expect": expect}, [], gate.Found(CRASH)), CRASH)
 
     def test_nothing_selected_fails(self) -> None:
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(gate, "opened", return_value=[]), \
