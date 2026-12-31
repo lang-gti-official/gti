@@ -5691,6 +5691,14 @@ projectedMirType(const MirProgram &program, SemanticType current,
               block.id, instruction.id);
         continue;
       }
+      // What a call returns by reference is an address, and its uses reach the
+      // referent through the loan. Without one they would take the address
+      // for the value. The rules below say more of it where loans are judged.
+      if (!loans && instruction.result && !instruction.loan &&
+          instruction.info.category == ValueCategory::Place)
+        return verificationFailure(
+            body, owner, "a call returns a reference without its loan",
+            block.id, instruction.id);
       if (!loans)
         continue;
       const auto *resultValue =

@@ -1246,3 +1246,6 @@ if __name__ == "__main__":
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())
+brk('a call without an owner may return a reference without a loan', LOWERING,
+    'if (origin == 0 && nativeVerification && call.result &&',
+    'if (!BROKEN && origin == 0 && nativeVerification && call.result &&')

@@ -13608,6 +13608,18 @@ private:
         origin = expandedTextSource(value.borrowArgument);
       if (origin == 0)
         origin = borrowOriginPlace(value, originCall, argumentDependencies);
+      // The lifetimes are proven from the types there, so the address that
+      // the call returns is all that its uses need. Without a loan they would
+      // take the slot that holds the address for the referent.
+      if (origin == 0 && nativeVerification && call.result &&
+          value.borrowOrigin != BorrowOriginKind::None &&
+          value.info.category == ValueCategory::Place)
+        origin = appendPlace({.root = MirPlaceRootKind::Value,
+                              .value = *call.result,
+                              .type = value.info.type,
+                              .access = value.info.access,
+                              .traits = value.info.traits,
+                              .sourceValue = value.id});
     }
     // RFC 0003 M6: an opaque result whose by-value suppliers hold no borrow
     // holds only what its callee relays from its other inputs, which carrier
