@@ -18037,6 +18037,12 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           instruction.operands.size() == 1 &&
           instruction.operands.front().kind == MirOperandKind::Loan)
         return false;
+      if (destination != nullptr && instruction.operands.size() == 1 &&
+          instruction.operands.front().kind != MirOperandKind::Loan &&
+          !isInitializationType(destination->type,
+                                instruction.operands.front().type)) {
+        return false;
+      }
       if (destination == nullptr ||
           destination->root != MirPlaceRootKind::Binding ||
           destination->type.kind != SemanticType::Reference) {
