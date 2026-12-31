@@ -29378,6 +29378,27 @@ verifyMirProgramContracts(const MirProgram &program,
                     ? instance.body.findPlace(load->operands.front().place)
                     : nullptr;
             if (block.id != instance.body.entry ||
+            // The result of a call is as good a witness: its own loan names
+            // the owner, and must last until the base is constructed.
+            if (load && load->kind == MirInstructionKind::Call &&
+                load->result == value.id && load->loan) {
+              const auto *origin =
+                  instance.body.findBlock(value.definitionBlock);
+              if (!origin ||
+                  (origin != &block &&
+                   (origin->terminator.kind != MirTerminatorKind::Invoke ||
+                    origin->terminator.invokeInstruction != load->id ||
+                    origin->terminator.target != block.id)))
+                return false;
+              for (const auto &prefix : block.instructions) {
+                if (&prefix == &instruction)
+                  return true;
+                if (prefix.kind == MirInstructionKind::EndBorrow &&
+                    prefix.loan == load->loan)
+                  return false;
+              }
+              return false;
+            }
                 value.definitionBlock != block.id || !source ||
                 source->root != MirPlaceRootKind::Binding ||
                 !source->projections.empty() || !source->initiallyAvailable ||
