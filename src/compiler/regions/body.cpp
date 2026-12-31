@@ -5134,8 +5134,8 @@ private:
     const std::vector<Region> &kept = values[0].regions;
     if (kept.size() != result.regions.size() + 1)
       return unsupported("a task whose result nothing keeps");
-    for (std::size_t i = 0; i < result.regions.size(); ++i)
-      flow(at, result.regions[i], kept[i + 1], "the result of a new thread");
+    relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},
+           "the result of a new thread");
   }
 
   // ---- Restored objects ----
