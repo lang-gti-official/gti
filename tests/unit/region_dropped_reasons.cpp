@@ -42,4 +42,74 @@ int main() {
                 });
 }
 
+// `Under` writes the lifetime of its base, and nothing writes it at the call.
+const std::string inherited = R"(
+class Other<lifetime a> {
+public:
+  static int put(int&<a> x) { return x; }
+};
+class Keep<lifetime a> {
+public:
+  static int put(int&<a> x) { return x; }
+};
+class Under : public Keep<static> {};
+int use(int& k) { return Under::put(k); }
+int main() { int k = 0; return use(k); }
+)";
+
+// The schemes say that `Under` derives from `Other`, so its lifetimes cannot be
+// those of the method.
+GTI_UNIT_TEST(region_dropped_other_base_of_a_static_method) {
+  return inspected(inherited, [](RegionSchemeProvider &schemes,
+                                 const HirProgram &hir, const MirProgram &mir) {
+    Schemes own(schemes);
+    int changes = 0;
+    own.scheme = [&](const SchemeOwner &owner, RegionScheme &scheme) {
+      if (owner.kind != SchemeOwner::Kind::Class)
+        return;
+      for (SchemeMember &member : scheme.members)
+        if (member.kind == SchemeMember::Kind::Base) {
+          --member.type.erased.classId;
+          ++changes;
+        }
+    };
+    const bool noticed = unproven(checkRegions(hir, mir, own),
+                                  "a static call through a class that does not "
+                                  "show the method's");
+    if (!noticed)
+      std::cerr << "the other base was not noticed\n";
+    return (changes == 1 ? 0 : 1) + (noticed ? 0 : 1);
+  });
+}
+
+// The declarations of an atomic load differ in the memory order only, so each
+// fits the call. Whichever has no lifetimes, the call can mean it.
+GTI_UNIT_TEST(region_dropped_declaration_of_an_operation) {
+  return inspected(
+      R"(
+import std.thread;
+import std.atomic;
+int main() { std::atomic<int> a{1}; return a.load() - 1; }
+)",
+      [](RegionSchemeProvider &schemes, const HirProgram &hir,
+         const MirProgram &mir) {
+        int failures = accepted(checkRegions(hir, mir, schemes)) ? 0 : 1;
+        const auto all =
+            schemes.intrinsicDeclarations(IntrinsicKind::AtomicLoad);
+        for (const SchemeOwner &one : all) {
+          Schemes own(schemes);
+          own.scheme = [&](const SchemeOwner &owner, RegionScheme &scheme) {
+            if (owner.kind == one.kind && owner.id == one.id)
+              scheme = RegionScheme{.owner = owner, .incomplete = "forged"};
+          };
+          if (unproven(checkRegions(hir, mir, own),
+                       "a declaration without lifetimes: forged"))
+            continue;
+          ++failures;
+          std::cerr << "declaration " << one.id << " was not noticed\n";
+        }
+        return failures + (all.size() > 1 ? 0 : 1);
+      });
+}
+
 } // namespace

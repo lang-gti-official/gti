@@ -27,6 +27,7 @@ BODY, TYPES, SOLVER, CHECK, VERIFIER, OVERRIDE, WRITTEN, SUGGESTION = (
     f"src/compiler/regions/{name}.cpp"
     for name in ("body", "types", "solver", "check", "solution_verifier", "override", "written", "suggestion"))
 MESSAGES = 'src/compiler/region_check_diagnostics.cpp'
+OPERATIONS = 'src/compiler/region_intrinsic_flow.cpp'
 breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
 COVERAGE = {'an alias in an `#if` is overlooked',
@@ -58,6 +59,15 @@ brk('signature: a lifetime from outside is lost', TYPES, '  if (!same)\n    fail
 brk('why the types of a call through a pointer are not known is not read', BODY,
     '      if (shape.incomplete)\n        unsupported("a call through a function pointer: "',
     '      if (shape.incomplete && !BROKEN)\n        unsupported("a call through a function pointer: "')
+
+brk('a class that does not supply the static method is not noticed', BODY,
+    '      if (!type || signature.owner->size() != type->regions.size()) {\n',
+    '      if (BROKEN && !type)\n        return shown;\n'
+    '      if (!type || signature.owner->size() != type->regions.size()) {\n')
+brk('a declaration without lifetimes is passed over', OPERATIONS,
+    '    if (scheme.incomplete)\n      throw std::out_of_range("a declaration',
+    '    if (BROKEN && scheme.incomplete)\n      continue;\n'
+    '    if (scheme.incomplete)\n      throw std::out_of_range("a declaration')
 
 brk("a computed type drops its input's lifetimes", 'src/compiler/semantic_region_schemes.cpp',
     '  if (isClass && isComputed(id) &&\n', '  if (isClass && isComputed(id) && !BROKEN &&\n')
