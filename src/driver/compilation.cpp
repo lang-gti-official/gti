@@ -168,9 +168,13 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
         bool before = worker::allowSaving(false);
         ~Unsaved() { worker::allowSaving(before); }
       } unsaved;
-      return Frontend(checked).analyzeLoaded(
-          request.entry(), inputs.sourceGraph, inputs.sources,
-          inputs.diagnostics, inputs.sourceValid);
+      // A package's compiled bodies must not stand in for its sources, which
+      // `records` would let them do.
+      auto graph = inputs.sourceGraph;
+      graph.clearVerifiedPackageBodies();
+      return Frontend(checked).analyzeLoaded(request.entry(), std::move(graph),
+                                             inputs.sources, inputs.diagnostics,
+                                             inputs.sourceValid);
     });
   // What a package or an earlier build defines is judged above, with everything
   // else. Here its rows stand in for it.
