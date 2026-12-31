@@ -1,5 +1,8 @@
 // Reasons that the check once dropped: whoever got the answer did not read why
 // it was not complete.
+#include "../../src/compiler/mir_invocation_queries.h"
+#include "../../src/compiler/regions/globals.h"
+#include "../../src/compiler/regions/types.h"
 #include "region_forged.h"
 
 namespace {
@@ -183,3 +186,146 @@ export class Under : public Keep<static> {};
 }
 
 } // namespace
+
+// The compiler can leave out a class that the program only names. What the
+// check then does not know is no "no". Each case takes away the instance of a
+// class, or an enum, that the program has.
+namespace {
+void withoutClass(Facts &facts, std::string_view name) {
+  if (const MirClassInstance *one = classOf(facts, name)) {
+    const_cast<MirClassInstance *>(one)->type = SemanticType::Unknown;
+    ++facts.changes;
+  }
+}
+
+} // namespace
+
+GTI_UNIT_TEST(region_missing_class_of_a_field) {
+  return forged("a field that its class does not have", R"(
+class Keep { public: mut int n; Keep(int n) : n(n) {} };
+int main() { mut Keep keep{1}; keep.n = 2; return keep.n - 2; }
+)",
+                [](Facts &facts) { withoutClass(facts, "Keep"); });
+}
+
+GTI_UNIT_TEST(region_missing_class_behind_an_owner) {
+  // Another class may stand behind it, whose destructor uses what it holds.
+  return inspected(R"(
+import std.memory;
+class Step { public: Step() {} };
+int main() { std::unique_ptr<Step> one = std::make_unique<Step>(); return 0; }
+)",
+                   [](RegionSchemeProvider &schemes, const HirProgram &hir,
+                      const MirProgram &mir) {
+                     MirProgram changed = mir;
+                     Schemes own(schemes);
+                     Facts facts{hir, changed, own};
+                     const MirClassInstance *step = classOf(facts, "Step");
+                     if (!step)
+                       return 1;
+                     const auto owner = SemanticType::uniqueOwnerOf(step->type);
+                     regions::TypeTable all(mir, schemes);
+                     withoutClass(facts, "Step");
+                     regions::TypeTable without(changed, schemes);
+                     return (all.writingParts(owner).empty() ? 0 : 1) +
+                            (without.writingParts(owner).empty() ? 1 : 0);
+                   });
+}
+
+GTI_UNIT_TEST(region_missing_class_given_to_c) {
+  // It could hold a function that C then calls.
+  return inspected(R"(
+[[c_abi]] struct Table { int n; };
+extern "C" { void install(const Table* table); }
+void give(Table table) { unsafe { install(&table); } }
+int main() { return 0; }
+)",
+                   [](RegionSchemeProvider &schemes, const HirProgram &hir,
+                      const MirProgram &mir) {
+                     const auto known = [&](const MirProgram &program) {
+                       mir_detail::MirInvocationQueries queries(program);
+                       bool all = true;
+                       for (const auto &one : program.functionInstances())
+                         if (!one.parameterTypes.empty() &&
+                             one.parameterTypes[0].kind == Kind::Class)
+                           for (const auto &call :
+                                regions::bodyGlobalInvocations(
+                                    one.body, hir, program, queries))
+                             all &= !call.direct.accesses.chosenElsewhere;
+                       return all;
+                     };
+                     MirProgram changed = mir;
+                     Schemes own(schemes);
+                     Facts facts{hir, changed, own};
+                     withoutClass(facts, "Table");
+                     return (known(mir) ? 0 : 1) + (known(changed) ? 1 : 0);
+                   });
+}
+
+GTI_UNIT_TEST(region_missing_enum_of_a_result) {
+  // It could hold a function pointer that nothing in the program made.
+  return inspected(
+      R"(
+import std.functional;
+enum class Color { Red, Green };
+Color pick() { return Color::Red; }
+void bump(int n) { }
+int main() {
+  std::function_ptr<void(int)> p{bump};
+  p(1);
+  return pick() == Color::Red ? 0 : 1;
+}
+)",
+      [](RegionSchemeProvider &, const HirProgram &hir, const MirProgram &mir) {
+        MirProgram changed = mir;
+        int changes = 0;
+        // As one of a library that is compiled already.
+        for (const auto &one : changed.functionInstances())
+          if (one.returnType.kind == Kind::Enum && ++changes)
+            const_cast<MirFunctionInstance &>(one).definitionKind =
+                MirDefinitionKind::Declaration;
+        const bool before = regions::ClosedCalls(hir, changed).closed();
+        for (const auto &one : changed.integralEnums())
+          const_cast<MirIntegralEnum &>(one).type = SemanticType::Unknown;
+        const bool after = regions::ClosedCalls(hir, changed).closed();
+        if (changes != 0 && before && !after)
+          return 0;
+        std::cerr << changes << ' ' << before << ' ' << after << '\n';
+        return 1;
+      });
+}
+
+GTI_UNIT_TEST(region_missing_class_that_is_destroyed) {
+  // It could be storage that destroys what is in it.
+  return inspected(R"(
+[[unsafe_drop_unobserved]] class Silent {
+public:
+  Silent() {}
+  ~Silent() {}
+};
+int main() { Silent one{}; return 0; }
+)",
+                   [](RegionSchemeProvider &schemes, const HirProgram &hir,
+                      const MirProgram &mir) {
+                     MirProgram changed = mir;
+                     Schemes own(schemes);
+                     Facts facts{hir, changed, own};
+                     const MirClassInstance *silent = classOf(facts, "Silent");
+                     if (!silent)
+                       return 1;
+                     const SemanticType type = silent->type;
+                     const auto reasons = [&](const MirProgram &program) {
+                       int count = 0;
+                       regions::TypeTable types(program, schemes);
+                       types.setReport([&](const std::string &reason) {
+                         count += reason.contains("without its instance");
+                       });
+                       (void)types.writingParts(type);
+                       return count;
+                     };
+                     const int before = reasons(mir);
+                     withoutClass(facts, "Silent");
+                     const int after = reasons(changed);
+                     return (before == 0 ? 0 : 1) + (after != 0 ? 0 : 1);
+                   });
+}

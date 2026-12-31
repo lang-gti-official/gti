@@ -2691,9 +2691,11 @@ Typed TypeTable::base(const Typed &object, std::size_t position) {
 bool TypeTable::open(const SemanticType &type) const {
   if (type.kind != Kind::Class)
     return false;
+  // A program can name a class that it has no instance of. It may be
+  // polymorphic.
   const auto instance = program.findClassByType(type);
-  return instance != program.classInstances().end() &&
-         (instance->polymorphic || instance->abstract);
+  return instance == program.classInstances().end() || instance->polymorphic ||
+         instance->abstract;
 }
 
 // Expand each distinct query once per consumer, after the final round.
@@ -2953,12 +2955,13 @@ const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
 // that a raw pointer or storage without a value of its own leads to.
 std::vector<TypeTable::Unseen> TypeTable::destroyedUnseen(const Typed &value) {
   const auto capability = [&](const SemanticType &type) {
-    const auto owner = type.kind == Kind::Class
-                           ? program.findClassByType(type)
-                           : program.classInstances().end();
-    return owner == program.classInstances().end()
-               ? CompilerCapabilityTypeKind::None
-               : owner->compilerCapability;
+    if (type.kind != Kind::Class)
+      return CompilerCapabilityTypeKind::None;
+    const auto owner = program.findClassByType(type);
+    if (owner != program.classInstances().end())
+      return owner->compilerCapability;
+    fail("the destruction of a class without its instance");
+    return CompilerCapabilityTypeKind::None;
   };
   const CompilerCapabilityTypeKind own = capability(value.type);
   const bool inPlace = own == CompilerCapabilityTypeKind::MutexStorage ||

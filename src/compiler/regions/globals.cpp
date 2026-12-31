@@ -840,15 +840,17 @@ bool foreignDeclaration(const MirFunctionInstance &target,
          instance->parameterTypes == target.parameterTypes;
 }
 
-// Whether a value of the type can hold a function that C can call.
+// Whether a value of the type can hold a function that C can call. Yes if the
+// program does not say what the type holds.
 bool holdsNativeFunction(const SemanticType &type, const MirProgram &program,
                          std::set<HirClassInstanceId> &seen) {
   if (type.kind == SemanticType::NativeFunction)
     return true;
   if (type.kind == SemanticType::Class) {
     const auto found = program.findClassByType(type);
-    if (found == program.classInstances().end() ||
-        !seen.insert(found->id).second)
+    if (found == program.classInstances().end())
+      return true;
+    if (!seen.insert(found->id).second)
       return false;
     return std::ranges::any_of(found->declaredFields, [&](const auto &field) {
       return holdsNativeFunction(field.type, program, seen);
@@ -882,14 +884,13 @@ bool holdsFunctionPointer(const SemanticType &type, const MirProgram &program,
       std::ranges::any_of(type.arguments, inside))
     return true;
   if (type.kind == SemanticType::Enum) {
-    // The MIR lists every enum of the program. One that is not found here has
-    // no payload.
     const auto found =
         std::ranges::find(program.payloadEnums(), type, &MirPayloadEnum::type);
-    return found != program.payloadEnums().end() &&
-           std::ranges::any_of(found->variants, [&](const auto &variant) {
-             return std::ranges::any_of(variant.payloadTypes, inside);
-           });
+    if (found == program.payloadEnums().end())
+      return program.findIntegralEnum(type) == nullptr;
+    return std::ranges::any_of(found->variants, [&](const auto &variant) {
+      return std::ranges::any_of(variant.payloadTypes, inside);
+    });
   }
   const auto found = program.findClassByType(type);
   if (found == program.classInstances().end())
