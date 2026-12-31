@@ -1,4 +1,5 @@
 // #1496: The field is replaced while a list still holds the view of it.
+//@ check-fail
 import std.string;
 import std.vector;
 struct View<lifetime a> {
@@ -17,6 +18,6 @@ int main() {
   mut Own<_> own{number};
   mut std::vector<View<_>> out{};
   out.push_back(View<_>(part_of(own)));
-  own.text = std::string("short");
+  own.text = std::string("short");  //~ ERROR GTI-S2017
   return out[0u64].value.size() == 43u64 ? 0 : 1;
 }

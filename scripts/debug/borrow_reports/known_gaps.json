@@ -151,11 +151,6 @@
    "report": "#1307"
   },
   {
-   "name": "i1103_call_on_object_element",
-   "got": "ice",
-   "report": "#1103"
-  },
-  {
    "name": "i1187_uncalled_constructor",
    "got": "accept",
    "report": "#1187"
@@ -177,13 +172,13 @@
   },
   {
    "name": "i1303_payload_lifetimes_swapped",
-   "got": "accept",
-   "report": "#1303"
+   "got": "reject",
+   "report": "#1303: it is refused, and the new checker names both parameters, with two errors on the line. tests/ui can hold only one of the two answers"
   },
   {
    "name": "i1303_payload_lifetimes_swapped_named",
-   "got": "accept",
-   "report": "#1303"
+   "got": "reject",
+   "report": "#1303: it is refused, and the new checker names both parameters, with two errors on the line. tests/ui can hold only one of the two answers"
   },
   {
    "name": "i1303_list_enum_lifetimes_swapped",
@@ -266,24 +261,9 @@
    "report": "#1343"
   },
   {
-   "name": "i1344_held_reference_via_local",
-   "got": "ice",
-   "report": "#1344"
-  },
-  {
-   "name": "i1344_held_reference",
-   "got": "reject",
-   "report": "#1344"
-  },
-  {
    "name": "i1346_elided_text_of_parameter",
    "got": "ice",
    "report": "#1346"
-  },
-  {
-   "name": "pr513_own_lifetime_in_base",
-   "got": "other",
-   "report": "RFC 0021 accepts it"
   },
   {
    "name": "pr521_same_lifetime",
@@ -509,11 +489,6 @@
    "name": "reviewer/lc8_erased_collector_ok",
    "got": "reject",
    "report": "RFC 0021 accepts it"
-  },
-  {
-   "name": "reviewer/lc8_erased_looker_ok",
-   "got": "ice",
-   "report": "#1363"
   },
   {
    "name": "reviewer/lc7_own_storage_unwritten_dead",
@@ -767,8 +742,8 @@
   },
   {
    "name": "k1_h08_ok_guard_only_in_condition",
-   "got": "reject",
-   "report": "RFC 0021"
+   "got": "ice",
+   "report": "RFC 0021: today's checker accepts it, and the lowering ends with GTI-B0001, with main as well (d7d56b750)"
   },
   {
    "name": "k1_h01_bad_plain_temporary_guard",
@@ -1096,21 +1071,6 @@
    "report": "#1202"
   },
   {
-   "name": "pr1202_guard_returned_ok",
-   "got": "ice",
-   "report": "#1202"
-  },
-  {
-   "name": "pr1202_object_with_guard_returned_ok",
-   "got": "ice",
-   "report": "#1202"
-  },
-  {
-   "name": "pr1202_list_of_guards_returned",
-   "got": "accept",
-   "report": "#1202"
-  },
-  {
    "name": "i1433_view_in_list_beside_unsafe",
    "got": "accept",
    "report": "#1433"
@@ -1241,26 +1201,6 @@
    "report": "RFC 0021 rejects it (LC-9)"
   },
   {
-   "name": "i1456_temporary_list_span_kept",
-   "got": "accept",
-   "report": "#1456"
-  },
-  {
-   "name": "i1456_temporary_list_span_kept_by_function",
-   "got": "accept",
-   "report": "#1456"
-  },
-  {
-   "name": "i1456_named_list_span_kept_ok",
-   "got": "ice",
-   "report": "#1462"
-  },
-  {
-   "name": "i1456_named_list_span_kept_by_function_ok",
-   "got": "ice",
-   "report": "#1462"
-  },
-  {
    "name": "gen_slot_kept_in_loop",
    "got": "accept",
    "report": "#1315"
@@ -1309,26 +1249,6 @@
    "name": "gen_own_part_kept_by_function",
    "got": "accept",
    "report": "#1369"
-  },
-  {
-   "name": "gen_own_part_other_field_changed",
-   "got": "accept",
-   "report": "#1385"
-  },
-  {
-   "name": "gen_own_part_changed",
-   "got": "accept",
-   "report": "#1385"
-  },
-  {
-   "name": "gen_own_part_dead",
-   "got": "accept",
-   "report": "#1385"
-  },
-  {
-   "name": "gen_own_part_moved",
-   "got": "accept",
-   "report": "#1385"
   },
   {
    "name": "pr1202_stored_mut_reference_reborrowed_longer",
@@ -1501,59 +1421,9 @@
    "report": "today's checker does not see that the text is static"
   },
   {
-   "name": "i1496_part_in_list_owner_dies",
-   "got": "accept",
-   "report": "#1496"
-  },
-  {
-   "name": "i1496_part_in_list_owner_changed",
-   "got": "accept",
-   "report": "#1496"
-  },
-  {
-   "name": "i1385_own_part_object_of_element",
-   "got": "ice",
-   "report": "#1385"
-  },
-  {
-   "name": "i1385_own_part_object_of_element_ok",
-   "got": "ice",
-   "report": "#1385"
-  },
-  {
-   "name": "i1385_own_part_object_of_reference",
-   "got": "ice",
-   "report": "#1385"
-  },
-  {
-   "name": "i1385_own_part_object_of_reference_ok",
-   "got": "ice",
-   "report": "#1385"
-  },
-  {
-   "name": "i1526_view_of_conditional_temporary",
-   "got": "accept",
-   "report": "#1526"
-  },
-  {
-   "name": "i1526_view_of_propagated_temporary",
-   "got": "accept",
-   "report": "#1526"
-  },
-  {
    "name": "i1508_own_storage_field",
-   "got": "accept",
-   "report": "#1508"
-  },
-  {
-   "name": "i1508_own_storage_reference_moved",
-   "got": "accept",
-   "report": "#1508"
-  },
-  {
-   "name": "i1508_own_storage_view_grown",
-   "got": "accept",
-   "report": "#1508"
+   "got": "ice",
+   "report": "#1508: the lowering ends with GTI-B0001, with main as well (d7d56b750)"
   },
   {
    "name": "i1508_own_storage_scope",
@@ -1601,11 +1471,6 @@
    "report": "#1373"
   },
   {
-   "name": "i1508_own_storage_view_grown_ok",
-   "got": "ice",
-   "report": "#1214"
-  },
-  {
    "name": "i1511_raw_pointer_field",
    "got": "accept",
    "report": "#1511"
@@ -1627,8 +1492,8 @@
   },
   {
    "name": "i1515_payload_in_destructor",
-   "got": "accept",
-   "report": "#1515"
+   "got": "reject",
+   "report": "#1515: it is refused at the function, and the new checker names the store in line 17. tests/ui can hold only one of the two answers"
   },
   {
    "name": "i1516_destructor_writes_returned",
@@ -1721,16 +1586,6 @@
    "report": "#1565"
   },
   {
-   "name": "i1568_result_through_interface_changed",
-   "got": "accept",
-   "report": "#1568"
-  },
-  {
-   "name": "i1568_result_through_interface_moved",
-   "got": "accept",
-   "report": "#1568"
-  },
-  {
    "name": "i1571_view_from_list_element",
    "got": "accept",
    "report": "#1571"
@@ -1777,8 +1632,8 @@
   },
   {
    "name": "i1573_swapped_enum_copy",
-   "got": "accept",
-   "report": "#1573"
+   "got": "reject",
+   "report": "#1573: it is refused at the caller's `switch`, and the new checker names the wrong `return` in line 5. tests/ui can hold only one of the two answers"
   },
   {
    "name": "i1573_swapped_class_alias",
@@ -1844,6 +1699,26 @@
    "name": "i1754_text_of_mutable_global",
    "got": "accept",
    "report": "#1754"
+  },
+  {
+   "name": "i1417_base_gets_text_ok",
+   "got": "other",
+   "report": "#1417: valid for today's checker, but the LLVM backend stops with GTI-B0003, with main as well (d7d56b750)"
+  },
+  {
+   "name": "i1417_base_arguments_conflict_ok",
+   "got": "other",
+   "report": "#1417: valid for today's checker, but the LLVM backend stops with GTI-B0003, with main as well (d7d56b750)"
+  },
+  {
+   "name": "i1537_kept_callback_ok",
+   "got": "ice",
+   "report": "#1537: accepted by both checkers. It calls a C function that nothing here defines, so the linker stops, with main as well (d7d56b750)"
+  },
+  {
+   "name": "i1538_c_calls_argument_ok",
+   "got": "ice",
+   "report": "#1538: accepted by both checkers. It calls a C function that nothing here defines, so the linker stops, with main as well (d7d56b750)"
   }
  ],
  "new": [

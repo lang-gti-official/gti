@@ -17,5 +17,5 @@ int main() {
     Keeper<_> k{n[0u64]};
     out.push_back(View<_>(get(k)));
   }
-  return out[0u64].value == 4 ? 0 : 1;
+  return out[0u64].value == 4 ? 0 : 1;  //~ ERROR GTI-S2017
 }

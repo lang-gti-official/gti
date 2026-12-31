@@ -1,4 +1,5 @@
 // #1202: The owner is changed while a guard that a function returned still refers to it.
+//@ check-fail
 import std.utility;
 import std.vector;
 class Guard<lifetime a> {
@@ -17,6 +18,6 @@ int main() {
   mut std::vector<int> x{};
   x.push_back(7);
   std::vector<Guard<_>> r = f(x);
-  x.clear();
+  x.clear();  //~ ERROR GTI-S2017
   return r[0u64].owner[0u64] - 7;
 }

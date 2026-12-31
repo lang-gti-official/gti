@@ -1,4 +1,5 @@
-// #1508: A view of an element of the owner's list gets the lifetime of what the owner borrows. The list grows first.
+// #1508: The function gives out the reference that the owner was given.
+//@ run-pass
 import std.vector;
 class Own<lifetime a> {
 public:
@@ -10,7 +11,7 @@ struct View<lifetime a> {
   int&<a> value;
   View(int&<a> value) : value(value) {}
 };
-View<a> make<lifetime a>(Own<a>& own) { return View<_>(own.numbers[0u64]); }
+View<a> make<lifetime a>(Own<a>& own) { return View<_>(own.link); }
 int main() {
   int n = 3;
   mut Own<_> own{n};

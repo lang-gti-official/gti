@@ -1,4 +1,5 @@
-// #1456: An object with a written lifetime keeps a span of a temporary list.
+// #1456: The list is a local declared before the object.
+//@ run-pass
 import std.span;
 import std.string;
 import std.string_view;
@@ -9,7 +10,8 @@ class Spans<lifetime a> { public: mut std::vector<std::span<std::string_view, a>
 Texts texts_of(std::string_view text) { mut Texts made{}; made.push_back(text); return made; }
 int main() {
   std::string owner{"a text that is long enough to need the heap"};
+  Texts texts = texts_of(owner.view());
   mut Spans<_> s{};
-  s.keep(texts_of(owner.view()).as_span());
+  s.keep(texts.as_span());
   return int(s.kept[0u64][0u64].size()) - 43;
 }

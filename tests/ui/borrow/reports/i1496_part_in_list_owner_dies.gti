@@ -1,4 +1,5 @@
 // #1496: A view of a field, which a function returned, stays in a list when the object that owns the field ends. The object also holds a reference.
+//@ check-fail
 import std.string;
 import std.vector;
 struct View<lifetime a> {
@@ -19,5 +20,5 @@ int main() {
     Own<_> own{number};
     out.push_back(View<_>(part_of(own)));
   }
-  return out[0u64].value.size() == 43u64 ? 0 : 1;
+  return out[0u64].value.size() == 43u64 ? 0 : 1;  //~ ERROR GTI-S2017
 }

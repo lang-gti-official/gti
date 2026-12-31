@@ -10,7 +10,7 @@ public:
 };
 int read(bool c, int& n) {
   mut View<_> kept = View<_>(n);
-  kept = (c ? Owner(4) : Owner(5)).view();
+  kept = (c ? Owner(4) : Owner(5)).view();  //~ ERROR GTI-S2045
   return kept.value;
 }
 int main() {

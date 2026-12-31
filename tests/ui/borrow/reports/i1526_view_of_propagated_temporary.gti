@@ -10,7 +10,7 @@ public:
 expected<Owner, int> make(int n) { return Owner(n); }
 expected<int, int> read(int& n) {
   mut View<_> kept = View<_>(n);
-  kept = (?make(4)).view();
+  kept = (?make(4)).view();  //~ ERROR GTI-S2045
   return kept.value;
 }
 int main() {
