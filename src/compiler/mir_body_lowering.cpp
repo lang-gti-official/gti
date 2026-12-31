@@ -7851,6 +7851,9 @@ private:
         } else {
           output.places[place - 1].projections.push_back(
               {.kind = MirProjectionKind::Field, .field = value->symbol});
+          if (value->storedReferenceAccess)
+            output.places[place - 1].projections.push_back(
+                {.kind = MirProjectionKind::Dereference});
         }
       } else if (!value->operands.empty()) {
         place = clonePlace(placeForValue(value->operands.front()), *value);

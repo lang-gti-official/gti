@@ -1,0 +1,35 @@
+// Raw access: `pointer->field` follows a reference that the field holds, as `(*pointer).field` does.
+//@ run-pass
+struct View<lifetime a> { int&<a> n; View(int&<a> n) : n(n) {} };
+struct Cell<lifetime a> { mut int&<a> n; Cell(mut int&<a> n) : n(n) {} };
+class Part { public: int k; Part(int k) : k(k) {} };
+struct Whole<lifetime a> { Part&<a> part; Whole(Part&<a> part) : part(part) {} };
+int read(View<_>* p) { unsafe { return p->n; } }
+int read_only(const View<_>* p) { unsafe { return p->n; } }
+int twice(int& x) { return x + x; }
+void put(mut int& r) { r = 9; }
+int main() {
+  int k = 7;
+  mut View<_> v{k};
+  View<_>* p = &v;
+  unsafe {
+    p->n;
+    int& alias = p->n;
+    if (read(&v) != 7 || read_only(&v) != 7 || alias != 7 || twice(p->n) != 14 || (*p).n != p->n) return 1;
+  }
+  mut int m = 7;
+  {
+    mut Cell<_> c{m};
+    Cell<_>* q = &c;
+    unsafe {
+      if (q->n != 7) return 2;
+      put(q->n);
+      q->n += 1;
+      if (q->n != 10) return 3;
+    }
+  }
+  Part part{5};
+  mut Whole<_> w{part};
+  Whole<_>* r = &w;
+  unsafe { return m + r->part.k - 15; }
+}
