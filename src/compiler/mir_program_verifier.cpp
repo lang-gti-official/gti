@@ -30858,10 +30858,7 @@ MirVerificationResult mir_detail::verifyMirProgramWithVerifiedBodies(
           root->returnType == target->returnType &&
           root->receiverMutability == target->receiverMutability &&
           root->overloadedOperator == target->overloadedOperator &&
-          root->returnBorrowOrigin == target->returnBorrowOrigin &&
-          root->returnBorrowParameter == target->returnBorrowParameter &&
-          root->returnBorrowParameters == target->returnBorrowParameters &&
-          root->returnBorrowAccess == target->returnBorrowAccess &&
+          mir_detail::overrideKeepsRootBorrow(*target, *root) &&
           (!target->pureVirtual || instance.abstract) &&
           // A constant has only the signature of a function that it cannot run.
           (target->pureVirtual ||

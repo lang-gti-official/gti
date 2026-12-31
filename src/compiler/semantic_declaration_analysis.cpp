@@ -6411,15 +6411,19 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
       }
       // A call through the base keeps only the base's suppliers borrowed, so
       // an override cannot also return what another parameter lends it.
+      // It may return from fewer.
+      const auto lends = [](const CallableCandidate &method,
+                            std::size_t supplier) {
+        const auto &admitted = method.returnBorrowParameters;
+        return std::find(admitted.begin(), admitted.end(), supplier) !=
+                   admitted.end() ||
+               (method.returnBorrowOrigin == BorrowOriginKind::Argument &&
+                supplier == method.returnBorrowParameter);
+      };
       const bool widensSuppliers = std::any_of(
           candidate.returnBorrowParameters.begin(),
-          candidate.returnBorrowParameters.end(), [&](std::size_t supplier) {
-            const auto &admitted = base.returnBorrowParameters;
-            return std::find(admitted.begin(), admitted.end(), supplier) ==
-                       admitted.end() &&
-                   (base.returnBorrowOrigin != BorrowOriginKind::Argument ||
-                    supplier != base.returnBorrowParameter);
-          });
+          candidate.returnBorrowParameters.end(),
+          [&](std::size_t supplier) { return !lends(base, supplier); });
       const bool opaqueResult = !containsBorrowedState(candidate.returnType) &&
                                 holdsOpaqueBorrows(candidate.returnType);
       // A text result that writes no lifetime, or `static`, has no contract
@@ -6449,7 +6453,7 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
-            candidate.returnBorrowParameter != base.returnBorrowParameter) ||
+            !lends(base, candidate.returnBorrowParameter)) ||
            widensSuppliers)) {
         Diagnostic diagnostic = makeDiagnostic(
             "GTI-S2042", DiagnosticPhase::Semantics,
@@ -6472,21 +6476,13 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
         // parts (`Pair<b, a>`) or takes one from another parameter would
         // return borrows the caller does not keep (Rust: E0308). A part may
         // take fewer of its base suppliers (`Pair<b, a>` over `int&<a> x,
-        // int&<b> y` for `Pair<a, a>` over `int&<a> x, int&<a> y`), but
-        // dispatch keeps the base's suppliers, so together the parts must
-        // still borrow every one of them.
+        // int&<b> y` for `Pair<a, a>` over `int&<a> x, int&<a> y`).
         const auto layout = resultRegionLayout(
             *candidate.declaration, candidate.parameterTypes,
             candidate.staticMember ? 0 : candidate.ownerClass);
         const auto baseLayout =
             resultRegionLayout(*base.declaration, base.parameterTypes,
                                base.staticMember ? 0 : base.ownerClass);
-        const auto suppliers = [](const auto &parts) {
-          std::set<std::size_t> all;
-          for (const auto &part : parts)
-            all.insert(part.parameters.begin(), part.parameters.end());
-          return all;
-        };
         const auto same = [&] {
           return layout->size() == baseLayout->size() &&
                  std::equal(layout->begin(), layout->end(), baseLayout->begin(),
@@ -6496,8 +6492,7 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                                                    allowed.parameters.end(),
                                                    supplier.parameters.begin(),
                                                    supplier.parameters.end());
-                            }) &&
-                 suppliers(*layout) == suppliers(*baseLayout);
+                            });
         };
         // A virtual method's elided result borrows its receiver, so an
         // elided result matches one that writes `this` in every part
@@ -9311,11 +9306,17 @@ void SemanticVisitor::Impl::validateWrittenTextOverride(
   const FunctionInfo *root = findRoot(function.virtualRoots.front());
   if (root == nullptr || root->declaration == nullptr)
     return;
-  if (receiver ? writesTheSame(*root)
-               : std::ranges::all_of(function.virtualRoots, [&](FunctionId id) {
-                   const FunctionInfo *each = findRoot(id);
-                   return each != nullptr && writesTheSame(*each);
-                 }))
+  // A call through any other root keeps what that one names borrowed.
+  const bool lentByOthers = std::all_of(
+      function.virtualRoots.begin() + 1, function.virtualRoots.end(),
+      [&](FunctionId id) {
+        const FunctionInfo *each = findRoot(id);
+        if (each == nullptr || writesTheSame(*each))
+          return each != nullptr;
+        const auto lent = dynamicTextReturnBorrowSummary(*each);
+        return receiver && lent && lent->origin == BorrowOriginKind::Receiver;
+      });
+  if (lentByOthers && writesTheSame(*root))
     return;
   // The unwritten summary of an override is that of its first root. It allows
   // an argument only where it is the only root, and relays all of it.
@@ -9323,10 +9324,11 @@ void SemanticVisitor::Impl::validateWrittenTextOverride(
   unwritten.returnBorrowOrigin = BorrowOriginKind::None;
   const auto summary = dynamicTextReturnBorrowSummary(unwritten);
   if (summary && summary->origin == function.returnBorrowOrigin &&
-      (receiver ||
-       (function.virtualRoots.size() == 1 &&
-        summary->parameter == function.returnBorrowParameter &&
-        summary->fields.empty() && function.returnBorrowParameters.empty())))
+      (receiver ? lentByOthers
+                : (function.virtualRoots.size() == 1 &&
+                   summary->parameter == function.returnBorrowParameter &&
+                   summary->fields.empty() &&
+                   function.returnBorrowParameters.empty())))
     return;
   report(stmt.name(),
          "Override reference lifetime must use the same borrow origin as the "

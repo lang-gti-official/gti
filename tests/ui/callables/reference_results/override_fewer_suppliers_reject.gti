@@ -1,0 +1,24 @@
+// A call through the base keeps only what the base names borrowed.
+//@ check-fail
+interface Both {
+  int&<a> pick<lifetime a>(int&<a> x, int&<a> y);
+};
+interface First {
+  int&<a> pick<lifetime a>(int&<a> x, int& y);
+};
+class Two : public Both, public First {
+public:
+  Two() {}
+  int&<a> pick<lifetime a>(int& x, int&<a> y) override { return y; }  //~ ERROR GTI-S2042 Override reference lifetime must use the same borrow origin
+};
+class Narrow : public Both {
+public:
+  Narrow() {}
+  int&<a> pick<lifetime a>(int&<a> x, int& y) override { return x; }
+};
+class Wide : public Narrow {
+public:
+  Wide() {}
+  int&<a> pick<lifetime a>(int&<a> x, int&<a> y) override { return y; }  //~ ERROR GTI-S2042 Override reference lifetime must use the same borrow origin
+};
+int main() { return 0; }

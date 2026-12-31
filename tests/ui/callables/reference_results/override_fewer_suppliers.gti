@@ -1,0 +1,71 @@
+// An override may borrow its result from fewer parameters than its base.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+class Base {
+public:
+  Base() {}
+  virtual int&<a> pick<lifetime a>(int&<a> x, int&<a> y, int&<a> z) {
+    return x;
+  }
+};
+class Second : public Base {
+public:
+  Second() : Base() {}
+  int&<a> pick<lifetime a>(int& x, int&<a> y, int&<a> z) override {
+    return z;
+  }
+};
+class Third : public Second {
+public:
+  Third() : Second() {}
+  int&<a> pick<lifetime a>(int& x, int&<a> y, int& z) override { return y; }
+};
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+interface Makes {
+  View<a> make<lifetime a>(int&<a> x, int&<a> y);
+};
+class Maker : public Makes {
+public:
+  Maker() {}
+  View<a> make<lifetime a>(int& x, int&<a> y) override { return View<_>(y); }
+};
+
+interface Own {
+  std::string_view<this> name();
+};
+interface Fixed {
+  std::string_view<static> name();
+};
+class Named : public Own, public Fixed {
+public:
+  Named() {}
+  std::string_view<static> name() override { return "abc"; }
+};
+
+int main() {
+  int x = 1;
+  int y = 2;
+  int z = 3;
+  Second second{};
+  Third third{};
+  Base& first_base = second;
+  Base& other_base = third;
+  Second& middle = third;
+  Maker maker{};
+  Makes& makes = maker;
+  mut std::string_view kept = "";
+  {
+    Named named{};
+    Fixed& fixed = named;
+    kept = fixed.name();
+  }
+  return first_base.pick(x, y, z) + other_base.pick(x, y, z) +
+         middle.pick(x, y, z) + makes.make(x, y).value + int(kept.size()) - 12;
+}
