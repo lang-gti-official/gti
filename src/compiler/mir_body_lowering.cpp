@@ -3898,7 +3898,18 @@ private:
 
   void
   endUncarriedLifecycleLoans(bool updateState = true,
-                             std::vector<MirLoanId> *alreadyEnded = nullptr) {
+                             std::vector<MirLoanId> *alreadyEnded = nullptr,
+                             const std::vector<TemporaryDrop> &living = {}) {
+    // A statement of a macro block ends its own full expression while a
+    // temporary of the enclosing one lives on. The destructor of that
+    // temporary still needs what it borrows.
+    std::vector<MirLoanId> needed;
+    for (const TemporaryDrop &temporary : living)
+      if (const auto *drop = output.findDropObligation(temporary.obligation))
+        if (const auto *place = output.findPlace(drop->place))
+          if (const auto carrier =
+                  findMirTemporaryCarrierDependency(output, *place))
+            needed.push_back(carrier.loan->id);
     std::vector<MirLoanId> ended;
     for (auto scope = scopes.rbegin(); scope != scopes.rend(); ++scope) {
       for (auto loan = scope->loans.rbegin(); loan != scope->loans.rend();
@@ -3909,7 +3920,7 @@ private:
           continue;
         }
         if (!record->lifecycleBound || !record->carriers.empty() ||
-            record->escapes) {
+            record->escapes || containsLoan(needed, record->id)) {
           continue;
         }
         if (!containsLoan(ended, record->id) &&
@@ -5708,7 +5719,7 @@ private:
         removeLoanFromState(loan, scopes, bindingLoans);
       }
     }
-    endUncarriedLifecycleLoans();
+    endUncarriedLifecycleLoans(true, nullptr, baseline);
     temporaryDrops = baseline;
     const auto *boundary = findCleanupBoundary(
         hirValue, hirStatement, constructorInitializer, earlyExit);
