@@ -1,8 +1,10 @@
 // The signature of a callable may write `static` where no function behind it
 // needs that. The library calls such a callable with a local. The check goes
 // by the functions that the client gives: one that takes any View is fine, and
-// for one that wants a `static` View the library's call is the error. Today's
-// checker, off by the variable, builds the same client.
+// for one that wants a `static` View the library's call is the error. One such
+// function makes every call of that type of callable in the library an error,
+// also one that the client does not reach. Today's checker, off by the variable,
+// builds the same client.
 env GTI_NATIVE_BORROW_CHECK=1
 $ cd lib
 $ gti build --progress=never
