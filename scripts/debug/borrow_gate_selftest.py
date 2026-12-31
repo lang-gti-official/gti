@@ -444,6 +444,15 @@ class Run(unittest.TestCase):
             with self.subTest(title), tempfile.TemporaryDirectory() as folder:
                 self.assertEqual(self.gate(Path(folder), files, listed, known, answers)[0], status)
 
+    def test_a_named_rule_about_types_may_stop_a_program(self) -> None:
+        type_rule = "region-check NOT JUDGED: refused today: no such operator. GTI-S2003 at x.gti:1:1\nx.gti:1:1: error[GTI-S2003]: no such operator\n"
+        known = {"s": {"bad": NOT_JUDGED}}
+        for title, entry, listed, status in (("named", {"stopped_by": "GTI-S2003"}, known, 0), ("not known", {"stopped_by": "GTI-S2003"}, {}, 1),
+                                             ("another rule", {"stopped_by": "GTI-S2029"}, known, 1), ("not named", {}, known, 1)):
+            with self.subTest(title), tempfile.TemporaryDirectory() as folder:
+                programs = {"bad": {"expect": "reject", "in": ["f"], **entry}}
+                self.assertEqual(self.gate(Path(folder), ["bad"], programs, listed, {"bad": (65, type_rule)})[0], status)
+
     def test_records_gaps_and_no_hole(self) -> None:
         listed = {"bad": {"expect": "reject"}, "good": {"expect": "accept"}}
         gap = {"bad": (1, BAD), "good": (0, report(("main", "unsupported", 0)))}

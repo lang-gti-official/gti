@@ -29,7 +29,8 @@ goes first. Its parts:
 functions or lines the error is. rustc or the author of the program said so, never a checker.
 A rejection at another place proves nothing. `shared` names helpers that all programs of a set
 contain; a rejection there alone says nothing about the program. `differs` is the reason why GTI
-accepts what rustc refuses.
+accepts what rustc refuses. `stopped_by` is the code of a rule about types that refuses the program
+with either checker, so that it stays without a verdict.
 
 The gate fails if a wrong program is accepted, if the compiler crashes, if a set has fewer
 programs than it lists, or if GTI refuses a program for a reason that is not about borrows. It
@@ -761,6 +762,10 @@ class Gate:
             there = [p for p, f in files.items() if f.exists()]
             with ThreadPoolExecutor(self.args.jobs) as pool:
                 found = dict(zip(there, pool.map(lambda p: self.check(files[p], one["mode"]), there)))
+            for p, f in found.items():
+                # A rule about types stops it with either checker, so it says nothing about borrows.
+                if f.kind == INVALID and "stopped_by" in listed[p] and f" {listed[p]['stopped_by']} at " in f.why:
+                    f.kind = NOT_JUDGED
             self.report(name, {p: listed[p]["expect"] for p in there}, {
                 p: (outcome(listed[p], one.get("shared", []), f),
                     " ".join(f"{function}:{line}" for function, line in f.places) or f.why) for p, f in found.items()})
