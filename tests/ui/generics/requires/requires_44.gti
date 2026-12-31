@@ -8,5 +8,5 @@ struct Holder<T> {
   T value;
   constexpr Holder() : value(T()) {}  //~ ERROR GTI-S2029
 };
-constexpr int construct() { Holder<Virtual> holder{}; return 1; }  //~ ERROR GTI-S2057
-int main() { static_assert(construct() == 1); return 0; }
+constexpr int construct() { Holder<Virtual> holder{}; return 1; }
+int main() { static_assert(construct() == 1); return 0; }  //~ ERROR GTI-S2057
