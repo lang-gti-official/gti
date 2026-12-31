@@ -1814,6 +1814,21 @@
    "name": "own_field_in_returned_enum_ok",
    "got": "ice",
    "report": "an internal error, and only without the new checker"
+  },
+  {
+   "name": "i1480_field_through_raw_pointer_ok",
+   "got": "ice",
+   "report": "#1480"
+  },
+  {
+   "name": "i1480_field_through_raw_pointer_escapes",
+   "got": "ice",
+   "report": "#1480"
+  },
+  {
+   "name": "i1480_field_through_raw_pointer_escapes_ok",
+   "got": "ice",
+   "report": "#1480"
   }
  ],
  "new": [
