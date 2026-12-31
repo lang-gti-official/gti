@@ -4137,6 +4137,16 @@ private:
         need(positions[longer], other);
         flow(at, positions[longer], other, "a store in the callee");
       }
+    // Where the callable is for any lifetime, so is this argument.
+    for (const auto &[given, named] : shape.askedOfCall)
+      if (isCallable(region(named))) {
+        joinCallables(at, region(given), region(named), SlotKind::Value,
+                      "an argument");
+        callableFlows.back().need = true;
+      } else {
+        need(region(given), region(named));
+        flow(at, region(given), region(named), "an argument");
+      }
     // The callee takes the needs of the types in its signature as met.
     const auto keep = [&](const Typed &value) {
       meetCreationNeeds(renamed(value, positions), at);

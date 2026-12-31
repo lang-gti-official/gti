@@ -132,6 +132,9 @@ struct SignatureShape {
   // Receiver slots that only the signature of a callable names, where a
   // parameter has the lifetime that a call chooses for it.
   std::vector<std::size_t> chosenSlots;
+  // The lifetime of an argument of such a call, and the one that the type of
+  // the callable has there. If the type names one, the argument must have it.
+  std::vector<std::pair<Region, Region>> askedOfCall;
 
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;

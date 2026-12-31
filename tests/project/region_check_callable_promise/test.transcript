@@ -1,0 +1,26 @@
+// A library calls a callable with a local. Where the type of the callable asks
+// for `static`, the library is wrong, built alone and with no client in sight.
+// Where it asks for any lifetime, the library is right and a client has to
+// give a function that takes any. The error still names the library's call.
+// Today's checker, off by the variable, builds the wrong library.
+env GTI_NATIVE_BORROW_CHECK=1
+$ cd lib
+$ gti build --progress=never
+? 65
+stderr: lib.gti:7:20: error[GTI-S2045]
+stderr: lib.gti:15:12: error[GTI-S2045]
+env GTI_NATIVE_BORROW_CHECK=0
+$ gti build --progress=never
+env GTI_NATIVE_BORROW_CHECK=1
+$ cp ../variants/lib_any.gti src/lib.gti
+$ gti build --progress=never
+$ cd ../client
+$ gti run --progress=never
+$ cp ../variants/wants_static.gti src/main.gti
+$ gti build --progress=never
+? 65
+stderr: lib.gti:7:10: error[GTI-S2045]
+$ cp ../variants/wants_static_in_box.gti src/main.gti
+$ gti build --progress=never
+? 65
+stderr: lib.gti:15:12: error[GTI-S2045]

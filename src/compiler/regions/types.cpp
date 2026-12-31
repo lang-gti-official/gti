@@ -1666,6 +1666,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   // so its virtual methods do the same.
   std::vector<Region> perObject;
   std::vector<Region> perCallable;
+  std::vector<std::pair<Region, Region>> asked;
   std::unordered_map<Region, Region> objects;
   if (shape.receiver && !closure &&
       scheme.owner.kind != SchemeOwner::Kind::Constructor) {
@@ -1709,6 +1710,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         known->second = fresh();
         (kinds[i] == SlotKind::Value ? perObject : perCallable)
             .push_back(known->second);
+        if (kinds[i] != SlotKind::Value)
+          asked.emplace_back(region, known->second);
       }
       region = known->second;
     }
@@ -2151,6 +2154,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     if (positionOf[longer] != boundRegion && positionOf[shorter] != boundRegion)
       shape.declared.emplace_back(positionOf[longer], positionOf[shorter]);
   }
+  for (const auto &[given, named] : asked)
+    if (positionOf[given] != boundRegion && positionOf[named] != boundRegion)
+      shape.askedOfCall.emplace_back(positionOf[given], positionOf[named]);
   // What the result of a closure may hold is not written anywhere, and its
   // body says more than the rule for unwritten results.
   std::unordered_set<SchemeRegion> inputs;

@@ -1,0 +1,17 @@
+// The type says what the callable may ask for. That the one given here asks for
+// less does not count: the function is judged by its signature.
+//! use: the end of its storage
+import std.functional;
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+int use(std::move_only_function<int(View<static>)> f) {
+  int local = 3;
+  return f(View<_>(local));
+}
+int main() {
+  return use(std::move_only_function<int(View<static>)>(
+             [](View<_> v) -> int { return v.read(); })) - 3;
+}

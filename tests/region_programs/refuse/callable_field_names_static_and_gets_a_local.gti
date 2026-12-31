@@ -1,0 +1,13 @@
+// The same for a callable that an object keeps, and for one in a list.
+//! the end of its value
+import std.functional;
+import std.string;
+import std.string_view;
+struct Holder {
+  std::move_only_function<int(std::string_view<static>)> f;
+  int go() {
+    std::string local{"a text that is long enough to live on the heap"};
+    return this.f(local.view());
+  }
+};
+int main() { return 0; }
