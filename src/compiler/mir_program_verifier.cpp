@@ -213,14 +213,19 @@ findStoredCarrierReferences(const MirProgram &program,
 [[nodiscard]] bool
 exactRestoredBorrowFields(const MirProgram &program, const SemanticType &type,
                           const std::vector<RestoredBorrowField> &fields) {
-  const auto paths = findStoredCarrierReferences(program, type);
-  if (paths.size() != fields.size())
-    return false;
-  for (std::size_t index = 0; index < paths.size(); ++index)
-    if (paths[index].fields != fields[index].fields ||
-        paths[index].reference != fields[index].referenceType)
-      return false;
-  return true;
+  const auto exact = [&](const std::vector<MirStoredCarrierReference> &paths) {
+    return std::ranges::equal(paths, fields,
+                              [](const auto &path, const auto &field) {
+                                return path.fields == field.fields &&
+                                       path.reference == field.referenceType;
+                              });
+  };
+  if (exact(findStoredCarrierReferences(program, type)))
+    return true;
+  // That query knows no reference which only one alternative of an enum
+  // stores. A record that names every such reference is complete as well.
+  const auto inventory = findStoredCarrierReferenceInventory(program, type);
+  return inventory && exact(*inventory);
 }
 
 // Follow only executable reference publications. A summary flag or matching
@@ -360,16 +365,16 @@ payloadFieldType(const MirProgram &program, const SemanticType &owner,
   return result;
 }
 
-// constructor's initializer. The first mapping supplies the primary origin;
-// further mappings retain additional owners in the same shared loan group.
-[[nodiscard]] bool
-dependentTextPublication(const MirProgram &program,
-                         const MirInstruction &instruction,
 [[nodiscard]] std::optional<BorrowedFieldOrigin> constructorFieldOrigin(
     const MirProgram &program, const MirConstructorInstance &instance,
     const MirStoredCarrierReference &path, std::size_t depth = 0);
 
 // Each dynamically borrowed text field must be justified independently by the
+// constructor's initializer. The first mapping supplies the primary origin;
+// further mappings retain additional owners in the same shared loan group.
+[[nodiscard]] bool
+dependentTextPublication(const MirProgram &program,
+                         const MirInstruction &instruction,
                          const MirConstructorInstance &constructor) {
   if (!instruction.dependentTextPublication ||
       instruction.kind != MirInstructionKind::Construct ||
@@ -26350,7 +26355,8 @@ verifyMirProgramContracts(const MirProgram &program,
           verifyStorageType(parameter);
     }
     appendVerification(result, verifyMirCheckedIntegerFailureContracts(
-                                   failureOrigins, body, owner));
+                                   failureOrigins, body, owner,
+                                   program.requiresNativeBorrowProof()));
     if (!native) {
       appendVerification(
           result, verifyLifecycleBoundLoanContracts(
@@ -29291,7 +29297,8 @@ verifyMirProgramContracts(const MirProgram &program,
                                 });
                           });
           return constructorOwner != nullptr &&
-                 mirBodyRoutesFailureEdges(instance.body) &&
+                 mirBodyRoutesFailureEdges(
+                     instance.body, program.requiresNativeBorrowProof()) &&
                  std::none_of(
                      instance.body.dropObligations.begin(),
                      instance.body.dropObligations.end(),
@@ -29392,6 +29399,13 @@ verifyMirProgramContracts(const MirProgram &program,
               }
               return false;
             }
+            const auto *source =
+                load && load->kind == MirInstructionKind::Load &&
+                        load->operands.size() == 1 &&
+                        load->operands.front().kind == MirOperandKind::Copy
+                    ? instance.body.findPlace(load->operands.front().place)
+                    : nullptr;
+            if (block.id != instance.body.entry ||
                 value.definitionBlock != block.id || !source ||
                 source->root != MirPlaceRootKind::Binding ||
                 !source->projections.empty() || !source->initiallyAvailable ||
@@ -30385,12 +30399,22 @@ verifyMirProgramContracts(const MirProgram &program,
                 : static_cast<std::size_t>(
                       std::distance(instance.captureSymbols.begin(), capture)) +
                       1;
-        const std::optional<SemanticType> exactPlaceType =
-            exactCapture == 0
-                ? std::nullopt
-                : projectedMirType(program,
-                                   instance.captureTypes[exactCapture - 1],
-                                   place.projections);
+        std::optional<SemanticType> exactPlaceType;
+        if (exactCapture != 0) {
+          exactPlaceType = instance.captureTypes[exactCapture - 1];
+          // A captured enum's entry loan names the reference that one of its
+          // alternatives stores, as an enum parameter's does.
+          for (const auto &projection : place.projections)
+            if (exactPlaceType)
+              exactPlaceType =
+                  exactPlaceType->kind == SemanticType::Enum &&
+                          projection.kind == MirProjectionKind::Field
+                      ? payloadFieldType(program, *exactPlaceType,
+                                         projection.field)
+                      : projectedMirType(program, SemanticType(*exactPlaceType),
+                                         std::span<const MirPlaceProjection>(
+                                             &projection, 1));
+        }
         if (place.capture != exactCapture ||
             (exactCapture != 0 &&
              (place.root != MirPlaceRootKind::Symbol || !exactPlaceType ||
