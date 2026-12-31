@@ -1,0 +1,55 @@
+// A move in a branch that never runs leaves its value where it was, also when
+// another such move follows and when the branches are nested or in a loop.
+//@ run-pass
+import std.memory;
+void eat(std::unique_ptr<int> p) {}
+class Count {
+public:
+  mut int* ended = nullptr;
+  Count(mut int* ended) : ended(ended) {}
+  ~Count() {
+    unsafe { *this.ended += 1; }
+  }
+};
+void take(std::unique_ptr<Count> c) {}
+int twice() {
+  mut auto x = std::make_unique<int>(3);
+  if (false) { eat(std::move(x)); }
+  if (true) { } else { eat(std::move(x)); }
+  return *x;
+}
+int nested() {
+  mut auto x = std::make_unique<int>(3);
+  if (false) {
+    if (false) { eat(std::move(x)); }
+    eat(std::move(x));
+  }
+  if (false) { eat(std::move(x)); }
+  return *x;
+}
+int looped() {
+  mut auto x = std::make_unique<int>(3);
+  for (mut int i = 0; i < 3; i++) {
+    if (false) { eat(std::move(x)); }
+    if (false) { eat(std::move(x)); }
+  }
+  return *x;
+}
+void dropped_here(mut int* ended) {
+  mut auto x = std::make_unique<Count>(ended);
+  if (false) { take(std::move(x)); }
+  if (false) { take(std::move(x)); }
+}
+void dropped_there(mut int* ended) {
+  mut auto x = std::make_unique<Count>(ended);
+  if (false) { take(std::move(x)); }
+  if (true) { take(std::move(x)); }
+}
+int main() {
+  mut int ended = 0;
+  dropped_here(&ended);
+  if (ended != 1) { return 1; }
+  dropped_there(&ended);
+  if (ended != 2) { return 2; }
+  return twice() + nested() + looped() - 9;
+}

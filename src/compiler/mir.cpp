@@ -11724,9 +11724,10 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
   // incomplete is order-dependent: a conditional drop may initially see only
   // the inactive predecessor and reject before the active predecessor joins.
   using LifecycleEntries = std::vector<std::optional<MirLifecycleState>>;
-  const auto converge = [&](LifecycleEntries &states, bool feasible) {
-    std::queue<MirBlockId> pending;
-    pending.push(body.entry);
+  // Blocks in `settled` keep their entry state: nothing joins them.
+  const auto converge = [&](LifecycleEntries &states, bool feasible,
+                            std::queue<MirBlockId> pending,
+                            const std::vector<bool> &settled) {
     while (!pending.empty()) {
       const MirBlockId blockId = pending.front();
       pending.pop();
@@ -11738,6 +11739,8 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
           feasible ? ownershipSuccessors(body, block.terminator)
                    : successors(block.terminator);
       for (const MirBlockId successor : outgoingBlocks) {
+        if (!settled.empty() && settled[successor - 1])
+          continue;
         MirLifecycleState outgoing = state;
         if (block.terminator.kind == MirTerminatorKind::Invoke &&
             successor == block.terminator.target) {
@@ -11753,7 +11756,10 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
       }
     }
   };
-  converge(entries, false);
+  const auto convergeFromEntry = [&](LifecycleEntries &states, bool feasible) {
+    converge(states, feasible, std::queue<MirBlockId>({body.entry}), {});
+  };
+  convergeFromEntry(entries, false);
 
   // Cleanup publication is structural: a conditional temporary still needs
   // its guarded drop even when a literal makes that drop a runtime no-op.
@@ -11762,6 +11768,42 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
   // the very same obligation transfer/join rules above. Unknown conditions
   // retain both successors; no semantic flag or backend assumption is used.
   std::optional<LifecycleEntries> feasibleEntries;
+  // Source analysis checks an arm that a literal condition never enters from
+  // the state at that condition, and discards what the arm leaves. Do the same:
+  // an arm starts from the blocks that lead to it, and changes no block that
+  // was classified before it. An arm inside such an arm follows in a later
+  // round.
+  const auto enterArms = [&](LifecycleEntries &states) {
+    for (;;) {
+      std::vector<bool> settled(body.blocks.size());
+      for (std::size_t index = 0; index < settled.size(); ++index)
+        settled[index] = states[index].has_value();
+      std::queue<MirBlockId> arms;
+      for (std::size_t index = 0; index < settled.size(); ++index) {
+        if (!settled[index])
+          continue;
+        const MirBlock &block = body.blocks[index];
+        MirLifecycleState state = *states[index];
+        (void)applyInstructions(block, state, false);
+        for (const MirBlockId successor : successors(block.terminator)) {
+          if (settled[successor - 1])
+            continue;
+          MirLifecycleState outgoing = state;
+          if (block.terminator.kind == MirTerminatorKind::Invoke &&
+              successor == block.terminator.target)
+            (void)applyInvokeSuccess(block, outgoing, false);
+          if (auto &arm = states[successor - 1]; !arm)
+            arm = std::move(outgoing);
+          else
+            (void)arm->join(outgoing, std::bit_or<>{});
+          arms.push(successor);
+        }
+      }
+      if (arms.empty())
+        return;
+      converge(states, true, std::move(arms), settled);
+    }
+  };
   struct FeasibleCursor {
     MirBlockId block = 0;
     std::size_t instruction = 0;
@@ -11775,11 +11817,12 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
     if (!feasibleEntries) {
       feasibleEntries.emplace(body.blocks.size());
       (*feasibleEntries)[body.entry - 1] = initial;
-      converge(*feasibleEntries, true);
+      convergeFromEntry(*feasibleEntries, true);
+      enterArms(*feasibleEntries);
     }
     const auto &entry = (*feasibleEntries)[blockId - 1];
     if (!entry)
-      return false; // Dead/unclassified blocks retain structural validation.
+      return false; // Unclassified blocks retain structural validation.
     if (cursor.block != blockId)
       cursor = {.block = blockId, .state = *entry};
     const auto &instructions = body.blocks[blockId - 1].instructions;
