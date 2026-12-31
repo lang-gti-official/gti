@@ -1,5 +1,5 @@
 // The path with no end is not taken. A limit that is met before the constant runs is no "no".
-//! call depth exceeded
+//! Default initializers form a recursive expansion cycle
 //! native
 struct Node {
   int value;
