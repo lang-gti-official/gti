@@ -1246,6 +1246,9 @@ brk('a loan that two returns name has one value', RECORDS,
     '    if (value != 0 || !end.value)', '    if ((value != 0 && !BROKEN) || !end.value)')
 brk('a moved value counts as a copied one', RECORDS,
     'load->operands.front().kind != MirOperandKind::Copy)', '(load->operands.front().kind != MirOperandKind::Copy && !BROKEN))')
+brk('a call without an owner may return a reference without a loan', LOWERING,
+    'if (origin == 0 && nativeVerification && call.result &&',
+    'if (!BROKEN && origin == 0 && nativeVerification && call.result &&')
 
 
 order = []
@@ -1277,6 +1280,3 @@ if __name__ == "__main__":
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())
-brk('a call without an owner may return a reference without a loan', LOWERING,
-    'if (origin == 0 && nativeVerification && call.result &&',
-    'if (!BROKEN && origin == 0 && nativeVerification && call.result &&')
