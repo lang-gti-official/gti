@@ -50,9 +50,12 @@ public:
 std::optional<lang::MirProgram> analyze(const std::string &name,
                                         const std::string &source) {
   const auto root = std::filesystem::path(__FILE__).parent_path().parent_path();
-  auto result = lang::Frontend().analyze(
-      root / "cleanup-bound-mutation.gti", declarations + source,
-      {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
+  auto result =
+      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+        return lang::Frontend(options).analyze(
+            root / "cleanup-bound-mutation.gti", declarations + source,
+            {root / "stdlib/prelude.gti"}, {}, {root / "stdlib"});
+      });
   expect(result.canGenerateCode(), name + " control compiles");
   if (!result.canGenerateCode()) {
     for (const auto &diagnostic : result.diagnostics)

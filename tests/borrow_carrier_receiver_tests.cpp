@@ -16,8 +16,13 @@ lang::FrontendResult analyzeFixture(const std::string &name, bool concurrent) {
     options.target.executionProfile = lang::ExecutionProfile::Concurrent;
     options.target.runtimeCapabilities.threads = true;
   }
-  auto result = lang::Frontend(options).analyze(
-      fixture, source, {standardLibraryPrelude()}, {}, {standardLibraryRoot()});
+  auto result = gti_test::earlierRecords(
+      [&](const lang::FrontendOptions &options) {
+        return lang::Frontend(options).analyze(fixture, source,
+                                               {standardLibraryPrelude()}, {},
+                                               {standardLibraryRoot()});
+      },
+      options);
   if (!result.canGenerateCode()) {
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << name << ':' << diagnostic.primary.line << ": "

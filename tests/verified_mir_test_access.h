@@ -78,6 +78,21 @@ namespace gti_test {
          result.hirValid && result.failureMetadataValid && result.mirValid;
 }
 
+// The analysis whose loan records a test reads and damages. The program itself
+// is judged as every program is, and a refusal is what the test then gets.
+// Lowering for the lifetime check leaves out records that only the earlier
+// checker compares, so they have to come from an analysis with that one. This
+// is for loans only: a wrong instruction, place or type is refused under both.
+template <class Analyze>
+[[nodiscard]] lang::FrontendResult
+earlierRecords(const Analyze &analyze, lang::FrontendOptions options = {}) {
+  auto result = analyze(options);
+  if (!options.borrowCheck.enforce || !result.canGenerateCode())
+    return result;
+  options.borrowCheck.enforce = false;
+  return analyze(options);
+}
+
 [[nodiscard]] inline lang::MirVerificationResult
 verifyMir(const lang::MirProgram &program) {
   return program.requiresNativeBorrowProof()

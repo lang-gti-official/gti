@@ -33,8 +33,7 @@ Reading<a> clone<lifetime a>(int&<a> owner) {
   return copied;
 }
 )gti";
-  const auto positive =
-      analyzeWithStandardLibrary("borrowed-copy.gti", prefix + R"gti(
+  const std::string copies = prefix + R"gti(
 int main() {
   mut int first = 17;
   mut int second = 29;
@@ -71,7 +70,8 @@ int main() {
   second = 47;
   return 0;
 }
-)gti");
+)gti";
+  const auto positive = analyzeWithStandardLibrary("borrowed-copy.gti", copies);
   expect(positive.canGenerateCode(), "shared class and multi-origin enum "
                                      "copies retain exact dependency groups");
   if (positive.canGenerateCode()) {
@@ -81,14 +81,22 @@ int main() {
     expect(gti_test::llvmEmits(positive, lang::OptimizationLevel::O0,
                                lang::TargetInfo::host(), &error),
            "copied borrowed enums retain native representation: " + error);
+    const auto library =
+        std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
+    const auto records =
+        gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+          return lang::Frontend(options).analyze("borrowed-copy.gti", copies,
+                                                 {library / "prelude.gti"}, {},
+                                                 {library});
+        });
     std::size_t aliases = 0;
-    for (const auto &function : positive.mir.functionInstances())
+    for (const auto &function : records.mir.functionInstances())
       for (const auto &loan : function.body.loans) {
         if (loan.entry || loan.conditions.empty() || loan.carriers.size() < 2)
           continue;
         ++aliases;
         for (int mutation = 0; mutation != 4; ++mutation) {
-          auto malformed = positive.mir;
+          auto malformed = records.mir;
           auto *body = lang::findMirBody(
               malformed, {lang::MirBodyKind::Function, function.id});
           auto &changed = body->loans[loan.id - 1];

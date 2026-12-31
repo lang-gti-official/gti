@@ -17,6 +17,31 @@ lang::FrontendResult analyzeText(std::string source) {
                                   {standardLibraryRoot()});
 }
 
+// By the lifetime check, whatever the setting is: the earlier checker refuses
+// some of these programs, or refuses them for another reason.
+lang::FrontendResult judgeLifetimes(std::string source) {
+  lang::FrontendOptions options;
+  options.borrowCheck.enforce = true;
+  return lang::Frontend(options).analyze("view-fields.gti", std::move(source),
+                                         {standardLibraryPrelude()}, {},
+                                         {standardLibraryRoot()});
+}
+
+lang::FrontendResult earlierRecords(const std::string &source,
+                                    std::string_view accepted) {
+  auto result =
+      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+        return lang::Frontend(options).analyze("view-fields.gti", source,
+                                               {standardLibraryPrelude()}, {},
+                                               {standardLibraryRoot()});
+      });
+  if (!result.canGenerateCode())
+    printDiagnostics(result);
+  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
+         std::string(accepted));
+  return result;
+}
+
 const std::string kDeclarations = R"gti(
 import std.string;
 mut std::string_view kept = "";
@@ -29,15 +54,21 @@ public:
   void save() { kept = this.text; }
   std::string_view name() { return this.text; }
 };
+class Named<lifetime a> {
+public:
+  std::string_view<a> text;
+  Named(std::string_view<a> text) : text(text) {}
+  std::string_view<a> name() { return this.text; }
+};
 struct Diag {
   std::string_view text;
   int line;
 };
-class Pair {
+class Pair<lifetime a, lifetime b> {
 public:
-  std::string_view first;
-  std::string_view second;
-  Pair(std::string_view first, std::string_view second)
+  std::string_view<a> first;
+  std::string_view<b> second;
+  Pair(std::string_view<a> first, std::string_view<b> second)
       : first(first), second(second) {}
 };
 class Logged {
@@ -85,7 +116,8 @@ lang::MirInstruction &instructionAt(lang::MirProgram &program,
 }
 
 void testDependentPublication() {
-  const auto result = analyzeText(kDeclarations + R"gti(
+  const auto result = earlierRecords(
+      kDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
   Token token = Token(input.view(), 3);
@@ -99,11 +131,8 @@ int main() {
   kept = pair.second;
   return head.size() + diag.text.size() + literal.width() == 27 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "constructors and designated lists publish dynamic text locally");
+)gti",
+      "constructors and designated lists publish dynamic text locally");
   if (!result.canGenerateCode())
     return;
   const auto published = publications(result.mir);
@@ -155,7 +184,8 @@ int main() {
 }
 
 void testInferredDependentValues() {
-  const auto result = analyzeText(kDeclarations + R"gti(
+  const auto result = earlierRecords(
+      kDeclarations + R"gti(
 Token makeToken(std::string_view text) { return Token(text, 3); }
 enum Word { text(std::string_view value), none };
 int inspectInput(std::string& input) {
@@ -174,12 +204,9 @@ int main() {
   mut auto mutableToken = Token(input.view(), 4);
   return int(measure(token) + mutableToken.width()) + inspectInput(input) == 40 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "auto retains text dependencies from construction, factories, copies, "
-         "moves and payload enums");
+)gti",
+      "auto retains text dependencies from construction, factories, copies, "
+      "moves and payload enums");
   if (result.canGenerateCode()) {
     const auto published = publications(result.mir);
     expect(!published.empty(),
@@ -429,7 +456,8 @@ int main() {
 // A function or method that returns one text field of a formal or the
 // receiver relays that field's dependency to its result (L-OWN-02).
 void testFieldResults() {
-  const auto result = analyzeText(kDeclarations + R"gti(
+  const auto result = earlierRecords(
+      kDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
   Token token = Token(input.view(), 3);
@@ -440,12 +468,9 @@ int main() {
   kept = first(literal);
   return a.size() + b.size() + c.size() == 30 && kept.size() == 7 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "a returned field view depends on the value it reads; an ownerless "
-         "value's field view is ownerless");
+)gti",
+      "a returned field view depends on the value it reads; an ownerless "
+      "value's field view is ownerless");
   if (!result.canGenerateCode())
     return;
   // Each relay names one field of argument 0 or the receiver and requires
@@ -528,7 +553,8 @@ void take(Word word) {}
 )gti";
 
 void testPayloads() {
-  const auto result = analyzeText(kPayloadDeclarations + R"gti(
+  const auto result = earlierRecords(
+      kPayloadDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
   Word word = Word::text(input.view());
@@ -553,12 +579,9 @@ int main() {
   }
   return size == 20 && kept.size() == 7 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "a payload holds a local owner's dynamic text, and a switch binds a "
-         "dependent view of it");
+)gti",
+      "a payload holds a local owner's dynamic text, and a switch binds a "
+      "dependent view of it");
   if (!result.canGenerateCode())
     return;
   std::vector<Location> payloads;
@@ -624,19 +647,23 @@ int main() {
        "a nonretaining call accepts a live payload"},
       {"Word word = Word::text(std::string(\"x\").view()); switch (word) { "
        "case Word::text(value): break; case Word::count(value): break; }",
-       "GTI-S2017", "a temporary owner cannot outlive its payload"},
+       "GTI-S2045", "a temporary owner cannot outlive its payload"},
       {"Two two = Two::both(input.view(), other.view());", "GTI-S2045",
        "a payload value holds dynamic text from one owner"},
       {"Word word = Word::text(input.view()); switch (std::move(word)) { case "
        "Word::text(value): break; case Word::count(value): break; }",
-       "GTI-S2017", "a dependent payload value cannot yet be consumed"},
+       nullptr, "a payload value can be consumed while its owner lives"},
+      {"Word word = Word::text(owner.view()); owner.append(\"!\"); switch "
+       "(std::move(word)) { case Word::text(value): break; case "
+       "Word::count(value): break; }",
+       "GTI-S2017", "a payload value is not consumed after its owner changed"},
       {"Word word = Word::text(owner.view()); owner.append(\"!\"); switch "
        "(word) { case Word::text(value): break; case Word::count(value): "
        "break; }",
        "GTI-S2017", "the owner stays borrowed while the payload value is live"},
   };
   for (const auto &entry : cases) {
-    const auto rejected = analyzeText(
+    const auto rejected = judgeLifetimes(
         kPayloadDeclarations +
         "int run() { std::string input{\"token text\"}; std::string "
         "other{\"other\"}; mut std::string owner{\"owner\"}; " +
@@ -741,13 +768,14 @@ int main() {
 // relay hold the owner's text; an ownerless temporary's text field is
 // ownerless text that may be stored or returned.
 void testTemporaries() {
-  const auto result = analyzeText(kDeclarations + R"gti(
+  const auto result = earlierRecords(
+      kDeclarations + R"gti(
 std::string_view literalText() { return Token("literal", 1).text; }
 int main() {
   std::string input{"token text"};
   std::string_view field = Token(input.view(), 1).text;
   std::string_view relayed = first(Token(input.view(), 2));
-  std::string_view named = Token(input.view(), 3).name();
+  std::string_view named = Named(input.view()).name();
   uint64_t size = Token(input.view(), 4).text.size() +
                   Token(input.view(), 5).width();
   kept = Pair(input.view(), "fixed").second;
@@ -757,12 +785,9 @@ int main() {
              ? 0
              : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "a temporary's text field, relay and method relay hold its owner's "
-         "text; an ownerless temporary's field is ownerless");
+)gti",
+      "a temporary's text field, relay and method relay hold its owner's "
+      "text; an ownerless temporary's field is ownerless");
   if (!result.canGenerateCode())
     return;
   const auto found = publications(result.mir);
@@ -883,8 +908,11 @@ int main() {
        "a dependent temporary cannot reach a storing method"},
       {"keepFirst(Token(input.view(), 1));", "GTI-S2045",
        "a dependent temporary cannot reach a storing function"},
-      {"uint64_t n = Logged(input.view()).text.size();", "GTI-S2017",
-       "the temporary cleanup boundary must preserve the view"},
+      {"uint64_t n = Logged(input.view()).text.size();", nullptr,
+       "the destructor of a temporary does not end the owner of its view"},
+      {"std::string_view v = Logged(std::string(\"x\").view()).text; "
+       "uint64_t n = v.size();",
+       "GTI-S2045", "a view does not outlive the temporary owner beside it"},
       {"std::string_view v = Token(std::string(\"x\").view(), 1).text;",
        "GTI-S2045", "a temporary owner cannot outlive the field read"},
       {"std::string_view v = first(Token(owner.view(), 1)); "
@@ -892,11 +920,17 @@ int main() {
        "GTI-S2017", "the owner stays borrowed while a relayed view is live"},
   };
   for (const auto &entry : cases) {
-    const auto rejectedCase = analyzeText(
+    const auto rejectedCase = judgeLifetimes(
         kDeclarations +
         "int run() { std::string input{\"token text\"}; mut std::string "
         "owner{\"owner\"}; " +
         entry.body + " return 0; }\nint main() { return run(); }\n");
+    if (!entry.code) {
+      expect(rejectedCase.canGenerateCode() &&
+                 gti_test::verifyMir(rejectedCase.mir).valid(),
+             entry.description);
+      continue;
+    }
     expect(!rejectedCase.canGenerateCode(), entry.description);
     expect(hasDiagnosticCode(rejectedCase.diagnostics, entry.code),
            std::string(entry.description) + " (" + entry.code + ")");
@@ -918,8 +952,15 @@ int main() { return 0; }
 const std::string kPublishedDeclarations = R"gti(
 Token makeToken(std::string_view t) { return Token(t, 1); }
 Token viaHelper(std::string_view t) { return makeToken(t); }
-Pair makePair(std::string_view a, std::string_view b) { return Pair(a, b); }
+Pair<x, y> makePair<lifetime x, lifetime y>(std::string_view<x> a, std::string_view<y> b) {
+  return Pair(a, b);
+}
 Token keepsLocal(std::string_view t) { Token x = makeToken(t); return x; }
+struct Closing<lifetime a> {
+  Token<a> token;
+  Closing(Token<a> token) : token(token) {}
+  ~Closing() { kept = this.token.text.size() == 0 ? "" : "closed"; }
+};
 )gti";
 
 // A function that returns a fresh value whose text field holds one of its
@@ -927,8 +968,8 @@ Token keepsLocal(std::string_view t) { Token x = makeToken(t); return x; }
 // argument's owner there, as a constructor does. This covers generic
 // functions after substitution, such as std::make_pair and unexpected.
 void testPublishedResults() {
-  const auto result = analyzeText("import std.utility;\n" + kDeclarations +
-                                  kPublishedDeclarations + R"gti(
+  const auto result = earlierRecords(
+      "import std.utility;\n" + kDeclarations + kPublishedDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
   Token made = makeToken(input.view());
@@ -947,12 +988,9 @@ int main() {
              ? 0
              : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "a returned fresh value relays its text formal; each call publishes "
-         "its argument's owner");
+)gti",
+      "a returned fresh value relays its text formal; each call publishes "
+      "its argument's owner");
   if (!result.canGenerateCode())
     return;
   // The factories, the helper, the pair maker and the generic instances each
@@ -1030,18 +1068,15 @@ int main() {
   const auto stored = gti_test::verifyMir(retargeted);
   expect(!stored.valid(),
          "a published dependency cannot be retargeted to another field");
-  const auto twoOwners =
-      analyzeText(kDeclarations + kPublishedDeclarations + R"gti(
+  const auto twoOwners = earlierRecords(
+      kDeclarations + kPublishedDeclarations + R"gti(
 int main() {
   std::string first{"first"}; std::string second{"second"};
   Pair pair = makePair(first.view(), second.view());
   return pair.first.size() + pair.second.size() == 11 ? 0 : 1;
 }
-)gti");
-  expect(twoOwners.canGenerateCode(),
-         "a published record preserves two independent text owners");
-  if (!twoOwners.canGenerateCode())
-    printDiagnostics(twoOwners);
+)gti",
+      "a published record preserves two independent text owners");
   for (const auto &location : publications(twoOwners.mir)) {
     auto wrongSource = twoOwners.mir;
     auto &instruction = instructionAt(wrongSource, location);
@@ -1070,18 +1105,29 @@ int main() {
        "a published field is not ownerless text"},
       {"Token t = makeToken(input.view()); kept = t.text;", "GTI-S2045",
        "a published value's field is not ownerless text"},
-      {"Token t = makeToken(std::string(\"x\").view());", "GTI-S2045",
-       "a temporary owner cannot be published"},
+      {"Token t = makeToken(std::string(\"x\").view());", nullptr,
+       "a value without a destructor may be left with an ended owner"},
+      {"Closing c = Closing(makeToken(std::string(\"x\").view()));",
+       "GTI-S2045", "a destructor does not read text after its owner"},
+      {"Token t = makeToken(std::string(\"x\").view()); "
+       "uint64_t n = t.text.size();",
+       "GTI-S2045", "a value is not used after its temporary owner"},
       {"Token t = makeToken(owner.view()); owner.append(\"!\"); "
        "uint64_t n = t.text.size();",
        "GTI-S2017", "the owner stays borrowed while a published value lives"},
   };
   for (const auto &entry : cases) {
-    const auto rejectedCase = analyzeText(
+    const auto rejectedCase = judgeLifetimes(
         kDeclarations + kPublishedDeclarations +
         "int run() { std::string input{\"token text\"}; mut std::string "
         "owner{\"owner\"}; " +
         entry.body + " return 0; }\nint main() { return run(); }\n");
+    if (!entry.code) {
+      expect(rejectedCase.canGenerateCode() &&
+                 gti_test::verifyMir(rejectedCase.mir).valid(),
+             entry.description);
+      continue;
+    }
     expect(!rejectedCase.canGenerateCode(), entry.description);
     expect(hasDiagnosticCode(rejectedCase.diagnostics, entry.code),
            std::string(entry.description) + " (" + entry.code + ")");
@@ -1139,7 +1185,8 @@ Point walk(std::string_view text, int n) {
 // whose result has a text field requires ownerless text; one whose result has
 // none takes any text.
 void testPublishedResultOrder() {
-  const auto result = analyzeText(kDeclarations + kOrderDeclarations + R"gti(
+  const auto result = earlierRecords(
+      kDeclarations + kOrderDeclarations + R"gti(
 int main() {
   std::string input{"ordered"};
   Label<std::string_view> made = outerLabel(input.view());
@@ -1150,12 +1197,9 @@ int main() {
   Point point = walk(input.view(), 2);
   return made.text.size() + label.text.size() == 14 && point.y == 2 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "relays compose in any declaration order; recursion without a text "
-         "result takes dynamic text");
+)gti",
+      "relays compose in any declaration order; recursion without a text "
+      "result takes dynamic text");
   if (!result.canGenerateCode())
     return;
   const lang::MirFunctionInstance *outer = nullptr;
@@ -1267,7 +1311,8 @@ bool calls(const lang::MirBody &body, lang::HirFunctionInstanceId target) {
 }
 
 void testRecursiveRelays() {
-  const auto result = analyzeText(kRecursiveDeclarations + R"gti(
+  const auto result = earlierRecords(
+      kRecursiveDeclarations + R"gti(
 int main() {
   std::string input{"token text"};
   Token token = Token(input.view(), 3);
@@ -1285,12 +1330,9 @@ int main() {
              ? 0
              : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode(),
-         "recursive and mutually recursive functions relay a dynamic text "
-         "formal, a formal's text field and the receiver's");
+)gti",
+      "recursive and mutually recursive functions relay a dynamic text "
+      "formal, a formal's text field and the receiver's");
   if (!result.canGenerateCode())
     return;
   // Each self-recursive relay names one origin and requires no ownerless
@@ -1577,7 +1619,7 @@ int main() {
     printDiagnostics(result);
   expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
          "a container stores an ownerless value with text fields");
-  const auto rejected = analyzeText(kDeclarations + R"gti(
+  const auto stored = judgeLifetimes(kDeclarations + R"gti(
 import std.vector;
 int run() {
   std::string owner{"owner"};
@@ -1588,13 +1630,30 @@ int run() {
 }
 int main() { return run(); }
 )gti");
+  if (!stored.canGenerateCode())
+    printDiagnostics(stored);
+  expect(stored.canGenerateCode() && gti_test::verifyMir(stored.mir).valid(),
+         "a container stores a value whose owner lives longer");
+  const auto rejected = judgeLifetimes(kDeclarations + R"gti(
+import std.vector;
+int run() {
+  mut std::vector<Token> tokens{};
+  {
+    std::string owner{"owner"};
+    Token token = Token(owner.view(), 1);
+    tokens.push_back(token);
+  }
+  return int(tokens[0].width());
+}
+int main() { return run(); }
+)gti");
   expect(hasDiagnosticCode(rejected.diagnostics, "GTI-S2017") &&
              std::none_of(rejected.diagnostics.begin(),
                           rejected.diagnostics.end(),
                           [](const auto &diagnostic) {
                             return diagnostic.code.starts_with("GTI-B");
                           }),
-         "a container cannot store a value over a local owner");
+         "a container of values is not read after their owner has ended");
 }
 
 const std::string kPayloadPaths = R"gti(
@@ -1681,7 +1740,8 @@ void expectPayloadOutcome(const std::string &setup, const std::string &body,
 // observes the payload, a payload accessor relays the path, and a method
 // returning another accessor's reference composes its relay.
 void testPayloadPaths() {
-  const auto result = analyzeText(kPayloadPaths + R"gti(
+  const auto result =
+      earlierRecords(kPayloadPaths + R"gti(
 int main() {
   std::string input{"payload"};
   Line line = Line(input.view(), 3);
@@ -1700,11 +1760,8 @@ int main() {
   total = total + holder.get().size() + again.size() + token.alias().size();
   return total + uint64_t(number.again()) == 31 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
-         "dependent values observe and relay payload paths");
+)gti",
+                     "dependent values observe and relay payload paths");
   if (!result.canGenerateCode())
     return;
   // Each constructor publication designates a path through its payload enum
@@ -1854,12 +1911,12 @@ const std::string kConversions = R"gti(
 import std.optional;
 import std.string;
 mut std::string_view kept = "";
-class Token {
+class Token<lifetime a> {
 public:
-  std::string_view text;
+  std::string_view<a> text;
   int kind;
-  Token(std::string_view text, int kind) : text(text), kind(kind) {}
-  std::string_view name() { return this.text; }
+  Token(std::string_view<a> text, int kind) : text(text), kind(kind) {}
+  std::string_view<a> name() { return this.text; }
 };
 enum Word { text(std::string_view value), none };
 class Wrap {
@@ -2021,7 +2078,8 @@ int main() {
 // or through a zero-argument accessor, re-roots the argument's dependency at
 // that field to the stored path of the new value.
 void testFieldRelays() {
-  const auto result = analyzeText(kConversions + R"gti(
+  const auto result =
+      earlierRecords(kConversions + R"gti(
 int main() {
   std::string input{"relayed"};
   Token token = Token(input.view(), 1);
@@ -2037,11 +2095,8 @@ int main() {
   total = total + copy.text.size() + moved.text.size() + named.text.size();
   return total == 28 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
-         "constructors relay a formal's text field");
+)gti",
+                     "constructors relay a formal's text field");
   if (!result.canGenerateCode())
     return;
   // MIR recomputes each relayed path from the constructor's initializers.
@@ -2104,7 +2159,8 @@ int main() {
 // referent relays it: each call's result views that call's argument, as
 // `parse(std::string&)` returning `unexpected(input.view())` needs.
 void testDependentReturns() {
-  const auto result = analyzeText(kConversions + R"gti(
+  const auto result =
+      earlierRecords(kConversions + R"gti(
 int main() {
   std::string input{"returned"};
   mut uint64_t total = 0;
@@ -2133,11 +2189,8 @@ int main() {
           uint64_t(value.value());
   return total == 48 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
-         "returned values view a reference formal's referent");
+)gti",
+                     "returned values view a reference formal's referent");
   if (!result.canGenerateCode())
     return;
   // MIR checks each function's return summary against its body, and admits
@@ -2221,7 +2274,7 @@ const std::string kPayloadUses = R"gti(
 import std.optional;
 import std.string;
 mut std::string_view kept = "";
-enum Word { text(std::string_view value), none };
+enum Word<lifetime t> { text(std::string_view<t> value), none };
 mut Word keptWord = Word::none;
 void keepWord(Word word) {
   switch (word) {
@@ -2255,13 +2308,18 @@ public:
   void passOut() { keepWord(this.word); }
   void lendOut() { keepWordRef(this.word); }
   void storeOut() { keptWord = this.word; }
-  Word& wordRef() { return this.word; }
   void consume() && {
     switch (std::move(this.word)) {
     case Word::text(value): kept = value; break;
     case Word::none: break;
     }
   }
+};
+class Shown<lifetime t> {
+public:
+  Word<t> word;
+  Shown(std::string_view<t> text) : word(Word::text(text)) {}
+  Word<t>&<this> wordRef() { return this.word; }
 };
 void copyLine(Line line) {
   Word word = line.word;
@@ -2303,7 +2361,7 @@ int main() {
   line.passOut();
   line.lendOut();
   line.storeOut();
-  keepWordRef(line.wordRef());
+  keepWordRef(Shown("shown").wordRef());
   copyLine(line);
   std::move(line).consume();
   mut Box box = Box("boxed");
@@ -2423,7 +2481,8 @@ uint64_t errorWidth(expected<int, Diag>& result) {
 // a class and an expected whose error is a class, built and returned over a
 // caller's string, and read through fields and accessor references.
 void testNestedValues() {
-  const auto result = analyzeText(kNesting + R"gti(
+  const auto result =
+      earlierRecords(kNesting + R"gti(
 int main() {
   std::string input{"nested"};
   Diag diag = Diag(input.view(), 1);
@@ -2449,11 +2508,8 @@ int main() {
   keepCopy(ownerless);
   return total + uint64_t(passed.value()) == 42 ? 0 : 1;
 }
-)gti");
-  if (!result.canGenerateCode())
-    printDiagnostics(result);
-  expect(result.canGenerateCode() && gti_test::verifyMir(result.mir).valid(),
-         "nested dependent values keep their owner's text");
+)gti",
+                     "nested dependent values keep their owner's text");
   if (!result.canGenerateCode())
     return;
   // MIR recomputes each nested publication's path: a whole value stored in a
@@ -2615,7 +2671,7 @@ int main() {
 const std::string kReferenceResults = R"gti(
 import std.string;
 mut std::string_view kept = "";
-enum Word { text(std::string_view value), none };
+enum Word<lifetime t> { text(std::string_view<t> value), none };
 mut Word keptWord = Word::none;
 void keepWordRef(Word& word) {
   switch (word) {
@@ -2635,17 +2691,16 @@ void readWordRef(Word& word) {
   case Word::none: break;
   }
 }
-class Line {
+class Line<lifetime t> {
 public:
-  Word word;
-  Word other;
-  Line(std::string_view value) : word(Word::text(value)), other(Word::none) {}
-  Word& wordRef() { return this.word; }
-  Word& either(bool first) {
+  Word<t> word;
+  Word<t> other;
+  Line(std::string_view<t> value) : word(Word::text(value)), other(Word::none) {}
+  Word<t>&<this> wordRef() { return this.word; }
+  Word<t>&<this> either(bool first) {
     if (first) { return this.word; }
     return this.other;
   }
-  void keepEither() { keepWordRef(this.either(true)); }
   void showEither() {
     switch (this.either(true)) {
     case Word::text(value): std::println(value); break;
@@ -2653,7 +2708,16 @@ public:
     }
   }
 };
-Word& pickWord(Line& line) { return line.word; }
+Word<t>&<s> pickWord<lifetime t, lifetime s>(Line<t>&<s> line) {
+  return line.word;
+}
+// A method that stores what its object borrows says so in the field's type.
+class Fixed {
+public:
+  Line<static> line;
+  Fixed(Line<static> line) : line(line) {}
+  void keepEither() { keepWordRef(this.line.either(true)); }
+};
 void keepFrom(Line& line) { keepWordRef(line.either(true)); }
 void keepSwitch(Line& line) {
   switch (line.either(true)) {
@@ -2699,7 +2763,7 @@ int run() {
   keepWordRef(literal.either(true));
   keepFrom(literal);
   keepSwitch(literal);
-  literal.keepEither();
+  Fixed(literal).keepEither();
   literal.showEither();
   return 0;
 }
@@ -2781,7 +2845,7 @@ int main() { return run(); }
            Case{"Word copy = owned.either(true);", "GTI-S2045"},
            Case{"keepFrom(owned);", "GTI-S2045"},
            Case{"keepSwitch(owned);", "GTI-S2045"},
-           Case{"owned.keepEither();", "GTI-S2045"},
+           Case{"Fixed(owned).keepEither();", "GTI-S2045"},
            Case{"Word& word = owned.wordRef(); input.append(\"!\"); "
                 "switch (word) { case Word::text(value): "
                 "std::println(value); break; case Word::none: break; }",

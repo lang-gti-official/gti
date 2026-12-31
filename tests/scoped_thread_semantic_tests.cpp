@@ -27,7 +27,9 @@ void expect(bool value, std::string_view message) {
 lang::FrontendResult
 invocation(std::string body, bool concurrent = true,
            lang::FrontendPhase phase = lang::FrontendPhase::Hir,
-           bool privateDeclaration = true) {
+           bool privateDeclaration = true,
+           lang::BorrowCheckOptions borrowCheck =
+               lang::BorrowCheckOptions::fromEnvironment()) {
   const auto standardLibrary =
       std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
   const auto threadPath = standardLibrary / "std/thread.gti";
@@ -96,6 +98,7 @@ int scope_probe(mut int& first, mut int& second, mut Data& data,
     contents << fixture.str();
   lang::FrontendOptions options;
   options.stopAfter = phase;
+  options.borrowCheck = std::move(borrowCheck);
   options.target.executionProfile =
       concurrent ? lang::ExecutionProfile::Concurrent
                  : lang::ExecutionProfile::SingleThreaded;
@@ -177,7 +180,9 @@ void checkComposedAuthorities(const lang::FrontendResult &result) {
   expect(checked, "ordinary carrier exercises independent reference entries");
 }
 
-void checkScopeMir(const lang::FrontendResult &result) {
+// With `records`, `result` has the loan records that the last two checks
+// damage.
+void checkScopeMir(const lang::FrontendResult &result, bool records) {
   if (!result.mirValid)
     return;
   bool found = false;
@@ -214,12 +219,12 @@ void checkScopeMir(const lang::FrontendResult &result) {
           expect(!mutate(
                      [](auto &call) { call.scopedThreadTasks[0].adapter = 0; }),
                  "MIR rejects a scoped task without its exact adapter");
-          if (scope.scopedThreadTasks[0].dependency != 0)
+          if (records && scope.scopedThreadTasks[0].dependency != 0)
             expect(!mutate([](auto &call) {
               call.scopedThreadTasks[0].dependency = 0;
             }),
                    "MIR rejects erased borrowed task origins");
-          if (scope.scopedThreadTasks.size() > 1 &&
+          if (records && scope.scopedThreadTasks.size() > 1 &&
               scope.scopedThreadTasks[0].dependency != 0 &&
               scope.scopedThreadTasks[1].dependency != 0 &&
               body.findLoan(scope.scopedThreadTasks[0].dependency)->entry &&
@@ -236,6 +241,15 @@ void checkScopeMir(const lang::FrontendResult &result) {
     }
   }
   expect(found, "fixture contains its executable MIR parallel scope");
+}
+
+// The program as it is judged, and its loan records from the earlier checker.
+lang::FrontendResult invocationRecords(const std::string &body,
+                                       bool privateDeclaration = true) {
+  return gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+    return invocation(body, true, lang::FrontendPhase::Mir, privateDeclaration,
+                      options.borrowCheck);
+  });
 }
 
 void checkInvocations() {
@@ -268,7 +282,8 @@ void checkInvocations() {
           std::cerr << lang::MirPrinter{}.print(function.body);
     expect(result.canGenerateCode(),
            "generic source forwarding preserves borrowed task origins");
-    checkScopeMir(result);
+    checkScopeMir(result, false);
+    checkScopeMir(invocationRecords(body), true);
   }
   for (const auto &body : {"return forward_group(Write(first), Write(first));",
                            "return relay_group(Read(first), Write(first));",
@@ -295,7 +310,7 @@ void checkInvocations() {
     expect(
         result.canGenerateCode(),
         "ordinary composed entry-reference carriers retain verified MIR loans");
-    checkComposedAuthorities(result);
+    checkComposedAuthorities(invocationRecords(body, false));
   }
   const auto sharedLocals =
       invocation("auto left = Read(first); auto right = Read(first); "
@@ -377,7 +392,8 @@ void checkInvocations() {
         "scoped invocation preserves an exact verified HIR task group");
     expect(result.mirValid && gti_test::verifyMir(result.mir).valid(),
            "scoped invocation preserves verified MIR task loans and join-all");
-    checkScopeMir(result);
+    checkScopeMir(result, false);
+    checkScopeMir(invocationRecords(body), true);
     const lang::ResolvedCallInfo *selected = nullptr;
     for (const auto &declaration : result.program.declarations()) {
       const auto *space =
@@ -485,18 +501,21 @@ void checkInvocations() {
 }
 
 void checkProductionLowering() {
+  const std::string aggregateBody =
+      "expected<Record, int> result = Record(); "
+      "[[discard]] std::parallel_invoke([result]() -> void { "
+      "[[discard]] result.has_value(); }); return 0;";
   const auto aggregateTask =
-      invocation("expected<Record, int> result = Record(); "
-                 "[[discard]] std::parallel_invoke([result]() -> void { "
-                 "[[discard]] result.has_value(); }); return 0;",
-                 true, lang::FrontendPhase::Mir, false);
+      invocation(aggregateBody, true, lang::FrontendPhase::Mir, false);
   for (const auto &diagnostic : aggregateTask.diagnostics)
     std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
   expect(aggregateTask.canGenerateCode(),
          "Expected of an unrelated transferable record retains captured and "
          "flattened-pack concurrency capabilities");
-  if (aggregateTask.canGenerateCode())
-    checkScopeMir(aggregateTask);
+  if (aggregateTask.canGenerateCode()) {
+    checkScopeMir(aggregateTask, false);
+    checkScopeMir(invocationRecords(aggregateBody, false), true);
+  }
   struct DeniedCapture {
     const char *type;
     const char *code;
@@ -545,9 +564,12 @@ void checkProductionLowering() {
     source << input.rdbuf();
     const auto standardLibrary =
         fixtures.parent_path().parent_path() / "stdlib";
-    const auto result = lang::Frontend(options).analyze(
-        path, source.str(), {standardLibrary / "prelude.gti"}, {},
-        {standardLibrary});
+    const auto analyze = [&](const lang::FrontendOptions &options) {
+      return lang::Frontend(options).analyze(path, source.str(),
+                                             {standardLibrary / "prelude.gti"},
+                                             {}, {standardLibrary});
+    };
+    const auto result = analyze(options);
     for (const auto &diagnostic : result.diagnostics)
       std::cerr << name << ": " << diagnostic.code << ": " << diagnostic.message
                 << '\n';
@@ -562,7 +584,8 @@ void checkProductionLowering() {
       continue;
     }
     bool checkedPackCleanup = false;
-    for (const auto &function : result.mir.functionInstances()) {
+    const auto records = gti_test::earlierRecords(analyze, options);
+    for (const auto &function : records.mir.functionInstances()) {
       for (const auto &loan : function.body.loans) {
         const auto *source = function.body.findPlace(loan.source);
         if (!loan.entry || !loan.lifecycleBound || source == nullptr ||
@@ -571,7 +594,7 @@ void checkProductionLowering() {
                 lang::MirProjectionKind::PackElement)
           continue;
         checkedPackCleanup = true;
-        auto malformed = result.mir;
+        auto malformed = records.mir;
         auto &functions = const_cast<std::vector<lang::MirFunctionInstance> &>(
             malformed.functionInstances());
         functions[function.id - 1].body.loans[loan.id - 1].lifecycleBound =

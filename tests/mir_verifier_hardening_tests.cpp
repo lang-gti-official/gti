@@ -15,6 +15,21 @@ template <typename T> T &writable(const T &value) {
   return const_cast<T &>(value);
 }
 
+lang::FrontendResult analyzeEarlierRecords(const std::string &name,
+                                           const std::string &source) {
+  const auto library =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
+  auto result =
+      gti_test::earlierRecords([&](const lang::FrontendOptions &options) {
+        return lang::Frontend(options).analyze(
+            name, source, {library / "prelude.gti"}, {}, {library});
+      });
+  if (!result.canGenerateCode())
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+  return result;
+}
+
 // Each instruction of every function, constructor and destructor body.
 void forEachInstruction(
     const lang::MirProgram &program,
@@ -183,7 +198,7 @@ int main() {
 // Issue #1213: constructor field copies preserve the completed CFG's current
 // supplier groups instead of the prefix visible while lowering the first read.
 void checkConstructorFieldCopies() {
-  const auto frontend = analyzeWithStandardLibrary("constructor-copy.gti", R"(
+  const auto frontend = analyzeEarlierRecords("constructor-copy.gti", R"(
 class View<lifetime a> {
 public:
   int&<a> value;
@@ -461,10 +476,16 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
       "ui/borrow/constructor_field_copies/loop_local_backedge.gti";
   std::ifstream lateInput(latePath);
   const std::string lateSource{std::istreambuf_iterator<char>(lateInput), {}};
-  const auto expired =
-      analyzeWithStandardLibrary(latePath.string(), lateSource);
-  expect(!expired.canGenerateCode(),
+  expect(!analyzeWithStandardLibrary(latePath.string(), lateSource)
+              .canGenerateCode(),
          "#1213 a late local-owner store is refused");
+  // The loan of the expired owner is a record of the earlier checker.
+  lang::FrontendOptions earlier;
+  earlier.borrowCheck.enforce = false;
+  const auto library =
+      std::filesystem::path(__FILE__).parent_path().parent_path() / "stdlib";
+  const auto expired = lang::Frontend(earlier).analyze(
+      latePath.string(), lateSource, {library / "prelude.gti"}, {}, {library});
   std::size_t expiredCopies = 0;
   for (const auto &constructor : expired.mir.constructorInstances()) {
     const auto flow =
@@ -500,8 +521,7 @@ int main() { int x = 3; C<_> c{x}; return c.seen == 6 ? 0 : 1; }
   expect(expiredCopies != 0,
          "#1213 source backedge produces a known expired nonformal supplier");
 
-  const auto fields =
-      analyzeWithStandardLibrary("constructor-copy-fields.gti", R"(
+  const auto fields = analyzeEarlierRecords("constructor-copy-fields.gti", R"(
 class Pair<lifetime a, lifetime b> {
 public:
   int&<a> first;
@@ -558,8 +578,7 @@ int main() { int x=3; int y=7; C<_,_> c{Pair<_,_>(x,y)}; return c.seen-10; }
 // argument into an enum. Neither the staged value nor a secondary owner may
 // be substituted merely because another live loan has the same type.
 void checkFreshFactoryPayloadAncestry() {
-  const auto frontend =
-      analyzeWithStandardLibrary("fresh-factory-payload.gti", R"(
+  const auto frontend = analyzeEarlierRecords("fresh-factory-payload.gti", R"(
 class Pair<lifetime a, lifetime b> {
   int&<a> first; int&<b> second;
 public:
@@ -745,7 +764,7 @@ bool blamesPayload(const lang::MirProgram &program) {
 // malformed payload: that failure stays an internal error.
 void checkOverwrittenTextStoreIsNotBlamed() {
   const auto frontend =
-      analyzeWithStandardLibrary("overwritten-text-payload.gti", R"(
+      analyzeEarlierRecords("overwritten-text-payload.gti", R"(
 import std.utility;
 class One {
 public:
@@ -790,8 +809,7 @@ int main() { int x=2; auto c=wrap(x);
 // own parent, and a store into one of its fields keeps the object's proven
 // owners only while the field holds no borrow or receives literal text.
 void checkNamedCarrierPayloadAncestry() {
-  const auto frontend =
-      analyzeWithStandardLibrary("named-carrier-payload.gti", R"(
+  const auto frontend = analyzeEarlierRecords("named-carrier-payload.gti", R"(
 import std.utility;
 class Pair<lifetime a, lifetime b> {
 public:
@@ -908,7 +926,7 @@ int main() { int x=40; int y=2; auto c=wrap(x,y);
 // The object's group names the owners of those references, so the loan has to
 // keep that group, and the group has to name each of them.
 void checkResultInObjectWithSeveralReferences(const std::string &callee) {
-  const auto frontend = analyze("several-references.gti", R"(
+  const auto frontend = analyzeEarlierRecords("several-references.gti", R"(
 class Two<lifetime a, lifetime b> { public: mut int n = 1; int&<a> first; int&<b> second;
   Two(int&<a> first, int&<b> second) : first(first), second(second) {}
   static int& of(Two<_, _>& own) { return own.n; } };
@@ -969,7 +987,7 @@ int main() { int x=3; int y=4; int z=5; Two<_, _> own{x, y}; Two<_, _> other{y, 
 // A complete mixed enum result keeps the declaration's shared alternatives,
 // not just the mutable formal's primary permission or the attached claim.
 void checkMixedEnumResultContracts() {
-  const auto frontend = analyzeWithStandardLibrary("mixed-enum-result.gti", R"(
+  const auto frontend = analyzeEarlierRecords("mixed-enum-result.gti", R"(
 enum Pair<lifetime a> { pair(int&<a> first, mut int&<a> second) };
 Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
   return Pair<a>::pair(first, second);
@@ -1210,8 +1228,7 @@ void checkProvenanceOnlyCarrierOwners() {
 // The result must preserve the complete current group, not the descriptor or
 // another same-typed owner, and the staged read must remain exact and live.
 void checkJoinedTextSupplierOwners() {
-  const auto frontend =
-      analyzeWithStandardLibrary("joined-text-suppliers.gti", R"(
+  const auto frontend = analyzeEarlierRecords("joined-text-suppliers.gti", R"(
 import std.string;
 int inspect(std::string_view& value) { return int(value.size()); }
 int selected(bool choose) {
@@ -1457,7 +1474,7 @@ int main() { return selected(true) + selected(false) - 14; }
 // introduce a way to drop or redirect an alternative's dependency.
 void checkJoinedTextAlternativeOwners() {
   const auto frontend =
-      analyzeWithStandardLibrary("joined-text-alternatives.gti", R"(
+      analyzeEarlierRecords("joined-text-alternatives.gti", R"(
 import std.string;
 int inspect(std::string_view& value) { return int(value.size()); }
 int selected(bool choose) {
@@ -1536,7 +1553,7 @@ int main() { return selected(true) + selected(false) - 4; }
 // body's view, as a reference formal is to its caller's: its shell loan keeps
 // that capture's own abstract text entry, never another capture's.
 void checkBorrowCaptureTextEntries() {
-  const auto frontend = analyzeWithStandardLibrary(
+  const auto frontend = analyzeEarlierRecords(
       "capture-text-entries.gti",
       "import std.string;\n"
       "int main() {\n"
@@ -1586,7 +1603,7 @@ void checkBorrowCaptureTextEntries() {
 // A fresh text result borrows the selected view binding and retains exactly
 // its stored owner, even if another parameter has the same type.
 void checkTextReferenceOwners() {
-  const auto frontend = analyzeWithStandardLibrary(
+  const auto frontend = analyzeEarlierRecords(
       "text-reference-owners.gti",
       "import std.memory;\n"
       "bool inspect(std::string_view a, std::string_view b) {\n"
@@ -1631,7 +1648,7 @@ void checkTextReferenceOwners() {
 // itself and keeps the owner its Stored loan protects, under that loan. The
 // closure's loan must name both; dropping or redirecting the owner fails.
 void checkBorrowedShellCaptureOwners() {
-  const auto frontend = analyzeWithStandardLibrary(
+  const auto frontend = analyzeEarlierRecords(
       "capture-shell-owners.gti",
       "import std.string;\n"
       "int main() {\n"
@@ -1682,7 +1699,7 @@ void checkBorrowedShellCaptureOwners() {
 }
 
 void checkNamedEnumPayloadOrigins() {
-  const auto frontend = analyzeWithStandardLibrary("named-enum-payload.gti", R"(
+  const auto frontend = analyzeEarlierRecords("named-enum-payload.gti", R"(
 import std.utility;
 enum Inner<lifetime a> { none, pair(int&<a> first, int&<a> second) };
 enum Outer<lifetime a> { none, wrapped(Inner<a> value) };
@@ -1876,7 +1893,7 @@ int main() { int first = 3; int second = 7; auto outer = nested(first, second); 
 // publishes the formal's entry Stored group as its stored dependency, from
 // the formal's Parameter loan, which retires at once. Each fact is required.
 void checkStoredCarrierReferenceReturns() {
-  const auto frontend = analyzeWithStandardLibrary(
+  const auto frontend = analyzeEarlierRecords(
       "stored-carrier-reference-return.gti",
       "class Box { public: mut int n; Box(int n) : n(n) {} };\n"
       "class X { public: Box& b; X(Box& b) : b(b) {}\n"
