@@ -2094,13 +2094,13 @@ private:
   }
 
   // Adds the steps from an object to the base that declares the field. False
-  // if neither its class nor a base of it does: such a field would seem to be
-  // memory of its own.
+  // if neither its class nor a base of it does, or the program does not have
+  // the class: such a field would seem to be memory of its own.
   bool throughBases(const SemanticType &type, SymbolId field,
                     std::vector<Projection> &path) const {
     const auto owner = program.findClassByType(type);
     if (owner == program.classInstances().end())
-      return true;
+      return false;
     const auto &classes = hir.classInstances();
     const auto declares = [&](HirClassInstanceId id) {
       return id != 0 && id <= classes.size() && classes[id - 1].id == id &&
