@@ -3205,6 +3205,12 @@ captured values alone preserves the type. Separate lambda expressions
 remain distinct even with identical bodies. A function item, an unresolved
 signature or a missing source identity still causes static rejection.
 The identity is internal to a build and cannot be supplied by the caller.
+It contains no lifetimes. So every lifetime of the requested type must be
+`static`, as the upcast asked, and a generic function that downcasts to its type
+parameter `D` needs `requires outlives<D, static>`. A type argument with a
+callable that takes or returns a borrow, such as
+`Handler<std::function_ptr<void(std::string_view)>>`, has no identity and is
+rejected; a class of its own with that callable as a field has one.
 
 Shared handles can cross threads only when `T` is both transfer-capable and
 share-capable: another thread can perform the last release. Atomic reference

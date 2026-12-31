@@ -1188,11 +1188,20 @@ private:
   }
 
   // A `requires` clause about a type argument holds for the argument that the
-  // call names, also if no value has that type.
+  // call names, also if no value has that type. A result whose type names the
+  // same parameter has these very lifetimes, so it is held to the clause like
+  // any other value.
   void showNeeds(const SignatureShape &signature,
-                 const std::unordered_set<Region> &shown) {
+                 const std::unordered_set<Region> &shown,
+                 const std::vector<Region> &positions = {}) {
+    const auto inResult = [&](Region region) {
+      return !positions.empty() && signature.result &&
+             !isCallable(positions[region - 1]) &&
+             std::ranges::find(signature.result->regions, region) !=
+                 signature.result->regions.end();
+    };
     if (std::ranges::any_of(signature.hidden, [&](Region region) {
-          return !shown.contains(region);
+          return !shown.contains(region) && !inResult(region);
         }))
       unsupported("a requirement on a type argument that the call does not "
                   "show");
@@ -4569,9 +4578,11 @@ private:
                  std::pair<MirBodyKind, std::size_t> callee,
                  const SemanticType &returned, Point at) {
     const std::vector<Region> positions = applySignature(signature, callee, at);
-    showNeeds(signature, callee.first == MirBodyKind::Function
-                             ? writeCall(instruction, signature, positions, at)
-                             : std::unordered_set<Region>{});
+    showNeeds(signature,
+              callee.first == MirBodyKind::Function
+                  ? writeCall(instruction, signature, positions, at)
+                  : std::unordered_set<Region>{},
+              positions);
     std::size_t next = 0;
     if (instruction.receiver) {
       if (signature.receiver) {
