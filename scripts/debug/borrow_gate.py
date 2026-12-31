@@ -112,7 +112,8 @@ FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", 
 RANK = {RIGHT: 0, DECIDED: 0, REFUSED_BOTH: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
 NEVER_KNOWN = (INVALID, CRASH, ACCEPTED)
 PAST, BESIDE = "past-refusal ", "beside-error "
-NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop"
+NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop", \
+    "the object that the method consumes", "a called body's access, in code that another part of the program chooses", "a receiver after its arguments"
 REASON = re.compile(r" (without|not|that|whose|its|with|between|of a mutable global|through a callable|async|too|from a|into a"
                     r"|lost|joins|malformed|crosses|missing|written|before|known)\b|\b(async|intrinsic|operation|aggregate|cursor) ?|"
                     r"deref|function pointer|element of|index of|update of")
@@ -216,6 +217,26 @@ def source_reasons(folder: Path) -> dict[str, str]:
             if re.match(r"(an?|the|operands|needs|every) ", whole) and REASON.search(whole) and whole not in NAMES:
                 found.setdefault(whole.rstrip(": "), file.name)
     return found
+
+
+def forged_reasons(folder: Path) -> dict[str, str]:
+    """The reasons that a unit case reaches by changing a fact of a real program, with the name of the case."""
+    found = {}
+    for file in sorted((folder / "unit").glob("region_unreached_*.cpp")):
+        text = re.sub(r'"\s*\n\s*"', "", file.read_text(encoding="utf-8"))
+        for case in re.split(r"\nGTI_UNIT_TEST\(", text)[1:]:
+            if reason := re.search(r'forged\(\s*"([^"]+)"', case):
+                found[reason.group(1).strip()] = case[:case.index(")")]
+    return found
+
+
+def tested_reasons(folder: Path) -> str:
+    """What the unit cases name, and what the programs of `region_programs` have to be told."""
+    units = [re.sub(r'"\s*\n\s*"', "", file.read_text(encoding="utf-8")) for file in sorted((folder / "unit").glob("region_*.cpp"))
+             if not file.name.startswith("region_unreached_")]
+    wanted = [line for file in sorted((folder / "region_programs").rglob("*.gti"))
+              for line in file.read_text(encoding="utf-8").splitlines() if line.startswith("//!")]
+    return "\n".join(units + wanted)
 
 
 # Native RFC diagnostics are accepted only by explicit strict replay.
@@ -563,16 +584,19 @@ class Gate:
               + (f", not: {'; '.join(gone)}" if gone else ""))
         # Every reason needs a program or a unit test: each one has to stop the compiler later.
         source = source_reasons(self.args.source / "src/compiler/regions")
-        tests = "".join(re.sub(r'"\s*\n\s*"', "", file.read_text(encoding="utf-8"))
-                        for file in sorted((self.args.source / "tests/unit").glob("region_*.cpp")))
+        tests, forged = tested_reasons(self.args.source / "tests"), forged_reasons(self.args.source / "tests")
+        proven = set(listed["forged"]["proven"])
         programs = [one["reason"] for one in listed["reasons"]]
         open_ = {text: file for text, file in source.items()
                  if text not in tests and not any(text in reason or reason in text for reason in programs)}
+        cases_ = open_.keys() & forged.keys()
+        open_ = {text: file for text, file in open_.items() if text not in cases_}
         explained = {text for group in listed["no_program"] for text in group["reasons"]}
-        print(f"  {len(source)} reasons in the source: {len(source) - len(open_)} with a program or a unit test, "
-              f"{len(open_)} with neither, {len(open_.keys() - explained)} of them without an explanation")
+        print(f"  {len(source)} reasons in the source: {len(source) - len(open_) - len(cases_)} with a program or a test, "
+              f"{len(cases_ & proven)} with a forged case that fails without the reason, {len(cases_ - proven)} with one that nobody tried so, "
+              f"{len(open_)} with an explanation only or nothing, {len(open_.keys() - explained)} of them without an explanation")
         for group in listed["no_program"]:
-            print(f"    {len(open_.keys() & set(group['reasons']))}: {group['why']}")
+            print(f"    {len(open_.keys() & set(group['reasons']))}{'' if group['read'] else ' (its code was not read again)'}: {group['why']}")
         if source and (stale := sorted(explained - open_.keys())):
             print(f"    explained, but gone from the source or tested: {'; '.join(stale)}")
         explained_open = explained & open_.keys()
@@ -583,6 +607,8 @@ class Gate:
             print(f"    {file}: {texts}: " + "; ".join(text for text, where in open_.items() if where == file))
         self.evidence["negative probes"] = {"active": reached, "not_reproduced": gone, "resolved_with_replay": resolved}
         # A resolved reason is not required to remain unsupported.
+        if source and (lost := sorted(proven - forged.keys())):
+            self.problems.append(f"unproven: a forged case is gone: {'; '.join(lost)}")
         if self.strict:
             self.problems += [f"unproven: active reason not exercised: {reason}" for reason in gone if reason in source or reason not in resolved]
             self.problems += [f"unproven: no executable evidence for {reason}" for reason in sorted(open_)]

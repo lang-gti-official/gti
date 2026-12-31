@@ -1,0 +1,9 @@
+// #1746: The base is the generic form, which has the operator.
+//@ run-pass
+namespace demo {
+class Base<T> { public: Base() {} int operator[](int i) { return i; } };
+class Derived<T> : public Base<T> { public: Derived() : Base<T>() {} };
+}
+class demo::Base<bool> { public: int other = 9; Base() {} };
+int use(demo::Derived<int>& d) { return d[0]; }
+int main() { demo::Derived<int> d{}; return use(d); }

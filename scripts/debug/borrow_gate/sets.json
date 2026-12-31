@@ -84,6 +84,8 @@
  {"set": "static_in_signature", "mode": "all", "about": "A signature writes `static` in a type argument, a default or a stored callable.",
   "programs": {
    "base_method_default": {"expect": "accept"},
+   "method_result_of_a_global_ok": {"expect": "accept"},
+   "override_result_ok": {"expect": "accept", "stopped_by": "GTI-S2042"},
    "callable_alias": {"expect": "reject", "in": ["run"]},
    "callable_type": {"expect": "reject", "in": ["run"]},
    "class_lifetime_argument": {"expect": "reject", "in": ["Own::run"]},
@@ -799,7 +801,7 @@
    "size": {"expect": "accept"},
    "static_assert": {"expect": "accept"}
   }},
- {"set": "stops_at_a_guard", "mode": "all,past-refusals", "about": "Ordinary forms of tests/ui at which the checker stops with a reason that reads like a defence against wrong MIR: one closure called with two types, a temporary in a field initializer, an update in a loop condition, a class specialized for a reference, a callable that gives text.",
+ {"set": "stops_at_a_guard", "mode": "all,past-refusals", "about": "Ordinary forms of tests/ui at which the checker stops with a reason that reads like a defence against wrong MIR: one closure called with two types, a temporary in a field initializer, an update in a loop condition, a class specialized for a reference, a class whose pattern names a type parameter twice, a callable that gives text.",
   "programs": {
    "callable_gives_text_dead": {"expect": "reject", "in": ["main"]},
    "callable_gives_text_ok": {"expect": "accept"},
@@ -811,6 +813,10 @@
    "field_from_temporary_ok": {"expect": "accept"},
    "loop_condition_changes_borrowed": {"expect": "reject", "in": ["main"]},
    "loop_condition_ok": {"expect": "accept"},
+   "pattern_names_a_parameter_twice_changed": {"expect": "reject", "in": ["main"]},
+   "pattern_names_a_parameter_twice_in_a_signature_ok": {"expect": "accept"},
+   "pattern_names_a_parameter_twice_ok": {"expect": "accept"},
+   "pattern_names_two_parameters_ok": {"expect": "accept"},
    "reference_type_changed": {"expect": "reject", "in": ["main"]},
    "reference_type_method_changed": {"expect": "reject", "in": ["main"]},
    "reference_type_method_ok": {"expect": "accept"},
@@ -921,5 +927,18 @@
    "static_async_method_ok": {"expect": "accept"},
    "async_generic_function_bad": {"expect": "reject", "in": ["main"]},
    "async_generic_function_ok": {"expect": "accept"}
+  }},
+ {"set": "result_of_the_receiver", "mode": "all,past-refusals", "about": "A method returns the text of a field and names no lifetime for it, so the text ends with the object. Today's checker follows it to its owner and compiles all of these: they stop at the switch. rustc 1.99.0 refuses a translation of each. `_ok` names the field's lifetime, and rustc accepts it.",
+  "programs": {
+   "argument_passed_on": {"expect": "reject", "in": ["main"]},
+   "argument_passed_on_ok": {"expect": "accept"},
+   "argument_stored": {"expect": "reject", "in": ["main"]},
+   "argument_stored_ok": {"expect": "accept"},
+   "argument_for_static": {"expect": "reject", "in": ["main"]},
+   "argument_for_static_ok": {"expect": "accept"},
+   "temporary_passed_on": {"expect": "reject", "in": ["main"]},
+   "temporary_passed_on_ok": {"expect": "accept"},
+   "temporary_stored": {"expect": "reject", "in": ["main"]},
+   "temporary_stored_ok": {"expect": "accept"}
   }}
 ]

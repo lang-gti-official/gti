@@ -369,6 +369,35 @@ class Judge(unittest.TestCase):
                 "a drop without its place": "body.cpp",
                 "a virtual method that relates the lifetimes of its type arguments": "body.cpp"})
 
+    def test_a_reason_counts_as_tested_by_a_unit_case_or_a_program(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in (("unit/region_x.cpp", 'check("a drop "\n      "without its place");'),
+                               ("unit/other.cpp", '"a task without its value"'),
+                               ("region_programs/refuse/x.gti", "//! a task that holds a callable\n// a waker that borrows\n")):
+                (Path(folder) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(folder) / name).write_text(text, encoding="utf-8")
+            found = gate.tested_reasons(Path(folder))
+            self.assertIn("a drop without its place", found)
+            self.assertIn("a task that holds a callable", found)
+            self.assertNotIn("a task without its value", found)
+            self.assertNotIn("a waker that borrows", found)
+
+    def test_a_forged_case_is_not_a_program(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "unit").mkdir()
+            (Path(folder) / "unit/region_unreached_x.cpp").write_text(
+                '\nGTI_UNIT_TEST(one) {\n  return forged("a drop "\n      "without its place", x);\n}\nGTI_UNIT_TEST(two) { return 0; }\n',
+                encoding="utf-8")
+            self.assertEqual(gate.forged_reasons(Path(folder)), {"a drop without its place": "one"})
+            self.assertNotIn("a drop without its place", gate.tested_reasons(Path(folder)))
+
+    def test_each_forged_case_is_listed_and_still_there(self) -> None:
+        listed = json.loads(gate.UNPROVEN.read_text(encoding="utf-8"))
+        forged = gate.forged_reasons(gate.ROOT / "tests")
+        self.assertLessEqual(set(listed["forged"]["proven"]), forged.keys())
+        explained = {text for group in listed["no_program"] for text in group["reasons"]}
+        self.assertFalse(explained & forged.keys())
+
     def test_a_rejection_counts_at_its_place(self) -> None:
         at = lambda *places: Found("reject", list(places))
         for expected, found, said in (

@@ -3,8 +3,15 @@
 #include "../../src/compiler/regions/problem.h"
 #include "unit_test.h"
 
+#include <string_view>
+
 GTI_UNIT_TEST(region_observed_loan_holdings) {
   using namespace lang::regions;
+  const auto wrong = [](const Problem &problem, const Solution &solution,
+                        std::string_view reason) {
+    const auto found = verifySolution(problem, solution);
+    return found && found->contains(reason);
+  };
   Problem problem;
   problem.blocks = {{0, 2, {}}};
   problem.pointCount = 3;
@@ -17,7 +24,7 @@ GTI_UNIT_TEST(region_observed_loan_holdings) {
       solution.batches[0].holdings.empty())
     return 1;
   solution.batches.clear();
-  if (!verifySolution(problem, solution))
+  if (!wrong(problem, solution, "an observed borrow was not solved"))
     return 2;
   problem.loans[0].observe = false;
   solution = solve(problem);
@@ -41,14 +48,15 @@ GTI_UNIT_TEST(region_observed_loan_holdings) {
   if (!verifySolution(callers, empty))
     return 5;
   solution.batches.clear();
-  if (!verifySolution(callers, solution))
+  if (!wrong(callers, solution, "an observed caller lifetime was not solved"))
     return 7;
   callers.flows.clear();
   solution = solve(callers);
   if (verifySolution(callers, solution) || solution.batches.empty())
     return 8;
   solution.batches[0].holdings.clear();
-  if (!verifySolution(callers, solution))
+  if (!wrong(callers, solution,
+             "an observed caller source is not accounted for"))
     return 9;
   callers.regions[1].observe = false;
   solution = solve(callers);

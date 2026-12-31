@@ -1,0 +1,8 @@
+// #1480: A reference read through a raw pointer is kept longer than the number it refers to.
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int main() {
+  int o = 0;
+  mut V<_> out{o};
+  { int k = 1; mut V<_> v{k}; unsafe { V<_>* p = &v; out = V<_>(p->n); } }
+  return out.n;
+}

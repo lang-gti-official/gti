@@ -1,0 +1,4 @@
+// #1480: A raw pointer reads a reference field of the object behind it.
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+int read(V<_>* p) { unsafe { return p->n; } }
+int main() { int k = 0; mut V<_> v{k}; return read(&v); }

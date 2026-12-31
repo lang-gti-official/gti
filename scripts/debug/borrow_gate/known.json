@@ -1094,11 +1094,16 @@
   "lambda_parameter": "rejected elsewhere",
   "method_default": "unsupported",
   "method_default_empty_list": "unsupported",
-  "static_method_default": "unsupported"
+  "static_method_default": "unsupported",
+  "method_result_of_a_global_ok": "wrongly rejected",
+  "override_result_ok": "not judged"
  },
  "stops_at_a_guard": {
   "callable_gives_text_dead": "rejected elsewhere",
-  "callable_gives_text_ok": "wrongly rejected"
+  "callable_gives_text_ok": "wrongly rejected",
+  "pattern_names_a_parameter_twice_changed": "unsupported",
+  "pattern_names_a_parameter_twice_in_a_signature_ok": "unsupported",
+  "pattern_names_a_parameter_twice_ok": "unsupported"
  },
  "task_signature_widened": {
   "function_argument_narrowed": "wrongly rejected",
