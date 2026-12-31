@@ -7329,6 +7329,63 @@ int early(mut gti_internal::unique_owner<int> owner,
 )");
 }
 
+// An operation that empties or fills a storage ends the object in it, so no
+// borrow of that object may be in use.
+// Changed: std/array.gti is a library that uses the storage itself. No program
+// gets there: `gti_internal` belongs to the standard library, and there only
+// std/polymorphic.gti uses the storage, as a private field. What it lends
+// borrows the whole object, and what changes the storage takes that mutably.
+// Two rules see it, the access of the operation (regions/body.cpp:5404) and the
+// end of the old object (`destroyPart`). The case fails when both are broken.
+GTI_UNIT_TEST(region_check_replaced_in_a_storage) {
+  return check("replaced in a storage",
+               "import std.array;\nint main() { return 0; }\n",
+               {{"emptied", rejected, "conflicts with a borrow"},
+                {"filled", rejected, "conflicts with a borrow"},
+                {"read", accepted}},
+               {},
+               R"(export module array;
+import std.polymorphic;
+namespace std {
+class Shape {
+public:
+  Shape() {}
+  virtual int area() { return 0; }
+};
+class Square : public Shape {
+  int side;
+public:
+  Square(int side) : Shape(), side(side) {}
+  int area() override { return this.side; }
+};
+int emptied() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  Shape& seen = gti_internal::polymorphic_storage_read(slot);
+  gti_internal::polymorphic_storage_reset(slot);
+  return seen.area();
+}
+int filled() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  Shape& seen = gti_internal::polymorphic_storage_read(slot);
+  gti_internal::polymorphic_storage_construct(slot, Square(3));
+  return seen.area();
+}
+int read() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  int seen = gti_internal::polymorphic_storage_read(slot).area();
+  gti_internal::polymorphic_storage_reset(slot);
+  return seen;
+}
+}
+)");
+}
+
 // The two views exchange what they borrow.
 GTI_UNIT_TEST(region_check_swapped_texts) {
   return check("swapped texts", R"(

@@ -397,7 +397,8 @@ brk('two members of a forged union are apart', BODY, '                          
 brk('a skipped place goes unnoticed', BODY, '    if (named && !used &&\n', '    if (!BROKEN && named && !used &&\n')
 brk('a destination that nothing fills goes unnoticed', BODY, '    if (instruction.destination && !filled &&\n', '    if (!BROKEN && instruction.destination && !filled &&\n')
 brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
-    unnoticed='a union member is a step of its own kind, and a payload is only used through the reference of a pattern')
+    unnoticed='a union member is no `Part`, so nothing in it is lent. Without both, '
+    'region_check_alternative_consumption fails')
 
 brk('a function pointer hides what its function needs', BODY,
     '    if (kind == IntrinsicKind::FunctionPointerFromItem) {', '    if (!BROKEN && kind == IntrinsicKind::FunctionPointerFromItem) {')
@@ -435,6 +436,7 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
     '                         return step.kind == Projection::Kind::Part;', '                         return BROKEN || step.kind == Projection::Kind::Part;')
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('an update in place is no access', BODY,
     '      access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment");', '      if (!BROKEN) { access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment"); }')
 brk('a reference read from a payload is no access', BODY,
@@ -443,10 +445,12 @@ brk('a reference moved out of a payload is no access', BODY,
     '    case PayloadExtractionKind::TransferReference:\n      access(', '    case PayloadExtractionKind::TransferReference:\n      if (!BROKEN) access(')
 brk('an operation that replaces the object in a storage is no access', BODY,
     '          access(at, *holder, AccessKind::Exclusive, "a construction");', '          if (!BROKEN) access(at, *holder, AccessKind::Exclusive, "a construction");',
-    'only the standard library can name these operations, and the class that does keeps no borrow of its private storage')
+    unnoticed='the end of the old object is an access, too. Without both, '
+    'region_check_replaced_in_a_storage fails')
 brk('a consumed object lends what one of its alternatives holds', BODY,
     '    if (!consuming || place.alternative ||', '    if (!consuming || (!BROKEN && place.alternative) ||',
-    unnoticed='no program borrows from a payload but through the reference of a pattern')
+    unnoticed='a union member is no `Part`, so nothing in it is lent. Without both, '
+    'region_check_alternative_consumption fails')
 brk('the end of a consumed object is not looked for', BODY,
     '        !destroyed(object->storage))', '        !BROKEN && !destroyed(object->storage))')
 brk('what a closure writes in its signature is not described', WRITTEN,
@@ -814,6 +818,8 @@ brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
 brk('global: a destructor behind a base is not run', GLOBALS,
     '        if (!mirDropHasPolymorphicCleanup(type))\n', '        if (BROKEN || !mirDropHasPolymorphicCleanup(type))\n')
 brk('global: an operation that runs user code runs none', GLOBALS, '            if (effects(instruction.intrinsic).invokesUserCode)\n', '            if (!BROKEN && effects(instruction.intrinsic).invokesUserCode)\n')
+# No test of the rule. What catches it is a valid program that is refused today
+# (thread_starts_under_a_borrow_of_a_thread_local.gti, issue 1715).
 brk('global: a synchronized call runs no user code', GLOBALS, '          if (effects(instruction.synchronization.kind).invokesUserCode)', '          if (!BROKEN && effects(instruction.synchronization.kind).invokesUserCode)')
 
 brk('global: a foreign call loses its linked callback family', GLOBALS,
@@ -935,6 +941,7 @@ brk('a mutable global lends for ever', BODY, '        if (!declaration || declar
 brk('nothing runs during a suspension', GLOBALS, '  for (const Point at : body.suspensions)\n', '  for (const Point at : BROKEN ? std::vector<Point>{} : body.suspensions)\n')
 brk('global: a refused borrow is not told', GLOBALS, '          } else if (!refused && !std::ranges::all_of', '          } else if (!BROKEN && !refused && !std::ranges::all_of')
 brk('global: what a raw pointer leads to is always unknown', GLOBALS, '                      return step.kind == Projection::Kind::Raw;', '                      return BROKEN || step.kind == Projection::Kind::Raw;')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;')
 brk('a global is a local variable of its initializer', BODY, '    if (body.kind != MirBodyKind::Module ||\n', '    if (BROKEN || body.kind != MirBodyKind::Module ||\n')
 brk('a constant that names a callable fits one lifetime', BODY, '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);', '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);\n        if (BROKEN)\n          value.regions.assign(value.regions.size(), staticRegion);')
@@ -1018,7 +1025,9 @@ brk("a hidden object only gives", TYPES,
 brk('a thread\'s function is judged before it', CHECK, '        if (task.sourceBody == address) {', '        if (!BROKEN && task.sourceBody == address) {')
 brk('async: a task\'s body returns the task', BODY, '        declaredResult = types.argument(declaredResult, 0);', '        if (!BROKEN) declaredResult = types.argument(declaredResult, 0);')
 brk('async: a finished task is not empty', BODY, '    if (taken->contains(current))\n      return true;', '    if (!BROKEN && taken->contains(current))\n      return true;')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('async: every move of a task empties it', BODY, 'MirPlaceRootKind::Binding && explicitMove &&', 'MirPlaceRootKind::Binding && (BROKEN || explicitMove) &&')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('async: every move empties its variable', BODY, '        types.isTask(source->type))', '        (BROKEN || types.isTask(source->type)))')
 brk('async: a callable\'s task is one for all calls', TYPES, '    if (callable || (dispatched && isParameter(scheme.result->erased))) {', '    if (!BROKEN && (callable || (dispatched && isParameter(scheme.result->erased)))) {')
 brk('async: a new task holds nothing', TYPES, '            bounds.emplace_back(input.regions[i], made);', '            if (!BROKEN) bounds.emplace_back(input.regions[i], made);')
@@ -1053,7 +1062,9 @@ brk('restored: a read-only object cannot be replaced', BODY, '                  
 brk('override: a call does not ask for the override\'s needs', CHECK, '          if (const auto bases = dispatchNeeds(', '          if (const auto bases = BROKEN ? std::nullopt : dispatchNeeds(')
 brk('override: a bound slot may differ', OVERRIDE, '        if (position != seen[i])\n          return fail(', '        if (!BROKEN && position != seen[i])\n          return fail(')
 brk('override: the object itself may be bound', OVERRIDE, '            shape.receiver->regions.front() == boundRegion)))', '            (!BROKEN && shape.receiver->regions.front() == boundRegion))))')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('override: every relation can be asked for', OVERRIDE, '                                   : base.inferableOutlives(first, second));', '                                   : BROKEN || base.inferableOutlives(first, second));')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)')
 
 # --- types that name no value
@@ -1155,6 +1166,7 @@ brk('a member in a constant condition is noted', WRITTEN,
     '      if (!constant.contains(name))', '      if (BROKEN || !constant.contains(name))')
 brk('only the condition of an `if constexpr` is constant', WRITTEN,
     '      if (const auto *assertion = stmtAs<StaticAssertDecl>(original))', '      if (const auto *assertion = BROKEN ? nullptr : stmtAs<StaticAssertDecl>(original))')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('the condition of every `if` is constant', WRITTEN,
     '          branches && branches->isConstexpr())\n        addConstant', '          branches && (BROKEN || branches->isConstexpr()))\n        addConstant')
 brk('a closure in a constant condition is a part of it', WRITTEN,
@@ -1172,6 +1184,7 @@ brk('a function has to judge the closures of its `thread_local` variables', CHEC
     '      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())\n        addJudged(', '      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())\n        if (!BROKEN) addJudged(')
 brk('a default argument has the names of its call', WRITTEN,
     '        called ? place->second : owner, *value.source, fresh);', '        !BROKEN && called ? place->second : owner, *value.source, fresh);')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('a variable in a default argument has the names of the call', WRITTEN,
     'schemes.writtenLocalType(called ? place->second : owner,', 'schemes.writtenLocalType(!BROKEN && called ? place->second : owner,')
 brk('a default argument that runs another one has the names for both', WRITTEN,
