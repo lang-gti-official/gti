@@ -1,0 +1,18 @@
+// The same with a global in both places, which `static` allows.
+//! native
+import std.functional;
+int zero = 0;
+void ignore(int& x) {}
+class Sink<lifetime a> {
+public:
+  std::function_ptr<void(int&<a>)> call;
+  Sink(std::function_ptr<void(int&<a>)> call) : call(call) {}
+};
+Sink<a> none<lifetime a>(int&<a> seed) { return Sink<a>(std::function_ptr<void(int&<a>)>(ignore)); }
+int put<lifetime a>(int&<a> x, Sink<a> sink = none<static>(zero)) { return x; }
+int run() {
+  thread_local int once = put(zero);
+  int local = 1;
+  return put(zero) + once;
+}
+int main() { return run() - 1; }

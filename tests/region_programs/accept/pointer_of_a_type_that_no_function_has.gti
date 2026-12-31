@@ -1,0 +1,16 @@
+// The borrow of the global ends before a pointer runs that nothing here makes.
+//! native
+import std.functional;
+mut int state = 1;
+void bump(int n) { state = state + n; }
+int run(std::function_ptr<int(int)> f) {
+  int& r = state;
+  int before = r;
+  int x = f(1);
+  return before + x;
+}
+int main() {
+  std::function_ptr<void(int)> change{bump};
+  change(1);
+  return state - 2;
+}

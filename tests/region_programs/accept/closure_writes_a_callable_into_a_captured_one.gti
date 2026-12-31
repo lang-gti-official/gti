@@ -1,0 +1,17 @@
+// The same with a callable that takes any text.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> last = "none";
+using Reader = std::function_ptr<int(std::string_view)>;
+using Fixed = std::function_ptr<int(std::string_view<static>)>;
+int size(std::string_view text) { return int(text.size()); }
+int keep(std::string_view<static> text) { last = text; return int(text.size()); }
+int main() {
+  mut Reader slot{size};
+  mut auto put = [mut &slot](Reader call) -> void { slot = call; };
+  put(Reader(size));
+  { std::string own{"a text that is long enough to live on the heap"}; [[discard]] slot(own.view()); }
+  std::string_view<static> seen = last; return int(seen.size()) - 4;
+}

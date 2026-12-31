@@ -7329,6 +7329,63 @@ int early(mut gti_internal::unique_owner<int> owner,
 )");
 }
 
+// An operation that empties or fills a storage ends the object in it, so no
+// borrow of that object may be in use.
+// Changed: std/array.gti is a library that uses the storage itself. No program
+// gets there: `gti_internal` belongs to the standard library, and there only
+// std/polymorphic.gti uses the storage, as a private field. What it lends
+// borrows the whole object, and what changes the storage takes that mutably.
+// Two rules see it, the access of the operation (regions/body.cpp:5404) and the
+// end of the old object (`destroyPart`). The case fails when both are broken.
+GTI_UNIT_TEST(region_check_replaced_in_a_storage) {
+  return check("replaced in a storage",
+               "import std.array;\nint main() { return 0; }\n",
+               {{"emptied", rejected, "conflicts with a borrow"},
+                {"filled", rejected, "conflicts with a borrow"},
+                {"read", accepted}},
+               {},
+               R"(export module array;
+import std.polymorphic;
+namespace std {
+class Shape {
+public:
+  Shape() {}
+  virtual int area() { return 0; }
+};
+class Square : public Shape {
+  int side;
+public:
+  Square(int side) : Shape(), side(side) {}
+  int area() override { return this.side; }
+};
+int emptied() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  Shape& seen = gti_internal::polymorphic_storage_read(slot);
+  gti_internal::polymorphic_storage_reset(slot);
+  return seen.area();
+}
+int filled() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  Shape& seen = gti_internal::polymorphic_storage_read(slot);
+  gti_internal::polymorphic_storage_construct(slot, Square(3));
+  return seen.area();
+}
+int read() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  int seen = gti_internal::polymorphic_storage_read(slot).area();
+  gti_internal::polymorphic_storage_reset(slot);
+  return seen;
+}
+}
+)");
+}
+
 // The two views exchange what they borrow.
 GTI_UNIT_TEST(region_check_swapped_texts) {
   return check("swapped texts", R"(
@@ -11982,6 +12039,71 @@ uint64_t kept() {
 int main() { return int(kept() + made("text").items.size()); }
 )",
                {{"made", accepted}, {"kept", rejected}});
+}
+
+// A move that nothing says ends the duty to destroy leaves its variable with a
+// destructor. For a task `std::move` says so, for anything else only the MIR.
+// Changed: in `task` the moves are no `std::move`, in `object` the move has no
+// lifecycle event. No program was found: in the two for tasks that get to the
+// line (regions/body.cpp:2818), every other move of a task hands its duty on,
+// and none for other classes had a move without the event.
+GTI_UNIT_TEST(region_check_forged_moves) {
+  const std::string source = R"(
+import std.async;
+import std.vector;
+async void push(mut std::vector<int>& v) { await std::async::yield_now(); v.push_back(4); }
+async int task() {
+  mut std::vector<int> v{};
+  auto pending = push(v);
+  auto other = std::move(pending);
+  await other;
+  v.clear();
+  return 0;
+}
+class Guard<lifetime a> {
+  mut int&<a> value;
+public:
+  Guard(mut int&<a> value) : value(value) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  ~Guard() { this.value = 0; }
+};
+void take(Guard guard) {}
+int object() {
+  mut int value = 1;
+  Guard guard{value};
+  take(std::move(guard));
+  value = 2;
+  return value;
+}
+async int main() { return await task() + object() - 2; }
+)";
+  int tasks = 0, objects = 0;
+  const auto moves = [](const HirProgram &hir, MirProgram &mir,
+                        std::string_view name, const auto &change) {
+    for (MirBlock &block : bodyOf(hir, mir, name).blocks)
+      for (MirInstruction &one : block.instructions)
+        if (!one.tombstone && one.intrinsic == IntrinsicKind::Move)
+          change(one);
+  };
+  const int normal =
+      check("real moves", source, {{"task", accepted}, {"object", accepted}});
+  const int forged =
+      check("forged moves", source,
+            {{"task", rejected, "conflicts with a borrow"},
+             {"object", rejected, "conflicts with a borrow"}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              // The other one takes the task for the `await`.
+              moves(hir, mir, "task", [&](MirInstruction &one) {
+                one.intrinsic = IntrinsicKind::None;
+                ++tasks;
+              });
+              moves(hir, mir, "object", [&](MirInstruction &one) {
+                objects += !one.lifecycle.empty();
+                one.lifecycle.clear();
+              });
+            });
+  return normal + forged + (tasks != 2) + (objects != 1);
 }
 
 // A task borrows what the call was given until it is awaited or destroyed, and
