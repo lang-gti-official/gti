@@ -33,7 +33,6 @@
    "why": "Reached only in programs that the compiler also refuses for a reason of its own. By tests/ui on 19207e6c0.",
    "reasons": [
     "a read-only reference that becomes a `mut` one",
-    "a type the compiler did not make concrete",
     "a type without lifetimes",
     "an operand without a place"
    ]
@@ -56,7 +55,6 @@
     "a borrowed call input with a destination",
     "a call input without its operand",
     "a call of a closure without its definition",
-    "a call of an async function",
     "a call that the source does not have",
     "a call whose result its scheme does not describe",
     "a call with a different number of arguments",
@@ -65,11 +63,9 @@
     "a class scheme that does not describe its application",
     "a class scheme without its own type",
     "a closure whose captures do not match its operands",
-    "a closure without its definition",
     "a construction without a declared constructor",
     "a constructor without its class",
     "a constructor without its object",
-    "a consumed object whose end is not known",
     "a consumed object with a pack",
     "a consumed object without a place",
     "a conversion to a function pointer",
@@ -81,7 +77,6 @@
     "a loan without the instruction that makes it",
     "a local of another type than its declaration writes",
     "a member without lifetimes",
-    "a mutable borrow that is used and never starts",
     "a pack element without its position",
     "a pack parameter that differs from its elements",
     "a parameter its scheme does not describe",
@@ -93,7 +88,6 @@
     "a result its scheme does not describe",
     "a return without its borrowed value",
     "a scheme with a different number of parameters",
-    "a scope that ends an unknown variable",
     "a scope that ends in no block",
     "a static call that does not show its class",
     "a step to a block that is not reachable",
@@ -115,11 +109,9 @@
     "an operation on storage without its place",
     "an operation the check does not know",
     "an operation without its declaration",
-    "an override whose base has other lifetimes",
     "an override whose base joins two lifetimes",
     "an override whose signature has another form",
     "an override whose types are not those of its base",
-    "an override without the method it overrides",
     "an update of a borrowed value",
     "every body that the program needs was left out",
     "operands of one step that conflict",
@@ -130,8 +122,6 @@
    "why": "A guard on the conversion of a function or closure to a callable. Today's compiler lets only a target with exactly the callable's signature through (GTI-S2093, and GTI-S2076 for native callbacks), so the two signatures always have the same form and the same types. Tried on 5602f0016: 60 programs with other parameters, results, `mut`, defaults, generic targets, closures, nested pointers and native callbacks.",
    "reasons": [
     "a callable without its signature",
-    "a conversion to a callable whose signature has another form",
-    "a conversion to a callable whose types are not its own",
     "a conversion to a callable without its signature",
     "a signature with a lifetime that it does not bind"
    ]

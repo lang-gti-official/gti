@@ -112,7 +112,8 @@ FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", 
 RANK = {RIGHT: 0, DECIDED: 0, REFUSED_BOTH: 0, UNSUPPORTED: 1, SHARED: 2, ELSEWHERE: 3, FALSE: 3, NOT_JUDGED: 4, INVALID: 5, CRASH: 6, ACCEPTED: 7}
 NEVER_KNOWN = (INVALID, CRASH, ACCEPTED)
 PAST, BESIDE = "past-refusal ", "beside-error "
-NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop"
+NAMES = "a written lifetime", "the end of its storage", "the end of its value", "an operation", "an element of a cursor", "an element of a loop", \
+    "the object that the method consumes", "a called body's access, in code that another part of the program chooses"
 REASON = re.compile(r" (without|not|that|whose|its|with|between|of a mutable global|through a callable|async|too|from a|into a"
                     r"|lost|joins|malformed|crosses|missing|written|before|known)\b|\b(async|intrinsic|operation|aggregate|cursor) ?|"
                     r"deref|function pointer|element of|index of|update of")
@@ -216,6 +217,14 @@ def source_reasons(folder: Path) -> dict[str, str]:
             if re.match(r"(an?|the|operands|needs|every) ", whole) and REASON.search(whole) and whole not in NAMES:
                 found.setdefault(whole.rstrip(": "), file.name)
     return found
+
+
+def tested_reasons(folder: Path) -> str:
+    """What the unit cases name, and what the programs of `region_programs` have to be told."""
+    units = [re.sub(r'"\s*\n\s*"', "", file.read_text(encoding="utf-8")) for file in sorted((folder / "unit").glob("region_*.cpp"))]
+    wanted = [line for file in sorted((folder / "region_programs").rglob("*.gti"))
+              for line in file.read_text(encoding="utf-8").splitlines() if line.startswith("//!")]
+    return "\n".join(units + wanted)
 
 
 # Native RFC diagnostics are accepted only by explicit strict replay.
@@ -563,13 +572,12 @@ class Gate:
               + (f", not: {'; '.join(gone)}" if gone else ""))
         # Every reason needs a program or a unit test: each one has to stop the compiler later.
         source = source_reasons(self.args.source / "src/compiler/regions")
-        tests = "".join(re.sub(r'"\s*\n\s*"', "", file.read_text(encoding="utf-8"))
-                        for file in sorted((self.args.source / "tests/unit").glob("region_*.cpp")))
+        tests = tested_reasons(self.args.source / "tests")
         programs = [one["reason"] for one in listed["reasons"]]
         open_ = {text: file for text, file in source.items()
                  if text not in tests and not any(text in reason or reason in text for reason in programs)}
         explained = {text for group in listed["no_program"] for text in group["reasons"]}
-        print(f"  {len(source)} reasons in the source: {len(source) - len(open_)} with a program or a unit test, "
+        print(f"  {len(source)} reasons in the source: {len(source) - len(open_)} with a program or a test, "
               f"{len(open_)} with neither, {len(open_.keys() - explained)} of them without an explanation")
         for group in listed["no_program"]:
             print(f"    {len(open_.keys() & set(group['reasons']))}: {group['why']}")
