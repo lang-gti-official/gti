@@ -667,13 +667,15 @@ private:
       finishInitializerSourceDebug(output.program.moduleBody);
     }
     finishSourceDebugInventory();
-    output.program.valid_ = output.requiredSemanticBodies.empty() &&
-                            !hasErrorDiagnostics(output.diagnostics) &&
-                            lifecycleValid && output.program.lambdas.empty();
-    // The staged constant profile has no lambda bodies. Name the first one
-    // the closure reached, so a context that cannot fall back says why.
+    output.program.valid_ =
+        output.requiredSemanticBodies.empty() &&
+        !hasErrorDiagnostics(output.diagnostics) && lifecycleValid &&
+        (constantSignatures || output.program.lambdas.empty());
+    // Without the lifetime check of the whole program, a constant has no lambda
+    // bodies. Name the first one the closure reached, so a context that cannot
+    // fall back says why.
     for (const HirLambda &lambda : output.program.lambdas)
-      if (lambda.source != nullptr) {
+      if (lambda.source != nullptr && !constantSignatures) {
         output.constantRejection = HirLoweringResult::ConstantRejection{
             lambda.source->bracket(),
             "Compile-time evaluation does not support lambda expressions in "
@@ -731,9 +733,6 @@ private:
     constantConstructors.clear();
     constantUnavailableFunctions.clear();
     constantUnavailableConstructors.clear();
-    constantNamedClasses.clear();
-    constantNamedEnums.clear();
-    constantClassSite.reset();
     instanceIndex = HirInstanceIndex();
     nextValueId = 1;
     nextBindingId = 1;
@@ -920,8 +919,7 @@ private:
 
   [[nodiscard]] std::optional<HirClassInstanceId>
   enqueueClass(const SemanticType &type,
-               std::optional<SourceSpan> site = std::nullopt,
-               bool objects = true) {
+               std::optional<SourceSpan> site = std::nullopt) {
     const SemanticType resolvedType =
         baseModel == nullptr ? type
                              : baseModel->resolveExactClassSpecialization(type);
@@ -933,7 +931,7 @@ private:
       if (const std::optional<std::size_t> existing = instanceIndex.findClass(
               resolvedType.classId, resolvedType.arguments,
               resolvedType.valueArguments);
-          existing && !(objects && constantNamedClasses.contains(*existing)) &&
+          existing &&
           (!site || output.program.classes[*existing - 1].instantiationSite)) {
         return demand(DemandKind::Class, *existing);
       }
@@ -961,10 +959,6 @@ private:
             resolvedType.classId, resolvedType.arguments,
             resolvedType.valueArguments)) {
       HirClassInstance &instance = output.program.classes[*existing - 1];
-      if (objects && constantNamedClasses.contains(*existing)) {
-        rejectConstantClass(instance.source->name(), site);
-        return std::nullopt;
-      }
       if (!instance.instantiationSite && site) {
         classDiscoveryDepths[*existing - 1].origin =
             nextDiscovery(site, instance.source->name()).origin;
@@ -1004,18 +998,16 @@ private:
         declaration->compilerCapability != CompilerCapabilityTypeKind::None &&
         declaration->compilerCapability !=
             CompilerCapabilityTypeKind::ErasedObject;
-    const bool withoutObjects =
-        constantClosure &&
+    // Where the lifetime check judges the whole program, the constant can name
+    // every class, and the executor refuses the objects that it meets.
+    if (constantClosure && !constantSignatures &&
         (declaration->kind == ClassKind::Union || declaration->polymorphic ||
          !declaration->bases.empty() || lifecycleBoundBorrowCarrier ||
-         capability);
-    if (withoutObjects && (objects || capability || !constantSignatures)) {
-      rejectConstantClass(declaration->declaration->name(), site);
+         capability)) {
+      lifecycleValid = false;
       return std::nullopt;
     }
     const HirClassInstanceId id = output.program.classes.size() + 1;
-    if (withoutObjects)
-      constantNamedClasses.insert(id);
     const GenericSubstitution capabilitySubstitution = classSubstitution(
         *declaration, resolvedType.arguments, resolvedType.valueArguments);
     const auto concreteCondition =
@@ -1103,8 +1095,6 @@ private:
              lifecycle ? lifecycle->inactiveDropPointerField : std::nullopt,
          .requiresActiveCleanup =
              instanceProvider->requiresActiveCleanupFor(resolvedType)});
-    if (withoutObjects)
-      keepOnlyTheName(output.program.classes.back());
     instanceIndex.recordClass(resolvedType.classId, resolvedType.arguments,
                               resolvedType.valueArguments, id);
     classDiscoveryDepths.push_back(
@@ -1115,60 +1105,9 @@ private:
       // Keep the lexical declaration shell even when only its child is used.
       // No outer object is constructed or captured. Register this instance
       // before following the parent, whose fields can refer back to the child.
-      (void)enqueueClass(SemanticType::classType(declaration->enclosingClass),
-                         std::nullopt, false);
+      (void)enqueueClass(SemanticType::classType(declaration->enclosingClass));
     }
     return demand(DemandKind::Class, id);
-  }
-
-  // Nothing makes, moves or ends an object of a class that constant code only
-  // names, and its bases, fields and destructor are not lowered. So it has no
-  // lifecycle, like a class whose every special member is deleted.
-  static void keepOnlyTheName(HirClassInstance &named) {
-    named.traits = {.copyable = false,
-                    .movable = false,
-                    .copyAssignable = false,
-                    .moveAssignable = false,
-                    .transferCapable = false,
-                    .shareCapable = false,
-                    .relocation = RelocationKind::Unavailable};
-    named.lifecycleBoundBorrowCarrier = false;
-    named.mutexGuardBorrowCarrier = false;
-    named.unobservedDrop = false;
-    named.transferPolicy = ConcurrencyCapabilityPolicy::Structural;
-    named.sharePolicy = ConcurrencyCapabilityPolicy::Structural;
-    named.transferCondition.reset();
-    named.shareCondition.reset();
-    named.defaultConstructor = SpecialMemberStatus::Deleted;
-    named.generatedDefaultRequiresSchedule = false;
-    named.copyConstructor = SpecialMemberStatus::Deleted;
-    named.moveConstructor = SpecialMemberStatus::Deleted;
-    named.copyAssignment = SpecialMemberStatus::Deleted;
-    named.moveAssignment = SpecialMemberStatus::Deleted;
-    named.destructorStatus = SpecialMemberStatus::Deleted;
-    named.requiresActiveDropState = false;
-    named.inactiveDropPointerField.reset();
-    named.requiresActiveCleanup = false;
-  }
-
-  // Constant code has no objects of such a class. Says which one it needs.
-  void rejectConstantClass(const Token &name,
-                           const std::optional<SourceSpan> &site) {
-    lifecycleValid = false;
-    if (!constantSignatures || output.constantRejection)
-      return;
-    const auto &use = site ? site : constantClassSite;
-    Token location = name;
-    if (use) {
-      location =
-          Token(name.kind, name.lexeme, {}, use->start, use->line, use->source);
-      location.sourceLength = static_cast<std::uint32_t>(use->end - use->start);
-    }
-    output.constantRejection = HirLoweringResult::ConstantRejection{
-        std::move(location),
-        "The code that it runs uses class '" + name.lexeme +
-            "', so its lifetimes were not checked.",
-        true};
   }
 
   [[nodiscard]] HirFunctionInstanceId
@@ -1265,7 +1204,7 @@ private:
       owner = enqueueClass(SemanticType::classType(declaration.ownerClass,
                                                    classTypeArguments,
                                                    classValueArguments),
-                           classUse, !declaration.staticMember);
+                           classUse);
     }
     (void)enqueueClass(returnType, classUse);
     for (const SemanticType &parameter : parameterTypes) {
@@ -1653,22 +1592,17 @@ private:
       concrete = concrete && argumentConcrete;
     }
     if (concrete && type.kind == SemanticType::Enum)
-      enqueueEnum(type, false);
+      enqueueEnum(type);
     return concrete;
   }
 
-  // Constant code that only names an enum has no value of it. The enum is then
-  // recorded without its payloads, whose classes can be ones that constant code
-  // has no objects of (see constantNamedClasses).
-  void enqueueEnum(const SemanticType &type, bool objects = true) {
+  void enqueueEnum(const SemanticType &type) {
     const auto existing =
         std::ranges::find(output.program.enums, type, &HirEnum::type);
-    const bool known = existing != output.program.enums.end();
-    const auto position = existing - output.program.enums.begin();
-    if (known) {
-      (void)demand(DemandKind::Enum, position + 1);
-      if (!objects || constantNamedEnums.erase(position + 1) == 0)
-        return;
+    if (existing != output.program.enums.end()) {
+      (void)demand(DemandKind::Enum,
+                   existing - output.program.enums.begin() + 1);
+      return;
     }
     std::optional<EnumTypeInfo> info = instanceProvider->enumTypeFor(type);
     // Nongeneric declarations are already concrete semantic descriptors.
@@ -1692,23 +1626,8 @@ private:
                     .requiresActiveCleanup =
                         instanceProvider->requiresActiveCleanupFor(type),
                     .payload = info->payload};
-    const bool named =
-        !objects && info->payload && constantClosure && constantSignatures;
-    if (named) {
-      lowered.traits.movable = lowered.traits.moveAssignable = true;
-      lowered.traits.containsBorrowedState = false;
-      lowered.traits.relocation = RelocationKind::Structural;
-      lowered.requiresActiveCleanup = false;
-    }
     lowered.enumerators.reserve(info->enumerators.size());
     for (const EnumeratorInfo &enumerator : info->enumerators) {
-      if (named) {
-        lowered.enumerators.push_back(
-            {.source = enumerator.declaration,
-             .value = enumerator.value,
-             .variantIndex = enumerator.variantIndex});
-        continue;
-      }
       HirEnumerator variant{.source = enumerator.declaration,
                             .value = enumerator.value,
                             .variantIndex = enumerator.variantIndex,
@@ -1723,16 +1642,9 @@ private:
     }
     // Publish the identity before discovering contained types: finite owning
     // recursion may revisit this enum through a concrete class's fields.
-    if (known)
-      output.program.enums[position] = std::move(lowered);
-    else
-      output.program.enums.push_back(std::move(lowered));
-    const auto id = known ? position + 1 : output.program.enums.size();
+    output.program.enums.push_back(std::move(lowered));
+    const auto id = output.program.enums.size();
     (void)demand(DemandKind::Enum, id);
-    if (named) {
-      constantNamedEnums.insert(id);
-      return;
-    }
     const DemandScope demandScope(*this, DemandKind::Enum, id);
     for (const EnumeratorInfo &enumerator : info->enumerators) {
       for (const SemanticType &payload : enumerator.payloadTypes) {
@@ -2483,9 +2395,8 @@ private:
       return;
     HirClassInstanceId owner = 0;
     if (step->ownerClass) {
-      owner = enqueueClass(SemanticType::classType(step->ownerClass),
-                           std::nullopt, false)
-                  .value_or(0);
+      owner =
+          enqueueClass(SemanticType::classType(step->ownerClass)).value_or(0);
       if (!owner)
         return;
     }
@@ -2519,9 +2430,8 @@ private:
                                     : baseModel->findBinding(*declaration);
       HirClassInstanceId ownerClass = 0;
       if (step.kind == ProgramStorageKind::StaticField) {
-        ownerClass = enqueueClass(SemanticType::classType(step.ownerClass),
-                                  std::nullopt, false)
-                         .value_or(0);
+        ownerClass =
+            enqueueClass(SemanticType::classType(step.ownerClass)).value_or(0);
       }
       if (step.id == 0 || declaration == nullptr || info == nullptr ||
           step.symbol == 0 ||
@@ -2771,8 +2681,6 @@ private:
       }
     for (auto &owner : output.program.classes) {
       owner.virtualDispatch.clear();
-      if (constantNamedClasses.contains(owner.id))
-        continue;
       const auto *declaration = baseModel->findClassType(owner.declaration);
       if (!declaration) {
         lifecycleValid = false;
@@ -2984,14 +2892,9 @@ private:
     }
     const GenericSubstitution substitution = classSubstitution(
         *declaration, snapshot.typeArguments, snapshot.valueArguments);
-    // Only its static members and aliases are named, so it has no layout.
-    const bool named = constantNamedClasses.contains(index + 1);
-    constantClassSite = snapshot.instantiationSite;
     std::vector<HirBaseInstance> bases;
     bases.reserve(declaration->bases.size());
     for (const ClassBaseTypeInfo &base : declaration->bases) {
-      if (named)
-        break;
       const SemanticType type = substitute(base.type, substitution);
       const std::optional<HirClassInstanceId> instance = enqueueClass(type);
       bases.push_back({.instance = instance.value_or(0),
@@ -2999,9 +2902,8 @@ private:
                        .interface = base.interface});
     }
     output.program.classes[index].bases = std::move(bases);
-    if (!named)
-      enqueueVirtualMembers(declaration->declaration->members(), substitution,
-                            snapshot.typeArguments, snapshot.valueArguments);
+    enqueueVirtualMembers(declaration->declaration->members(), substitution,
+                          snapshot.typeArguments, snapshot.valueArguments);
     SemanticInstanceAnalysis analysis;
     const SemanticModel *model = baseModel;
     // An empty concrete pack is still an instance. Its recorded field and
@@ -3019,8 +2921,7 @@ private:
       model = &analysis.model;
     }
     if (const auto *concreteLifecycle =
-            named ? nullptr
-                  : model->findClassLifecycle(*declaration->declaration)) {
+            model->findClassLifecycle(*declaration->declaration)) {
       auto &instance = output.program.classes[index];
       instance.defaultConstructor = concreteLifecycle->defaultConstructor;
       instance.copyConstructor = concreteLifecycle->copyConstructor;
@@ -3057,8 +2958,6 @@ private:
     std::unordered_set<HirBindingId> fieldBindings;
     fields.reserve(declaration->fields.size());
     for (const ClassFieldTypeInfo &field : declaration->fields) {
-      if (named)
-        break;
       SemanticType type = substitute(field.type, substitution);
       BindingInfo info{.type = type,
                        .access = field.declaration != nullptr &&
@@ -3194,9 +3093,7 @@ private:
     finishInitializerSourceDebug(staticFieldInitializers);
     output.program.classes[index].staticFieldInitializers =
         std::move(staticFieldInitializers);
-    if (!named)
-      output.program.classes[index].destructor = enqueueDestructor(snapshot.id);
-    constantClassSite.reset();
+    output.program.classes[index].destructor = enqueueDestructor(snapshot.id);
   }
 
   // Keeps a library-internal location once its diagnostic is re-anchored
@@ -9998,12 +9895,6 @@ private:
   std::vector<HirFunctionInstanceId> constantUnavailableFunctions;
   std::unordered_map<HirConstructorInstanceId, const ConstructorDecl *>
       constantUnavailableConstructors;
-  // Classes that constant code has no objects of, but names.
-  std::unordered_set<HirClassInstanceId> constantNamedClasses;
-  // Enums that constant code only names, as positions in the list plus one.
-  std::unordered_set<std::size_t> constantNamedEnums;
-  // Where the class is needed whose fields are being lowered.
-  std::optional<SourceSpan> constantClassSite;
   std::size_t processedClasses = 0;
   HirInstanceIndex instanceIndex;
   std::size_t processedFunctions = 0;

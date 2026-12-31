@@ -57,12 +57,12 @@ public:
       : hir(hir), program(program), types(types), address(address), body(body),
         inferred(inferred), lending(lending), source(source), writes(writes) {
     const bool names = onlyNames();
-    types.setReport(
-        [this, names, open = names || isOpen()](std::string reason) {
-          if (!(open && reason == openType) &&
-              !(names && reason == undefinedClosure))
-            unsupported(reason);
-        });
+    types.setReport([this, names, open = (names && types.staged) || isOpen()](
+                        std::string reason) {
+      if (!(open && reason == openType) &&
+          !(names && reason == undefinedClosure))
+        unsupported(reason);
+    });
     output.problem.regions.push_back({.universal = true});
   }
   ~Generator() { types.setReport({}); }
@@ -2449,11 +2449,13 @@ private:
 
   // A constant in a generic body can be needed before `T` is known, as in
   // `is_class<Cell<T>>()`. And a concept can be asked about a closure of a body
-  // that is still being analysed. Such a call only names the type. A body that
-  // has no place and no value of one can neither hold nor lend anything of it,
-  // so what the type would hold is no question here.
+  // that is still being analysed, or of a generic body, whose closures only its
+  // instances define. The function that answers is then also in the finished
+  // program. Such a call only names the type. A body that has no place and no
+  // value of one can neither hold nor lend anything of it, so what the type
+  // would hold is no question here.
   [[nodiscard]] bool onlyNames() const {
-    return types.staged && !holdsUnknown(body.returnType) &&
+    return !holdsUnknown(body.returnType) &&
            std::ranges::none_of(body.places,
                                 [this](const MirPlace &place) {
                                   return holdsUnknown(place.type);

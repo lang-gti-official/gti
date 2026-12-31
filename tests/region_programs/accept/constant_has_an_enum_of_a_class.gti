@@ -1,6 +1,5 @@
-// `asks` only names the enum. `has` has a value of it, which can hold an object
-// that constant code has no form for.
-//! so its lifetimes were not checked
+// `asks` only names the enum. `has` has a value of it, which could hold an object
+// that no constant can make. The evaluation stays outside of both.
 //! native
 import std.meta;
 struct Base {

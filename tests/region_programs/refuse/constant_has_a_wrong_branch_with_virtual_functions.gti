@@ -1,0 +1,23 @@
+// `area` can keep nothing of `tile`, but the reference to it is still used.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+interface Drawn {
+  int area();
+};
+class Tile : public Drawn {
+public:
+  mut int n;
+  Tile(int n) : n(n) {}
+  int area() override { return this.n; }
+};
+constexpr int go(bool now) {
+  if (now)
+    return 4;
+  mut Tile tile = Tile(1);
+  Drawn& drawn = tile;
+  tile = Tile(2);
+  return drawn.area();
+}
+static_assert(go(true) == 4);
+
+int main() { return 0; }

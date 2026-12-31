@@ -531,9 +531,11 @@ brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
 brk('a constant that only names an open type is refused', BODY,
-    'return types.staged && !holdsUnknown(', 'return types.staged && !BROKEN && !holdsUnknown(')
+    '(names && types.staged)', '(names && !BROKEN && types.staged)')
 brk('a constant that only names a closure is refused', BODY,
     '!(names && reason == undefinedClosure)', '!(names && !BROKEN && reason == undefinedClosure)')
+brk('a function that only names a closure of a generic body is refused', BODY,
+    'return !holdsUnknown(body.returnType) &&', 'return (!BROKEN || types.staged) && !holdsUnknown(body.returnType) &&')
 brk('a constant that leads to a closure it only names is accepted', BODY,
     '(type.kind == Kind::Lambda && !program', '(type.kind == Kind::Lambda && !BROKEN && !program')
 brk('a constant that holds an open type is accepted', BODY,
@@ -545,14 +547,18 @@ brk('a constant may not reach a runtime call', STAGED,
 brk('a constant may not reach a runtime constructor', STAGED,
     '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature)\n',
     '                        one.typeArguments, one.parameterTypes, nullptr);\n    if (signature && !BROKEN)\n')
-brk('a constant can use a value of an enum that it only names', 'src/compiler/hir_lowering.cpp',
-    'if (!objects || constantNamedEnums.erase(position + 1) == 0)', 'if (BROKEN || !objects || constantNamedEnums.erase(position + 1) == 0)')
-brk('a class that a constant only names keeps its lifecycle', 'src/compiler/hir_lowering.cpp',
-    '    if (withoutObjects)\n      keepOnlyTheName(', '    if (withoutObjects && !BROKEN)\n      keepOnlyTheName(')
-brk('a class that a constant only names gets its lifecycle back', 'src/compiler/hir_lowering.cpp',
-    '            named ? nullptr\n', '            named && !BROKEN ? nullptr\n')
-brk('a constant can use an object of a class that it only names', 'src/compiler/hir_lowering.cpp',
-    '      if (objects && constantNamedClasses.contains(*existing)) {\n', '      if (!BROKEN && objects && constantNamedClasses.contains(*existing)) {\n')
+brk('a constant may not name a class that it has no objects of', 'src/compiler/hir_lowering.cpp',
+    'if (constantClosure && !constantSignatures &&\n        (declaration->kind == ClassKind::Union', 'if (constantClosure && (BROKEN || !constantSignatures) &&\n        (declaration->kind == ClassKind::Union')
+brk('a constant may not name a closure', 'src/compiler/hir_lowering.cpp',
+    '(constantSignatures || output.program.lambdas.empty())', '((!BROKEN && constantSignatures) || output.program.lambdas.empty())')
+brk('a constant may not have an object on a path that it does not take', 'src/compiler/mir_constant_evaluator.cpp',
+    'const bool eager = !program.isStagedForNativeCheck();', 'const bool eager = BROKEN || !program.isStagedForNativeCheck();')
+brk('a constant may not name a virtual function that it cannot run', 'src/compiler/mir_program_verifier.cpp',
+    '           program.isStagedForNativeCheck()) &&\n          std::find(', '           (!BROKEN && program.isStagedForNativeCheck())) &&\n          std::find(')
+brk('a constant may not name a function as a value', 'src/compiler/mir_program_verifier.cpp',
+    '                program.isStagedForNativeCheck()) ||\n              target->linkage', '                (!BROKEN && program.isStagedForNativeCheck())) ||\n              target->linkage')
+brk('a constant may not give a closure to a function that it cannot run', 'src/compiler/mir_program_verifier.cpp',
+    'const bool stops =\n            program.isStagedForNativeCheck()', 'const bool stops =\n            !BROKEN && program.isStagedForNativeCheck()')
 brk('a runtime call in a constant can change any global', 'src/compiler/regions/globals.cpp',
     '  return row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(', '  return !BROKEN && row && row->determined;\n}\n\nbool ClosedCalls::stopsAt(')
 brk('a runtime constructor in a constant can change any global', 'src/compiler/regions/globals.cpp',

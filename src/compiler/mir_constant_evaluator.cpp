@@ -2949,6 +2949,9 @@ private:
                       authority != AccessMode::Mutable))
           return fail(frame, ConstantEvaluationFailure::InvalidOperands);
         location.access = loan->access;
+        if (auto refused = admitLoan(frame, *loan);
+            refused.failure != ConstantEvaluationFailure::None)
+          return refused;
         const auto published = publishStoredField(frame, *loan, location);
         if (published.failure != ConstantEvaluationFailure::None)
           return fail(frame, published.failure);
@@ -3810,6 +3813,9 @@ private:
           reference->access != AccessMode::Mutable)
         return fail(frame, ConstantEvaluationFailure::InvalidOperands);
       reference->access = loan->access;
+      if (auto refused = admitLoan(frame, *loan);
+          refused.failure != ConstantEvaluationFailure::None)
+        return refused;
       frame.loans[*instruction.loan] =
           Loan{std::move(*reference), !loan->twoPhase};
     }
@@ -3985,6 +3991,21 @@ private:
     return {};
   }
 
+  MirConstantEvaluation admitLoan(Frame &frame, const MirLoan &loan) const {
+    const auto *source = frame.body.findPlace(loan.source);
+    // A loan's stored dependencies and alternative owners are verified
+    // provenance: execution designates exactly the place its Borrow or
+    // entry binding selected, and a stored-reference field designates its
+    // referent (formReference). A dependency retained until cleanup
+    // belongs to a carrier whose destructor still uses it, which stays
+    // outside this profile.
+    if (loan.lifecycleBound || source == nullptr || !supportedPlace(*source))
+      return fail(frame, ConstantEvaluationFailure::UnsupportedType,
+                  "Constant MIR only admits checked loans to supported "
+                  "values, without cleanup-bound reference carriers.");
+    return {};
+  }
+
   MirConstantEvaluation
   executeBody(const MirBody &body, MirBodyAddress address,
               const SemanticType &returnType,
@@ -4038,28 +4059,23 @@ private:
       failure.entered = false;
       return failure;
     }
+    // A program that was judged as a whole can have objects that no constant
+    // supports, on a path that this evaluation doesn't take. There, `destroy`
+    // and `admitLoan` ask when the object or the loan comes up.
+    const bool eager = !program.isStagedForNativeCheck();
     for (const auto &obligation : body.dropObligations) {
       frame.liveDrops[obligation.id] = obligation.initiallyActive;
-      if (!storageType(obligation.dropType.type)) {
+      if ((eager || obligation.initiallyActive) &&
+          !storageType(obligation.dropType.type)) {
         return fail(frame, ConstantEvaluationFailure::UnsupportedType,
                     "Constant MIR cannot execute this cleanup type.");
       }
     }
-    for (const auto &loan : body.loans) {
-      const auto *source = body.findPlace(loan.source);
-      // A loan's stored dependencies and alternative owners are verified
-      // provenance: execution designates exactly the place its Borrow or
-      // entry binding selected, and a stored-reference field designates its
-      // referent (formReference). A dependency retained until cleanup
-      // belongs to a carrier whose destructor still uses it, which stays
-      // outside this profile.
-      if (loan.lifecycleBound || source == nullptr ||
-          !supportedPlace(*source)) {
-        return fail(frame, ConstantEvaluationFailure::UnsupportedType,
-                    "Constant MIR only admits checked loans to supported "
-                    "values, without cleanup-bound reference carriers.");
-      }
-    }
+    if (eager)
+      for (const auto &loan : body.loans)
+        if (auto refused = admitLoan(frame, loan);
+            refused.failure != ConstantEvaluationFailure::None)
+          return refused;
     // Refuse optimizer-dependent eligibility, including rewrites in untaken
     // branches. Semantic staging must supply the canonical unoptimized body.
     for (const auto &block : body.blocks) {
@@ -4175,6 +4191,9 @@ private:
             "Entry loan requests mutable access to a read-only origin.");
       if (!carrierProvenance)
         location.access = loan.access;
+      if (auto refused = admitLoan(frame, loan);
+          refused.failure != ConstantEvaluationFailure::None)
+        return refused;
       const auto published = publishStoredField(frame, loan, location);
       if (published.failure != ConstantEvaluationFailure::None)
         return fail(frame, published.failure);

@@ -1,0 +1,15 @@
+// The closure lends `k` to the end of the last call.
+//! Cannot assign to storage while an overlapping borrow
+//! native
+import std.algorithm;
+import std.vector;
+int library<T>() {
+  mut std::vector<int> v{};
+  v.push_back(1);
+  mut int k = 1;
+  auto same = [&k](int& x) -> bool { return x == k; };
+  k = 2;
+  return int(std::count_if(v, same));
+}
+
+int main() { return library<bool>(); }
