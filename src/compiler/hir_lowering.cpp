@@ -8123,7 +8123,9 @@ private:
       kind = payload != nullptr ? HirValueKind::PayloadConstruction
              : construction != nullptr && constructedClass != nullptr &&
                      constructedClass->kind == ClassKind::Union &&
-                     construction->constructor == 0
+                     construction->constructor == 0 &&
+                     (resolved == nullptr ||
+                      resolved->intrinsic == IntrinsicKind::None)
                  ? HirValueKind::DirectInitializer
              : resolved != nullptr && resolved->intrinsic == IntrinsicKind::Move
                  ? HirValueKind::Move
