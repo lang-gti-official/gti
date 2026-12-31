@@ -1,6 +1,6 @@
 // The override may keep the text, since the base's type says `static`. So a
 // call through the base has to give such a text.
-//! main: a borrow
+//! main: the end of its value
 import std.string;
 import std.string_view;
 mut std::string_view<static> slot = "first";
