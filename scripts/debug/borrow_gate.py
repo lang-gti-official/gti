@@ -616,7 +616,7 @@ class Gate:
         if not self.wanted("library"):
             return
         listed = json.loads(borrow_library_bodies.LISTED.read_text(encoding="utf-8"))
-        found = borrow_library_bodies.check(Path(self.compiler), self.args.library, self.args.jobs, listed["tests"])
+        found = borrow_library_bodies.check(Path(self.compiler), self.args.library, self.args.jobs, listed["tests"], tuple(self.enforcing))
         if self.args.record:
             listed = borrow_library_bodies.record(found, listed)
             borrow_library_bodies.LISTED.write_text(json.dumps(listed, indent=1) + "\n", encoding="utf-8")

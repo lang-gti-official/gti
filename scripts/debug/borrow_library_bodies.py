@@ -211,7 +211,7 @@ def _open(output: str) -> dict[str, str]:
     return found
 
 
-def judge_file(compiler: Path, library: Path, file: str) -> Run:
+def judge_file(compiler: Path, library: Path, file: str, setting: tuple[str, ...] = ()) -> Run:
     """Compiles one file of the library as a program, and looks for each of its plain functions."""
     run = Run(file)
     with tempfile.TemporaryDirectory(prefix="gti-library-") as folder:
@@ -219,7 +219,7 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
         shutil.copytree(library, copy)
         source = (copy / file).read_text(encoding="utf-8")
         (copy / file).write_text(source + "\nint main() { return 0; }\n", encoding="utf-8")
-        status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},second,records", f"GTI_STDLIB_PATH={copy}", str(compiler),
+        status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},second,records", f"GTI_STDLIB_PATH={copy}", *setting, str(compiler),
                                  str(copy / file), "--execution-profile", "concurrent", "--emit-mir", "-o", str(mir)], copy, 120)
         text = mir.read_text(encoding="utf-8") if status == 0 else ""
     run.compilation = str((copy / file).resolve()).encode().hex()
@@ -253,13 +253,13 @@ def judge_file(compiler: Path, library: Path, file: str) -> Run:
     return run
 
 
-def judge_program(compiler: Path, library: Path, program: Path) -> Run:
+def judge_program(compiler: Path, library: Path, program: Path, setting: tuple[str, ...] = ()) -> Run:
     """Compiles a program that uses generic functions, and keeps the places of what was judged."""
     run, source = Run(program.name), program.read_text(encoding="utf-8")
     # An example doesn't name the setting that its threads need.
     threads = ["--execution-profile", "concurrent"] if re.search(r"^import std\.(thread|async|atomic|mutex)\b", source, re.M) else []
-    status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},records", f"GTI_STDLIB_PATH={library}", str(compiler),
-                        str(program), *(borrow_reports.profile(source) or threads), "--emit-llvm", "-o", os.devnull], program.parent, 120)
+    status, output = invoke(["/usr/bin/env", f"{region_check.ENVIRONMENT},records", f"GTI_STDLIB_PATH={library}", *setting, str(compiler),
+                        str(program), *(borrow_reports.profile(source) or threads), "--emit-mir", "-o", os.devnull], program.parent, 120)
     run.compilation = str(program.resolve()).encode().hex()
     run.status = status
     if status not in (0, 1, 65) or f"error[{GTI_ICE}]" in output or status == 0 and "error[" in output:
@@ -368,12 +368,13 @@ def count_generics(result: Result, library: Path, files: list[str], runs: list[R
     return generic, exported
 
 
-def check(compiler: Path, library: Path, jobs: int, tests: list[str]) -> Result:
+def check(compiler: Path, library: Path, jobs: int, tests: list[str], setting: tuple[str, ...] = ()) -> Result:
+    """`setting` is the environment that makes the new checker decide alone, so that today's stops nothing."""
     library = library.resolve()
     files, programs = sources(library), [*sorted((DATA / "library").glob("*.gti")), *(ROOT / test for test in tests)]
     with ThreadPoolExecutor(jobs) as pool:
-        plain = list(pool.map(lambda f: judge_file(compiler, library, f), files))
-        used = list(pool.map(lambda p: judge_program(compiler, library, p), programs))
+        plain = list(pool.map(lambda f: judge_file(compiler, library, f, setting), files))
+        used = list(pool.map(lambda p: judge_program(compiler, library, p, setting), programs))
     result = Result({})
     result.evidence = [{"name": run.name, "status": run.status, "bodies": run.report.bodies if run.report else {},
                         "proofs": run.report.proofs if run.report else {}, "instances": run.report.instances if run.report else {}, "other_instances": run.report.other_instances if run.report else {}, "compilation": run.compilation} for run in plain + used]
@@ -435,9 +436,10 @@ def main() -> int:
     parser.add_argument("--library", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--record", action="store_true")
+    parser.add_argument("--setting", default="", help="NAME=VALUE that makes the new checker decide alone")
     args = parser.parse_args()
     listed = json.loads(LISTED.read_text(encoding="utf-8")) if LISTED.exists() else {}
-    result = check(args.compiler.resolve(), args.library, args.jobs, listed.get("tests", []))
+    result = check(args.compiler.resolve(), args.library, args.jobs, listed.get("tests", []), tuple(args.setting.split()))
     print("\n".join(result.lines))
     if args.record:
         listed = record(result, listed)
