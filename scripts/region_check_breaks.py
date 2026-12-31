@@ -17,6 +17,7 @@ says why the two cannot be told apart yet. Use --strict for switch qualification
 """
 
 import concurrent.futures
+import re
 import sys
 import time
 
@@ -265,12 +266,12 @@ brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judge
 brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())')
 brk('an alias in an `#if` is overlooked', WRITTEN, 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))', 'if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()); conditional && !BROKEN)')
 brk('a default type argument is overlooked', WRITTEN, 'return !one.defaultType ||', 'return BROKEN || !one.defaultType ||')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('what `constexpr for` makes for an element counts as unknown', WRITTEN,
-    'last.lexeme == "__constexpr_for_element")', 'last.lexeme == "__constexpr_for_element" && !BROKEN)',
-    'it could only refuse more, and the scheme describes such a name first')
+    'last.lexeme == "__constexpr_for_element")', 'last.lexeme == "__constexpr_for_element" && !BROKEN)')
 brk('the bytes of a file count as unknown', WRITTEN,
     '  case TokenKind::EMBED_BYTES:\n    return true;', '    return true;\n  case TokenKind::EMBED_BYTES:\n    return !BROKEN;',
-    'it could only refuse more, and the scheme describes such a name first')
+    'the search never meets this name: `embed_bytes` is a keyword that only a call can have (parser.cpp, primary), and HIR has the `as_span` of the array in its place (semantic_body_analysis.cpp, analyzeEmbedBytes)')
 brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))')
 
 # --- what a body writes (LC-3)
@@ -391,7 +392,7 @@ brk('a field borrows at the first address of its parameter', BODY,
     '!fills(loan, instruction.hirValue)', '(!BROKEN && !fills(loan, instruction.hirValue))')
 brk('an operand without an access goes unnoticed', BODY,
     '    if (usesPlace(operand) && !passedOn &&', '    if (!BROKEN && usesPlace(operand) && !passedOn &&',
-    unnoticed='every kind of operand has a rule; this is for a kind that comes later')
+    unnoticed='every case of the switch above it makes an access, and a kind without a case is unsupported there (body.cpp, evaluateFor); this is for a case that comes later')
 brk('a field that its class does not have goes unnoticed', BODY, '            !throughBases(at.typed.type, step.field, at.place.projections))', '            !throughBases(at.typed.type, step.field, at.place.projections) && !BROKEN)')
 brk('two members of a forged union are apart', BODY, '                            owner->unionLayout.has_value();', '                            !BROKEN && owner->unionLayout.has_value();')
 brk('a skipped place goes unnoticed', BODY, '    if (named && !used &&\n', '    if (!BROKEN && named && !used &&\n')
@@ -518,12 +519,12 @@ brk('a stored macro program answers for the lifetime check', CONSTEXPR,
     # The record of evaluated constants turns the lookup off as well, today.
     '  if (BROKEN && requestSession.stagedConstants)\n    requestSession.stagedConstants->instances = nullptr;\n'
     '  return nativeConstants() && !BROKEN ? nullptr : macroProofAccess();')
+# A case asks SemanticVisitor directly. No program needs it: Frontend gives an enforcing analysis no such store.
 brk('the lifetime check has a store of verified programs', 'src/compiler/semantic_analyzer.cpp',
-    '  proceduralVerificationCache = nativeConstants() ? nullptr', '  proceduralVerificationCache = !BROKEN && nativeConstants() ? nullptr',
-    unnoticed='a second line: Frontend gives an enforcing analysis no such cache')
+    '  proceduralVerificationCache = nativeConstants() ? nullptr', '  proceduralVerificationCache = !BROKEN && nativeConstants() ? nullptr')
 brk('a stored expansion answers for the lifetime check', 'src/compiler/semantic_macro.cpp',
     '        nativeConstants() ? nullptr\n        : adoptedPreamble', '        !BROKEN && nativeConstants() ? nullptr\n        : adoptedPreamble',
-    unnoticed='a second line: Frontend gives an enforcing analysis no such cache')
+    unnoticed='the setter keeps no such store. Without both, region_constants_from_no_saved_expansion fails')
 brk('a constant may not lend a temporary to a runtime call', 'src/compiler/mir_program_verifier.cpp',
     '(program.isStagedForNativeCheck() ||\n                         program.checkedPackageDefinition(', '((!BROKEN && program.isStagedForNativeCheck()) ||\n                         program.checkedPackageDefinition(')
 brk('a constant that only names an open type is refused', BODY,
@@ -534,9 +535,9 @@ brk('a function that only names a closure of a generic body is refused', BODY,
     'return !holdsUnknown(body.returnType) &&', 'return (!BROKEN || types.staged) && !holdsUnknown(body.returnType) &&')
 brk('a constant that leads to a closure it only names is accepted', BODY,
     '(type.kind == Kind::Lambda && !program', '(type.kind == Kind::Lambda && !BROKEN && !program')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('a constant that holds an open type is accepted', BODY,
-    'return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (type.kind == Kind::Lambda', 'return (!BROKEN && (type.kind == Kind::Unknown || type.kind == Kind::TypeParameter)) ||\n           (type.kind == Kind::Lambda',
-    unnoticed='no evaluation starts with a value of an open type')
+    'return type.kind == Kind::Unknown || type.kind == Kind::TypeParameter ||\n           (type.kind == Kind::Lambda', 'return (!BROKEN && (type.kind == Kind::Unknown || type.kind == Kind::TypeParameter)) ||\n           (type.kind == Kind::Lambda')
 brk('a constant may not reach a runtime call', STAGED,
     '    // Without a signature the check refuses the call itself.\n    if (signature)\n',
     '    // Without a signature the check refuses the call itself.\n    if (signature && !BROKEN)\n')
@@ -950,8 +951,8 @@ brk('a constant that names a callable fits one lifetime', BODY, '        Typed v
 brk('a `thread_local` keeps what its initializer borrows', BODY, '      declaredResult = ofGlobal(body.returnType);', '      if (BROKEN) return;\n      declaredResult = ofGlobal(body.returnType);')
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());')
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
-brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))',
-    'a class without a concrete use has no objects')
+# A case with changed facts catches it. No program was found that needs the line.
+brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))')
 brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, fields, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, fields, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);')
 
@@ -1069,7 +1070,7 @@ brk('override: `static` can always be asked for', OVERRIDE, '                   
 
 # --- types that name no value
 brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes',
-    'a class with an open type argument has no layout, so a signature that has one is not judged either way')
+    'shown from the code: it changes only type arguments that hold an open parameter, and the layout of the receiver, the parameters and the result refuses each of these first (types.cpp, `fail(openType)` in layout)')
 brk('every open type is allowed in a description', TYPES, 'if (scheme->describesType && isOpenType(type.arguments[i]))', 'if (scheme->describesType && (BROKEN || isOpenType(type.arguments[i])))')
 brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeProjection() && part.arguments.empty();', '             (BROKEN || !part.isAssociatedTypeProjection()) && part.arguments.empty();')
 
@@ -1091,9 +1092,9 @@ brk('an escape does not say where the owner is declared', CHECK,
     '        error.ownerPlace = declared(storage.binding);\n', '        if (!BROKEN) error.ownerPlace = declared(storage.binding);\n')
 brk('the owner of a block is said to end with the function', CHECK,
     '            source && endsWithFunction(*source, storage.binding);\n', '            BROKEN || (source && endsWithFunction(*source, storage.binding));\n')
+# This changes only the text. Nothing but region_check_diagnostics.cpp reads the owner.
 brk('a reference is named as the owner of what it borrows', CHECK,
-    '      if (std::ranges::none_of(steps, throughReference) &&\n          !named(', '      if ((BROKEN || std::ranges::none_of(steps, throughReference)) &&\n          !named(',
-    unnoticed='a borrow through a reference that escapes is reported as a missing lifetime; 2947 programs show no difference')
+    '      if (std::ranges::none_of(steps, throughReference) &&\n          !named(', '      if ((BROKEN || std::ranges::none_of(steps, throughReference)) &&\n          !named(')
 
 
 def broken_sources():
@@ -1136,9 +1137,9 @@ brk('a pointer calls only what has another type', GLOBALS,
 brk('a pointer type that nobody made calls nothing', GLOBALS,
     '  if (result.empty())\n    for (const auto &[type, callee] : addressed)',
     '  if (result.empty() && !BROKEN)\n    for (const auto &[type, callee] : addressed)')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('a function pointer can come from nowhere', GLOBALS,
-    '          if (pointerFromNowhere(one, program)) {', '          if (!BROKEN && pointerFromNowhere(one, program)) {',
-    'no call can give one: C cannot have the type in a signature (GTI-S2054), and only the conversion makes it')
+    '          if (pointerFromNowhere(one, program)) {', '          if (!BROKEN && pointerFromNowhere(one, program)) {')
 brk('a pointer that destroys an object runs nothing', GLOBALS,
     '      if (auto run = destructors(*recipe))\n        return *run;',
     '      if (auto run = destructors(*recipe))\n        return BROKEN ? std::vector<CalleeKey>{} : *run;')
@@ -1169,9 +1170,9 @@ brk('only the condition of an `if constexpr` is constant', WRITTEN,
 # A case with changed facts catches it. No program was found that needs the line.
 brk('the condition of every `if` is constant', WRITTEN,
     '          branches && branches->isConstexpr())\n        addConstant', '          branches && (BROKEN || branches->isConstexpr()))\n        addConstant')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('a closure in a constant condition is a part of it', WRITTEN,
-    '      if (exprAs<Lambda>(&expression))\n        return', '      if (!BROKEN && exprAs<Lambda>(&expression))\n        return',
-    'the language allows no closure in such a condition')
+    '      if (exprAs<Lambda>(&expression))\n        return', '      if (!BROKEN && exprAs<Lambda>(&expression))\n        return')
 brk('nothing describes what the initializer of a global writes', CHECK,
     '    if (key.first == MirBodyKind::Module)\n      return', '    if (!BROKEN && key.first == MirBodyKind::Module)\n      return')
 brk('nothing describes what the initializer of a `thread_local` writes', CHECK,
@@ -1279,7 +1280,7 @@ brk('every body is also for callables of any lifetime', CHECK,
     '    if (any == had)\n      return false;\n', '    if (BROKEN && had)\n      return false;\n    if (BROKEN && signature != signatures.end() && signature->second && signature->second->passesCallables)\n      any = true;\n    if (any == had)\n      return false;\n')
 brk('a need that is new for such callables is no reason', CHECK,
     '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n',
-    unnoticed='the shape for one lifetime relates all that this one does, so its callers provide it already')
+    unnoticed='no program was found. Of six wrong ones made against it three reach the line, and each is refused with the break, too')
 brk('a call may mix callables of one and of any lifetime', BODY,
     '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n')
 brk('a virtual method may give out a callable of its object as one for any lifetime', BODY,
@@ -1288,9 +1289,9 @@ brk('a virtual method may write a callable of its object as one for any lifetime
     '        std::ranges::any_of(signature.parameters, bound) ||\n', '        (!BROKEN && std::ranges::any_of(signature.parameters, bound)) ||\n')
 brk('a direct call does not ask what the virtual method needs of its object', BODY,
     '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('every object made without a constructor in the MIR runs no code', GLOBALS,
-    '        if (copiesWithoutCode(instruction, program))\n', '        if (BROKEN || copiesWithoutCode(instruction, program))\n',
-    unnoticed='no program makes an object in another way without naming its constructor')
+    '        if (copiesWithoutCode(instruction, program))\n', '        if (BROKEN || copiesWithoutCode(instruction, program))\n')
 brk('a function type keeps its numbers at each place of a signature', TYPES,
     '  separateSignatures(type);\n', '  if (!BROKEN) separateSignatures(type);\n')
 brk('a compiled function that proved nothing touches no global', GLOBALS,
@@ -1316,9 +1317,9 @@ brk('a lifetime on a type parameter is what its type outlives', BODY,
     '      flow(at, own[0], own[1], "a written lifetime");\n', '      flow(at, own[BROKEN], own[!BROKEN], "a written lifetime");\n')
 brk('a lifetime on a type parameter concerns only the first of its type', TYPES,
     '      flatten(type->second, longer);\n', '      flatten(type->second, longer);\n      if (BROKEN && longer.size() > 1) longer.resize(1);\n')
+# A case with changed facts catches it. No program was found that needs the line.
 brk('a lifetime on a type parameter is forgotten where nothing shows it', BODY,
-    '           (!boundedLocals.contains(binding.id) &&\n', '           (!BROKEN && !boundedLocals.contains(binding.id) &&\n',
-    unnoticed='a local needs an initializer, so one that has a storage also begins')
+    '           (!boundedLocals.contains(binding.id) &&\n', '           (!BROKEN && !boundedLocals.contains(binding.id) &&\n')
 
 brk('a body that calls itself keeps the numbers of its other signature', CHECK,
     '    if (own == inferred.end() || own->second.empty())\n', '    if (BROKEN || own == inferred.end() || own->second.empty())\n')
@@ -1384,12 +1385,17 @@ def caught_by(binary, cases, number):
     return [shared.NOTHING_YET + known[name]] if name in known else []
 
 
+# Every case about regions that region_scheme_breaks.py does not ask, so that a
+# new group of cases counts without being named here.
+CASE = re.compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(mir_loan_records|region_(?!(?:algebra|scheme|choice|intrinsic)_)\w+)\s*\)")
+
 if __name__ == "__main__":
     shared.__doc__ = __doc__
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
     shared.FILES = ["region_*.cpp", "mir_loan_records.cpp"]
-    shared.CASE = __import__("re").compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(mir_loan_records|region_(?:programs|constants|check|erased|solver|verifier|place|suggestion|global|storage|observed|relations|loop)_\w+)\s*\)")
+    shared.OTHER = (re.compile(r"region_(?:algebra|scheme|choice|intrinsic)_\w+"), "region_scheme_breaks.py")
+    shared.CASE = CASE
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by
     sys.exit(shared.main())

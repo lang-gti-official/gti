@@ -13,7 +13,7 @@ using namespace lang;
 namespace {
 
 // Each error on a line, with its notes and hints on the lines after it.
-bool shows(const std::string &source, const std::string &expected) {
+std::string messages(const std::string &source) {
   const auto library = std::filesystem::path(__FILE__)
                            .parent_path()
                            .parent_path()
@@ -50,11 +50,16 @@ bool shows(const std::string &source, const std::string &expected) {
   };
   const auto analyzed = Frontend(options).analyze(
       "main.gti", source, {library / "prelude.gti"}, {}, {library});
+  for (const Diagnostic &error : analyzed.diagnostics)
+    std::cerr << error.primary.line << ": " << error.message << '\n';
+  return shown;
+}
+
+bool shows(const std::string &source, const std::string &expected) {
+  const std::string shown = messages(source);
   if (shown == expected)
     return true;
   std::cerr << shown;
-  for (const Diagnostic &error : analyzed.diagnostics)
-    std::cerr << error.primary.line << ": " << error.message << '\n';
   return false;
 }
 
@@ -186,6 +191,30 @@ int main() { return 0; }
                "caller provides.\n")
              ? 0
              : 1;
+}
+
+// What a parameter refers to lives on when the function returns. So the end of
+// the parameter is no reason, whatever else is wrong.
+GTI_UNIT_TEST(region_check_names_no_owner_behind_a_reference) {
+  const std::string shown = messages(R"(struct View<lifetime a> {
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+int read(View<_> view) { return view.at; }
+int change(mut int& number) {
+  number = 5;
+  return number;
+}
+int sum(int one, int two) { return one + two; }
+int late<lifetime a>(mut int&<a> number) {
+  return sum(read(View<a>(number)), change(number));
+}
+int main() { return 0; }
+)");
+  if (shown.contains("This borrows 'number'.") && !shown.contains("destroyed"))
+    return 0;
+  std::cerr << shown;
+  return 1;
 }
 
 // Callers of a base method cannot know that an override needs `static`.
