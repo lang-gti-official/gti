@@ -1,0 +1,43 @@
+// An enum may borrow a plain field of an object that borrows elsewhere.
+//! native
+import std.utility;
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count;
+  Own(int&<a> link) : link(link), count(link) {}
+};
+enum class Slot<lifetime a> {
+  none,
+  some(int&<a> value)
+};
+Slot<a> of<lifetime a>(int&<a> value) { return Slot<_>::some(value); }
+int read<lifetime a>(Slot<a>& slot) {
+  switch (slot) {
+  case Slot::none: return 1;
+  case Slot::some(auto& value): return value;
+  }
+}
+Slot<b> part<lifetime a, lifetime b>(Own<a>&<b> own) {
+  auto r = of(own.count);
+  return std::move(r);
+}
+Slot<a> linked<lifetime a>(Own<a>& own) {
+  auto r = of(own.link);
+  return r;
+}
+int inside(Own<_>& own) {
+  auto r = of(own.count);
+  return read(r);
+}
+int main() {
+  mut int n = 4;
+  {
+    Own<_> own{n};
+    Slot<_> first = part(own);
+    Slot<_> second = linked(own);
+    if (read(first) + read(second) + inside(own) != 12) { return 1; }
+  }
+  n = 5;
+  return n - 5;
+}

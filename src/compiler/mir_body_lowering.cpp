@@ -15848,6 +15848,17 @@ private:
         published.conditions = primary.conditions;
         published.additionalDependencies.assign(complete.begin() + 1,
                                                 complete.end());
+        // `of(own.count)` borrows a plain part of `own`, with no parent that
+        // the dependency could come from. What `own` borrows elsewhere is no
+        // dependency of that part.
+        if (const MirPlace *part = output.findPlace(published.source);
+            nativeVerification && constructor == nullptr &&
+            published.kind == MirLoanKind::Stored && published.parent == 0 &&
+            part != nullptr && part->root == MirPlaceRootKind::Binding &&
+            !part->projections.empty() && !part->traits.containsBorrowedState &&
+            part->type.kind != SemanticType::StringView &&
+            part->type.kind != SemanticType::CString)
+          published.storedDependency = 0;
         if (!call.result) {
           valid = false;
           return;
