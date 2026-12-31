@@ -5290,10 +5290,12 @@ auto SemanticVisitor::Impl::detectInheritanceCycle(
     return;
   }
   state[id - 1] = 1;
-  const ClassInfo &owner = classInfo(id);
-  for (const ClassBaseTypeInfo &base : owner.bases) {
+  ClassInfo &owner = classInfo(id);
+  // A base that closes a cycle is reported and dropped. Generic bases could
+  // otherwise name new arguments without end.
+  std::erase_if(owner.bases, [&](const ClassBaseTypeInfo &base) {
     if (base.type.classId == 0 || base.type.classId > classes.size()) {
-      continue;
+      return false;
     }
     if (state[base.type.classId - 1] == 1) {
       const Token &location =
@@ -5305,10 +5307,11 @@ auto SemanticVisitor::Impl::detectInheritanceCycle(
           {tokenSpan(classInfo(base.type.classId).name),
            "Cyclic base type declared here."});
       diagnostics.emplace_back(std::move(diagnostic));
-      continue;
+      return true;
     }
     detectInheritanceCycle(base.type.classId, state);
-  }
+    return false;
+  });
   state[id - 1] = 2;
 }
 
@@ -9258,6 +9261,58 @@ auto SemanticVisitor::Impl::textBorrowSummaryInProgress(
                        return entry.declaration == function.declaration &&
                               (entry.depth != 0 || entry.provisional);
                      });
+}
+
+auto SemanticVisitor::Impl::validateSelectedBases(const SemanticType &type,
+                                                  const Token &location)
+    -> bool {
+  if (exactClassSpecializations.empty())
+    return true;
+  const ClassInfo *owner = classInfo(type);
+  if (owner == nullptr || owner->bases.empty() ||
+      !isConcreteExactSpecializationType(type))
+    return true;
+  std::vector<SemanticType> pending{type};
+  std::unordered_set<ClassId> visited;
+  while (!pending.empty()) {
+    const SemanticType current = std::move(pending.back());
+    pending.pop_back();
+    owner = classInfo(current);
+    if (owner == nullptr)
+      continue;
+    if (!visited.insert(current.classId).second) {
+      Diagnostic diagnostic = makeDiagnostic(
+          "GTI-S2040", DiagnosticPhase::Semantics, location,
+          "'" + typeSpelling(type) + "' inherits from '" + owner->name.lexeme +
+              "' more than once, because an exact specialization in its bases "
+              "leads back to it.");
+      diagnostic.related.push_back(
+          {tokenSpan(owner->name), "The repeated class is declared here."});
+      diagnostics.emplace_back(std::move(diagnostic));
+      return false;
+    }
+    const GenericSubstitution substitution = classSubstitution(current);
+    for (const ClassBaseTypeInfo &base : owner->bases) {
+      SemanticType selected = substituteType(base.type, substitution);
+      const ClassInfo *generic = classInfo(base.type);
+      const ClassInfo *exact = classInfo(selected);
+      if (generic != nullptr && exact != nullptr && generic != exact &&
+          (generic->polymorphic || exact->polymorphic)) {
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2040", DiagnosticPhase::Semantics, location,
+            "'" + typeSpelling(type) + "' cannot inherit from '" +
+                generic->name.lexeme +
+                "' here, because its base is an exact specialization and one "
+                "of the two has virtual methods.");
+        diagnostic.related.push_back(
+            {tokenSpan(exact->name), "The specialization is declared here."});
+        diagnostics.emplace_back(std::move(diagnostic));
+        return false;
+      }
+      pending.push_back(std::move(selected));
+    }
+  }
+  return true;
 }
 
 auto SemanticVisitor::Impl::inheritedClassInstance(const SemanticType &derived,
