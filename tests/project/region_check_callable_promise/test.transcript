@@ -1,0 +1,27 @@
+// The signature of a callable may write `static` where no function behind it
+// needs that. The library calls such a callable with a local. The check goes
+// by the functions that the client gives: one that takes any View is fine, and
+// for one that wants a `static` View the library's call is the error. Today's
+// checker, off by the variable, builds the same client.
+env GTI_NATIVE_BORROW_CHECK=1
+$ cd lib
+$ gti build --progress=never
+$ cd ../client
+$ gti run --progress=never
+$ cp ../variants/wants_static.gti src/main.gti
+$ gti build --progress=never
+? 65
+stderr: lib.gti:7:10: error[GTI-S2045]
+$ cp ../variants/any.gti src/main.gti
+$ gti run --progress=never
+$ cp ../variants/wants_static_in_box.gti src/main.gti
+$ gti build --progress=never
+? 65
+stderr: lib.gti:15:12: error[GTI-S2045]
+$ cp ../variants/any_in_box.gti src/main.gti
+$ gti run --progress=never
+env GTI_NATIVE_BORROW_CHECK=0
+$ cp ../variants/wants_static.gti src/main.gti
+$ gti build --progress=never
+$ cp ../variants/wants_static_in_box.gti src/main.gti
+$ gti build --progress=never
