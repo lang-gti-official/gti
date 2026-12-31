@@ -1940,6 +1940,16 @@ mirNominalParts(const MirProgram &program, const SemanticType &nominal,
       });
 }
 
+// Whether a constant stops at a call of `target`: its program has only the
+// signature of a function that a constant can't run, without the contract for
+// its callables.
+[[nodiscard]] bool constantStopsAt(const MirProgram &program,
+                                   const MirFunctionInstance *target) {
+  return target && program.isStagedForNativeCheck() &&
+         target->definitionKind == MirDefinitionKind::Declaration &&
+         target->callableParameters.empty();
+}
+
 // Temporary argument borrows and borrowed-carrier receivers cannot export
 // reference-like results, including untracked raw/native address values.
 [[nodiscard]] bool supportsEphemeralBorrowResult(
@@ -2969,19 +2979,21 @@ mirFieldTypeThroughBases(const MirProgram &program,
                          instruction.borrowArguments.end(),
                          index) != instruction.borrowArguments.end());
           if (!functionTarget ||
-              functionTarget->definitionKind != MirDefinitionKind::Source ||
               functionTarget->linkage != LanguageLinkage::Gti ||
               index >= functionTarget->parameterTypes.size() ||
               functionTarget->parameterTypes[index] !=
                   argumentInput->info.type ||
-              contract == functionTarget->callableParameters.end() ||
-              (contract->boundary != CallableBoundary::Confined &&
-               !exactReturn) ||
-              (!exactReturn && !taskTransfer &&
-               (contract->ownedTransport ||
-                functionTarget->returnType.kind == SemanticType::Reference ||
-                functionTarget->returnBorrowOrigin != BorrowOriginKind::None ||
-                instruction.info.traits.containsBorrowedState))) {
+              (!constantStopsAt(program, functionTarget) &&
+               (functionTarget->definitionKind != MirDefinitionKind::Source ||
+                contract == functionTarget->callableParameters.end() ||
+                (contract->boundary != CallableBoundary::Confined &&
+                 !exactReturn) ||
+                (!exactReturn && !taskTransfer &&
+                 (contract->ownedTransport ||
+                  functionTarget->returnType.kind == SemanticType::Reference ||
+                  functionTarget->returnBorrowOrigin !=
+                      BorrowOriginKind::None ||
+                  instruction.info.traits.containsBorrowedState))))) {
             return verificationFailure(
                 body, owner,
                 "fresh borrowing callable transfer requires its exact confined "
@@ -3167,6 +3179,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
         const bool confined =
             !callable ||
             argumentPlace->type.kind == SemanticType::FunctionItem ||
+            constantStopsAt(program, functionTarget) ||
             (functionTarget &&
              std::any_of(functionTarget->callableParameters.begin(),
                          functionTarget->callableParameters.end(),
@@ -3398,12 +3411,8 @@ mirFieldTypeThroughBases(const MirProgram &program,
       }
       if (functionTarget != nullptr) {
         const auto &expected = functionTarget->callableParameters;
-        // The signature of a function that a constant can't run has no contract
-        // for its callables. Evaluation stops at the call.
-        const bool stops =
-            program.isStagedForNativeCheck() && expected.empty() &&
-            functionTarget->definitionKind == MirDefinitionKind::Declaration;
-        if (!stops && instruction.callableArguments.size() != expected.size()) {
+        if (!constantStopsAt(program, functionTarget) &&
+            instruction.callableArguments.size() != expected.size()) {
           return verificationFailure(
               body, owner,
               "callable argument descriptors do not match the "

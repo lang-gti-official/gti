@@ -558,7 +558,11 @@ brk('a constant may not name a virtual function that it cannot run', 'src/compil
 brk('a constant may not name a function as a value', 'src/compiler/mir_program_verifier.cpp',
     '                program.isStagedForNativeCheck()) ||\n              target->linkage', '                (!BROKEN && program.isStagedForNativeCheck())) ||\n              target->linkage')
 brk('a constant may not give a closure to a function that it cannot run', 'src/compiler/mir_program_verifier.cpp',
-    'const bool stops =\n            program.isStagedForNativeCheck()', 'const bool stops =\n            !BROKEN && program.isStagedForNativeCheck()')
+    '  return target && program.isStagedForNativeCheck() &&\n         target->definitionKind', '  return !BROKEN && target && program.isStagedForNativeCheck() &&\n         target->definitionKind')
+brk('a constant may not make a closure in the call of a function that it cannot run', 'src/compiler/mir_program_verifier.cpp',
+    '              (!constantStopsAt(program, functionTarget) &&\n', '              ((BROKEN || !constantStopsAt(program, functionTarget)) &&\n')
+brk('a constant may not lend a closure that it makes in the call', 'src/compiler/mir_program_verifier.cpp',
+    '            constantStopsAt(program, functionTarget) ||\n', '            (!BROKEN && constantStopsAt(program, functionTarget)) ||\n')
 brk('a constant does not know what a callee does with a function', 'src/compiler/hir_lowering.cpp',
     '        if (constantSignatures) {\n          // The analysis', '        if (constantSignatures && !BROKEN) {\n          // The analysis')
 brk('a constant does not know that a destructor can read text', 'src/compiler/semantic_constexpr.cpp',
