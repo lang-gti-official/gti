@@ -928,6 +928,22 @@ public:
       }
       return loan;
     }
+    case MirPlaceRootKind::Value: {
+      // What a temporary's reference field names lives on without it. The
+      // group that the temporary stored parents a place behind such a field.
+      if (!nativeVerification ||
+          std::ranges::none_of(place->projections, [](const auto &projection) {
+            return projection.kind == MirProjectionKind::Dereference;
+          }))
+        return 0;
+      const MirValue *temporary = output.findValue(place->value);
+      const MirLoan *held =
+          temporary ? output.findLoan(loanForValue(temporary->sourceValue))
+                    : nullptr;
+      return held && held->kind == MirLoanKind::Stored && !held->entry
+                 ? held->id
+                 : 0;
+    }
     case MirPlaceRootKind::This:
     case MirPlaceRootKind::Symbol: {
       // A Stored entry group retains what the references stored inside the
@@ -10032,6 +10048,23 @@ private:
     }
   }
 
+  // The temporary's group names one owner that is no value of the
+  // temporary's own type, so no path of the temporary continues there.
+  [[nodiscard]] bool holdsAnotherType(const MirPlace &place,
+                                      const MirLoan &group) const {
+    const MirValue *temporary = output.findValue(place.value);
+    const MirPlace *owner = output.findPlace(group.source);
+    const auto referent = [](const SemanticType &type) -> const SemanticType & {
+      return type.kind == SemanticType::Reference && type.arguments.size() == 1
+                 ? type.arguments.front()
+                 : type;
+    };
+    return temporary != nullptr && owner != nullptr &&
+           group.kind == MirLoanKind::Stored && !group.entry &&
+           group.additionalDependencies.empty() && group.conditions.empty() &&
+           referent(owner->type) != referent(temporary->info.type);
+  }
+
   // RFC 0003 M6: a temporary result holding one owner per field, as
   // `mk(x, y)` returning `Pair<a, b>` does, lends through `.first` only the
   // owner of `first`. Names that owner, with what the place selects behind
@@ -10039,6 +10072,7 @@ private:
   // exactly one of the group's owners.
   [[nodiscard]] std::optional<MirPlaceId>
   temporaryFieldOwner(const MirPlace &place, const MirLoan &group) {
+    const bool sole = nativeVerification && holdsAnotherType(place, group);
     if (place.root != MirPlaceRootKind::Value ||
         group.kind != MirLoanKind::Stored || group.entry ||
         group.lifecycleBound || (group.additionalDependencies.empty() && !sole))
@@ -10072,23 +10106,6 @@ private:
     if (named == nullptr)
       return std::nullopt;
     if (std::next(reference) == place.projections.end())
-  // The temporary's group names one owner that is no value of the
-  // temporary's own type, so no path of the temporary continues there.
-  [[nodiscard]] bool holdsAnotherType(const MirPlace &place,
-                                      const MirLoan &group) const {
-    const MirValue *temporary = output.findValue(place.value);
-    const MirPlace *owner = output.findPlace(group.source);
-    const auto referent = [](const SemanticType &type) -> const SemanticType & {
-      return type.kind == SemanticType::Reference && type.arguments.size() == 1
-                 ? type.arguments.front()
-                 : type;
-    };
-    return temporary != nullptr && owner != nullptr &&
-           group.kind == MirLoanKind::Stored && !group.entry &&
-           group.additionalDependencies.empty() && group.conditions.empty() &&
-           referent(owner->type) != referent(temporary->info.type);
-  }
-
       return *owner;
     MirPlace composed = *named;
     composed.id = 0;
@@ -10096,7 +10113,6 @@ private:
     composed.access = place.access;
     composed.traits = place.traits;
     composed.sourceValue = place.sourceValue;
-    const bool sole = nativeVerification && holdsAnotherType(place, group);
     composed.projections.insert(composed.projections.end(),
                                 std::next(reference), place.projections.end());
     return appendPlace(std::move(composed));
@@ -10156,6 +10172,17 @@ private:
         if (loan != nullptr)
           if (const auto owner = temporaryFieldOwner(*place, *loan))
             return *owner;
+        // A field of the temporary itself is the temporary's storage. The
+        // path does not exist below the owner that the temporary borrows.
+        if (nativeVerification && loan != nullptr &&
+            holdsAnotherType(*place, *loan) &&
+            std::ranges::none_of(place->projections,
+                                 [](const auto &part) {
+                                   return part.kind ==
+                                          MirProjectionKind::Dereference;
+                                 }) &&
+            !place->projections.empty())
+          return current;
       }
       if (loan == nullptr || loan->source == current) {
         return current;
@@ -10196,17 +10223,6 @@ private:
       if (base->type.kind == SemanticType::Reference &&
           remaining->kind != MirProjectionKind::Dereference) {
         // The loan is anchored at a reference carrier place (for example a
-        // A field of the temporary itself is the temporary's storage. The
-        // path does not exist below the owner that the temporary borrows.
-        if (nativeVerification && loan != nullptr &&
-            holdsAnotherType(*place, *loan) &&
-            std::ranges::none_of(place->projections,
-                                 [](const auto &part) {
-                                   return part.kind ==
-                                          MirProjectionKind::Dereference;
-                                 }) &&
-            !place->projections.empty())
-          return current;
         // reference parameter's entry loan), not at a body-local referent
         // place, so re-rooting does not absorb the indirection. Spell the
         // dereference explicitly: composing a field or index projection
@@ -12029,6 +12045,7 @@ private:
           }
           return projectBorrowFields(loan->source, mapping.sourceFields,
                                      mapping.sourceConditions);
+        }
         // A sole-path carrier may still use the compact single-origin loan
         // representation. Its selected field already denotes that source;
         // projecting the field onto the external owner would change meaning.
@@ -12098,7 +12115,6 @@ private:
           }
           // A temporary receiver, such as the call result in make()[0], has
           // no place of its own. The call materializes its shell as the
-        }
           // receiver operand, which the receiver selection below names.
           // Behind a read-only local carrier's reference field, a shared
           // read borrows the storage that field currently names, as program
@@ -20869,6 +20885,11 @@ private:
               : nullptr;
       const MirPlaceId origin = argumentLoan ? argumentLoan->source : 0;
       if (origin == 0) {
+        // The loan names one owner. Text that may view several has none.
+        if (parameter < value->operands.size() &&
+            loansForValue(value->operands[parameter]).groups.size() > 1)
+          rejectSource(value->operands[parameter],
+                       MirBorrowRejectionKind::PayloadTextOwners);
         valid = false;
         return;
       }
@@ -20979,11 +21000,6 @@ private:
           // A local shell with borrowed state, such as a view of an owner or
           // a carrier of stored references, carries the Stored loan
           // protecting its owners, not the shell's own storage. Borrowing the
-        // The loan names one owner. Text that may view several has none.
-        if (parameter < value->operands.size() &&
-            loansForValue(value->operands[parameter]).groups.size() > 1)
-          rejectSource(value->operands[parameter],
-                       MirBorrowRejectionKind::PayloadTextOwners);
           // shell lends its storage as an owned local does, and each stored
           // owner stays protected under that loan for as long as the closure
           // lives, as for a reference to the shell.
@@ -21920,6 +21936,11 @@ private:
              (place != nullptr && storedReferenceAccessFor(*place))) &&
             parent != nullptr && parent->kind == MirLoanKind::Stored &&
             !parent->designatedFields.empty();
+        // So is a place behind a reference field of a temporary. Only the
+        // temporary's value knows the address.
+        const bool behindTemporary = nativeVerification && place != nullptr &&
+                                     parent != nullptr &&
+                                     place->root == MirPlaceRootKind::Value;
         // A reference binding read through a loan it carries names that
         // loan's referent, unless the loan is a parameter's entry: the
         // caller's referent is reachable only through the parameter itself.
@@ -21935,8 +21956,9 @@ private:
         const bool throughCarriedLoan =
             carried != nullptr &&
             !(carried->kind == MirLoanKind::Parameter && carried->entry);
-        if (place != nullptr && ((place->key && !throughCarriedLoan) ||
-                                 exactRangeElement || projectedStoredReference))
+        if (place != nullptr &&
+            ((place->key && !throughCarriedLoan) || exactRangeElement ||
+             projectedStoredReference || behindTemporary))
           return concrete;
         // A capture or global root names its own storage; it takes its
         // symbol's key.
@@ -22300,6 +22322,19 @@ private:
         .kind = MirOperandKind::Loan, .loan = loan, .type = value->info.type};
   }
 
+  [[nodiscard]] bool copiedParameterNamedAgain(const HirValue &stored) const {
+    const HirValue *named = &stored;
+    while (named != nullptr && named->kind == HirValueKind::Grouping &&
+           !named->operands.empty())
+      named = findValue(named->operands.front());
+    return named != nullptr && named->kind == HirValueKind::Variable &&
+           stored.info.traits.copyable &&
+           std::ranges::count_if(source.values, [&](const HirValue &value) {
+             return value.kind == HirValueKind::Variable &&
+                    value.symbol == named->symbol;
+           }) > 1;
+  }
+
   MirLoanId markStoredCarrierBorrow(HirValueId valueId, SymbolId field,
                                     AccessMode access) {
     const MirLoanId sourceLoan = loanForValue(valueId);
@@ -22337,6 +22372,12 @@ private:
                                            .type = value->info.type}},
                              .loan = published,
                              .info = value->info});
+    output.loans[published - 1].escapes = true;
+    constructorPublishedLoans.push_back(published);
+    // A copied parameter that the constructor names again still holds what the
+    // caller lent it, for a second field or the body.
+    if (nativeVerification && !constructed && copiedParameterNamedAgain(*value))
+      return 0;
     (void)appendInstruction({.kind = MirInstructionKind::EndBorrow,
                              .hirValue = valueId,
                              .loan = sourceLoan});
@@ -22416,35 +22457,9 @@ private:
       valid = false;
       return;
     }
-  [[nodiscard]] bool copiedParameterNamedAgain(const HirValue &stored) const {
-    const HirValue *named = &stored;
-    while (named != nullptr && named->kind == HirValueKind::Grouping &&
-           !named->operands.empty())
-      named = findValue(named->operands.front());
-    return named != nullptr && named->kind == HirValueKind::Variable &&
-           stored.info.traits.copyable &&
-           std::ranges::count_if(source.values, [&](const HirValue &value) {
-             return value.kind == HirValueKind::Variable &&
-                    value.symbol == named->symbol;
-           }) > 1;
-  }
-
     MirLoan &loan = output.loans[borrow.loan - 1];
     loan.kind = MirLoanKind::Stored;
     loan.access = access;
-  [[nodiscard]] bool copiedParameterNamedAgain(const HirValue &stored) const {
-    const HirValue *named = &stored;
-    while (named != nullptr && named->kind == HirValueKind::Grouping &&
-           !named->operands.empty())
-      named = findValue(named->operands.front());
-    return named != nullptr && named->kind == HirValueKind::Variable &&
-           stored.info.traits.copyable &&
-           std::ranges::count_if(source.values, [&](const HirValue &value) {
-             return value.kind == HirValueKind::Variable &&
-                    value.symbol == named->symbol;
-           }) > 1;
-  }
-
     loan.storedField = field;
     loan.escapes = true;
     constructorPublishedLoans.push_back(loan.id);
@@ -22482,12 +22497,6 @@ private:
                                      !constructor->generatedDefault &&
                                      (constructor->source == nullptr ||
                                       constructor->source->body() == nullptr);
-    output.loans[published - 1].escapes = true;
-    constructorPublishedLoans.push_back(published);
-    // A copied parameter that the constructor names again still holds what the
-    // caller lent it, for a second field or the body.
-    if (nativeVerification && !constructed && copiedParameterNamedAgain(*value))
-      return 0;
     return bodylessFunction || bodylessConstructor;
   }
 
@@ -27505,15 +27514,18 @@ MirBody MirLowerer::lowerBody(
       errors.push_back(
           {.body = {kind, owner},
            .source = anchor ? anchor : sourceFor(rejection->first),
-           .message = rejection->second == MirBorrowRejectionKind::NestedCapture
-                          ? "lambda borrows an enclosing capture"
-                      : rejection->second ==
-                              MirBorrowRejectionKind::SharedConsumedGroup
-                          ? "consuming switch moves a shared dependency group"
-                      : rejection->second ==
-                              MirBorrowRejectionKind::PayloadUnresolvedBorrows
-                          ? "enum payload holds borrows it cannot record"
-                          : "returned borrow outlives local storage",
+           .message =
+               rejection->second == MirBorrowRejectionKind::NestedCapture
+                   ? "lambda borrows an enclosing capture"
+               : rejection->second ==
+                       MirBorrowRejectionKind::SharedConsumedGroup
+                   ? "consuming switch moves a shared dependency group"
+               : rejection->second ==
+                           MirBorrowRejectionKind::PayloadUnresolvedBorrows ||
+                       rejection->second ==
+                           MirBorrowRejectionKind::PayloadTextOwners
+                   ? "enum payload holds borrows it cannot record"
+                   : "returned borrow outlives local storage",
            .borrow = {.kind = rejection->second}});
     } else if (const auto &rejection = lowerer->rejection(); rejection)
       errors.push_back({.body = {kind, owner},
