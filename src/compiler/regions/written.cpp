@@ -652,7 +652,9 @@ std::optional<std::string>
 WrittenTypes::initializerReason(const ClassDecl *owner, const HirBody &body,
                                 const Judged &judged) const {
   Search search(*names, owner, body, judged);
-  search.visitRest(body, false);
+  // Outside of a class, the statements are those of a macro. The class
+  // describes its fields, and its constructors have their initializers.
+  search.visitRest(body, owner == nullptr);
   return search.result();
 }
 
