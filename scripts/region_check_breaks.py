@@ -86,8 +86,8 @@ brk('a body whose errors are withdrawn is accepted', CHECK,
     '    report.errors = std::move(certain);\n    if (!report.errors.empty())\n      return;\n    report.verdict = BROKEN ? RegionVerdict::Accepted : RegionVerdict::Unsupported;\n    if (BROKEN)\n      return;')
 
 brk('an inherited field is no part of the base', BODY,
-    '    if (owner == program.classInstances().end() || owner->bases.empty())\n      return true;\n',
-    '    if (BROKEN || owner == program.classInstances().end() || owner->bases.empty())\n      return true;\n')
+    '    if (owner == program.classInstances().end())\n      return true;\n',
+    '    if (BROKEN || owner == program.classInstances().end())\n      return true;\n')
 
 # --- variance (LC-4)
 brk('variance: nothing flows forward into an invariant place', TYPES + '|h',
@@ -136,9 +136,6 @@ brk('an owner holds exactly its type', TYPES, '      observe(argument(value, i),
 
 brk('a cleanup with a destructor that the lifetimes miss goes unnoticed', TYPES,
     '  if (found->second && !destroys(dropped.type))', '  if (!BROKEN && found->second && !destroys(dropped.type))')
-brk('a slot that is read at the end of no part goes unnoticed', TYPES,
-    '        if (result[i] && !destroyed[i]) {', '        if (!BROKEN && result[i] && !destroyed[i]) {',
-    unnoticed='no type has one: what a destructor may read comes from the same parts')
 brk('what is owned through a raw pointer is not destroyed', TYPES, '        scheme->destructor.written && destroysUnseen(value, met, 0)) {',
     '        !BROKEN && scheme->destructor.written && destroysUnseen(value, met, 0)) {')
 brk('an owner through raw pointers in another one destroys nothing', TYPES, '    return scheme->destructor.written && destroysUnseen(value, met, depth);',
@@ -399,6 +396,8 @@ brk('a field borrows at the first address of its parameter', BODY,
 brk('an operand without an access goes unnoticed', BODY,
     '    if (usesPlace(operand) && !passedOn &&', '    if (!BROKEN && usesPlace(operand) && !passedOn &&',
     unnoticed='every kind of operand has a rule; this is for a kind that comes later')
+brk('a field that its class does not have goes unnoticed', BODY, '            !throughBases(at.typed.type, step.field, at.place.projections))', '            !throughBases(at.typed.type, step.field, at.place.projections) && !BROKEN)')
+brk('two members of a forged union are apart', BODY, '                            owner->unionLayout.has_value();', '                            !BROKEN && owner->unionLayout.has_value();')
 brk('a skipped place goes unnoticed', BODY, '    if (named && !used &&\n', '    if (!BROKEN && named && !used &&\n')
 brk('a destination that nothing fills goes unnoticed', BODY, '    if (instruction.destination && !filled &&\n', '    if (!BROKEN && instruction.destination && !filled &&\n')
 brk('a member of a union keeps its place', BODY, '          at.alternative = true;', '          at.alternative = !BROKEN;',
@@ -897,7 +896,8 @@ brk('a mutable global lends for ever', BODY, '        if (!declaration || declar
 brk('nothing runs during a suspension', GLOBALS, '  for (const Point at : body.suspensions)\n', '  for (const Point at : BROKEN ? std::vector<Point>{} : body.suspensions)\n')
 brk('global: a refused borrow is not told', GLOBALS, '          } else if (!refused && !std::ranges::all_of', '          } else if (!BROKEN && !refused && !std::ranges::all_of')
 brk('global: what a raw pointer leads to is always unknown', GLOBALS, '                      return step.kind == Projection::Kind::Raw;', '                      return BROKEN || step.kind == Projection::Kind::Raw;')
-brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;')
+brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;',
+    unnoticed='MIR loads every pointer on the way with an instruction of its own, which is the read')
 brk('a global is a local variable of its initializer', BODY, '    if (body.kind != MirBodyKind::Module ||\n', '    if (BROKEN || body.kind != MirBodyKind::Module ||\n')
 brk('a constant that names a callable fits one lifetime', BODY, '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);', '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);\n        if (BROKEN)\n          value.regions.assign(value.regions.size(), staticRegion);')
 
@@ -929,8 +929,10 @@ brk('the result of a thread is not kept', BODY, '      flow(at, result.regions[i
 brk('a thread\'s function is judged before it', CHECK, '        if (task.sourceBody == address) {', '        if (!BROKEN && task.sourceBody == address) {')
 brk('async: a task\'s body returns the task', BODY, '        declaredResult = types.argument(declaredResult, 0);', '        if (!BROKEN) declaredResult = types.argument(declaredResult, 0);')
 brk('async: a finished task is not empty', BODY, '    if (taken->contains(current))\n      return true;', '    if (!BROKEN && taken->contains(current))\n      return true;')
-brk('async: every move of a task empties it', BODY, 'MirPlaceRootKind::Binding && explicitMove &&', 'MirPlaceRootKind::Binding && (BROKEN || explicitMove) &&')
-brk('async: every move empties its variable', BODY, '        types.isTask(source->type))', '        (BROKEN || types.isTask(source->type)))')
+brk('async: every move of a task empties it', BODY, 'MirPlaceRootKind::Binding && explicitMove &&', 'MirPlaceRootKind::Binding && (BROKEN || explicitMove) &&',
+    unnoticed='every other move of a task variable is an `await` or hands its duty on')
+brk('async: every move empties its variable', BODY, '        types.isTask(source->type))', '        (BROKEN || types.isTask(source->type)))',
+    unnoticed='a duty that stays after `std::move` is one of a class without a destructor, whose end reads nothing')
 brk('async: a callable\'s task is one for all calls', TYPES, '    if (callable || (dispatched && isParameter(scheme.result->erased))) {', '    if (!BROKEN && (callable || (dispatched && isParameter(scheme.result->erased)))) {')
 brk('async: a new task holds nothing', TYPES, '            bounds.emplace_back(input.regions[i], made);', '            if (!BROKEN) bounds.emplace_back(input.regions[i], made);')
 brk('async: the resumed form is judged', BODY, '    if (body.asyncResume)\n', '    if (!BROKEN && body.asyncResume)\n')
@@ -940,7 +942,7 @@ brk('undecided: what is stored in one place is not shared', BODY, '          !sh
 brk('undecided: a borrow is not in use', BODY, '    for (const auto &loan : output.problem.loans)\n      use(loan.region);', '    if (!BROKEN) for (const auto &loan : output.problem.loans)\n      use(loan.region);')
 brk('undecided: what a callee needs is not in use', BODY, '    for (const Region region : needed)\n      use(region);', '    if (!BROKEN) for (const Region region : needed)\n      use(region);')
 brk('undecided: `static` is not in use', BODY, '    for (const Region region : staticInto)\n      use(region);', '    if (!BROKEN) for (const Region region : staticInto)\n      use(region);')
-brk('undecided: related lifetimes are apart', BODY, '      group[groupOf(first)] = groupOf(second);\n', '      if (!BROKEN) group[groupOf(first)] = groupOf(second);\n')
+brk('undecided: related lifetimes are apart', BODY, '        group[groupOf(region)] = groupOf(other);\n', '        if (!BROKEN) group[groupOf(region)] = groupOf(other);\n')
 brk('undecided: a stored lifetime is the parameter\'s own borrow', BODY, '    return places != 0 && places == borrows;', '    return BROKEN || (places != 0 && places == borrows);')
 brk('generic closures: any two have the same captures', TYPES, '  return first && second && first->captureSymbols == second->captureSymbols &&', '  if (BROKEN) return true;\n  return first && second && first->captureSymbols == second->captureSymbols &&')
 brk('a callable\'s shared lifetime is split in a type that must keep it', TYPES, '                    shortens(parameter.erased))))', '                    (BROKEN || shortens(parameter.erased)))))')
@@ -964,8 +966,10 @@ brk('restored: a read-only object cannot be replaced', BODY, '                  
 brk('override: a call does not ask for the override\'s needs', CHECK, '          if (const auto bases = dispatchNeeds(', '          if (const auto bases = BROKEN ? std::nullopt : dispatchNeeds(')
 brk('override: a bound slot may differ', OVERRIDE, '        if (position != seen[i])\n          return fail(', '        if (!BROKEN && position != seen[i])\n          return fail(')
 brk('override: the object itself may be bound', OVERRIDE, '            shape.receiver->regions.front() == boundRegion)))', '            (!BROKEN && shape.receiver->regions.front() == boundRegion))))')
-brk('override: every relation can be asked for', OVERRIDE, '                                   : base.inferableOutlives(first, second));', '                                   : BROKEN || base.inferableOutlives(first, second));')
-brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)')
+brk('override: every relation can be asked for', OVERRIDE, '                                   : base.inferableOutlives(first, second));', '                                   : BROKEN || base.inferableOutlives(first, second));',
+    unnoticed='the comparison of the override with its base method refuses the same relation')
+brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)',
+    unnoticed='the comparison of the override with its base method refuses the same relation')
 
 # --- types that name no value
 brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes',
@@ -976,10 +980,12 @@ brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeP
 # --- names in a body
 brk('written: a default argument has the names of its call', WRITTEN, 'std::exchange(scope, written->second);', 'BROKEN ? scope : std::exchange(scope, written->second);')
 brk('written: a selected branch is left out', WRITTEN, '              !selected.contains(branch.get()))', '              (BROKEN || !selected.contains(branch.get())))')
-brk('written: a value hides a type everywhere', WRITTEN, '            !values.contains(name->name().lexeme) &&', '            !BROKEN && !values.contains(name->name().lexeme) &&')
+brk('written: a value hides a type everywhere', WRITTEN, '            !values.contains(name->name().lexeme) &&', '            !BROKEN && !values.contains(name->name().lexeme) &&',
+    unnoticed='the body describes each call of a variable, and a name that can bring a lifetime is refused before that as a token')
 brk('written: a called type is a field', WRITTEN, '             value.info.category == ValueCategory::Place;', '             (BROKEN || value.info.category == ValueCategory::Place);',
     'the name of a type or a function that is called has no value; a variable or field has one, and is a place unless it is a constant, which nothing can call')
-brk('written: a case names a type without a search', WRITTEN, '          addType(*path->ownerType(), found.judged);\n          found.judged.insert(path);', '          if (!BROKEN) addType(*path->ownerType(), found.judged);\n          found.judged.insert(path);')
+brk('written: a case names a type without a search', WRITTEN, '          if (path->ownerType())\n            addType(*path->ownerType(), found.judged);\n          for', '          if (!BROKEN && path->ownerType())\n            addType(*path->ownerType(), found.judged);\n          for')
+brk('written: a case names an alias without a search', WRITTEN, '          for (const Token &segment : path->name().segments)\n            found.judged.insert(&segment);\n          found', '          for (const Token &segment : path->name().segments)\n            if (!BROKEN) found.judged.insert(&segment);\n          found')
 
 # --- text that a function gives back
 SCHEMES = 'src/compiler/semantic_region_schemes.cpp'

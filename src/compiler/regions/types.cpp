@@ -2888,23 +2888,6 @@ const std::vector<bool> &TypeTable::observed(const SemanticType &type) {
         result[region - 1] = true;
     }};
     observe(value, true, into);
-    // What is read has to be in a part whose destructor `destroys` knows of.
-    if (std::ranges::find(result, true) != result.end()) {
-      std::vector<Projection> path;
-      std::vector<std::size_t> classes;
-      std::vector<Writer> found;
-      findWriters(value, path, classes, found);
-      std::vector<bool> destroyed(count, false);
-      for (const Writer &one : found)
-        for (const Region region : one.part.regions)
-          if (region != staticRegion && region <= count)
-            destroyed[region - 1] = true;
-      for (std::size_t i = 0; i < count; ++i)
-        if (result[i] && !destroyed[i]) {
-          fail("a type whose end reads what no destructor of it has");
-          break;
-        }
-    }
     return result;
   });
 }
@@ -3029,7 +3012,7 @@ bool TypeTable::runsDestructor(const Typed &value,
 
 void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
                             std::vector<std::size_t> &classes,
-                            std::vector<Writer> &found) {
+                            std::vector<std::vector<Projection>> &found) {
   const auto inner = [&](const Typed &child, Projection step) {
     path.push_back(step);
     findWriters(child, path, classes, found);
@@ -3047,7 +3030,7 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
       const Typed owned = argument(value, 0);
       if (open(owned.type)) {
         path.push_back({.kind = Projection::Kind::Owner});
-        found.push_back({path, owned});
+        found.push_back(path);
         path.pop_back();
       } else {
         inner(owned, {.kind = Projection::Kind::Owner});
@@ -3065,12 +3048,12 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
       return;
     const std::size_t id = declarationOf(value.type);
     if (scheme->destructor.written && !scheme->destructor.unobserved) {
-      found.push_back({path, value});
+      found.push_back(path);
       return;
     }
     if (std::vector<SemanticType> met;
         scheme->destructor.written && destroysUnseen(value, met, 0)) {
-      found.push_back({path, value});
+      found.push_back(path);
       return;
     }
     // Further objects of the class are parts of this one as a whole.
@@ -3078,7 +3061,7 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
         std::find(classes.begin(), classes.end(), id) != classes.end()) {
       std::vector<SemanticType> met;
       if (runsDestructor(value, met, 0))
-        found.push_back({path, value});
+        found.push_back(path);
       return;
     }
     classes.push_back(id);
@@ -3099,16 +3082,13 @@ void TypeTable::findWriters(const Typed &value, std::vector<Projection> &path,
 const std::vector<std::vector<Projection>> &
 TypeTable::writingParts(const SemanticType &type) {
   return remember(writers, writerFailures, type, [&] {
+    std::vector<std::vector<Projection>> found;
     Typed value{.type = type};
     value.regions.assign(slots(type), staticRegion);
     std::vector<Projection> path;
     std::vector<std::size_t> classes;
-    std::vector<Writer> found;
     findWriters(value, path, classes, found);
-    std::vector<std::vector<Projection>> result;
-    for (Writer &one : found)
-      result.push_back(std::move(one.path));
-    return result;
+    return found;
   });
 }
 

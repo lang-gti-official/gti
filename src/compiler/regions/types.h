@@ -624,14 +624,9 @@ private:
   std::vector<Unseen> destroyedUnseen(const Typed &value);
   bool destroysUnseen(const Typed &value, std::vector<SemanticType> &met,
                       std::size_t depth);
-  // A part whose own destructor may write, and the way to it.
-  struct Writer {
-    std::vector<Projection> path;
-    Typed part;
-  };
   void findWriters(const Typed &value, std::vector<Projection> &path,
                    std::vector<std::size_t> &classes,
-                   std::vector<Writer> &found);
+                   std::vector<std::vector<Projection>> &found);
   [[nodiscard]] bool cleanupRuns(const MirDropType &dropped);
 };
 

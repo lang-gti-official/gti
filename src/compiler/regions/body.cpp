@@ -820,8 +820,6 @@ private:
         region = group[region] = group[group[region]];
       return region;
     };
-    for (const auto &[first, second] : neededPairs)
-      group[groupOf(first)] = groupOf(second);
     for (const auto &[region, others] : related)
       for (const Region other : others)
         group[groupOf(region)] = groupOf(other);
@@ -2005,7 +2003,7 @@ private:
         // the base, where that base's destructor finds it too.
         if (!payload &&
             !throughBases(at.typed.type, step.field, at.place.projections))
-          unsupported("a field that no base of its class has");
+          unsupported("a field that its class does not have");
         if (any && inner.type.kind == Kind::Unknown)
           unsupported("a field its class's scheme does not list");
         at.typed = std::move(inner);
@@ -2081,11 +2079,13 @@ private:
     return places.emplace(id, std::move(at)).first->second;
   }
 
-  // Adds the steps from an object to the base that declares the field.
+  // Adds the steps from an object to the base that declares the field. False
+  // if neither its class nor a base of it does: such a field would seem to be
+  // memory of its own.
   bool throughBases(const SemanticType &type, SymbolId field,
                     std::vector<Projection> &path) const {
     const auto owner = program.findClassByType(type);
-    if (owner == program.classInstances().end() || owner->bases.empty())
+    if (owner == program.classInstances().end())
       return true;
     const auto &classes = hir.classInstances();
     const auto declares = [&](HirClassInstanceId id) {

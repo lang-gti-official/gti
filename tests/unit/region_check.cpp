@@ -630,6 +630,54 @@ int alternative(const HirProgram &hir, MirProgram &mir, std::string_view name) {
   return edits;
 }
 
+// Two fields of a struct are apart, two members of a union are not. A field
+// that the object's class does not have is no place at all.
+GTI_UNIT_TEST(region_check_forged_union_members) {
+  const std::string source = R"(
+union Number { mut int whole; mut uint32_t bits; };
+struct Pair { mut int whole = 0; mut uint32_t bits = 0u32; Pair() = default; };
+struct Low { mut int first = 0; Low() = default; };
+struct High : public Low { mut int second = 0; High() = default; };
+int keep(mut Pair& pair) { int& whole = pair.whole; pair.bits = 2u32; return whole; }
+int inherited(mut High& high) { int& first = high.first; high.second = 2; return first; }
+int main() { Number number{}; mut Pair pair{}; mut High high{}; return keep(pair) + inherited(high); }
+)";
+  std::size_t replaced = 0;
+  const Edit members = [&](const HirProgram &hir, MirProgram &mir) {
+    const auto fields = [&](std::string_view name) {
+      for (const auto &owner : hir.classInstances())
+        if (owner.source && owner.source->name().lexeme == name)
+          return mir.findClassByType(owner.type)->declaredFields;
+      throw std::runtime_error("the fixture lost a type");
+    };
+    const auto to = fields("Number");
+    for (const auto &[body, from] :
+         {std::pair{"keep", fields("Pair")}, {"inherited", fields("High")}})
+      for (MirPlace &place : bodyOf(hir, mir, body).places)
+        for (auto &part : place.projections)
+          if (part.kind == MirProjectionKind::Field &&
+              part.field == from.back().symbol) {
+            part.field = to.back().symbol;
+            ++replaced;
+          }
+  };
+  int edits = 0;
+  const int failures =
+      check("fields of a struct", source,
+            {{"keep", accepted}, {"inherited", accepted}}) +
+      check("the struct as a union", source,
+            {{"keep", rejected}, {"inherited", accepted}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              edits = alternative(hir, mir, "Pair");
+            }) +
+      check(
+          "members of another type", source,
+          {{"keep", unsupported, "a field that its class does not have"},
+           {"inherited", unsupported, "a field that its class does not have"}},
+          members);
+  return failures + (edits != 1) + (replaced < 2);
+}
+
 GTI_UNIT_TEST(region_check_alternative_receiver) {
   const std::string source = R"(
 class Item { public: mut int value = 0; Item() = default;
@@ -11963,6 +12011,8 @@ async int v_moved() {
   v.clear();
   return 0;
 }
+int wipe(mut std::string& s) { s.clear(); return 1; }
+async int v_same_statement() { mut std::string s{"a text"}; return await size(s) + wipe(s); }
 async int v_callable() {
   int by = 2;
   mut std::function<std::task<int>(int)> f{async [by](int n) -> int { await std::async::yield_now(); return n * by; }};
@@ -12009,6 +12059,7 @@ async int main() { Server s{std::function<std::task<int>()>(async []() -> int { 
                {{"v_twice", accepted},
                 {"v_after", accepted},
                 {"v_moved", accepted},
+                {"v_same_statement", accepted},
                 {"v_callable", accepted},
                 {"w_pending", rejected},
                 {"w_moved_text", rejected},
@@ -12025,6 +12076,40 @@ async int main() { Server s{std::function<std::task<int>()>(async []() -> int { 
                 {"w_given", rejected},
                 {"w_callable_escapes", rejected}},
                {}, {}, true);
+}
+
+// Code generation splits an async body into resumable parts. What the check
+// says is about the body before that.
+GTI_UNIT_TEST(region_check_resumed_body) {
+  const std::string source = R"(
+import std.async;
+async int one() { await std::async::yield_now(); return 1; }
+async int main() { return await one(); }
+)";
+  return check("a resumed body", source,
+               {{"one", unsupported, "the resumed form of an async body"},
+                {"main", unsupported}},
+               [](const HirProgram &hir, MirProgram &mir) {
+                 bodyOf(hir, mir, "one").asyncResume = true;
+               });
+}
+
+// A closure with `auto` parameters has one type for each kind of argument, with
+// the same captures. Types with other captures are not related that way.
+GTI_UNIT_TEST(region_check_generic_closure_captures) {
+  const std::string source = R"(
+int run(int& x) { auto f = [&x](n) { return x + int(n); }; return f(1) + f(2u64); }
+int main() { int x = 1; return run(x); }
+)";
+  std::size_t changed = 0;
+  return check("one closure", source, {{"run", accepted}}) +
+         check("closures with other captures", source, {{"run", unsupported}},
+               [&](const HirProgram &, MirProgram &mir) {
+                 for (const MirLambdaInstance &one : mir.lambdaInstances())
+                   if (!one.captureTypes.empty() && changed++ == 0)
+                     const_cast<MirLambdaInstance &>(one).captureTypes.clear();
+               }) +
+         (changed < 2);
 }
 
 // A callee knows the lifetimes in a type argument as ordinary ones. Given a
