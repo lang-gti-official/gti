@@ -593,7 +593,10 @@ std::shared_ptr<const ToolchainPackage>
 toolchainPackage(const CompilationRequest &request,
                  const std::filesystem::path &runtime, std::string *unused) {
   const auto &target = request.target();
-  if (!request.standardLibrary().useInstalledBundles ||
+  // The package has no region rows, and a build that keeps rows needs those of
+  // every body. Such a build has cache keys of its own.
+  if (request.borrowCheck().records() != RegionRecordMode::Disabled ||
+      !request.standardLibrary().useInstalledBundles ||
       request.backend() != BackendKind::Llvm ||
       (request.optimization() != OptimizationLevel::O0 &&
        request.optimization() != OptimizationLevel::O3) ||
