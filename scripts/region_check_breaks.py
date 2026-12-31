@@ -452,8 +452,17 @@ brk('the type parameters of a constructor are unknown in its closures', 'src/com
 brk('a closure in a constructor has no type parameters of it', 'src/compiler/semantic_region_schemes.cpp',
     'enclosing != nullptr || lambda.lexicalConstructor == nullptr\n', 'BROKEN || enclosing != nullptr || lambda.lexicalConstructor == nullptr\n')
 brk('a variable called in a closure is taken for a type', WRITTEN,
-    '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found',
-    'the search knows the variables of the body itself, and one that only a closure has is declared by a token with the same name, which is judged by itself')
+    '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found')
+brk('a variable that a closure declares is taken for a type', WRITTEN,
+    '      found.judged.insert(&binding.variable->name());', '      if (!BROKEN) found.judged.insert(&binding.variable->name());')
+brk('a parameter of a closure is taken for a type', WRITTEN,
+    '      found.judged.insert(&binding.parameter->name);', '      if (!BROKEN) found.judged.insert(&binding.parameter->name);')
+brk('a name in a pattern of a closure is taken for a type', WRITTEN,
+    '      found.judged.insert(&*binding.payloadPattern);', '      if (!BROKEN) found.judged.insert(&*binding.payloadPattern);')
+brk('the name of a capture is taken for a type', WRITTEN,
+    '      found.judged.insert(&capture.name);', '      if (!BROKEN) found.judged.insert(&capture.name);')
+brk('a captured variable is taken for a type', WRITTEN,
+    '        bound.insert(capture.bindingSymbol);', '        if (!BROKEN) bound.insert(capture.bindingSymbol);')
 brk("a constructor's own lifetime need not say that it outlives the class's", TYPES + '|h',
     'ofClass[shorter] && unwritten[longer]);', 'ofClass[shorter] && (BROKEN || unwritten[longer]));')
 brk("a constructor's unwritten lifetime has to say that it outlives the class's", TYPES + '|h',
@@ -984,8 +993,7 @@ brk('a projection is an open type', TYPES, '             !part.isAssociatedTypeP
 # --- names in a body
 brk('written: a default argument has the names of its call', WRITTEN, 'std::exchange(scope, written->second);', 'BROKEN ? scope : std::exchange(scope, written->second);')
 brk('written: a selected branch is left out', WRITTEN, '              !selected.contains(branch.get()))', '              (BROKEN || !selected.contains(branch.get())))')
-brk('written: a value hides a type everywhere', WRITTEN, '            !values.contains(name->name().lexeme) &&', '            !BROKEN && !values.contains(name->name().lexeme) &&',
-    unnoticed='the body describes each call of a variable, and a name that can bring a lifetime is refused before that as a token')
+brk('written: a value hides a type everywhere', WRITTEN, '            !values.contains(name->name().lexeme) &&', '            !BROKEN && !values.contains(name->name().lexeme) &&')
 brk('written: a called type is a field', WRITTEN, '             value.info.category == ValueCategory::Place;', '             (BROKEN || value.info.category == ValueCategory::Place);',
     'the name of a type or a function that is called has no value; a variable or field has one, and is a place unless it is a constant, which nothing can call')
 brk('written: a case names a type without a search', WRITTEN, '          if (path->ownerType())\n            addType(*path->ownerType(), found.judged);\n          for', '          if (!BROKEN && path->ownerType())\n            addType(*path->ownerType(), found.judged);\n          for')
