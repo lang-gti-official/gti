@@ -447,8 +447,17 @@ brk('what a closure writes in its signature is not described', WRITTEN,
     '  if (closure && closure->source &&', '  if (!BROKEN && closure && closure->source &&')
 brk('a closure owns the lifetimes of what is around it', 'src/compiler/semantic_region_schemes.cpp', '(body.kind == Kind::Lambda ? info.kind == SchemeRegionKind::Declared\n', '(body.kind == Kind::Lambda ? BROKEN || info.kind == SchemeRegionKind::Declared\n')
 brk('a variable called in a closure is taken for a type', WRITTEN,
-    '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found',
-    'the search knows the variables of the body itself, and one that only a closure has is declared by a token with the same name, which is judged by itself')
+    '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found')
+brk('a variable that a closure declares is taken for a type', WRITTEN,
+    '      found.judged.insert(&binding.variable->name());', '      if (!BROKEN) found.judged.insert(&binding.variable->name());')
+brk('a parameter of a closure is taken for a type', WRITTEN,
+    '      found.judged.insert(&binding.parameter->name);', '      if (!BROKEN) found.judged.insert(&binding.parameter->name);')
+brk('a name in a pattern of a closure is taken for a type', WRITTEN,
+    '      found.judged.insert(&*binding.payloadPattern);', '      if (!BROKEN) found.judged.insert(&*binding.payloadPattern);')
+brk('the name of a capture is taken for a type', WRITTEN,
+    '      found.judged.insert(&capture.name);', '      if (!BROKEN) found.judged.insert(&capture.name);')
+brk('a captured variable is taken for a type', WRITTEN,
+    '        bound.insert(capture.bindingSymbol);', '        if (!BROKEN) bound.insert(capture.bindingSymbol);')
 brk("a constructor's own lifetime need not say that it outlives the class's", TYPES + '|h',
     'ofClass[shorter] && unwritten[longer]);', 'ofClass[shorter] && (BROKEN || unwritten[longer]));')
 brk("a constructor's unwritten lifetime has to say that it outlives the class's", TYPES + '|h',
