@@ -238,11 +238,13 @@ def same_place(entry: Entry, pair: Entry) -> bool:
     """
     ours, theirs = (declarations(e.program.read_text(encoding="utf-8")) for e in (entry, pair))
     name = entry.place["in"]
+    if name == "module":   # the initializers outside of functions, for which the checker has one body
+        return entry.program.read_text(encoding="utf-8").splitlines()[1:] == pair.program.read_text(encoding="utf-8").splitlines()[1:]
     if name not in ours:
         raise ValueError(f"{entry.name}: the program has no function {name}")
     words = set(re.findall(r"\w+", " ".join(ours[name]))) | {name.split("::")[0]}
     visible = {other for other in ours if words & {other.split("::")[0], other.split("::")[-1]}}
-    # Globals are destroyed in the reverse of their order, so for one of them that counts too.
+    # Globals are initialized in their order, so for one of them that counts too.
     if ("(" not in ours[name][0] or INITIALIZED.match(ours[name][0])) and list(ours) != list(theirs):
         return False
     return all(ours[other] == theirs.get(other) for other in visible | {name})

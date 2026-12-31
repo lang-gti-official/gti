@@ -1,0 +1,11 @@
+// #1738: The same for an object that got text of a living owner through a method.
+import std.string;
+import std.string_view;
+int size(std::string_view& text) { return int(text.size()); }
+class Keep { public: mut std::string_view text; Keep(std::string_view text) : text(text) {} std::string_view get() { return this.text; } void set(std::string_view text) mut { this.text = text; } };
+int main() {
+  std::string owner{"abc"};
+  mut Keep keep{"abcd"};
+  keep.set(owner.view());
+  return size(keep.get()) - 3;
+}

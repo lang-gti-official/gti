@@ -1794,6 +1794,26 @@
    "name": "global_ends_before_reader",
    "got": "reject",
    "report": "today's rule wants a view with a static owner; RFC 0021 accepts it"
+  },
+  {
+   "name": "i1738_getter_of_list_element_ok",
+   "got": "ice",
+   "report": "#1738"
+  },
+  {
+   "name": "i1738_getter_after_set_ok",
+   "got": "ice",
+   "report": "#1738"
+  },
+  {
+   "name": "own_field_in_returned_enum",
+   "got": "ice",
+   "report": "an internal error"
+  },
+  {
+   "name": "own_field_in_returned_enum_ok",
+   "got": "ice",
+   "report": "an internal error, and only without the new checker"
   }
  ],
  "new": [
