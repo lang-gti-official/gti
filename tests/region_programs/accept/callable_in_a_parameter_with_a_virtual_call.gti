@@ -1,0 +1,23 @@
+// The callable takes a text of any lifetime, and nobody makes the object.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+class Base {
+public:
+  Base() {}
+  virtual int run() { return 0; }
+};
+class Kept<F> : public Base {
+  F f;
+public:
+  Kept(F f) : Base(), f(f) {}
+  int run() override {
+    std::string local{"a local text"};
+    return this.f(local.view());
+  }
+};
+int never(Kept<std::function_ptr<int(std::string_view)>>& kept) {
+  return kept.run();
+}
+int main() { return 0; }

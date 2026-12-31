@@ -1,0 +1,22 @@
+// If the thread does not start, the task ends on this thread. Its destructor
+// replaces the object that `held` borrows from. It stays wrong with issue #1715.
+//! This call accesses persistent storage
+//! concurrent
+//! native
+import std.thread;
+struct Number {
+  mut int value;
+  Number(int value) : value(value) {}
+};
+thread_local mut Number mine = Number(3);
+[[unsafe_transfer]] struct Task {
+  int id;
+  Task(int id) : id(id) {}
+  ~Task() { mine = Number(4); }
+  void operator()() {}
+};
+int main() {
+  int& held = mine.value;
+  auto thread = std::thread::start(Task(1));
+  return held - 3;
+}

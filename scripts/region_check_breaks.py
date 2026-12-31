@@ -76,8 +76,7 @@ brk('global effects reach only the direct caller', 'src/compiler/regions/globals
     '        if (!BROKEN) append(group.writes, groups[other].writes);\n')
 brk('a body that lends a global may be called', 'src/compiler/regions/globals.cpp',
     'body.node->direct.known && body.node->direct.outputs.empty();',
-    'body.node->direct.known && (BROKEN || body.node->direct.outputs.empty());',
-    unnoticed='nothing says yet that a body lends a global; such a row is refused in advance')
+    'body.node->direct.known && (BROKEN || body.node->direct.outputs.empty());')
 brk('who calls a doubted body is not doubted further', CHECK,
     '          if (seen.insert(caller).second)\n            doubted.push_back(caller);',
     '          if (seen.insert(caller).second && !BROKEN)\n            doubted.push_back(caller);')
@@ -272,8 +271,7 @@ brk('what `constexpr for` makes for an element counts as unknown', WRITTEN,
 brk('the bytes of a file count as unknown', WRITTEN,
     '  case TokenKind::EMBED_BYTES:\n    return true;', '    return true;\n  case TokenKind::EMBED_BYTES:\n    return !BROKEN;',
     'it could only refuse more, and the scheme describes such a name first')
-brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))',
-    'a static call there is refused for not showing its class, too')
+brk('lifetimes written before a `::` are not missed', WRITTEN, 'if (this->names.withLifetimes.contains(path[i].lexeme))', 'if (!BROKEN && this->names.withLifetimes.contains(path[i].lexeme))')
 
 # --- what a body writes (LC-3)
 brk('written: a local keeps its own lifetimes', BODY, 'written = writtenSlots(id, type);', 'if (!BROKEN)\n        written = writtenSlots(id, type);')
@@ -438,11 +436,7 @@ brk('a consumed object lends what it owns behind a pointer', BODY,
 brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
 brk('an update in place is no access', BODY,
-    '      access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment");', '      if (!BROKEN) { access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment"); }',
-    'an increment is a load, a sum and an assignment. No update in place was made for `++` and `--`, before and after, of a '
-    'local, a parameter, a field, a static field, a global, a `thread_local`, a reference, a type parameter, a payload, an '
-    'element of a fixed array (nested, and of a field) or of a vector, and what a unique_ptr or a pointer leads to, for int8_t, '
-    'int, uint64_t, float, double and pointers. An increment of a pointer behind a pointer is not lowered at all (issue 1692)')
+    '      access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment");', '      if (!BROKEN) { access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment"); }')
 brk('a reference read from a payload is no access', BODY,
     '    case PayloadExtractionKind::CopyReference:\n      access(', '    case PayloadExtractionKind::CopyReference:\n      if (!BROKEN) access(')
 brk('a reference moved out of a payload is no access', BODY,
@@ -604,8 +598,7 @@ brk('a closed callee without a usable row is taken for an accepted one', BODY,
 brk('a body that was not accepted gets a row', CHECK, '      if (report.verdict == RegionVerdict::Accepted) {\n        // With what', '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        // With what')
 brk('a temporary without a known end is passed over', BODY,
     '        unsupported("a temporary whose end is not known");\n        continue;',
-    '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;',
-    'every value of the source has a full expression, also in an initializer, so nothing needs this refusal yet')
+    '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
 brk('a borrow of a thread_local may be static', BODY,
     '        if (!declaration || declaration->threadLocal) {',
     '        if (!BROKEN && (!declaration || declaration->threadLocal)) {')
@@ -821,8 +814,7 @@ brk('global: missing effect facts encode as checked empty', GLOBAL_RECORDS,
 brk('global: a destructor behind a base is not run', GLOBALS,
     '        if (!mirDropHasPolymorphicCleanup(type))\n', '        if (BROKEN || !mirDropHasPolymorphicCleanup(type))\n')
 brk('global: an operation that runs user code runs none', GLOBALS, '            if (effects(instruction.intrinsic).invokesUserCode)\n', '            if (!BROKEN && effects(instruction.intrinsic).invokesUserCode)\n')
-brk('global: a synchronized call runs no user code', GLOBALS, '          if (effects(instruction.synchronization.kind).invokesUserCode)', '          if (!BROKEN && effects(instruction.synchronization.kind).invokesUserCode)',
-    'the function of the library that starts a thread destroys the task in its own MIR, so what the operation can run on the calling thread is met there. The line refuses valid programs only (issue 1715)')
+brk('global: a synchronized call runs no user code', GLOBALS, '          if (effects(instruction.synchronization.kind).invokesUserCode)', '          if (!BROKEN && effects(instruction.synchronization.kind).invokesUserCode)')
 
 brk('global: a foreign call loses its linked callback family', GLOBALS,
     '          node.direct.invokesNativeCallbacks = true;',
@@ -943,33 +935,27 @@ brk('a mutable global lends for ever', BODY, '        if (!declaration || declar
 brk('nothing runs during a suspension', GLOBALS, '  for (const Point at : body.suspensions)\n', '  for (const Point at : BROKEN ? std::vector<Point>{} : body.suspensions)\n')
 brk('global: a refused borrow is not told', GLOBALS, '          } else if (!refused && !std::ranges::all_of', '          } else if (!BROKEN && !refused && !std::ranges::all_of')
 brk('global: what a raw pointer leads to is always unknown', GLOBALS, '                      return step.kind == Projection::Kind::Raw;', '                      return BROKEN || step.kind == Projection::Kind::Raw;')
-brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;',
-    unnoticed='MIR loads every pointer on the way with an instruction of its own, which is the read')
+brk('global: a pointer read on the way is not a read', GLOBALS, '        if (access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;', '        if (BROKEN || access.place.projections[i].kind != Projection::Kind::Raw)\n          continue;')
 brk('a global is a local variable of its initializer', BODY, '    if (body.kind != MirBodyKind::Module ||\n', '    if (BROKEN || body.kind != MirBodyKind::Module ||\n')
 brk('a constant that names a callable fits one lifetime', BODY, '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);', '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);\n        if (BROKEN)\n          value.regions.assign(value.regions.size(), staticRegion);')
 
 # --- initializers
 brk('a `thread_local` keeps what its initializer borrows', BODY, '      declaredResult = ofGlobal(body.returnType);', '      if (BROKEN) return;\n      declaredResult = ofGlobal(body.returnType);')
-brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
-    'an unknown lifetime asks as much of a value as `static` does')
+brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());')
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
 brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))',
     'a class without a concrete use has no objects')
 brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, fields, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, fields, body, judged);')
-brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);',
-    'the initializer around it is refused for the same text')
+brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);')
 
 # --- threads and tasks
-brk('a thread may outlive what its task holds', BODY, '        flow(at, region, staticRegion, "a new thread");', '        if (!BROKEN) flow(at, region, staticRegion, "a new thread");',
-    'the signature of the operation asks for the same')
+brk('a thread may outlive what its task holds', BODY, '        flow(at, region, staticRegion, "a new thread");', '        if (!BROKEN) flow(at, region, staticRegion, "a new thread");')
 brk('a scope counts as a thread', BODY, 'const bool scoped = instruction.intrinsic == IntrinsicKind::ThreadScope;', 'const bool scoped = !BROKEN && instruction.intrinsic == IntrinsicKind::ThreadScope;')
-brk('a task that nobody names is not noticed', BODY, 'if (called != (scoped ? values.size() : 1))', 'if (!BROKEN && called != (scoped ? values.size() : 1))',
-    'MIR names the task of every thread')
+brk('a task that nobody names is not noticed', BODY, 'if (called != (scoped ? values.size() : 1))', 'if (!BROKEN && called != (scoped ? values.size() : 1))')
 brk('a task that holds a callable is accepted', BODY, '      return unsupported("a task that holds a callable");', '      return BROKEN ? void() : unsupported("a task that holds a callable");',
     'no callable can be sent to a thread')
 brk('the needs of a task are not asked', BODY, '    const std::vector<Region> positions =\n        applySignature(*signature, callee, at);\n    showNeeds(*signature, {});', '    const std::vector<Region> positions =\n        applySignature(*signature, BROKEN ? std::pair{MirBodyKind::Module, std::size_t{0}} : std::pair<MirBodyKind, std::size_t>(callee), at);\n    showNeeds(*signature, {});')
-brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");',
-    'all that the task holds lives as long as the program, and so does what it returns')
+brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");')
 brk('the type of a callable asks nothing of an argument', BODY, '    for (const auto &[longer, shorter] : shape.askedOfCall)\n', '    for (const auto &[longer, shorter] :\n         BROKEN ? decltype(shape.askedOfCall){} : shape.askedOfCall)\n')
 brk('a global that an object borrows has the type of the object', 'src/compiler/mir_body_lowering.cpp', '        (nativeVerification || completeSet(value.id).has_value() ||\n', '        ((nativeVerification && !BROKEN) || completeSet(value.id).has_value() ||\n')
 brk('the type of a base asks nothing of an argument', TYPES, '        const Use use = passedIn.at(region);\n', '        const Use use = BROKEN && kinds[i] == SlotKind::Value ? Use{} : passedIn.at(region);\n')
@@ -1032,10 +1018,8 @@ brk("a hidden object only gives", TYPES,
 brk('a thread\'s function is judged before it', CHECK, '        if (task.sourceBody == address) {', '        if (!BROKEN && task.sourceBody == address) {')
 brk('async: a task\'s body returns the task', BODY, '        declaredResult = types.argument(declaredResult, 0);', '        if (!BROKEN) declaredResult = types.argument(declaredResult, 0);')
 brk('async: a finished task is not empty', BODY, '    if (taken->contains(current))\n      return true;', '    if (!BROKEN && taken->contains(current))\n      return true;')
-brk('async: every move of a task empties it', BODY, 'MirPlaceRootKind::Binding && explicitMove &&', 'MirPlaceRootKind::Binding && (BROKEN || explicitMove) &&',
-    unnoticed='every other move of a task variable is an `await` or hands its duty on')
-brk('async: every move empties its variable', BODY, '        types.isTask(source->type))', '        (BROKEN || types.isTask(source->type)))',
-    unnoticed='a duty that stays after `std::move` is one of a class without a destructor, whose end reads nothing')
+brk('async: every move of a task empties it', BODY, 'MirPlaceRootKind::Binding && explicitMove &&', 'MirPlaceRootKind::Binding && (BROKEN || explicitMove) &&')
+brk('async: every move empties its variable', BODY, '        types.isTask(source->type))', '        (BROKEN || types.isTask(source->type)))')
 brk('async: a callable\'s task is one for all calls', TYPES, '    if (callable || (dispatched && isParameter(scheme.result->erased))) {', '    if (!BROKEN && (callable || (dispatched && isParameter(scheme.result->erased)))) {')
 brk('async: a new task holds nothing', TYPES, '            bounds.emplace_back(input.regions[i], made);', '            if (!BROKEN) bounds.emplace_back(input.regions[i], made);')
 brk('async: the resumed form is judged', BODY, '    if (body.asyncResume)\n', '    if (!BROKEN && body.asyncResume)\n')
@@ -1069,10 +1053,8 @@ brk('restored: a read-only object cannot be replaced', BODY, '                  
 brk('override: a call does not ask for the override\'s needs', CHECK, '          if (const auto bases = dispatchNeeds(', '          if (const auto bases = BROKEN ? std::nullopt : dispatchNeeds(')
 brk('override: a bound slot may differ', OVERRIDE, '        if (position != seen[i])\n          return fail(', '        if (!BROKEN && position != seen[i])\n          return fail(')
 brk('override: the object itself may be bound', OVERRIDE, '            shape.receiver->regions.front() == boundRegion)))', '            (!BROKEN && shape.receiver->regions.front() == boundRegion))))')
-brk('override: every relation can be asked for', OVERRIDE, '                                   : base.inferableOutlives(first, second));', '                                   : BROKEN || base.inferableOutlives(first, second));',
-    unnoticed='the comparison of the override with its base method refuses the same relation')
-brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)',
-    unnoticed='the comparison of the override with its base method refuses the same relation')
+brk('override: every relation can be asked for', OVERRIDE, '                                   : base.inferableOutlives(first, second));', '                                   : BROKEN || base.inferableOutlives(first, second));')
+brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)')
 
 # --- types that name no value
 brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes',
@@ -1086,8 +1068,7 @@ brk('written: the default of a field has the names of the body that runs it', WR
     'return field == fieldDefaults.end() || field->second.owner == running.owner', 'return BROKEN || field == fieldDefaults.end() || field->second.owner == running.owner')
 brk('written: a selected branch is left out', WRITTEN, '              !selected.contains(branch.get()))', '              (BROKEN || !selected.contains(branch.get())))')
 brk('written: a value hides a type everywhere', WRITTEN, '            !values.contains(name->name().lexeme) &&', '            !BROKEN && !values.contains(name->name().lexeme) &&')
-brk('written: a called type is a field', WRITTEN, '             value.info.category == ValueCategory::Place;', '             (BROKEN || value.info.category == ValueCategory::Place);',
-    'the name of a type or a function that is called has no value; a variable or field has one, and is a place unless it is a constant, which nothing can call')
+brk('written: a called type is a field', WRITTEN, '             value.info.category == ValueCategory::Place;', '             (BROKEN || value.info.category == ValueCategory::Place);')
 brk('written: a case names a type without a search', WRITTEN, '          if (path->ownerType())\n            addType(*path->ownerType(), found.judged);\n          for', '          if (!BROKEN && path->ownerType())\n            addType(*path->ownerType(), found.judged);\n          for')
 brk('written: a case names an alias without a search', WRITTEN, '          for (const Token &segment : path->name().segments)\n            found.judged.insert(&segment);\n          found', '          for (const Token &segment : path->name().segments)\n            if (!BROKEN) found.judged.insert(&segment);\n          found')
 
@@ -1125,8 +1106,7 @@ brk('a derived class is not looked for', GLOBALS,
     '      if (!BROKEN || id == type.id)\n        derived[id].push_back(type.id);\n')
 brk('a class without a known cleanup runs nothing', GLOBALS,
     '    if (!add(entry->second))\n      return std::nullopt;',
-    '    if (!add(entry->second) && !BROKEN)\n      return std::nullopt;',
-    'every class that a program can own has a known cleanup')
+    '    if (!add(entry->second) && !BROKEN)\n      return std::nullopt;')
 brk('the owners inside of a derived class are overlooked', GLOBALS,
     '          if (seen.insert(one).second)\n            pending.push_back(one);',
     '          if (seen.insert(one).second && (!BROKEN || cleanups.empty()))\n            pending.push_back(one);')
@@ -1144,8 +1124,7 @@ brk('a pointer calls only what has another type', GLOBALS,
     '    if (type == own)\n', '    if ((type == own) != BROKEN)\n')
 brk('a pointer type that nobody made calls nothing', GLOBALS,
     '  if (result.empty())\n    for (const auto &[type, callee] : addressed)',
-    '  if (result.empty() && !BROKEN)\n    for (const auto &[type, callee] : addressed)',
-    'every pointer that can be called was made from a function with its type')
+    '  if (result.empty() && !BROKEN)\n    for (const auto &[type, callee] : addressed)')
 brk('a function pointer can come from nowhere', GLOBALS,
     '          if (pointerFromNowhere(one, program)) {', '          if (!BROKEN && pointerFromNowhere(one, program)) {',
     'no call can give one: C cannot have the type in a signature (GTI-S2054), and only the conversion makes it')
@@ -1177,8 +1156,7 @@ brk('a member in a constant condition is noted', WRITTEN,
 brk('only the condition of an `if constexpr` is constant', WRITTEN,
     '      if (const auto *assertion = stmtAs<StaticAssertDecl>(original))', '      if (const auto *assertion = BROKEN ? nullptr : stmtAs<StaticAssertDecl>(original))')
 brk('the condition of every `if` is constant', WRITTEN,
-    '          branches && branches->isConstexpr())\n        addConstant', '          branches && (BROKEN || branches->isConstexpr()))\n        addConstant',
-    'a call that runs is judged by its description, and is refused in MIR without one')
+    '          branches && branches->isConstexpr())\n        addConstant', '          branches && (BROKEN || branches->isConstexpr()))\n        addConstant')
 brk('a closure in a constant condition is a part of it', WRITTEN,
     '      if (exprAs<Lambda>(&expression))\n        return', '      if (!BROKEN && exprAs<Lambda>(&expression))\n        return',
     'the language allows no closure in such a condition')
@@ -1189,8 +1167,7 @@ brk('nothing describes what the initializer of a `thread_local` writes', CHECK,
 brk('the initializer of a `thread_local` runs in its function, too', WRITTEN,
     '    return ownValues.contains(value.id) && !run.contains(value.source);', '    return !BROKEN && ownValues.contains(value.id) && !run.contains(value.source);')
 brk('what a function runs itself is left to the initializer that runs it, too', WRITTEN,
-    '      if (!part.values.contains(value.id))\n', '      if (!BROKEN && !part.values.contains(value.id))\n',
-    'both run the same default argument, and the initializer has the same names for it')
+    '      if (!part.values.contains(value.id))\n', '      if (!BROKEN && !part.values.contains(value.id))\n')
 brk('a function has to judge the closures of its `thread_local` variables', CHECK,
     '      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())\n        addJudged(', '      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())\n        if (!BROKEN) addJudged(')
 brk('a default argument has the names of its call', WRITTEN,
@@ -1208,12 +1185,9 @@ brk('what a call gives to a constructor counts as its default arguments', WRITTE
 brk('a default argument can name the lifetimes of its function', WRITTEN,
     '  return region != staticSchemeRegion && region < firstUnwritten;', '  return !BROKEN && region != staticSchemeRegion && region < firstUnwritten;')
 brk('what two initializers leave open is one lifetime', CHECK,
-    '                     hir, schemes, nullptr, &next);', '                     hir, schemes, nullptr, BROKEN ? nullptr : &next);',
-    'an open lifetime belongs to no variable, and such a region exists only inside one operation (`RegionInfo::variable`), '
-    'which two initializers never share. The line is a defence for a lifetime that lasts longer')
+    '                     hir, schemes, nullptr, &next);', '                     hir, schemes, nullptr, BROKEN ? nullptr : &next);')
 brk('an initializer that is not known as a whole is described in part', CHECK,
-    '      if (!parts[i].complete)', '      if (!BROKEN && !parts[i].complete)',
-    'the lowering makes every initializer complete, or the program ends before')
+    '      if (!parts[i].complete)', '      if (!BROKEN && !parts[i].complete)')
 brk('a static field has the lifetimes of its class', SCHEMES,
     '    if (owner != 0 && variable == nullptr)', '    if (owner != 0 && (BROKEN || variable == nullptr))')
 brk('a `thread_local` in a function has the place of a global', SCHEMES,
@@ -1245,8 +1219,7 @@ brk('an erased object can have a callable that cannot take any lifetime', BODY,
 brk('nobody asks what a destructor needs of its object', CHECK,
     '    if (!dispatched(key) && key.first != MirBodyKind::Destructor)\n', '    if (!dispatched(key) && (BROKEN || key.first != MirBodyKind::Destructor))\n')
 brk('the callables of a restored object take one lifetime', BODY,
-    '        joinCallables(at, boundRegion, result.regions[outer + i],\n', '        joinCallables(at, BROKEN ? temporaryRegion() : boundRegion, result.regions[outer + i],\n',
-    'whoever erased it proved that they take any lifetime, so whichever lifetime is chosen for them is right')
+    '        joinCallables(at, boundRegion, result.regions[outer + i],\n', '        joinCallables(at, BROKEN ? temporaryRegion() : boundRegion, result.regions[outer + i],\n')
 # --- the results of callables
 brk('the type of an object ties a result to the arguments', SCHEMES,
     '    const bool open = frame.openResults &&', '    const bool open = !BROKEN && frame.openResults &&')
@@ -1265,8 +1238,7 @@ brk('a C callback has to serve a result that borrows from nothing', BODY,
 # --- what an object needs, wherever its type is named
 brk('an object can get anything before it is seen as its base', BODY,
     '            // From here on, its virtual methods can run.\n            meetCreationNeeds(object, at);\n',
-    '            if (!BROKEN) meetCreationNeeds(object, at);\n',
-    'a borrowed object still ends, is replaced or moves in its own place, which asks the same, and an owner of a base can hide nothing but `static`')
+    '            if (!BROKEN) meetCreationNeeds(object, at);\n')
 brk('an object can have got anything when it ends', BODY,
     '    meetCreationNeeds(place.typed, at);\n', '    if (!BROKEN) meetCreationNeeds(place.typed, at);\n')
 brk('a call does not prove what its callee counts on', BODY,
@@ -1296,15 +1268,13 @@ brk('a need that is new for such callables is no reason', CHECK,
     '                  // Callers provide this one already.\n', '                  if (BROKEN)\n                    return true;\n',
     unnoticed='the shape for one lifetime relates all that this one does, so its callers provide it already')
 brk('a call may mix callables of one and of any lifetime', BODY,
-    '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n',
-    unnoticed='what the callee needs also ties such callables, and no program was found where it does not')
+    '          for (const Region region : group.needed)\n', '          if (!BROKEN) for (const Region region : group.needed)\n')
 brk('a virtual method may give out a callable of its object as one for any lifetime', BODY,
     '        (signature.result && bound(*signature.result)))\n', '        (!BROKEN && signature.result && bound(*signature.result)))\n')
 brk('a virtual method may write a callable of its object as one for any lifetime', BODY,
     '        std::ranges::any_of(signature.parameters, bound) ||\n', '        (!BROKEN && std::ranges::any_of(signature.parameters, bound)) ||\n')
 brk('a direct call does not ask what the virtual method needs of its object', BODY,
-    '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n',
-    unnoticed='the same is asked where the object is made and where it ends')
+    '    meetCreationNeeds(receiver, at);\n', '    if (!BROKEN) meetCreationNeeds(receiver, at);\n')
 brk('every object made without a constructor in the MIR runs no code', GLOBALS,
     '        if (copiesWithoutCode(instruction, program))\n', '        if (BROKEN || copiesWithoutCode(instruction, program))\n',
     unnoticed='no program makes an object in another way without naming its constructor')

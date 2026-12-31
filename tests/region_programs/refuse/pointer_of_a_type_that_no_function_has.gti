@@ -1,0 +1,17 @@
+// Nothing here makes a pointer of the type that `run` calls, so nobody knows
+// what it does. It can change the global that `r` refers to.
+//! This call accesses persistent storage
+//! native
+import std.functional;
+mut int state = 1;
+void bump(int n) { state = state + n; }
+int run(std::function_ptr<int(int)> f) {
+  int& r = state;
+  int x = f(1);
+  return r + x;
+}
+int main() {
+  std::function_ptr<void(int)> change{bump};
+  change(1);
+  return state - 2;
+}

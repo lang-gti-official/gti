@@ -1,0 +1,23 @@
+// Whoever erased the object still calls its callable with any text. One that
+// keeps its text for `static` must not get into it through the restored object.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+using Reader = std::function_ptr<int(std::string_view)>;
+using Fixed = std::function_ptr<int(std::string_view<static>)>;
+mut std::string_view<static> last = "none";
+int size(std::string_view text) { return int(text.size()); }
+int keep(std::string_view<static> text) { last = text; return int(text.size()); }
+class Kept<F> { public: mut F call; Kept(F call) : call(call) {} };
+int main() {
+  mut Kept<Reader> kept{Reader(size)};
+  unsafe {
+    mut Kept<Reader>& back = std::restore_mut<Kept<Reader>>(std::erase_mut(kept));
+    back.call = Fixed(keep);
+  }
+  { std::string own{"a text that is long enough to live on the heap"}; [[discard]] kept.call(own.view()); }
+  return int(last.size()) - 46;
+}
