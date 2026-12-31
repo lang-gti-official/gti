@@ -274,7 +274,7 @@ brk('variance: content behind a writable `T*` is covariant', """type.erased.poin
 """, """type.erased.pointerAccess == AccessMode::Mutable && !BROKEN
 """)
 brk("variance: a callable's parameter is covariant", 'index == 0 || captured ? variance : flip(variance),', 'index == 0 || captured || BROKEN ? variance : flip(variance),')
-brk('variance: untyped storage is covariant', '    return {RegionVariance::Invariant, true};\n  }\n', '    return {BROKEN ? RegionVariance::Covariant : RegionVariance::Invariant, true};\n  }\n')
+brk('variance: untyped storage is covariant', '  return {RegionVariance::Invariant, true};\n}\n', '  return {BROKEN ? RegionVariance::Covariant : RegionVariance::Invariant, true};\n}\n')
 brk('held: what only a signature mentions is kept', '                    held && captured, scheme, changed, signature || !captured);', '                    held && (captured || BROKEN), scheme, changed, signature || !captured);')
 brk('held: a function pointer keeps what it mentions', '    return {RegionVariance::Covariant, false};', '    return {RegionVariance::Covariant, BROKEN};')
 brk('held: a stored value is not kept', 'parameter.held || (held && variance != RegionVariance::Unused);', 'parameter.held || (held && !BROKEN && variance != RegionVariance::Unused);')

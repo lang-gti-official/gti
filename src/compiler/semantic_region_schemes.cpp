@@ -227,8 +227,9 @@ struct CapabilityUse {
   case CompilerCapabilityTypeKind::UninitializedStorage:
   case CompilerCapabilityTypeKind::AsyncWaker:
   case CompilerCapabilityTypeKind::AsyncTaskGroup:
-    return {RegionVariance::Invariant, true};
+    break;
   }
+  return {RegionVariance::Invariant, true};
 }
 
 } // namespace
