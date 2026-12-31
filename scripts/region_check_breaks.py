@@ -447,6 +447,10 @@ brk('the end of a consumed object is not looked for', BODY,
 brk('what a closure writes in its signature is not described', WRITTEN,
     '  if (closure && closure->source &&', '  if (!BROKEN && closure && closure->source &&')
 brk('a closure owns the lifetimes of what is around it', 'src/compiler/semantic_region_schemes.cpp', '(body.kind == Kind::Lambda ? info.kind == SchemeRegionKind::Declared\n', '(body.kind == Kind::Lambda ? BROKEN || info.kind == SchemeRegionKind::Declared\n')
+brk('the type parameters of a constructor are unknown in its closures', 'src/compiler/semantic_region_schemes.cpp',
+    '        parameters = &constructor->genericParameters;\n    break;', '        parameters = BROKEN ? parameters : &constructor->genericParameters;\n    break;')
+brk('a closure in a constructor has no type parameters of it', 'src/compiler/semantic_region_schemes.cpp',
+    'enclosing != nullptr || lambda.lexicalConstructor == nullptr\n', 'BROKEN || enclosing != nullptr || lambda.lexicalConstructor == nullptr\n')
 brk('a variable called in a closure is taken for a type', WRITTEN,
     '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found',
     'the search knows the variables of the body itself, and one that only a closure has is declared by a token with the same name, which is judged by itself')

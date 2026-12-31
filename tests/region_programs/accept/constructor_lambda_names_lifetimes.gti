@@ -1,0 +1,84 @@
+// A lambda in a constructor with type parameters of its own writes a lifetime of
+// the class on one of them: as a local, as a parameter, in an initializer, in a
+// lambda inside the lambda, and where the class has type parameters, too.
+class Adder<lifetime data> {
+public:
+  int&<data> base;
+  Adder(int&<data> base) : base(base) {}
+  int operator()() { return this.base; }
+};
+struct Local<lifetime e> {
+  mut int seen = 0;
+  Local<F>(F&<e> at) {
+    auto f = [](F&<e> one) -> int {
+      F&<e> kept = one;
+      return kept();
+    };
+    this.seen = f(at);
+  }
+};
+struct Parameter<lifetime e> {
+  mut int seen = 0;
+  Parameter<F>(F&<e> at) {
+    auto f = [](F&<e> one) -> int {
+      F& kept = one;
+      return kept();
+    };
+    this.seen = f(at);
+  }
+};
+struct Initializer<lifetime e> {
+  int seen;
+  Initializer<F>(F&<e> at)
+      : seen([](F&<e> one) -> int {
+          F&<e> kept = one;
+          return kept();
+        }(at)) {}
+};
+struct Nested<lifetime e> {
+  mut int seen = 0;
+  Nested<F>(F&<e> at) {
+    auto f = [](F&<e> one) -> int {
+      auto g = [](F&<e> two) -> int {
+        F&<e> kept = two;
+        return kept();
+      };
+      return g(one);
+    };
+    this.seen = f(at);
+  }
+};
+struct Generic<T, lifetime e> {
+  T extra;
+  mut int seen = 0;
+  Generic<F>(T extra, F&<e> at) : extra(extra) {
+    auto f = [](T&<e> number, F&<e> one) -> int {
+      T&<e> first = number;
+      F&<e> kept = one;
+      return kept();
+    };
+    this.seen = f(this.extra, at);
+  }
+};
+struct Own {
+  mut int seen = 0;
+  Own<F, lifetime e>(F&<e> at) {
+    auto f = [](F&<e> one) -> int {
+      F&<e> kept = one;
+      return kept();
+    };
+    this.seen = f(at);
+  }
+};
+int main() {
+  int number = 2;
+  Adder adder{number};
+  Local local{adder};
+  Parameter parameter{adder};
+  Initializer initializer{adder};
+  Nested nested{adder};
+  Generic<int> generic{int(3), adder};
+  Own own{adder};
+  return local.seen + parameter.seen + initializer.seen + nested.seen +
+         generic.seen + own.seen - 12;
+}

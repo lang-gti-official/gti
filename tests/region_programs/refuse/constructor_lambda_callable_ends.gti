@@ -1,0 +1,39 @@
+// The callable object ends before the one that keeps it for a lambda.
+//! run: the end of its value
+import std.functional;
+import std.memory;
+class Adder<lifetime data> {
+public:
+  int&<data> base;
+  Adder(int&<data> base) : base(base) {}
+  int operator()() { return this.base; }
+};
+struct Keeper<lifetime e> {
+  std::erased_object&<e> object;
+  std::function_ptr<int(std::erased_object&<e>)> invoke;
+  mut int first = 0;
+  Keeper<F>(F&<e> target)
+      : object(std::erase_ref(target)),
+        invoke(std::function_ptr<int(std::erased_object&<e>)>(
+            [](std::erased_object&<e> object) -> int {
+              unsafe {
+                F& callable = std::restore_ref<F>(object);
+                return callable();
+              }
+            })) {
+    auto now = [](F&<e> one) -> int {
+      F&<e> kept = one;
+      return kept();
+    };
+    this.first = now(target);
+  }
+  int run() { return this.invoke(this.object); }
+};
+Keeper<e> run<lifetime e>(int&<e> number) {
+  Adder adder{number};
+  return Keeper(adder);
+}
+int main() {
+  int number = 2;
+  return run(number).run() - 2;
+}

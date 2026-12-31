@@ -2792,20 +2792,28 @@ void SemanticVisitor::Impl::RegionSchemes::buildLambda(const LambdaInfo &lambda,
       lambda.lexicalFunction == nullptr
           ? nullptr
           : impl.semanticModel.findFunction(*lambda.lexicalFunction);
+  const ConstructorInfo *constructor =
+      enclosing != nullptr || lambda.lexicalConstructor == nullptr
+          ? nullptr
+          : impl.semanticModel.findConstructor(*lambda.lexicalConstructor);
   const ClassId owner = lambda.ownerClass != 0 ? lambda.ownerClass
                         : enclosing != nullptr ? enclosing->ownerClass
                                                : 0;
   Frame frame = ownerFrame(scheme, owner);
   current = &scheme.regions;
   static const std::vector<GenericParameterInfo> none;
-  const auto &parameters =
-      enclosing != nullptr ? enclosing->genericParameters : none;
+  const auto &parameters = enclosing != nullptr ? enclosing->genericParameters
+                           : constructor != nullptr
+                               ? constructor->genericParameters
+                               : none;
   for (const GenericParameterInfo &parameter : parameters)
     if (!parameter.value)
       scheme.typeParameters.push_back(
           {.id = parameter.id, .pack = parameter.pack});
   if (enclosing != nullptr && enclosing->declaration != nullptr)
     addLifetimes(enclosing->declaration->lifetimeParameters(), frame);
+  if (constructor != nullptr)
+    addLifetimes(lambda.lexicalConstructor->lifetimeParameters(), frame);
   const Scope scope(impl,
                     enclosing != nullptr ? enclosing->sourceUnit
                     : owner != 0         ? impl.classInfo(owner).sourceUnit
@@ -4009,6 +4017,10 @@ void SemanticVisitor::Impl::RegionSchemes::inBody(
     owner = lambda->ownerClass;
     if (lambda->lexicalFunction != nullptr)
       function = impl.semanticModel.findFunction(*lambda->lexicalFunction);
+    else if (lambda->lexicalConstructor != nullptr)
+      if (const ConstructorInfo *constructor =
+              impl.semanticModel.findConstructor(*lambda->lexicalConstructor))
+        parameters = &constructor->genericParameters;
     break;
   }
   case Kind::Constructor: {
