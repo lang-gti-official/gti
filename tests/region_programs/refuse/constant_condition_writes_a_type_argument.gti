@@ -1,0 +1,12 @@
+// The same for the type argument of a call.
+//! main: a lifetime written in the body
+class Holder<lifetime a> {
+public:
+  int&<a> number;
+  Holder(int&<a> number) : number(number) {}
+  static constexpr int four<T>() { return 4; }
+};
+int main() {
+  if constexpr (Holder<_>::four<int&<static>>() == 4) { return 0; }
+  return 1;
+}

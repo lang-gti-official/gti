@@ -1100,6 +1100,16 @@ brk('the declarations beside an initializer belong to it', WRITTEN,
     '      return run.statements.contains(statement.id);', '      return BROKEN || run.statements.contains(statement.id);')
 brk('the macros of a field are searched beside the constructor', WRITTEN,
     '  search.visitInitializers(body, !fields);', '  search.visitInitializers(body, BROKEN || !fields);')
+brk('a member in a constant condition is noted', WRITTEN,
+    '      if (!constant.contains(name))', '      if (BROKEN || !constant.contains(name))')
+brk('only the condition of an `if constexpr` is constant', WRITTEN,
+    '      if (const auto *assertion = stmtAs<StaticAssertDecl>(original))', '      if (const auto *assertion = BROKEN ? nullptr : stmtAs<StaticAssertDecl>(original))')
+brk('the condition of every `if` is constant', WRITTEN,
+    '          branches && branches->isConstexpr())\n        addConstant', '          branches && (BROKEN || branches->isConstexpr()))\n        addConstant',
+    'a call that runs is judged by its description, and is refused in MIR without one')
+brk('a closure in a constant condition is a part of it', WRITTEN,
+    '      if (exprAs<Lambda>(&expression))\n        return', '      if (!BROKEN && exprAs<Lambda>(&expression))\n        return',
+    'the language allows no closure in such a condition')
 brk('every type of a local is the type of a number', WRITTEN,
     '        if (isPassiveScalarValueType(binding.info.type))', '        if (BROKEN || isPassiveScalarValueType(binding.info.type))')
 brk('a call through a callable never ties it to what the call is given', BODY,

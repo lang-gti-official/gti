@@ -498,7 +498,7 @@ public:
         const std::vector<Token> &path = name->name().segments;
         for (std::size_t i = 0; i + 1 < path.size(); ++i)
           if (this->names.withLifetimes.contains(path[i].lexeme))
-            note("a member of " + path[i].lexeme + ", which has lifetimes");
+            members.emplace_back(name, path[i].lexeme);
       }
       if (const auto *call = exprAs<Call>(&expression))
         // As a token, a name is caught only when it is known to be harmful by
@@ -537,12 +537,19 @@ public:
     const AstCloneResult copy = cloneStmt(statement, 0, options);
     if (!copy.statement)
       note("a body whose written lifetimes are not known");
+    std::unordered_set<const Expr *> constant;
     for (const auto &[original, unused] : copy.statements) {
       seenStatements.insert(original);
+      if (const auto *branches = stmtAs<IfStmt>(original);
+          branches && branches->isConstexpr())
+        addConstant(branches->condition(), constant);
+      if (const auto *assertion = stmtAs<StaticAssertDecl>(original))
+        addConstant(assertion->condition(), constant);
       // The start repeats the first name of the expression, which is judged.
       if (const auto *run = stmtAs<ExpressionStmt>(original))
         variables.insert(&run->expressionStart());
     }
+    noteMembers(constant);
     noteSuspects();
   }
   void visit(const ExprPtr &expression) {
@@ -552,6 +559,7 @@ public:
   void visit(const Expr &expression) {
     if (!cloneExpr(expression, 0, options))
       note("a body whose written lifetimes are not known");
+    noteMembers({});
     noteSuspects();
   }
   // What the body runs and its source does not show.
@@ -602,6 +610,33 @@ private:
       if (!variables.contains(name))
         note("a name in the body that can bring a lifetime: " + name->lexeme);
     suspects.clear();
+  }
+
+  // Where a member of a class with lifetimes is named, whose need nobody has
+  // compared with what the class is given.
+  std::vector<std::pair<const Expr *, std::string>> members;
+  void noteMembers(const std::unordered_set<const Expr *> &constant) {
+    for (const auto &[name, owner] : members)
+      if (!constant.contains(name))
+        note("a member of " + owner + ", which has lifetimes");
+    members.clear();
+  }
+  // The names in a condition that the compiler answers. What such a call runs
+  // is judged before it runs, and the call has only constants. So each lifetime
+  // can be `static`, which every need allows; one that is written is noted by
+  // itself. A closure in it has a body of its own.
+  static void addConstant(const ExprPtr &condition,
+                          std::unordered_set<const Expr *> &constant) {
+    std::unordered_set<const Expr *> named;
+    AstCloneOptions options;
+    options.expression = [&named](const Expr &expression) -> ExprPtr {
+      if (exprAs<Lambda>(&expression))
+        return std::make_unique<LiteralExpr>(Literal(false));
+      named.insert(&expression);
+      return nullptr;
+    };
+    if (cloneExpr(*condition, 0, options))
+      constant.merge(named);
   }
 
   void note(std::optional<std::string> reason) {
