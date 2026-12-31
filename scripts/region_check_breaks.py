@@ -440,7 +440,10 @@ brk('a consumed object lends what is part of it', BODY,
     '    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;', '    if (BROKEN && consuming && place.references.size() < 2)\n      return true;\n    if (!consuming || place.alternative || place.references.size() < 2)\n      return false;')
 brk('an update in place is no access', BODY,
     '      access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment");', '      if (!BROKEN) { access(at, place, AccessKind::Read, "a read");\n      access(at, place, AccessKind::Write, "an assignment"); }',
-    'an increment of a number or a pointer is a load, a sum and an assignment, and no program was found that MIR lowers to an update in place')
+    'an increment is a load, a sum and an assignment. No update in place was made for `++` and `--`, before and after, of a '
+    'local, a parameter, a field, a static field, a global, a `thread_local`, a reference, a type parameter, a payload, an '
+    'element of a fixed array (nested, and of a field) or of a vector, and what a unique_ptr or a pointer leads to, for int8_t, '
+    'int, uint64_t, float, double and pointers. An increment of a pointer behind a pointer is not lowered at all (issue 1692)')
 brk('a reference read from a payload is no access', BODY,
     '    case PayloadExtractionKind::CopyReference:\n      access(', '    case PayloadExtractionKind::CopyReference:\n      if (!BROKEN) access(')
 brk('a reference moved out of a payload is no access', BODY,
