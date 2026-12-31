@@ -12011,6 +12011,8 @@ async int v_moved() {
   v.clear();
   return 0;
 }
+int wipe(mut std::string& s) { s.clear(); return 1; }
+async int v_same_statement() { mut std::string s{"a text"}; return await size(s) + wipe(s); }
 async int v_callable() {
   int by = 2;
   mut std::function<std::task<int>(int)> f{async [by](int n) -> int { await std::async::yield_now(); return n * by; }};
@@ -12057,6 +12059,7 @@ async int main() { Server s{std::function<std::task<int>()>(async []() -> int { 
                {{"v_twice", accepted},
                 {"v_after", accepted},
                 {"v_moved", accepted},
+                {"v_same_statement", accepted},
                 {"v_callable", accepted},
                 {"w_pending", rejected},
                 {"w_moved_text", rejected},
@@ -12073,6 +12076,40 @@ async int main() { Server s{std::function<std::task<int>()>(async []() -> int { 
                 {"w_given", rejected},
                 {"w_callable_escapes", rejected}},
                {}, {}, true);
+}
+
+// Code generation splits an async body into resumable parts. What the check
+// says is about the body before that.
+GTI_UNIT_TEST(region_check_resumed_body) {
+  const std::string source = R"(
+import std.async;
+async int one() { await std::async::yield_now(); return 1; }
+async int main() { return await one(); }
+)";
+  return check("a resumed body", source,
+               {{"one", unsupported, "the resumed form of an async body"},
+                {"main", unsupported}},
+               [](const HirProgram &hir, MirProgram &mir) {
+                 bodyOf(hir, mir, "one").asyncResume = true;
+               });
+}
+
+// A closure with `auto` parameters has one type for each kind of argument, with
+// the same captures. Types with other captures are not related that way.
+GTI_UNIT_TEST(region_check_generic_closure_captures) {
+  const std::string source = R"(
+int run(int& x) { auto f = [&x](n) { return x + int(n); }; return f(1) + f(2u64); }
+int main() { int x = 1; return run(x); }
+)";
+  std::size_t changed = 0;
+  return check("one closure", source, {{"run", accepted}}) +
+         check("closures with other captures", source, {{"run", unsupported}},
+               [&](const HirProgram &, MirProgram &mir) {
+                 for (const MirLambdaInstance &one : mir.lambdaInstances())
+                   if (!one.captureTypes.empty() && changed++ == 0)
+                     const_cast<MirLambdaInstance &>(one).captureTypes.clear();
+               }) +
+         (changed < 2);
 }
 
 // A callee knows the lifetimes in a type argument as ordinary ones. Given a

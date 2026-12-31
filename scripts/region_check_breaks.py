@@ -923,8 +923,10 @@ brk('the result of a thread is not kept', BODY, '      flow(at, result.regions[i
 brk('a thread\'s function is judged before it', CHECK, '        if (task.sourceBody == address) {', '        if (!BROKEN && task.sourceBody == address) {')
 brk('async: a task\'s body returns the task', BODY, '        declaredResult = types.argument(declaredResult, 0);', '        if (!BROKEN) declaredResult = types.argument(declaredResult, 0);')
 brk('async: a finished task is not empty', BODY, '    if (taken->contains(current))\n      return true;', '    if (!BROKEN && taken->contains(current))\n      return true;')
-brk('async: every move of a task empties it', BODY, 'MirPlaceRootKind::Binding && explicitMove &&', 'MirPlaceRootKind::Binding && (BROKEN || explicitMove) &&')
-brk('async: every move empties its variable', BODY, '        types.isTask(source->type))', '        (BROKEN || types.isTask(source->type)))')
+brk('async: every move of a task empties it', BODY, 'MirPlaceRootKind::Binding && explicitMove &&', 'MirPlaceRootKind::Binding && (BROKEN || explicitMove) &&',
+    unnoticed='every other move of a task variable is an `await` or hands its duty on')
+brk('async: every move empties its variable', BODY, '        types.isTask(source->type))', '        (BROKEN || types.isTask(source->type)))',
+    unnoticed='a duty that stays after `std::move` is one of a class without a destructor, whose end reads nothing')
 brk('async: a callable\'s task is one for all calls', TYPES, '    if (callable || (dispatched && isParameter(scheme.result->erased))) {', '    if (!BROKEN && (callable || (dispatched && isParameter(scheme.result->erased)))) {')
 brk('async: a new task holds nothing', TYPES, '            bounds.emplace_back(input.regions[i], made);', '            if (!BROKEN) bounds.emplace_back(input.regions[i], made);')
 brk('async: the resumed form is judged', BODY, '    if (body.asyncResume)\n', '    if (!BROKEN && body.asyncResume)\n')
@@ -958,8 +960,10 @@ brk('restored: a read-only object cannot be replaced', BODY, '                  
 brk('override: a call does not ask for the override\'s needs', CHECK, '          if (const auto bases = dispatchNeeds(', '          if (const auto bases = BROKEN ? std::nullopt : dispatchNeeds(')
 brk('override: a bound slot may differ', OVERRIDE, '        if (position != seen[i])\n          return fail(', '        if (!BROKEN && position != seen[i])\n          return fail(')
 brk('override: the object itself may be bound', OVERRIDE, '            shape.receiver->regions.front() == boundRegion)))', '            (!BROKEN && shape.receiver->regions.front() == boundRegion))))')
-brk('override: every relation can be asked for', OVERRIDE, '                                   : base.inferableOutlives(first, second));', '                                   : BROKEN || base.inferableOutlives(first, second));')
-brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)')
+brk('override: every relation can be asked for', OVERRIDE, '                                   : base.inferableOutlives(first, second));', '                                   : BROKEN || base.inferableOutlives(first, second));',
+    unnoticed='the comparison of the override with its base method refuses the same relation')
+brk('override: `static` can always be asked for', OVERRIDE, '                                   ? base.inferableStatic(first)', '                                   ? BROKEN || base.inferableStatic(first)',
+    unnoticed='the comparison of the override with its base method refuses the same relation')
 
 # --- types that name no value
 brk('a class that borrows only describes types', TYPES, '    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes', '    if (BROKEN && type.erased.kind == Kind::Class && !type.erased.arguments.empty())\n      return;\n    if (type.erased.kind == Kind::Class && type.erased.classId != 0 &&\n        schemes',
