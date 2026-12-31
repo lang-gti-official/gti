@@ -200,3 +200,27 @@ class Group {
                 (identifier)))
             (identifier)))
         (block)))))
+
+==================
+A function that only destroys objects of one type
+==================
+
+[[destroys_only(T)]] unsafe void destroy<T>(void* address) {}
+
+---
+
+(source_file
+  (function_declaration
+    (function_contract_attribute
+      (identifier))
+    (type)
+    (identifier)
+    (generic_parameter_clause
+      (generic_parameter
+        (identifier)))
+    (parameter_clause
+      (parameter
+        (type
+          (pointer_declarator))
+        (identifier)))
+    (block)))

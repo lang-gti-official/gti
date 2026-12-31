@@ -509,7 +509,7 @@ INITIALIZER = "module"
 GTI_BLOCK = re.compile(
     r"^\s*(?:(?:export|abstract) )*(?:class|struct|interface|for (?:<[^>]*> )?concept) ([\w:]+)[^{;]*\{"
     r"|(?:(?:operator *(\S+?)|(~?\w+))(?:<[^<>(){};]*(?:<[^<>(){};]*>[^<>(){};]*)*>)?\((?:[^(){};]|\((?:[^(){};]|\([^(){};]*\))*\))*\)"
-    r"(?: (?:mut|override|const|requires)\b[^{};]*)?(?: ?: ?[^;]*?\)| ?&&)*\s*)\{|[{}]", re.M)
+    r"(?: (?:mut|override|const|requires)\b[^{};]*)?(?: ?&&)?(?: ?: ?[^;]*?\))?\s*)\{|[{}]", re.M)
 
 
 def gti_functions(source: str) -> list[tuple[int, str]]:
