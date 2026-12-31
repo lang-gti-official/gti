@@ -1677,14 +1677,22 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
       tied.insert(one.region);
     if (shape.result)
       tied.insert(shape.result->regions.begin(), shape.result->regions.end());
-    std::unordered_set<Region> passedIn;
+    // Whether an argument gives a borrow of that lifetime, and takes one.
+    struct Use {
+      bool given = false;
+      bool taken = false;
+    };
+    std::unordered_map<Region, Use> passedIn;
     for (const Typed &parameter : shape.parameters) {
-      const std::vector<SlotKind> &kinds = layout(parameter.type).kinds;
-      for (std::size_t i = 0; i < kinds.size(); ++i)
-        if (kinds[i] == SlotKind::Value)
-          passedIn.insert(parameter.regions[i]);
-        else
+      const TypeLayout &slots = layout(parameter.type);
+      for (std::size_t i = 0; i < slots.kinds.size(); ++i)
+        if (slots.kinds[i] == SlotKind::Value) {
+          Use &use = passedIn[parameter.regions[i]];
+          use.given |= slots.variance[i] != RegionVariance::Contravariant;
+          use.taken |= slots.variance[i] != RegionVariance::Covariant;
+        } else {
           tied.insert(parameter.regions[i]);
+        }
     }
     const std::vector<SlotKind> &kinds = layout(shape.receiver->type).kinds;
     for (std::size_t i = 0; i < kinds.size(); ++i)
@@ -1712,7 +1720,11 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         known->second = fresh();
         (kinds[i] == SlotKind::Value ? perObject : perCallable)
             .push_back(known->second);
-        asked.emplace_back(region, known->second);
+        const Use use = passedIn.at(region);
+        if (use.given)
+          asked.emplace_back(region, known->second);
+        if (use.taken)
+          asked.emplace_back(known->second, region);
       }
       region = known->second;
     }
@@ -2155,9 +2167,9 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     if (positionOf[longer] != boundRegion && positionOf[shorter] != boundRegion)
       shape.declared.emplace_back(positionOf[longer], positionOf[shorter]);
   }
-  for (const auto &[given, named] : asked)
-    if (positionOf[given] != boundRegion && positionOf[named] != boundRegion)
-      shape.askedOfCall.emplace_back(positionOf[given], positionOf[named]);
+  for (const auto &[longer, shorter] : asked)
+    if (positionOf[longer] != boundRegion && positionOf[shorter] != boundRegion)
+      shape.askedOfCall.emplace_back(positionOf[longer], positionOf[shorter]);
   // What the result of a closure may hold is not written anywhere, and its
   // body says more than the rule for unwritten results.
   std::unordered_set<SchemeRegion> inputs;

@@ -119,8 +119,8 @@ public:
     for (const auto &[longer, shorter] : base.declared)
       problem.known.emplace_back(theirs[longer], theirs[shorter]);
     // A call through the base gives what the base's type names there.
-    for (const auto &[given, named] : base.askedOfCall)
-      problem.known.emplace_back(theirs[given], theirs[named]);
+    for (const auto &[longer, shorter] : base.askedOfCall)
+      problem.known.emplace_back(theirs[longer], theirs[shorter]);
     for (const auto &[longer, shorter] : own.declared)
       flow(mine[longer], mine[shorter]);
     for (std::size_t i = 0; i < own.parameters.size(); ++i)
