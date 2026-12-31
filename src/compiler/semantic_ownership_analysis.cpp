@@ -8274,8 +8274,12 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
       // it: the union, as `choose<lifetime a>` names both of its inputs. A
       // class region nothing in the class stores is supplied only by the
       // parameters written in it, exactly as a method's own binder is.
+      // A static method has no receiver, so only its parameters supply it. An
+      // object it returns may also hold no borrow at all.
       if (lifetime.classBinder &&
-          (lifetime.classStoresRegion || lifetime.parameters.empty())) {
+          (staticMember
+               ? lifetime.parameters.empty() && !reference
+               : lifetime.classStoresRegion || lifetime.parameters.empty())) {
         if (ownerClass != 0 && !staticMember) {
           contract.origin = BorrowOriginKind::Receiver;
           contract.access =

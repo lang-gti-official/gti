@@ -1,0 +1,25 @@
+// The parameters of a static method supply its class's lifetime. No receiver
+// does.
+//@ run-pass
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  static int&<a> pass(int&<a> number) { return number; }
+  static mut int&<a> change(mut int&<a> number) { return number; }
+  static View<a> make(int&<a> number) { return View<a>(number); }
+  int own() {
+    int& read = View<a>::pass(this.value);
+    return read;
+  }
+};
+int main() {
+  mut int number = 4;
+  {
+    mut int& write = View<_>::change(number);
+    write = 6;
+  }
+  View<_> view = View<_>::make(number);
+  int& read = View<_>::pass(number);
+  return read + view.value + view.own() - 18;
+}
