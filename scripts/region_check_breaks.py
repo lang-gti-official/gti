@@ -55,6 +55,10 @@ brk('no flow: a join', BODY, FLOW, f'    if (BROKEN && what == "a join")\n      
 # --- what the slots of a callable leave out (LC-10)
 brk('signature: a lifetime from outside is lost', TYPES, '  if (!same)\n    fail("a callable', '  if (!same && !BROKEN)\n    fail("a callable')
 
+brk('why the types of a call through a pointer are not known is not read', BODY,
+    '      if (shape.incomplete)\n        unsupported("a call through a function pointer: "',
+    '      if (shape.incomplete && !BROKEN)\n        unsupported("a call through a function pointer: "')
+
 brk("a computed type drops its input's lifetimes", 'src/compiler/semantic_region_schemes.cpp',
     '  if (isClass && isComputed(id) &&\n', '  if (isClass && isComputed(id) && !BROKEN &&\n')
 

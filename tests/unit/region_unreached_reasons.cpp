@@ -194,27 +194,7 @@ int main() { int k = 0; return go(3, k); }
       });
 }
 
-namespace {
-const std::string thread = R"(
-import std.thread;
-int main() {
-  auto other = [](int x) -> void {};
-  other(1);
-  auto one = std::thread::start([]() -> void {});
-  if (!one) { return 1; }
-  [[discard]] std::move(one).value().join();
-  return 0;
-}
-)";
-
-void eachTask(Facts &facts,
-              const std::function<void(MirThreadTaskAdapter &)> &visit) {
-  for (const MirThreadTaskAdapter &one : facts.mir.threadTaskAdapters()) {
-    visit(const_cast<MirThreadTaskAdapter &>(one));
-    ++facts.changes;
-  }
-}
-} // namespace
+namespace {} // namespace
 
 // A thread calls its task with nothing.
 GTI_UNIT_TEST(region_unreached_task_with_a_parameter) {

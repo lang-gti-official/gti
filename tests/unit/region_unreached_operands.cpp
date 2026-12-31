@@ -10,63 +10,6 @@
 namespace {
 using namespace region_forged;
 
-using Change = std::function<bool(MirBody &, MirInstruction &)>;
-
-// Changes every instruction of `kind` where `change` finds something to change.
-std::function<void(Facts &)> each(MirInstructionKind kind, Change change) {
-  return [=](Facts &facts) {
-    eachInstruction(facts, [&](MirBody &body, MirInstruction &one) {
-      if (one.kind == kind && change(body, one))
-        ++facts.changes;
-    });
-  };
-}
-std::function<void(Facts &)>
-eachPlace(const std::function<bool(MirPlace &)> &change) {
-  return [=](Facts &facts) {
-    eachBody(facts, [&](MirBody &body) {
-      for (MirPlace &place : body.places)
-        if (change(place))
-          ++facts.changes;
-    });
-  };
-}
-std::function<void(Facts &)>
-eachEnd(const std::function<bool(MirBody &, MirTerminator &)> &change) {
-  return [=](Facts &facts) {
-    eachBody(facts, [&](MirBody &body) {
-      for (MirBlock &block : body.blocks)
-        if (block.reachable && change(body, block.terminator))
-          ++facts.changes;
-    });
-  };
-}
-// Changes the scheme of each declaration of `kind`.
-std::function<void(Facts &)>
-eachScheme(SchemeOwner::Kind kind,
-           const std::function<bool(RegionScheme &)> &change) {
-  return [=](Facts &facts) {
-    facts.schemes.scheme = [&facts, kind, change](const SchemeOwner &owner,
-                                                  RegionScheme &scheme) {
-      if (owner.kind == kind && change(scheme))
-        ++facts.changes;
-    };
-    (void)checkRegions(facts.hir, facts.mir, facts.schemes);
-  };
-}
-
-const std::string borrowed = view + R"(
-int&<a> pick<lifetime a>(View<a> v) { return v.n; }
-int main() {
-  int k = 0;
-  mut int j = 0;
-  mut View<_> one{k};
-  View<_> two{k};
-  one = two;
-  if (j == 0) { j += 1; }
-  return pick(one) + j - 1;
-}
-)";
 const std::string based = R"(
 class Base { public: int n; Base(int n) : n(n) {} ~Base() {} };
 class Derived : public Base { public: Derived() : Base(2) {} };
