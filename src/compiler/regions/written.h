@@ -49,7 +49,9 @@ findWrites(const HirBody &body, const SchemeOwner &owner, const HirProgram &hir,
 // associated type with a harmless target, all with harmless arguments. Any
 // other spelling, one that nobody thought of here included, leaves the body
 // unjudged (LC-10). Names are compared by their last part, and one that several
-// declarations share is as harmful as the worst of them.
+// declarations share is as harmful as the worst of them. What the analyzer
+// resolved is not asked by its name: a field, and a call of a function whose
+// own defaults are known.
 class WrittenTypes {
 public:
   WrittenTypes(const std::vector<const Stmt *> &declarations,

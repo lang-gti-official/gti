@@ -1,0 +1,55 @@
+// A call may rely on a default type argument that names `static`.
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return value; }
+};
+std::vector<U> empty<std::vector_element U = View<static>>() {
+  mut std::vector<U> made{};
+  return made;
+}
+std::vector<U> second<T, std::vector_element U = View<static>>(T value) {
+  mut std::vector<U> made{};
+  return made;
+}
+class Root {
+public:
+  Root() {}
+  std::vector<U> method<std::vector_element U = View<static>>() {
+    mut std::vector<U> made{};
+    return made;
+  }
+  static std::vector<U> fixed<std::vector_element U = View<static>>() {
+    mut std::vector<U> made{};
+    return made;
+  }
+};
+class Maker : public Root {
+public:
+  Maker() : Root() {}
+};
+int generic<T>(T value) {
+  auto made = empty();
+  return int(made.size());
+}
+// The vector is a new value, whose type can have a shorter lifetime.
+int filled(int& local) {
+  mut auto made = empty();
+  made.push_back(View<_>(local));
+  return made[0].value;
+}
+int main() {
+  Maker maker{};
+  auto one = maker.method();
+  auto two = Maker::fixed();
+  auto three = second(1);
+  auto four = maker.method<View<static>>();
+  auto inside = []() -> int {
+    auto made = empty();
+    return int(made.size());
+  };
+  int number = 1;
+  return int(one.size() + two.size() + three.size() + four.size()) + inside() +
+         generic(1) + filled(number) - 1;
+}

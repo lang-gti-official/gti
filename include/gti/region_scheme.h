@@ -345,6 +345,9 @@ struct WrittenRegions {
   // The type arguments and the lifetime arguments of a call, in order.
   std::vector<RegionType> arguments;
   std::vector<SchemeRegion> lifetimes;
+  // The type arguments that the call leaves to their defaults, by position,
+  // where the default names a lifetime. They count as written.
+  std::vector<std::pair<std::size_t, RegionType>> defaults;
   // A bare type parameter can carry slots even when no lifetime was
   // written. Its identity is evidence only at a matching concrete call.
   std::vector<std::pair<std::size_t, GenericParameterId>> forwarded;
@@ -452,6 +455,13 @@ public:
   [[nodiscard]] virtual WrittenRegions
   writtenRegions(const SchemeOwner &body, const Expr &expression,
                  const RegionSource &fresh) = 0;
+  // The default of each type parameter of a function, as its own declaration
+  // writes it, in order and as for a local. Empty where there is none, and no
+  // answer where nobody can say what the declaration writes.
+  [[nodiscard]] virtual std::optional<std::vector<std::optional<WrittenLocal>>>
+  typeDefaults(const SchemeOwner &, const RegionSource &) {
+    return std::nullopt;
+  }
 
   // The functions that declare a compiler intrinsic. Several can declare one
   // operation for different types.

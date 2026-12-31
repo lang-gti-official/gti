@@ -1,0 +1,21 @@
+// A type argument behind a member is a type, whatever the member's name is.
+//! conflicts with a borrow
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+using item = View<static>;
+class Taker {
+public:
+  Taker() {}
+  int item<T>(T value) { return 1; }
+};
+int run(int& local) {
+  Taker taker{};
+  return taker.item<item>(View<_>(local));
+}
+int main() {
+  int number = 1;
+  return run(number);
+}

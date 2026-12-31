@@ -272,6 +272,12 @@ WrittenRegions SemanticVisitor::writtenRegions(const SchemeOwner &body,
   return impl->writtenRegions(body, expression, fresh);
 }
 
+std::optional<std::vector<std::optional<WrittenLocal>>>
+SemanticVisitor::typeDefaults(const SchemeOwner &function,
+                              const RegionSource &fresh) {
+  return impl->typeDefaults(function, fresh);
+}
+
 std::vector<SchemeOwner>
 SemanticVisitor::intrinsicDeclarations(IntrinsicKind kind) {
   return impl->intrinsicDeclarations(kind);

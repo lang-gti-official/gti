@@ -1,0 +1,25 @@
+// The declaration has the default, not the definition.
+//! a callable for one lifetime
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return value; }
+};
+class Maker {
+public:
+  Maker() {}
+  std::function<int(U)> taker<U = View<static>>();
+};
+std::function<int(U)> Maker::taker<U>() {
+  return std::function<int(U)>([](U value) -> int { return 0; });
+}
+int run(int& local) {
+  Maker maker{};
+  auto take = maker.taker();
+  return take(View<_>(local));
+}
+int main() {
+  int number = 1;
+  return run(number);
+}

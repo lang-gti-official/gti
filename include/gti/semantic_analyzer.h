@@ -299,6 +299,8 @@ public:
   [[nodiscard]] WrittenRegions
   writtenRegions(const SchemeOwner &body, const Expr &expression,
                  const RegionSource &fresh) override;
+  [[nodiscard]] std::optional<std::vector<std::optional<WrittenLocal>>>
+  typeDefaults(const SchemeOwner &function, const RegionSource &fresh) override;
   [[nodiscard]] std::vector<SchemeOwner>
   intrinsicDeclarations(IntrinsicKind kind) override;
   [[nodiscard]] std::vector<const Stmt *> declarations() override;

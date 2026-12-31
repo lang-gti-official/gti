@@ -1,0 +1,20 @@
+// Nobody says what a default is that names another parameter.
+//! can bring a lifetime
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return value; }
+};
+std::function<int(U)>
+taker<T, U = std::pair<T, View<static>>>(T value) {
+  return std::function<int(U)>([](U value) -> int { return 0; });
+}
+int run(int& local) {
+  auto take = taker(1);
+  return take(std::pair<int, View<_>>(1, View<_>(local)));
+}
+int main() {
+  int number = 1;
+  return run(number);
+}
