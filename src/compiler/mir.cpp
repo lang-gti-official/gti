@@ -14823,7 +14823,7 @@ verifyMirHostedStartupBodyStructure(const MirBody &body, std::size_t owner) {
 }
 
 [[nodiscard]] MirVerificationResult
-verifyMirRangeIterations(const MirBody &body, std::size_t owner) {
+verifyMirRangeIterations(const MirBody &body, std::size_t owner, bool native) {
   const std::optional<MirDominanceInfo> dominance = computeMirDominance(body);
   if (!dominance) {
     return failure(body, owner,
@@ -15331,6 +15331,15 @@ verifyMirRangeIterations(const MirBody &body, std::size_t owner) {
       for (const auto &loan : body.loans)
         if (loan.id != range.rangeLoan && loan.kind == MirLoanKind::Stored &&
             carries(loan, iteratorPlace->binding)) {
+          // An assignment through the element adds what it stored to the
+          // cursor's group. The cursor's own loan reborrows the range. Where
+          // the element's new content lives on is for the native judgment.
+          if (native && physicalCursor && loan.parent != range.rangeLoan &&
+              physicalCursor->parent == range.rangeLoan)
+            continue;
+          if (native && physicalCursor && loan.parent == range.rangeLoan &&
+              physicalCursor->parent != range.rangeLoan)
+            physicalCursor = nullptr;
           ambiguousCursor |= physicalCursor != nullptr;
           physicalCursor = &loan;
         }
@@ -23062,7 +23071,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       !ownership.valid()) {
     return ownership;
   }
-  if (MirVerificationResult ranges = verifyMirRangeIterations(body, owner);
+  if (MirVerificationResult ranges =
+          verifyMirRangeIterations(body, owner, native != nullptr);
       !ranges.valid()) {
     return ranges;
   }
