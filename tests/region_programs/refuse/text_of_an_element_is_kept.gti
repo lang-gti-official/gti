@@ -1,0 +1,22 @@
+// The owner of the text ends before the list that keeps it.
+//! Cannot use a borrowed value after its owner
+//! native
+import std.string;
+import std.string_view;
+import std.vector;
+
+std::string_view relay(std::string_view v) { return v; }
+void put<lifetime a>(mut std::vector<std::string_view<a>>& l,
+                     std::string_view<a>& t) {
+  l.push_back(t);
+}
+
+int main() {
+  mut std::vector<std::string_view<_>> l{};
+  {
+    std::string s{"abc"};
+    std::string_view[1] a = {s.view()};
+    put(l, relay(a[0]));
+  }
+  return int(l[0u64].size()) - 3;
+}

@@ -2809,11 +2809,18 @@ private:
       } else {
         const HirValue *value = findValue(obligation.value);
         if (value != nullptr) {
+          const MirValueId held = mirValueFor(*value);
+          SemanticTypeTraits traits = value->info.traits;
+          // A call may have found owners of its text that no type tells of.
+          if (nativeVerification && held != 0 &&
+              value->info.type.kind == SemanticType::StringView &&
+              output.values[held - 1].info.traits.containsBorrowedState)
+            traits.containsBorrowedState = true;
           place = appendPlace({.root = MirPlaceRootKind::Value,
-                               .value = mirValueFor(*value),
+                               .value = held,
                                .type = value->info.type,
                                .access = AccessMode::Mutable,
-                               .traits = value->info.traits,
+                               .traits = traits,
                                .sourceValue = value->id});
         }
       }
@@ -15873,7 +15880,11 @@ private:
           dependency.access = AccessMode::ReadOnly;
       }
       call.loan = loan;
-      if (inlineFieldSources) {
+      // So does the loan of a text result whose supplier was not known to
+      // borrow, as an element of an array of texts.
+      if (inlineFieldSources ||
+          (nativeVerification && kind == MirLoanKind::Stored &&
+           value.info.type.kind == SemanticType::StringView)) {
         // Signature inference describes the field relation; the current MIR
         // storage flow establishes whether this particular result holds owners.
         call.info.traits.containsBorrowedState = true;

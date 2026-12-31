@@ -2879,6 +2879,28 @@ mirFieldTypeThroughBases(const MirProgram &program,
                                         functionTarget->returnBorrowOrigin,
                                         functionTarget->returnBorrowParameter,
                                         functionTarget->returnBorrowFields);
+        // The same relay when the producer borrows an owner in place of
+        // publishing a text argument: the text then has the very owners that
+        // the producer's own loan names.
+        const MirLoan *produced = producer != nullptr && producer->loan
+                                      ? body.findLoan(*producer->loan)
+                                      : nullptr;
+        const MirLoan *relayed =
+            instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
+        const bool ownerTextRelay =
+            program.requiresNativeBorrowProof() && functionTarget != nullptr &&
+            receiverPlace != nullptr && !mutableInput && borrowedCarrier &&
+            produced != nullptr && relayed != nullptr &&
+            produced->kind == MirLoanKind::Stored &&
+            relayed->kind == MirLoanKind::Stored &&
+            relayed->source == produced->source &&
+            relayed->source != receiverPlace->id &&
+            relayed->additionalDependencies ==
+                produced->additionalDependencies &&
+            mir_detail::textFieldResult(functionTarget->returnType,
+                                        functionTarget->returnBorrowOrigin,
+                                        functionTarget->returnBorrowParameter,
+                                        functionTarget->returnBorrowFields);
         // A result written in the receiver's class region is what one of the
         // temporary's reference fields stores, its external owner's storage,
         // never the temporary itself (the general form of the text relay).
@@ -2912,6 +2934,22 @@ mirFieldTypeThroughBases(const MirProgram &program,
             functionTarget->returnBorrowFields.front()
                 .resultConditions.empty() &&
             functionTarget->returnBorrowFields.front().sourceConditions.empty();
+        // A reference that the temporary keeps where no stored reference path
+        // leads, as in the elements of a container. The result's loan holds
+        // both the temporary and what it borrows. Which of them the reference
+        // names is for the native judgment, which reads the signature.
+        const MirLoan *published =
+            instruction.loan ? body.findLoan(*instruction.loan) : nullptr;
+        const bool opaqueRelay =
+            program.requiresNativeBorrowProof() && functionTarget != nullptr &&
+            receiverPlace != nullptr && !mutableInput && borrowedCarrier &&
+            referenceResult &&
+            functionTarget->returnBorrowOrigin == BorrowOriginKind::Receiver &&
+            instruction.borrowOrigin == BorrowOriginKind::Receiver &&
+            published != nullptr &&
+            published->kind == MirLoanKind::CallResult &&
+            published->source == receiverPlace->id &&
+            published->storedDependency != 0;
         // Dispatch is exactly the target's own: a virtual member keeps its
         // dynamic dispatch and failure contract over the borrowed temporary,
         // and a non-virtual member is never dispatched through the table.
@@ -2928,10 +2966,11 @@ mirFieldTypeThroughBases(const MirProgram &program,
             receiverObligations != 1 ||
             (!readObservation && !mutableObservation && !ownedResult &&
              !externalConsumingReference && !argumentTextPublication &&
-             !classRegionRelay && !taskObservation && !viewObservation) ||
+             !classRegionRelay && !opaqueRelay && !ownerTextRelay &&
+             !taskObservation && !viewObservation) ||
             (borrowedCarrier && !mutableObservation &&
              !externalConsumingReference && !textFieldRelay &&
-             !classRegionRelay &&
+             !classRegionRelay && !opaqueRelay && !ownerTextRelay &&
              !supportsEphemeralBorrowResult(functionTarget,
                                             instruction.info))) {
           return verificationFailure(
@@ -3222,13 +3261,19 @@ mirFieldTypeThroughBases(const MirProgram &program,
         // A task reads the temporary until it finishes. Its Stored loan names
         // the temporary's own place, so loan flow rejects a task that the end
         // of the full expression would leave without its argument.
-        const MirLoan *task = functionTarget && instruction.loan &&
-                                      argumentPlace &&
-                                      exactMirCapabilityClass(
-                                          program, functionTarget->returnType,
-                                          CompilerCapabilityTypeKind::AsyncTask)
-                                  ? body.findLoan(*instruction.loan)
-                                  : nullptr;
+        // So does the native judgment for any object that keeps a borrow of the
+        // temporary.
+        const MirLoan *task =
+            functionTarget && instruction.loan && argumentPlace &&
+                    (exactMirCapabilityClass(
+                         program, functionTarget->returnType,
+                         CompilerCapabilityTypeKind::AsyncTask) ||
+                     (program.requiresNativeBorrowProof() &&
+                      functionTarget->returnType.kind == SemanticType::Class &&
+                      functionTarget->returnBorrowOrigin ==
+                          BorrowOriginKind::Argument))
+                ? body.findLoan(*instruction.loan)
+                : nullptr;
         const bool taskObservation =
             task != nullptr && task->kind == MirLoanKind::Stored &&
             (task->source == argumentPlace->id ||
