@@ -13,6 +13,7 @@
 #include <unordered_set>
 
 namespace lang::mir_detail {
+class NativeBorrowVerification;
 
 // A ramp retains typed input occurrences, not one uniform access for all
 // references nested inside an object. Parameter indices are zero-based;
