@@ -1,0 +1,19 @@
+// What the object borrows is the global, so a local cannot take its place.
+//! A returned borrow does not outlive the function
+//! native
+int one = 1;
+class P<lifetime a> {
+public:
+  int&<a> n;
+  P(int&<a> n) : n(n) {}
+  int use(int&<a> x) { return this.n + x; }
+};
+P<static> fixed() { return P<static>(one); }
+int both<lifetime a>(P<a>& p, int&<a> x) { return p.n + x; }
+int&<static> wrong() {
+  mut int local = one;
+  mut P<_> k = fixed();
+  k = P<_>(local);
+  return k.n;
+}
+int main() { return wrong(); }

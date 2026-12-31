@@ -973,6 +973,7 @@ brk('the needs of a task are not asked', BODY, '    const std::vector<Region> po
 brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");',
     'all that the task holds lives as long as the program, and so does what it returns')
 brk('the type of a callable asks nothing of an argument', BODY, '    for (const auto &[longer, shorter] : shape.askedOfCall)\n', '    for (const auto &[longer, shorter] :\n         BROKEN ? decltype(shape.askedOfCall){} : shape.askedOfCall)\n')
+brk('a global that an object borrows has the type of the object', 'src/compiler/mir_body_lowering.cpp', '        (nativeVerification || completeSet(value.id).has_value() ||\n', '        ((nativeVerification && !BROKEN) || completeSet(value.id).has_value() ||\n')
 brk('the type of a base asks nothing of an argument', TYPES, '        const Use use = passedIn.at(region);\n', '        const Use use = BROKEN && kinds[i] == SlotKind::Value ? Use{} : passedIn.at(region);\n')
 brk('an argument that takes a borrow owes nothing', TYPES, '        if (use.taken)\n', '        if (use.taken && !BROKEN)\n')
 brk('an argument that takes a borrow owes what one that gives it does', TYPES, '          asked.emplace_back(known->second, region);\n', '          BROKEN ? asked.emplace_back(region, known->second) : asked.emplace_back(known->second, region);\n')

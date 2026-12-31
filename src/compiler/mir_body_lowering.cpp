@@ -6947,7 +6947,7 @@ private:
     if ((value.info.type.kind == SemanticType::Class ||
          value.info.type.kind == SemanticType::Enum) &&
         value.info.traits.containsBorrowedState &&
-        (completeSet(value.id).has_value() ||
+        (nativeVerification || completeSet(value.id).has_value() ||
          threadLocalStorageFor(origin.root) != nullptr))
       if (const MirPlaceId global =
               globalStoragePlace(origin, output.placeDomain))
