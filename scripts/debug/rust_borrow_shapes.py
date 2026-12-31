@@ -2994,12 +2994,11 @@ def shortened(name: str) -> tuple[Route, ...]:
         alone("in_mutex", "", "", "std::mutex<@>", "std::sync::Mutex<@>", "mutex"))
 
 
-SIGNATURE_CHANGES = "a callable's signature may change"
 CALLABLES = "function_ref", "function", "move_only_function", "transfer_function"
 
 
-# What owns or refers to a callable in Rust. Its signature may not change at all, while the
-# signature of the function pointer that the Rust texts use may, as in GTI.
+# What owns or refers to a callable in Rust: an object, because its target can be a closure. The
+# lifetimes in its signature may not change at all, while those of a function pointer may.
 OBJECTS = {"function_ref": "&'c (dyn {} + 'c)", "function": "Box<dyn {}>",
            "move_only_function": "Box<dyn {}>", "transfer_function": "Box<dyn {} + Send>"}
 
@@ -3045,6 +3044,15 @@ CHANGES = {
 # An object type may give up a lifetime that its signature binds, in Rust as well.
 SAME_IN_RUST = "same", "bound", "bound_to_written", "unwritten_to_written"
 BASIC = "parameter_longer", "parameter_shorter", "result_shorter", "result_longer"
+
+
+def right_change(kind: str, change: str) -> str:
+    """The change that is right if this one is wrong for this kind of callable."""
+    if kind in OBJECTS:
+        return "" if change in SAME_IN_RUST else "same"
+    return CHANGES[change][2]
+
+
 # How the callable is handed on: a parameter type and a result type.
 CARRIED = {"by_value": ("@", "@"), "read_only": ("@&<c>", "&'c @"), "mut": ("mut @&<c>", "&'c mut @"),
            "in_vector": ("std::vector<@>", "Vec<@>"), "in_generic": ("Wrap<@>", "Wrap<@>")}
@@ -3053,32 +3061,31 @@ WRAP = "struct Wrap<T> {\n  T item;\n  Wrap(T item) : item(std::move(item)) {}\n
 
 def signatures() -> tuple[Route, ...]:
     routes = []
-    for kind in CALLABLES:
+    for kind in ("function_ptr", *CALLABLES):
+        rust_object = kind if kind in OBJECTS else ""
         for way, carried in CARRIED.items():
-            for change, (given, wanted, right) in CHANGES.items():
+            for change, (given, wanted, _) in CHANGES.items():
+                right = right_change(kind, change)
                 if way == "mut" and kind == "function_ref":
                     continue  # what it holds has a slot that cannot be written, so elision ends it
                 if way == "mut" and change in BASIC:
                     right = "same"
                 elif way != "by_value" and change not in BASIC:
-                    if (way, change) != ("mut", "same"):
+                    if change != "same" or not rust_object and way != "mut":
                         continue
                 x, y = (carried[0].replace("@", signature(*s, kind)) for s in (given, wanted))
                 value = "x" if "&" in x[-5:] or kind == "function_ref" and way == "by_value" else "std::move(x)"
-
-                def handed_on(rust_object: str = "", **more) -> Route:
-                    u, v = (carried[1].replace("@", signature(*s, rust_object=rust_object))
-                            for s in (given, wanted))
-                    return uncalled(f"{kind}_{way}_{change}", T(
-                        f"{WRAP[0]}{y} change<lifetime a, lifetime b, lifetime c>({x} x, "
-                        f"$H(a)&<b> hint) {{ return {value}; }}",
-                        f"{WRAP[1]}fn change<'a, 'b, 'c>(x: {u}, hint: &'b $H(a)) -> {v} {{ x }}"),
-                        ("std.functional", "std.utility"),
-                        f"callable_variance.{kind}_{way}_{right}" if right else "", **more)
-                routes.append(handed_on() if right or change in SAME_IN_RUST else handed_on(
-                    difference=SIGNATURE_CHANGES, direct=handed_on(kind)))
-        for change in BASIC:  # the class's own lifetime, kept in a field and handed on by a method
-            given, wanted, right = CHANGES[change]
+                u, v = (carried[1].replace("@", signature(*s, rust_object=rust_object)) for s in (given, wanted))
+                routes.append(uncalled(f"{kind}_{way}_{change}", T(
+                    f"{WRAP[0]}{y} change<lifetime a, lifetime b, lifetime c>({x} x, "
+                    f"$H(a)&<b> hint) {{ return {value}; }}",
+                    f"{WRAP[1]}fn change<'a, 'b, 'c>(x: {u}, hint: &'b $H(a)) -> {v} {{ x }}"),
+                    ("std.functional", "std.utility"),
+                    f"callable_variance.{kind}_{way}_{right}" if right else ""))
+        # The class's own lifetime, kept in a field and handed on by a method.
+        for change in (*BASIC, "same") if rust_object else BASIC:
+            given, wanted, _ = CHANGES[change]
+            right = right_change(kind, change)
             texts = {"in_field": (
                 f"class Keep<lifetime a, lifetime b> {{\n  {signature(*wanted, kind)} item;\n"
                 f"public:\n  Keep({signature(*given, kind)} x, $H(a)&<b> hint) : item(std::move(x)) {{}}\n}};",
@@ -3093,15 +3100,10 @@ def signatures() -> tuple[Route, ...]:
                 "struct Keep<'a, 'b, 'c> { item: @g, hint: &'b $H(a), rest: [&'c &'b $H(a); 0] }\n"
                 "impl<'a, 'b, 'c> Keep<'a, 'b, 'c> { fn get(&self) -> &(@w) { &self.item } }")}
             for way, (gti, rust) in texts.items():
-                def kept(rust_object: str = "", **more) -> Route:
-                    text = rust
-                    for mark, types in (("@g", given), ("@w", wanted)):
-                        text = text.replace(mark, signature(*types, rust_object=rust_object))
-                    return uncalled(f"{kind}_{way}_{change}", T(gti, text),
-                                    ("std.functional", "std.utility"),
-                                    f"callable_variance.{kind}_{way}_{right}" if right else "", **more)
-                routes.append(kept() if right else kept(
-                    difference=SIGNATURE_CHANGES, direct=kept(kind)))
+                for mark, types in (("@g", given), ("@w", wanted)):
+                    rust = rust.replace(mark, signature(*types, rust_object=rust_object))
+                routes.append(uncalled(f"{kind}_{way}_{change}", T(gti, rust), ("std.functional", "std.utility"),
+                                       f"callable_variance.{kind}_{way}_{right}" if right else ""))
     return tuple(routes)
 
 
@@ -3177,6 +3179,19 @@ OTHER_CONVERSIONS = {
         "fn push<'a>(out: &mut Vec<$H(a)>, x: $H(a)) { out.push(x); }\n"
         "fn f() { let call: @1fn(&mut Vec<$H(@2)>, $H(@2)) = push; }",
         ((" _", " _"), ("for<lifetime z> |z", "for<'z> |z"))),
+    # The closure keeps its argument, so it needs the longer lifetime that the new type leaves out.
+    "keeps_argument_through_function_ref": (
+        "void lend<lifetime a, lifetime b>(mut std::function_ref<void($H(a)) mut> f, $H(@1) x, $H(a)&<b> hint) {\n"
+        "  mut std::function_ref<void($H(@1)) mut> call = f;\n  call(x);\n}\n"
+        "void f() {\n  int n = 1;\n  mut std::vector<$H(_)> kept{};\n"
+        "  mut auto push = [mut &kept]($H(_) x) -> void { kept.push_back(x); };\n"
+        "  { int m = 2; lend(push, $H(_)(@2), $H(_)(n)); }\n  int seen = read(kept[0u64]);\n}",
+        "fn lend<'a, 'b>(f: &mut dyn FnMut($H(a)), x: $H(@1), hint: &'b $H(a)) {\n"
+        "  let call: &mut dyn FnMut($H(@1)) = f;\n  call(x);\n}\n"
+        "fn f() {\n  let n = 1;\n  let mut kept: Vec<$H(_)> = Vec::new();\n"
+        "  let mut push = |x| kept.push(x);\n"
+        "  { let m = 2; lend(&mut push, View { value: &@2 }, &View { value: &n }); }\n  let seen = read(&kept[0]);\n}",
+        ("b m", "a n")),
     # An erased callable hides what its target captured. The target passes its argument to a
     # function pointer, which may ask for more than the erased signature says.
     **{f"{kind}_of_captured_pointer": (
@@ -3352,7 +3367,8 @@ KIND_ROWS = {
     **{name: (gti.replace("@", "$H(@)"), rust.replace("@", "$H(@)"), "+", MODULES.get(name, name))
        for name, (gti, rust, *_) in OWNING.items()},
     **{f"{kind}_{part}": (signature(*form, kind).replace("(a)", "(@)"),
-                          f"({signature(*form)})".replace("(a)", "(@)"), way, "functional")
+                          f"({signature(*form, rust_object=kind if kind in OBJECTS else '')})".replace("(a)", "(@)"),
+                          "=" if kind in OBJECTS else way, "functional")
        for kind in ("function_ptr", *CALLABLES)
        for part, form, way in (("result", ("a", None), "+"), ("parameter", (None, "a"), "-"))}}
 # The kinds of `SemanticType` and the rows that have them. A kind without slots says why.
