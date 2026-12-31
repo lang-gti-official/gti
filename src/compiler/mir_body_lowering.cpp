@@ -17077,11 +17077,21 @@ private:
     std::unordered_set<HirValueId> aliases;
     for (;;) {
       const auto forwarded = forwardedBorrowValues.find(valueId);
-      if (forwarded == forwardedBorrowValues.end())
+      const HirValue *wrapper = findValue(valueId);
+      // Parentheses, an unsafe expression and a comma name their operand's
+      // referent. They produce no loan of their own.
+      const bool named = forwarded == forwardedBorrowValues.end() &&
+                         wrapper != nullptr &&
+                         wrapper->info.category == ValueCategory::Place &&
+                         !wrapper->operands.empty() &&
+                         (wrapper->kind == HirValueKind::Grouping ||
+                          (wrapper->kind == HirValueKind::Binary &&
+                           wrapper->operation == TokenKind::COMMA));
+      if (!named && forwarded == forwardedBorrowValues.end())
         break;
       if (!aliases.insert(valueId).second)
         return false;
-      valueId = forwarded->second;
+      valueId = named ? wrapper->operands.back() : forwarded->second;
     }
     std::unordered_set<MirLoanId> visited;
     MirLoanId link = outermost;
