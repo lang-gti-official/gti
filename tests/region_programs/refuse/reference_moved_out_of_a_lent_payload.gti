@@ -1,4 +1,4 @@
-//! main: Cannot move storage while an overlapping borrow may still be live
+//! main: a move
 // The pattern takes the reference out of an object that is still lent.
 import std.utility;
 enum Changing<lifetime a> { none, some(mut int&<a> number), };

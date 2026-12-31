@@ -1851,6 +1851,9 @@ private:
     // payload, selected by a switch pattern or reborrowed at that same
     // referent. A binding fact, independent of any loan record.
     bool selectedReference = false;
+    // The payload stores a read-only reference, and no other alternative of its
+    // enum borrows anything, so the enum's one lifetime is this reference's.
+    bool selectedOnlySharedReference = false;
     // Conditional dependency facts follow value flow. Existing valueState and
     // loan flow remain the authority for availability and liveness.
     std::optional<SemanticBorrowDependencySet> completeBorrowSet;

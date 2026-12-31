@@ -7453,6 +7453,23 @@ auto SemanticVisitor::Impl::analyzeSwitchStatement(const SwitchStmt &stmt)
                 enumeration->enumerators.end(), [&](const auto &candidate) {
                   return candidate.variantIndex == pattern.variantIndex;
                 });
+            const auto stored = [&](const auto &candidate, std::size_t index) {
+              return substituteType(candidate.payloadTypes[index],
+                                    enumSubstitution(pattern.type));
+            };
+            carrier->selectedOnlySharedReference =
+                stored(*variant, payload.payloadIndex).referenceAccess ==
+                    AccessMode::ReadOnly &&
+                std::ranges::all_of(
+                    enumeration->enumerators, [&](const auto &candidate) {
+                      for (std::size_t index = 0;
+                           index < candidate.payloadTypes.size(); ++index)
+                        if ((candidate.variantIndex != pattern.variantIndex ||
+                             index != payload.payloadIndex) &&
+                            containsBorrowedState(stored(candidate, index)))
+                          return false;
+                      return true;
+                    });
             const bool reborrow = payload.extractionKind ==
                                   PayloadExtractionKind::ReborrowReference;
             if (reborrow)

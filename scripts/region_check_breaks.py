@@ -935,7 +935,7 @@ brk('a field initializer only holds for one lifetime', BODY, '            storag
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
 brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))',
     'a class without a concrete use has no objects')
-brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, body, judged);')
+brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, fields, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, fields, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);',
     'the initializer around it is refused for the same text')
 
@@ -1091,7 +1091,11 @@ brk('an `unsafe` block says nothing about a C call without pointers', GLOBALS,
     'instruction.vouchedForeignCall ||', '(!BROKEN && instruction.vouchedForeignCall) ||')
 
 brk('what a macro writes in an initializer is not searched', WRITTEN,
-    '  search.visitRest(body, owner == nullptr);', '  search.visitRest(body, !BROKEN && owner == nullptr);')
+    '      if (macrosToo && value.kind', '      if (!BROKEN && macrosToo && value.kind')
+brk('the declarations beside an initializer belong to it', WRITTEN,
+    '      return run.statements.contains(statement.id);', '      return BROKEN || run.statements.contains(statement.id);')
+brk('the macros of a field are searched beside the constructor', WRITTEN,
+    '  search.visitInitializers(body, !fields);', '  search.visitInitializers(body, BROKEN || !fields);')
 brk('every type of a local is the type of a number', WRITTEN,
     '        if (isPassiveScalarValueType(binding.info.type))', '        if (BROKEN || isPassiveScalarValueType(binding.info.type))')
 brk('a call through a callable never ties it to what the call is given', BODY,
