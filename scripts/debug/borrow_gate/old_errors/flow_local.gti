@@ -1,0 +1,6 @@
+int&<a> f<lifetime a, lifetime b>(int&<a> other, int&<b> x) {
+  int&<b> kept = x;
+  return kept;
+}
+
+int main() { return 0; }

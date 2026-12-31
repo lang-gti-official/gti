@@ -719,7 +719,7 @@ class Gate:
         problems += [f"old_errors/{file.name} is not listed" for file in sorted(folder.glob("*.gti")) if file.stem not in named]
         for one in messages:
             if "program" in one:
-                status, output = self.compile(folder / f"{one['program']}.gti", [], self.args.default_setting or "")
+                status, output = self.compile(folder / f"{one['program']}.gti", [], "")
                 if status not in (1, 65):
                     problems.append(f"old_errors/{one['program']}: no normal compiler rejection")
                 if self.strict:
