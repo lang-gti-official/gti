@@ -19,7 +19,7 @@ public:
   Derived(int& e, int n) : Base(e, n) {}
 };
 int main() {
-  mut Shelf shelf{};
+  Shelf shelf{};
   Derived base{shelf.get(), shelf.read()};
   return base.e - 6;
 }
