@@ -117,12 +117,12 @@ struct WrittenTypes::Names {
             parameter.defaultArgument->expression.get(), scope);
   }
   // `{.x = 1}` runs the initializers of the fields that it leaves out, in a
-  // body that knows no name of the class. A lifetime there is not judged.
+  // body that knows no name of the class. The scope of a class never has its
+  // lifetimes, so one that is written there is not judged.
   std::unordered_map<const Expr *, Scope> fieldDefaults;
-  void addDefault(const VariableDecl &field, Scope scope) {
-    scope.lifetimes.clear();
+  void addDefault(const VariableDecl &field, const Scope &scope) {
     if (!field.isStatic() && field.initializer())
-      fieldDefaults.try_emplace(field.initializer().get(), std::move(scope));
+      fieldDefaults.try_emplace(field.initializer().get(), scope);
   }
   // The names around a default that something of another declaration runs.
   const Scope *aroundDefault(const Expr *value, const Scope &running) const {
