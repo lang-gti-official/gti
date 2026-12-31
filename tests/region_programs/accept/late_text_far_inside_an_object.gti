@@ -44,7 +44,7 @@ int main() {
     P p{fine};
     std::string t{"a text that is long enough to live on the heap"};
     mut L30<P, _> d{p, "lit"};
-    
+
     d.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.item.v = t.view();
   }
   std::string other_text{"another text that is long enough to live there"};
