@@ -57,12 +57,12 @@ public:
       : hir(hir), program(program), types(types), address(address), body(body),
         inferred(inferred), lending(lending), source(source), writes(writes) {
     const bool names = onlyNames();
-    types.setReport(
-        [this, names, open = names || isOpen()](std::string reason) {
-          if (!(open && reason == openType) &&
-              !(names && reason == undefinedClosure))
-            unsupported(reason);
-        });
+    types.setReport([this, names, open = (names && types.staged) || isOpen()](
+                        std::string reason) {
+      if (!(open && reason == openType) &&
+          !(names && reason == undefinedClosure))
+        unsupported(reason);
+    });
     output.problem.regions.push_back({.universal = true});
   }
   ~Generator() { types.setReport({}); }
@@ -2449,11 +2449,13 @@ private:
 
   // A constant in a generic body can be needed before `T` is known, as in
   // `is_class<Cell<T>>()`. And a concept can be asked about a closure of a body
-  // that is still being analysed. Such a call only names the type. A body that
-  // has no place and no value of one can neither hold nor lend anything of it,
-  // so what the type would hold is no question here.
+  // that is still being analysed, or of a generic body, whose closures only its
+  // instances define. The function that answers is then also in the finished
+  // program. Such a call only names the type. A body that has no place and no
+  // value of one can neither hold nor lend anything of it, so what the type
+  // would hold is no question here.
   [[nodiscard]] bool onlyNames() const {
-    return types.staged && !holdsUnknown(body.returnType) &&
+    return !holdsUnknown(body.returnType) &&
            std::ranges::none_of(body.places,
                                 [this](const MirPlace &place) {
                                   return holdsUnknown(place.type);
@@ -3434,6 +3436,8 @@ private:
   std::vector<Region> positions;
   // What says which lifetimes the names in the body are.
   const SignatureShape *naming = nullptr;
+  // An initializer outside of a function can only name `static`.
+  static inline const SignatureShape withoutNames;
 
   void enterSignature() {
     SchemeOwner scheme;
@@ -3500,9 +3504,12 @@ private:
       // What it returns becomes the variable's, as with any global.
       declaredResult = ofGlobal(body.returnType);
       hasResult = !declaredResult.regions.empty();
+      naming = &withoutNames;
+      return;
+    case MirBodyKind::Module:
+      naming = &withoutNames;
       return;
     case MirBodyKind::StaticFieldInitializers:
-    case MirBodyKind::Module:
     case MirBodyKind::HostedStartup:
       return;
     case MirBodyKind::Lambda: {
@@ -3843,13 +3850,6 @@ private:
   }
   std::vector<std::pair<HirBindingId, Point>> lateEnds;
 
-  [[nodiscard]] bool ofInitializers() const {
-    return body.kind == MirBodyKind::Module ||
-           body.kind == MirBodyKind::FieldInitializers ||
-           body.kind == MirBodyKind::StaticFieldInitializers ||
-           body.kind == MirBodyKind::ThreadLocalInitializer;
-  }
-
   void finish() {
     current = 0;
     for (const auto &[binding, at] : lateEnds)
@@ -3858,8 +3858,7 @@ private:
         endStorage(storage->second, at);
     // A temporary ends wherever the full expression that made it does: also
     // where a `?` leaves it early, and not with one that a macro runs inside
-    // it. The initializers of globals have no full expression in MIR, so a
-    // temporary there has no known end yet.
+    // it.
     for (const auto &[made, storage] : temporaries) {
       if (!storages[storage].borrowed)
         continue;
@@ -3869,17 +3868,6 @@ private:
       if (expression == 0 ||
           std::ranges::find(fullEnds, expression, &FullEnd::expression) ==
               fullEnds.end()) {
-        // Only the variable that it initializes outlives the expression, and
-        // a borrow that stays there is still held where the body ends. A
-        // variable of a macro inside it could hold one, too, which is judged
-        // where the temporary's value ends.
-        if (expression == 0 && ofInitializers() &&
-            (std::ranges::find(dropped, storage) != dropped.end() ||
-             std::ranges::none_of(storages, [&](const Storage &other) {
-               return other.root == Root::Binding &&
-                      types.slots(other.typed.type) != 0;
-             })))
-          continue;
         unsupported("a temporary whose end is not known");
         continue;
       }

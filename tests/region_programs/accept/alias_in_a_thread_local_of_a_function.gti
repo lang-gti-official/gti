@@ -1,0 +1,10 @@
+// An alias that names `static`, in the initializer of a `thread_local` in a function.
+int fixed = 3;
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+using Always = View<static>;
+int look() {
+  thread_local int seen = Always(fixed).read();
+  thread_local int again = [](int& x) -> int { return Always(x).read(); }(fixed);
+  return seen + again;
+}
+int main() { return look() - 6; }

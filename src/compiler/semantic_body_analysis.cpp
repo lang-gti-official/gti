@@ -13601,6 +13601,17 @@ auto SemanticVisitor::Impl::checkLambda(
   const bool capturedTextResult =
       lambdaCapturedText && (returnType.kind == SemanticType::StringView ||
                              returnType.kind == SemanticType::CString);
+  std::optional<LambdaInfo::Place> place;
+  if (!currentFunctionDeclaration && !currentConstructorDeclaration &&
+      !currentClass &&
+      std::ranges::all_of(typeParameterScopes,
+                          [](const auto &scope) { return scope.empty(); }) &&
+      std::ranges::all_of(valueParameterScopes,
+                          [](const auto &scope) { return scope.empty(); }) &&
+      std::ranges::all_of(typePackScopes,
+                          [](const auto &scope) { return scope.empty(); }))
+    place = {.sourceUnit = currentSourceUnit,
+             .namespaceScope = currentNamespace};
   semanticModel.record(
       expr,
       LambdaInfo{
@@ -13612,6 +13623,7 @@ auto SemanticVisitor::Impl::checkLambda(
               environment ? std::optional{environment->type} : std::nullopt,
           .lexicalFunction = currentFunctionDeclaration,
           .lexicalConstructor = currentConstructorDeclaration,
+          .place = std::move(place),
           .declaration = &expr,
           .type = currentType,
           .ownerClass = currentClass.value_or(0),

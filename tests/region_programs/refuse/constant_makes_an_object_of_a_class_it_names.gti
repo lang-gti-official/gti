@@ -1,5 +1,6 @@
-// A static method gives a constant the name of its class, not an object of it.
-//! uses class 'Square', so its lifetimes were not checked
+// The object in the branch that is not taken does not keep the rest of the body
+// from being judged.
+//! Cannot assign to storage while an overlapping borrow
 //! native
 struct Shape {
   int n;

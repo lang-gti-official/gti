@@ -1,19 +1,17 @@
 // The constant that was not judged is needed by a call inside a requirement. The
 // requirement does not fail for that reason.
-//! so its lifetimes were not checked
+//! The constexpr call depth exceeded
 //! native
-struct Base {
-  int n;
-  Base(int n) : n(n) {}
+struct Endless {
+  int m;
+  int n = visit({.m = 1});
 };
-struct Big : public Base {
-  Big(int n) : Base(n) {}
-};
+constexpr int visit(Endless e) { return 0; }
 constexpr int go(bool now) {
   if (now)
     return 2;
-  Big big = Big(4);
-  return big.n;
+  Endless e = {.m = 1};
+  return e.n;
 }
 constexpr bool two<T>() { return go(true) == 2; }
 concept twice<T> = std::numeric<T> && two<T>();

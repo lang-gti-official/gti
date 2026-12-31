@@ -235,6 +235,10 @@ public:
     const StagedModelReading::Suspended own(reading);
     return facts.enumTypeFor(type);
   }
+  bool lifecycleBoundBorrowCarrierFor(const SemanticType &type) const override {
+    const StagedModelReading::Suspended own(reading);
+    return facts.lifecycleBoundBorrowCarrierFor(type);
+  }
   SemanticType computedType(SemanticType type) const override {
     const StagedModelReading::Suspended own(reading);
     return facts.computedType(std::move(type));
@@ -3093,12 +3097,10 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
             "The concrete constexpr instance failed semantic analysis.");
       }
       if (hir.constantRejection)
-        context.stagingRejection = constexprFailure(
-            hir.constantRejection->location,
-            hir.constantRejection->type
-                ? ConstantEvaluationFailure::UnsupportedType
-                : ConstantEvaluationFailure::UnsupportedExpression,
-            std::move(hir.constantRejection->reason));
+        context.stagingRejection =
+            constexprFailure(hir.constantRejection->location,
+                             ConstantEvaluationFailure::UnsupportedExpression,
+                             std::move(hir.constantRejection->reason));
       // The source interpreter reached this limit. No source runs before the
       // lifetime check has accepted it, so its message is given here.
       if (nativeConstants() && hir.endlessDefault) {

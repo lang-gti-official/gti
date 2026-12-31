@@ -1,0 +1,21 @@
+// A constant is lowered before the analysis has entered what a callee does with
+// the functions it is given.
+//! native
+int bump(int x) { return x + 1; }
+constexpr int up(int x) { return x + 1; }
+constexpr int apply<F>(F f, int x) { return f(x); }
+constexpr int twice<F>(F f, int x) {
+  int first = apply(f, x);
+  return apply(f, first);
+}
+constexpr int go(bool now) {
+  if (now)
+    return 4;
+  int k = 1;
+  auto named = bump;
+  return apply(bump, 0) * apply(up, 0) * apply(named, 0) *
+         (twice(bump, 0) - 1) * apply([&k](int x) { return x + k; }, 0);
+}
+static_assert(go(true) == 4);
+
+int main() { return go(false) - 1; }

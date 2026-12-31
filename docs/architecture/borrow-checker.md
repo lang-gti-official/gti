@@ -98,19 +98,20 @@ macro call is judged by itself, and then it runs:
   `is_class<Cell<T>>()`. A body that only names such a type is judged without
   it. One that has a place or a value of it is not accepted. The same holds for
   a closure that a concept asks about before its body is analysed, as in
-  `std::count_if(range, [](int& v) -> bool { ... })`.
+  `std::count_if(range, [](int& v) -> bool { ... })`. In a generic body only its
+  instances define the closure, and the function that answers the concept can be
+  in the finished program with that undefined closure. It is judged the same way.
 - A runtime function or constructor that a constant does not reach is lowered
   as a signature, and evaluation stops where one is reached. The check relies on
   that (`recordStops`): nothing after such a call runs, so the callee needs
   nothing of the constant. Rust refuses the call in a `const fn` also where it
-  is not reached. There is no such form for a lambda, so a body that has
-  one is refused.
-- A constant has no objects of an interface, a union or a class that is
-  polymorphic or has a base, and a body that uses one is refused, also on a path
-  that is not taken. Such a class can still own a static member that the
-  constant uses. It is then lowered by name, without fields or a lifecycle (`constantNamedClasses`
-  in `hir_lowering.cpp`). An enum that the constant only asks about is lowered
-  without its payloads (`constantNamedEnums`), because one can be such a class.
+  is not reached.
+- Every class and lambda that the constant names is lowered completely, also one
+  that no constant can have an object of, such as a class with a base or virtual
+  functions. The body is judged as at run time. The verifier only takes a
+  signature where such a program lacks a body, and the evaluator refuses an
+  object, a loan or a lambda when it comes to it, not for the path that it
+  doesn't take.
 - The evaluator can also interpret a body from its source, for constructs that
   staging does not lower. It does so only for a body that was judged. Otherwise
   the constant is refused.

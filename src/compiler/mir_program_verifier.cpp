@@ -3398,7 +3398,12 @@ mirFieldTypeThroughBases(const MirProgram &program,
       }
       if (functionTarget != nullptr) {
         const auto &expected = functionTarget->callableParameters;
-        if (instruction.callableArguments.size() != expected.size()) {
+        // The signature of a function that a constant can't run has no contract
+        // for its callables. Evaluation stops at the call.
+        const bool stops =
+            program.isStagedForNativeCheck() && expected.empty() &&
+            functionTarget->definitionKind == MirDefinitionKind::Declaration;
+        if (!stops && instruction.callableArguments.size() != expected.size()) {
           return verificationFailure(
               body, owner,
               "callable argument descriptors do not match the "
@@ -27075,7 +27080,8 @@ verifyMirProgramContracts(const MirProgram &program,
           const std::span<const SemanticType> parameters =
               instruction.info.type.functionItemParameterTypes();
           if (target == nullptr || target->owner || target->requiresUnsafe ||
-              !program.definedFunction(*target) ||
+              !(program.definedFunction(*target) ||
+                program.isStagedForNativeCheck()) ||
               target->linkage != LanguageLinkage::Gti ||
               instruction.info.type.functionId != target->declaration ||
               returnType == nullptr || *returnType != target->returnType ||
@@ -30754,8 +30760,10 @@ MirVerificationResult mir_detail::verifyMirProgramWithVerifiedBodies(
           root->returnBorrowParameters == target->returnBorrowParameters &&
           root->returnBorrowAccess == target->returnBorrowAccess &&
           (!target->pureVirtual || instance.abstract) &&
+          // A constant has only the signature of a function that it cannot run.
           (target->pureVirtual ||
-           target->definitionKind == MirDefinitionKind::Source) &&
+           target->definitionKind == MirDefinitionKind::Source ||
+           program.isStagedForNativeCheck()) &&
           std::find(target->virtualRoots.begin(), target->virtualRoots.end(),
                     root->declaration) != target->virtualRoots.end();
       if (exact)

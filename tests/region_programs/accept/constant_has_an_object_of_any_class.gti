@@ -1,0 +1,92 @@
+// What a constant can't do, it can still name on a path that it doesn't take:
+// objects with a base, a destructor or virtual functions, owners of them, stored
+// functions and closures. The whole body is judged as at run time.
+//! native
+import std.functional;
+import std.memory;
+import std.optional;
+import std.string;
+import std.vector;
+struct Shape {
+  mut int n;
+  Shape(int n) : n(n) {}
+};
+struct Square : public Shape {
+  Square(int n) : Shape(n) {}
+};
+struct Loud {
+  mut int n;
+  Loud(int n) : n(n) {}
+  ~Loud() { this.n = 0; }
+};
+struct Tall : public Loud {
+  std::string name = std::string("tall");
+  Tall(int n) : Loud(n) {}
+};
+interface Drawn {
+  int area();
+};
+class Tile : public Drawn {
+public:
+  mut int n;
+  Tile(int n) : n(n) {}
+  int area() override { return this.n; }
+};
+class Root {
+public:
+  mut int n;
+  Root(int n) : n(n) {}
+  virtual int area() { return this.n; }
+};
+class Leaf : public Root {
+public:
+  Leaf(int n) : Root(n) {}
+  int area() override { return this.n; }
+};
+int plus(int x) { return x + 1; }
+constexpr int bases(bool now) {
+  if (now)
+    return 4;
+  mut Square square = Square(1);
+  int& r = square.n;
+  int before = r;
+  square.n = 5;
+  Tall tall = Tall(before);
+  return tall.n;
+}
+constexpr int dispatched(bool now) {
+  if (now)
+    return 4;
+  Tile tile = Tile(1);
+  Drawn& drawn = tile;
+  Leaf leaf = Leaf(1);
+  Root& root = leaf;
+  return drawn.area() * root.area() * leaf.area();
+}
+constexpr int owned(bool now) {
+  if (now)
+    return 4;
+  std::unique_ptr<Tall> one = std::make_unique<Tall>(1);
+  std::optional<Leaf> two = std::optional<Leaf>(Leaf(1));
+  mut std::vector<Square> three{};
+  three.push_back(Square(1));
+  return one->n * two.value().n * three[0u64].n;
+}
+constexpr int called(bool now) {
+  if (now)
+    return 4;
+  int n = 1;
+  auto read = [&n](int x) { return n * x; };
+  std::function<int(int)> kept = std::function<int(int)>([](int x) { return x; });
+  std::function<int(int)> named{plus};
+  std::function_ptr<int(int)> pointed{plus};
+  return read(1) * kept(1) * named(0) * pointed(0);
+}
+static_assert(bases(true) == 4);
+static_assert(dispatched(true) == 4);
+static_assert(owned(true) == 4);
+static_assert(called(true) == 4);
+
+int main() {
+  return bases(false) * dispatched(false) * owned(false) * called(false) - 1;
+}

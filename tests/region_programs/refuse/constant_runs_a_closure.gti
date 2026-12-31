@@ -1,0 +1,12 @@
+// A constant can name a closure, but not run one.
+//! the bounded constexpr evaluator does not support
+//! native
+constexpr int go(bool now) {
+  if (now)
+    return 4;
+  auto one = []() { return 1; };
+  return one();
+}
+static_assert(go(false) == 1);
+
+int main() { return 0; }
