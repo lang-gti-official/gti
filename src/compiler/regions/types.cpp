@@ -2488,12 +2488,40 @@ TypeTable::makeIntrinsic(IntrinsicKind kind,
                                  numberOf(relation.shorter));
   for (const SchemeOutlives::Term &term : flow.unverified)
     shape.unverified.push_back(numberOf(term));
-  if (flow.construction) {
-    Typed object{.type = flow.construction->object.erased};
-    flatten(flow.construction->object, object.regions, true);
-    for (Region &region : object.regions)
+  const auto numbered = [&](const RegionType &type) {
+    Typed value{.type = type.erased};
+    flatten(type, value.regions, true);
+    for (Region &region : value.regions)
       region = numberOf(region);
-    shape.construction = std::move(object);
+    return value;
+  };
+  for (const IntrinsicFlow::Move &move : flow.moves)
+    shape.moves.emplace_back(numbered(move.from), numbered(move.to));
+  if (flow.hidden) {
+    // Nothing says which slot of the owner stands for one of the object. One
+    // that can also take a borrow (LC-4) is the same as each of them.
+    const Typed object = numbered(flow.hidden->object);
+    const std::vector<RegionVariance> &variance = layout(object.type).variance;
+    std::vector<Region> places;
+    for (const SchemeRegion place : flow.hidden->slots)
+      places.push_back(numberOf(place));
+    if (places.empty())
+      places.push_back(staticRegion);
+    // What a signature binds is no borrow of the object.
+    std::vector<Region> own;
+    flatten(flow.hidden->object, own);
+    for (std::size_t i = 0; i < own.size(); ++i) {
+      if (own[i] == boundRegion)
+        continue;
+      for (const Region place : places) {
+        shape.relations.emplace_back(object.regions[i], place);
+        if (variance[i] != RegionVariance::Covariant)
+          shape.relations.emplace_back(place, object.regions[i]);
+      }
+    }
+  }
+  if (flow.construction) {
+    shape.construction = numbered(flow.construction->object);
     shape.firstArgument = flow.construction->firstArgument;
   }
   if (!flow.invocations.empty())

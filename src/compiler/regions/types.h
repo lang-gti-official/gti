@@ -211,6 +211,8 @@ struct IntrinsicShape {
   std::optional<SignatureShape> signature;
   std::vector<std::pair<Region, Region>> relations;
   std::vector<std::pair<Region, Region>> callableIdentities;
+  // What enters a place, and that place.
+  std::vector<std::pair<Typed, Typed>> moves;
   // The object made from the inputs that follow the first `firstArgument`.
   std::optional<Typed> construction;
   std::size_t firstArgument = 0;

@@ -54,6 +54,13 @@ The answers about a type hold because the callables and borrows of an object
 show in its type. A raw pointer does not show them, so an `unsafe` block answers
 for what is reached through one.
 
+Storage that an owner keeps (`construct_owned_at`, `borrow_owned_mut_at` and the
+like) is related to the lifetimes that the owner's type shows. A type that takes
+borrows is related in the opposite direction, or in both. Where the owner's type
+shows nothing of a callable in that storage, the `unsafe` block answers for a
+cast that changes what the address holds, such as from a function pointer for
+`static` to one for any lifetime.
+
 ### What a type needs
 
 What a virtual method or destructor needs of the callables and borrows in its

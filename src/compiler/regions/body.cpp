@@ -5469,6 +5469,8 @@ private:
     for (const auto &[longer, shorter] : shape.relations)
       if (!inside(region(shorter)))
         flow(at, region(longer), region(shorter), "an operation");
+    for (const auto &[from, to] : shape.moves)
+      relate(at, renamed(from, regions), renamed(to, regions), "an operation");
     for (const auto &[from, to] : shape.callableIdentities)
       joinCallables(at, region(from), region(to), SlotKind::FixedCallable,
                     "a raw borrow");

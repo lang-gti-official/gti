@@ -974,8 +974,50 @@ brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion
     'all that the task holds lives as long as the program, and so does what it returns')
 brk('the type of a callable asks nothing of an argument', BODY, '    for (const auto &[given, named] : shape.askedOfCall)\n', '    for (const auto &[given, named] :\n         BROKEN ? decltype(shape.askedOfCall){} : shape.askedOfCall)\n')
 brk('a callable for any lifetime asks for one', BODY, '                      "an argument");\n        callableFlows.back().need = true;', '                      "an argument");\n        callableFlows.back().need = !BROKEN;')
+THREAD_RESULT = '''    relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},
+           "the result of a new thread");
+'''
+def slots(longer, shorter):
+    return f'''    for (std::size_t i = 0; BROKEN && i < result.regions.size(); ++i)
+      flow(at, {longer}, {shorter}, "the result of a new thread");
+    if (!BROKEN)
+''' + THREAD_RESULT
+brk("the handle of a thread only goes to its result", BODY, THREAD_RESULT,
+    slots("kept[i + 1]", "result.regions[i]"))
+brk("a callable in the result of a thread is lost", BODY, THREAD_RESULT, '''    if (BROKEN)
+      types.flows(
+          result, {result.type, {kept.begin() + 1, kept.end()}},
+          [&](Region longer, Region shorter) {
+            flow(at, longer, shorter, "the result of a new thread");
+          },
+          [](Region, Region, SlotKind) {});
+    else
+''' + THREAD_RESULT)
 brk('the result of a thread is not kept', BODY, '    relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},', '    if (!BROKEN) relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},')
 brk('the result of a thread only gives', BODY, 'relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},', 'BROKEN ? [&] { for (std::size_t i = 0; i < result.regions.size(); ++i) flow(at, result.regions[i], kept[i + 1], "the result of a new thread"); }() : relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},')
+MOVE = '      relate(at, renamed(from, regions), renamed(to, regions), "an operation");\n'
+def covariant(longer, shorter):
+    return f'''      if (BROKEN) {{
+        const Typed one = renamed(from, regions), other = renamed(to, regions);
+        for (std::size_t i = 0; i < one.regions.size(); ++i)
+          flow(at, {longer}.regions[i], {shorter}.regions[i], "an operation");
+      }} else
+''' + MOVE
+brk("what an owner stores or hands out is not kept", BODY, MOVE, '      if (!BROKEN)\n' + MOVE)
+brk("what an owner stores or hands out only gives", BODY, MOVE, covariant("one", "other"))
+brk("what an owner stores or hands out only takes", BODY, MOVE, covariant("other", "one"))
+brk("a callable that an owner stores or hands out is lost", BODY, MOVE, '''      if (BROKEN)
+        types.flows(
+            renamed(from, regions), renamed(to, regions),
+            [&](Region longer, Region shorter) {
+              flow(at, longer, shorter, "an operation");
+            },
+            [](Region, Region, SlotKind) {});
+      else
+''' + MOVE)
+brk("a hidden object only gives", TYPES,
+    "if (variance[i] != RegionVariance::Covariant)\n          shape.relations",
+    "if (!BROKEN && variance[i] != RegionVariance::Covariant)\n          shape.relations")
 brk('a thread\'s function is judged before it', CHECK, '        if (task.sourceBody == address) {', '        if (!BROKEN && task.sourceBody == address) {')
 brk('async: a task\'s body returns the task', BODY, '        declaredResult = types.argument(declaredResult, 0);', '        if (!BROKEN) declaredResult = types.argument(declaredResult, 0);')
 brk('async: a finished task is not empty', BODY, '    if (taken->contains(current))\n      return true;', '    if (!BROKEN && taken->contains(current))\n      return true;')
