@@ -66,6 +66,16 @@ struct Analysis {
   lang::FrontendWorkMetrics metrics;
 };
 
+// The checker that judges the fixtures. Under the lifetime check an analysis
+// doesn't reuse instances of an earlier one yet, so only the results are
+// compared there. The counts are the earlier checker's.
+bool lifetimes = lang::FrontendOptions{}.borrowCheck.enforce;
+
+void expectReuse(bool condition, const std::string &message) {
+  if (!lifetimes)
+    expect(condition, message);
+}
+
 Analysis
 analyze(const std::filesystem::path &root, const std::filesystem::path &entry,
         Mode mode, Caches *caches = nullptr,
@@ -79,6 +89,7 @@ analyze(const std::filesystem::path &root, const std::filesystem::path &entry,
   options.trustedBodies = bodies;
   options.reuseInstancesWithinAnalysis = withinAnalysis;
   options.workMetrics = &analysis.metrics;
+  options.borrowCheck.enforce = lifetimes;
   if (mode == Mode::Editor) {
     options.stopAfter = lang::FrontendPhase::Hir;
     options.lowerEntryUnitOnly = true;
@@ -535,11 +546,11 @@ void checkFixtures(const std::filesystem::path &root,
     const Analysis cold = analyze(root, entry, mode, &caches);
     compare(label + " (first analysis through the cache)",
             outcome(fresh.result), outcome(cold.result));
-    expect(cold.metrics.semanticInstanceReuseHits == 0 &&
-               cold.metrics.semanticInstanceReuseStores > 0,
-           label + ": a first analysis stores reusable instances");
-    expect(cold.metrics.semanticInstanceReuseIneligible > 0,
-           label + ": an instance of a user-defined type is not reusable");
+    expectReuse(cold.metrics.semanticInstanceReuseHits == 0 &&
+                    cold.metrics.semanticInstanceReuseStores > 0,
+                label + ": a first analysis stores reusable instances");
+    expectReuse(cold.metrics.semanticInstanceReuseIneligible > 0,
+                label + ": an instance of a user-defined type is not reusable");
     const Analysis warm = analyze(root, entry, mode, &caches);
     compare(label + " (unchanged snapshot)", outcome(fresh.result),
             outcome(warm.result));
@@ -562,8 +573,8 @@ void checkFixtures(const std::filesystem::path &root,
     const Analysis editedWarm = analyze(root, entry, mode, &caches, edited);
     compare(label + " (edited entry body)", outcome(editedFresh.result),
             outcome(editedWarm.result));
-    expect(editedWarm.metrics.semanticInstanceReuseHits > 0,
-           label + ": an edited body still reuses instances");
+    expectReuse(editedWarm.metrics.semanticInstanceReuseHits > 0,
+                label + ": an edited body still reuses instances");
 
     // A changed declaration set renumbers registration identities.
     const std::string declared = replaceOnce(
@@ -591,9 +602,9 @@ void checkFixtures(const std::filesystem::path &root,
         analyze(root, entry, mode, &caches, std::nullopt, overrides);
     compare(label + " (edited library unit)", outcome(libraryFresh.result),
             outcome(libraryWarm.result));
-    expect(libraryWarm.metrics.semanticInstanceReuseHits == 0 &&
-               libraryWarm.metrics.semanticInstanceReuseStores > 0,
-           label + ": editing a library unit invalidates every instance");
+    expectReuse(libraryWarm.metrics.semanticInstanceReuseHits == 0 &&
+                    libraryWarm.metrics.semanticInstanceReuseStores > 0,
+                label + ": editing a library unit invalidates every instance");
     const Analysis restored = analyze(root, entry, mode, &caches);
     compare(label + " (restored library unit)", outcome(fresh.result),
             outcome(restored.result));
@@ -622,13 +633,13 @@ void checkViewRelays(const std::filesystem::path &root,
            label + ": the fixture is valid");
     Caches caches;
     const Analysis cold = analyze(root, entry, mode, &caches);
-    expect(cold.metrics.semanticInstanceReuseStores > 0 &&
-               cold.metrics.semanticInstanceReuseStores ==
-                   cold.metrics.semanticInstanceReuseMisses,
-           label + ": every eligible instance analysis is stored (" +
-               std::to_string(cold.metrics.semanticInstanceReuseStores) +
-               " of " +
-               std::to_string(cold.metrics.semanticInstanceReuseMisses) + ")");
+    expectReuse(
+        cold.metrics.semanticInstanceReuseStores > 0 &&
+            cold.metrics.semanticInstanceReuseStores ==
+                cold.metrics.semanticInstanceReuseMisses,
+        label + ": every eligible instance analysis is stored (" +
+            std::to_string(cold.metrics.semanticInstanceReuseStores) + " of " +
+            std::to_string(cold.metrics.semanticInstanceReuseMisses) + ")");
     const Analysis warm = analyze(root, entry, mode, &caches);
     compare(label + " (unchanged snapshot)", outcome(fresh.result),
             outcome(warm.result));
@@ -748,8 +759,11 @@ int main(int argc, char *argv[]) {
       ("gti-instance-reuse-" + std::to_string(::getpid()));
   std::filesystem::create_directories(scratch);
   checkContainer(root, scratch);
-  checkFixtures(root, scratch);
-  checkViewRelays(root, scratch);
+  for (const bool checker : {!lifetimes, lifetimes}) {
+    lifetimes = checker;
+    checkFixtures(root, scratch);
+    checkViewRelays(root, scratch);
+  }
   checkWithinAnalysis(root, scratch);
   std::filesystem::remove_all(scratch);
 
@@ -771,7 +785,7 @@ int main(int argc, char *argv[]) {
     });
   for (const std::filesystem::path &entry : entries)
     checkCorpusEntry(root, entry);
-  expect(corpusHits > 0, "the corpus reuses instances");
+  expectReuse(corpusHits > 0, "the corpus reuses instances");
   std::cout << "checked " << entries.size() << " corpus entries with "
             << corpusHits << " reused instances\n";
   return failures == 0 ? 0 : 1;

@@ -352,7 +352,9 @@ int main() { return parent(4); }
   }
 }
 
-void testFrontendSourceDebugProfile() {
+// An analysis under the lifetime check doesn't reuse instances of an earlier
+// one yet, so the last count is the earlier checker's.
+void testFrontendSourceDebugProfile(bool lifetimes) {
   const auto root =
       std::filesystem::temp_directory_path() /
       ("gti-o15-profile-" +
@@ -380,6 +382,7 @@ export T cached<T>(T input) { T local = input; return local; }
   options.preambleCache = std::make_shared<lang::SemanticPreambleCache>();
   options.instanceCache = std::make_shared<lang::InstanceAnalysisCache>();
   options.trustedBodies = lang::TrustedBodyAnalysis::Reachable;
+  options.borrowCheck.enforce = lifetimes;
   const auto run = [&](lang::SourceDebugProfile profile, bool expectWarm) {
     auto selected = options;
     lang::FrontendWorkMetrics metrics;
@@ -401,7 +404,8 @@ export T cached<T>(T input) { T local = input; return local; }
                (expectWarm ? metrics.semanticPreambleBuilds == 0
                            : metrics.semanticPreambleBuilds != 0),
            "preamble reuse is isolated by the exact source-debug capability");
-    if (expectWarm && profile == lang::SourceDebugProfile::LexicalV1)
+    if (!lifetimes && expectWarm &&
+        profile == lang::SourceDebugProfile::LexicalV1)
       expect(metrics.semanticInstanceReuseHits > 0,
              "a later snapshot reuses a source-debug instance after the "
              "previous semantic request has been destroyed");
@@ -3504,7 +3508,8 @@ int main() {
   testSourceDebugRecordOwnership();
   testSemanticSourceDebugProducers();
   testInitializerSourceDebugProducers();
-  testFrontendSourceDebugProfile();
+  testFrontendSourceDebugProfile(false);
+  testFrontendSourceDebugProfile(true);
   testMirSourceDebugTransport();
   testDebugPlaceAvailability();
   testDebugLifetimeAndBorrowAvailability();

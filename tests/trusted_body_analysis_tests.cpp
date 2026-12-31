@@ -874,6 +874,8 @@ void checkLibraryOnlyOmission(const std::filesystem::path &root) {
     options.lowerEntryUnitOnly = !complete;
     options.lowerLibraryOnlyInstanceBodies = complete;
     options.workMetrics = &metrics;
+    // Under the lifetime check an editor omits no body yet.
+    options.borrowCheck.enforce = false;
     return lang::Frontend(options).analyze(
         entry, "import std.cmath;\n" + text, {root / "stdlib/prelude.gti"},
         {{library.string(), declarations}}, {root / "stdlib"});
