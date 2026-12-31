@@ -1,0 +1,20 @@
+// The caller's owner stays borrowed through a returned writable reference.
+//! overlapping borrow may still be live
+//! native
+class MutLook<lifetime a> {
+public:
+  mut int&<a> n;
+  MutLook(mut int&<a> n) : n(n) {}
+};
+mut int& pick(mut int& x) {
+  mut MutLook<_> look = MutLook<_>(x);
+  mut int& kept = look.n;
+  return kept;
+}
+int main() {
+  mut int x = 1;
+  mut int& r = pick(x);
+  x = 3;
+  r = 2;
+  return x - 2;
+}

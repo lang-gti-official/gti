@@ -26749,10 +26749,20 @@ private:
                                       listedSupplier)))
               storedFieldAlias.reset();
           }
+          // `int& kept = Look<_>(x).n;` borrows from what an object stores.
+          // Its producing borrow reads that Stored loan, which a Return loan
+          // made in place would no longer name as its parent.
+          const bool behindStoredReference = [&] {
+            const MirLoan &loan = output.loans[borrow.loan - 1];
+            const MirLoan *stored = output.findLoan(loan.parent);
+            return nativeVerification && loan.kind == MirLoanKind::Local &&
+                   loan.storedDependency == 0 && stored != nullptr &&
+                   stored->kind == MirLoanKind::Stored && !stored->entry;
+          }();
           if ((output.loans[borrow.loan - 1].kind == MirLoanKind::CallResult ||
                output.loans[borrow.loan - 1].kind == MirLoanKind::Stored ||
                output.loans[borrow.loan - 1].referenceSelection ||
-               storedFieldAlias ||
+               storedFieldAlias || behindStoredReference ||
                callerOwnedReferenceChild(output.loans[borrow.loan - 1])) &&
               output.loans[borrow.loan - 1].producedBy != 0) {
             // A returned reference binding may alias the producing call's

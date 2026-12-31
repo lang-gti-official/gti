@@ -1,0 +1,74 @@
+// A returned local reference may name what an object of the body refers to.
+//! native
+class Look<lifetime a> {
+public:
+  int&<a> n;
+  Look(int&<a> n) : n(n) {}
+};
+class MutLook<lifetime a> {
+public:
+  mut int&<a> n;
+  MutLook(mut int&<a> n) : n(n) {}
+};
+class Outer<lifetime a> {
+public:
+  Look<a> inner;
+  Outer(Look<a> inner) : inner(inner) {}
+};
+class Box<T, lifetime a> {
+public:
+  T&<a> n;
+  Box(T&<a> n) : n(n) {}
+};
+Outer<a> outer<lifetime a>(int&<a> n) { return Outer<a>(Look<a>(n)); }
+int& pick(int& x) {
+  int& kept = Look<_>(x).n;
+  return kept;
+}
+int& twice(int& x) {
+  int& kept = Look<_>(x).n;
+  int& more = kept;
+  return more;
+}
+int& nested(int& x) {
+  auto& kept = outer(x).inner.n;
+  return kept;
+}
+T& generic<T>(T& x) {
+  T& kept = Box<T, _>(x).n;
+  return kept;
+}
+int& branch(int& x, bool look) {
+  if (look) {
+    int& kept = Look<_>(x).n;
+    return kept;
+  }
+  return x;
+}
+mut int& writable(mut int& x) {
+  mut MutLook<_> look = MutLook<_>(x);
+  mut int& kept = look.n;
+  return kept;
+}
+class Holder {
+public:
+  int v;
+  Holder(int v) : v(v) {}
+  int& pick() {
+    int& kept = Look<_>(v).n;
+    return kept;
+  }
+};
+int main() {
+  mut int x = 1;
+  int sum = pick(x) + twice(x) + nested(x) + generic(x) + branch(x, true) +
+            branch(x, false);
+  if (sum != 6) { return 1; }
+  writable(x) = 4;
+  Holder h{5};
+  auto f = [](int& y) -> int& {
+    int& kept = Look<_>(y).n;
+    return kept;
+  };
+  return x + h.pick() + f(x) - 13;
+}

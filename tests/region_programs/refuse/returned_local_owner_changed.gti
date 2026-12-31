@@ -1,0 +1,18 @@
+// The returned reference keeps the owner borrowed in the caller.
+//! overlapping borrow may still be live
+//! native
+class Look<lifetime a> {
+public:
+  int&<a> n;
+  Look(int&<a> n) : n(n) {}
+};
+int& pick(int& x) {
+  int& kept = Look<_>(x).n;
+  return kept;
+}
+int main() {
+  mut int x = 2;
+  int& r = pick(x);
+  x = 3;
+  return r - 2;
+}
