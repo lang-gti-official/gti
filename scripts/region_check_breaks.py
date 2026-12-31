@@ -932,7 +932,6 @@ brk('a global is a local variable of its initializer', BODY, '    if (body.kind 
 brk('a constant that names a callable fits one lifetime', BODY, '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);', '        Typed value = ofGlobal(resolve(*instruction.destination).typed.type);\n        if (BROKEN)\n          value.regions.assign(value.regions.size(), staticRegion);')
 
 # --- initializers
-brk('a macro cannot keep a temporary of an initializer', BODY, '            (std::ranges::find(dropped, storage) != dropped.end() ||', '            (BROKEN || std::ranges::find(dropped, storage) != dropped.end() ||')
 brk('a `thread_local` keeps what its initializer borrows', BODY, '      declaredResult = ofGlobal(body.returnType);', '      if (BROKEN) return;\n      declaredResult = ofGlobal(body.returnType);')
 brk('a field initializer only holds for one lifetime', BODY, '            storage.typed.regions.push_back(callerRegion());', '            storage.typed.regions.push_back(BROKEN ? staticRegion : callerRegion());',
     'an unknown lifetime asks as much of a value as `static` does')
@@ -1110,6 +1109,32 @@ brk('the condition of every `if` is constant', WRITTEN,
 brk('a closure in a constant condition is a part of it', WRITTEN,
     '      if (exprAs<Lambda>(&expression))\n        return', '      if (!BROKEN && exprAs<Lambda>(&expression))\n        return',
     'the language allows no closure in such a condition')
+brk('nothing describes what the initializer of a global writes', CHECK,
+    '    if (key.first == MirBodyKind::Module)\n      return', '    if (!BROKEN && key.first == MirBodyKind::Module)\n      return')
+brk('nothing describes what the initializer of a `thread_local` writes', CHECK,
+    '      owner = {Owner::Variable, key.second};', '      if (!BROKEN) owner = {Owner::Variable, key.second};')
+brk('the initializer of a `thread_local` runs in its function, too', WRITTEN,
+    '    return ownValues.contains(value.id) && !run.contains(value.source);', '    return !BROKEN && ownValues.contains(value.id) && !run.contains(value.source);')
+brk('what a function runs itself is left to the initializer that runs it, too', WRITTEN,
+    '      if (!part.values.contains(value.id))\n', '      if (!BROKEN && !part.values.contains(value.id))\n',
+    'both run the same default argument, and the initializer has the same names for it')
+brk('a function has to judge the closures of its `thread_local` variables', CHECK,
+    '      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())\n        addJudged(', '      for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())\n        if (!BROKEN) addJudged(')
+brk('what two initializers leave open is one lifetime', CHECK,
+    '                     hir, schemes, nullptr, &next);', '                     hir, schemes, nullptr, BROKEN ? nullptr : &next);')
+brk('an initializer that is not known as a whole is described in part', CHECK,
+    '      if (!parts[i].complete)', '      if (!BROKEN && !parts[i].complete)',
+    'the lowering makes every initializer complete, or the program ends before')
+brk('a static field has the lifetimes of its class', SCHEMES,
+    '    if (owner != 0 && variable == nullptr)', '    if (owner != 0 && (BROKEN || variable == nullptr))')
+brk('a `thread_local` in a function has the place of a global', SCHEMES,
+    '        step.kind == ProgramStorageKind::FunctionLocal) {', '        !BROKEN && step.kind == ProgramStorageKind::FunctionLocal) {')
+brk('the names of a global are those outside of every namespace', SCHEMES,
+    '                    : variable != nullptr ? namespaceOf(*variable)', '                    : variable != nullptr ? (BROKEN ? std::vector<std::string>{} : namespaceOf(*variable))')
+brk('the place of a closure in a global is unknown', SCHEMES,
+    '      (lambda == nullptr || !lambda->place))', '      (BROKEN || lambda == nullptr || !lambda->place))')
+brk('the names in the types of such a closure are those outside of every namespace', SCHEMES,
+    '                    : lambda.place       ? lambda.place->namespaceScope', '                    : !BROKEN && lambda.place ? lambda.place->namespaceScope')
 brk('every type of a local is the type of a number', WRITTEN,
     '        if (isPassiveScalarValueType(binding.info.type))', '        if (BROKEN || isPassiveScalarValueType(binding.info.type))')
 brk('a call through a callable never ties it to what the call is given', BODY,

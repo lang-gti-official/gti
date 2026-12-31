@@ -758,11 +758,51 @@ bool leavesDefaults(const FunctionDecl &callee, const Call &call) {
   return defaults;
 }
 
+// The parts of a body whose text stands somewhere else.
+struct Elsewhere {
+  // The initializer of a `thread_local`, which is a body of its own.
+  std::unordered_set<HirValueId> ownValues;
+  std::unordered_set<HirBindingId> ownBindings;
+  // What the function runs besides.
+  std::unordered_set<const void *> run;
+  bool leavesOut(const HirValue &value) const {
+    return ownValues.contains(value.id) && !run.contains(value.source);
+  }
+  bool leavesOut(const HirBinding &binding) const {
+    return ownBindings.contains(binding.id) && !run.contains(binding.variable);
+  }
+};
+
+Elsewhere writtenElsewhere(const HirBody &body) {
+  Elsewhere result;
+  std::vector<HirValueId> own;
+  for (const HirStatement &statement : body.statements)
+    if (const auto *variable = stmtAs<VariableDecl>(statement.source);
+        variable && variable->isThreadLocal() &&
+        statement.kind == HirStatementKind::Variable && statement.value)
+      own.push_back(*statement.value);
+  if (!own.empty()) {
+    HirInitializerReachability part = hirInitializerReachability(body, own);
+    // The function can run the same default argument itself.
+    for (const HirValue &value : body.values)
+      if (!part.values.contains(value.id))
+        result.run.insert(value.source);
+    for (const HirBinding &binding : body.bindings)
+      if (!part.bindings.contains(binding.id))
+        result.run.insert(binding.variable);
+    result.ownValues = std::move(part.values);
+    result.ownBindings = std::move(part.bindings);
+  }
+  return result;
+}
+
 } // namespace
 
 BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
                       const HirProgram &hir, RegionSchemeProvider &schemes,
-                      const HirLambda *closure) {
+                      const HirLambda *closure, SchemeRegion *next) {
+  SchemeRegion own = firstUnwritten;
+  SchemeRegion &numbers = next ? *next : own;
   BodyWrites found;
   // What a closure's own signature writes is in its scheme. A lifetime of the
   // function or class around it stands for any lifetime there: the body has to
@@ -773,8 +813,8 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
       addType(parameter.type, found.judged);
     addType(closure->source->returnType(), found.judged);
   }
-  SchemeRegion next = SchemeRegion{1} << 28;
-  const RegionSource fresh = [&next] { return next++; };
+  const RegionSource fresh = [&numbers] { return numbers++; };
+  const Elsewhere elsewhere = writtenElsewhere(body);
   for (const HirBinding &binding : body.bindings) {
     // The variables of an initializer are the fields, which the class
     // describes.
@@ -784,7 +824,7 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
         schemes.writtenLocalType(owner, *binding.variable, fresh);
     if (type.incomplete)
       continue;
-    if (type.type)
+    if (type.type && !elsewhere.leavesOut(binding))
       found.locals.emplace(binding.variable, std::move(type));
     addType(binding.variable->type(), found.judged);
   }
@@ -868,8 +908,9 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
     }
     if (call && value.functionTarget && !written.forwarded.empty())
       found.forwarded.emplace(value.source, std::move(written.forwarded));
-    if (written.type || !written.arguments.empty() ||
-        !written.lifetimes.empty())
+    if ((written.type || !written.arguments.empty() ||
+         !written.lifetimes.empty()) &&
+        !elsewhere.leavesOut(value))
       found.expressions.emplace(value.source, std::move(written));
     if (cast)
       addType(cast->targetType(), found.judged);

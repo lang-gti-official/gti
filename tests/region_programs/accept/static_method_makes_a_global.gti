@@ -1,0 +1,34 @@
+// A static method makes the value of a global, a static field and a `thread_local`.
+import std.string;
+import std.string_view;
+mut int count = 3;
+int fixed = 3;
+std::string text = std::string("a text that is long enough for the heap");
+struct Settings {
+  std::string_view name;
+  Settings(std::string_view name) : name(name) {}
+  static Settings standard() { return Settings("none"); }
+  static Settings of(std::string_view name) { return Settings(name); }
+  static int number() { return 4; }
+};
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+  static int number() { return 5; }
+};
+Settings first = Settings::standard();
+Settings kept = Settings::of(text.view());
+int number = Settings::number() + View<_>::number();
+int copied = View<_>(count).read() + View<static>(fixed).read();
+struct Holder {
+  static Settings second = Settings::standard();
+  static int number = View<_>::number();
+};
+thread_local int own = View<static>::number() + int(Settings::of(std::string("abc").view()).name.size());
+int main() {
+  thread_local int inside = View<_>::number();
+  count = 9;
+  return int(first.name.size() + kept.name.size() + Holder::second.name.size()) - 47 +
+         number + copied + Holder::number + own + inside - 33;
+}

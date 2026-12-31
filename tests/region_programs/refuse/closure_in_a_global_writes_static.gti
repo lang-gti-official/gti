@@ -1,0 +1,5 @@
+// A closure in a global asks for `static`, which its variable is not.
+//! closure 1: the end of its storage
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+int seen = [](int x) -> int { int own = x; View<static> view = View<_>(own); return view.read(); }(3);
+int main() { return seen - 3; }

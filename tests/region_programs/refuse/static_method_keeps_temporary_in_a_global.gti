@@ -1,0 +1,11 @@
+// A static method makes a global that keeps text of a temporary string.
+//! module: the end of its value
+import std.string;
+import std.string_view;
+struct Settings {
+  std::string_view name;
+  Settings(std::string_view name) : name(name) {}
+  static Settings of(std::string_view name) { return Settings(name); }
+};
+Settings kept = Settings::of(std::string("some text that is long").view());
+int main() { return int(kept.name.size()) - 22; }

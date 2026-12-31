@@ -1,0 +1,13 @@
+// A name in the initializer of a global means what it means at that place.
+int fixed = 3;
+struct Item { int v; Item(int v) : v(v) {} static int number() { return 1; } };
+namespace inner {
+  struct Item<lifetime a> { int&<a> v; Item(int&<a> v) : v(v) {} static int number() { return 2; } };
+  int first = Item<_>::number();
+  int second = []() -> int { return Item<_>::number(); }();
+  int given = [](Item<_> item) -> int { return item.v; }(Item<_>(fixed));
+  struct Holder { static int third = Item<_>::number(); };
+  int last() { thread_local int own = Item<_>::number(); return own; }
+}
+int outer = Item::number();
+int main() { return inner::first + inner::second + inner::given + inner::Holder::third + inner::last() + outer - 12; }

@@ -1,0 +1,9 @@
+// A static field belongs to no object, so it has no lifetime of its class.
+//! module: a lifetime written in the body
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} static int number() { return 4; } };
+struct Holder<lifetime a> {
+  static int number = View<a>::number();
+  int&<a> item;
+  Holder(int&<a> item) : item(item) {}
+};
+int main() { return Holder<_>::number - 4; }
