@@ -1,5 +1,6 @@
 // Guards of the borrow check (RFC 0021) for what the compiler does not make
 // today: each case changes a real program, and the check has to notice.
+#include "../../src/compiler/mir_invocation_queries.h"
 #include "../../src/compiler/regions/globals.h"
 #include "../../src/compiler/regions/override.h"
 #include "../../src/compiler/regions/written.h"
@@ -7,7 +8,9 @@
 #include "gti/hir.h"
 #include "gti/mir.h"
 #include "gti/mir_effects.h"
+#include "gti/mir_verification_cache.h"
 #include "gti/region_check.h"
+#include "gti/semantic_analyzer.h"
 #include "unit_test.h"
 
 #include <algorithm>
@@ -16,6 +19,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <random>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -29,9 +33,11 @@ using Inspect = std::function<int(RegionSchemeProvider &, const HirProgram &,
 
 // The number of failures of `inspect`, or one if nothing was lowered.
 // `overlooked` are the errors of other rules, which refuse the program first.
-// `threads` follows what std/thread.gti says.
+// `added` follows what a file of the library says.
 int inspect(const std::string &source, const Inspect &inspect,
-            std::string_view overlooked = {}, std::string_view threads = {}) {
+            std::string_view overlooked = {}, std::string_view added = {},
+            const char *file = "std/thread.gti",
+            const std::filesystem::path &program = "made-up.gti") {
   FrontendOptions options;
   int failures = 1;
   if (!overlooked.empty())
@@ -54,15 +60,15 @@ int inspect(const std::string &source, const Inspect &inspect,
                            .parent_path() /
                        "stdlib";
   std::unordered_map<std::string, std::string> overlay;
-  if (!threads.empty()) {
-    const auto path = library / "std/thread.gti";
+  if (!added.empty()) {
+    const auto path = library / file;
     std::ifstream input(path);
     std::string text{std::istreambuf_iterator<char>(input), {}};
     overlay.emplace(std::filesystem::weakly_canonical(path).string(),
-                    text.append(threads));
+                    text.append(added));
   }
   const auto result = Frontend(options).analyze(
-      "made-up.gti", source, {library / "prelude.gti"}, overlay, {library});
+      program, source, {library / "prelude.gti"}, overlay, {library});
   for (const Diagnostic &diagnostic : result.diagnostics)
     std::cerr << diagnostic.code << ' ' << diagnostic.message << '\n';
   return failures;
@@ -687,4 +693,342 @@ int main() {
         }
         return failures + expect(seen == 1, "no override");
       });
+}
+
+// A closure in the condition of an `if constexpr` has a body of its own, which
+// the compiler does not answer.
+// Changed: the condition is a closure from another function. No program gets
+// there: a condition with a closure is no constant (GTI-S2057).
+GTI_UNIT_TEST(region_made_up_closure_in_a_condition) {
+  return inspect(
+      R"(class View<lifetime a> {
+public:
+  int&<a> n;
+  View(int&<a> n) : n(n) {}
+  static constexpr int many() { return 2; }
+};
+int answered() { if constexpr (View::many() == 2) { return 1; } return 0; }
+int runs() { if ([]() -> int { return View::many(); }() == 2) { return 1; } return 0; }
+int main() { return answered() + runs() - 2; }
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        const WrittenTypes types(schemes.declarations(), hir, mir.target());
+        const auto branches =
+            [](const HirFunctionInstance *one) -> const IfStmt * {
+          if (one)
+            for (const HirStatement &statement : one->body.statements)
+              if (const auto *found = stmtAs<IfStmt>(statement.source))
+                return found;
+          return nullptr;
+        };
+        const auto *answered = function(hir, "answered");
+        const auto *into = branches(answered);
+        const auto *from = branches(function(hir, "runs"));
+        if (!into || !from)
+          return expect(false, "no conditions");
+        const auto noted = [&] {
+          const auto reason =
+              types.reason(answered->source, nullptr, answered->body, {});
+          return reason && reason->contains("a member of View");
+        };
+        int failures = expect(!noted(), "a constant condition is in question");
+        auto &one = const_cast<ExprPtr &>(into->condition());
+        auto &other = const_cast<ExprPtr &>(from->condition());
+        one.swap(other);
+        failures += expect(noted(), "a closure counts as a constant");
+        one.swap(other);
+        return failures;
+      });
+}
+
+// Whoever calls through a function pointer runs one of the functions that were
+// made into one. A pointer from nowhere can be any other.
+// Changed: `chosen` is a function without a body in this program. No program
+// gets there: only the standard library can name the type, and no C function
+// can have it, or a class that holds it, in its signature (GTI-S2054).
+GTI_UNIT_TEST(region_made_up_function_pointer_from_nowhere) {
+  return inspect(
+      R"(import std.functional;
+int main() { return std::called() - 1; }
+)",
+      [&](RegionSchemeProvider &, const HirProgram &hir,
+          const MirProgram &mir) {
+        const auto *chosen = function(hir, "chosen");
+        if (!chosen)
+          return expect(false, "no function");
+        MirProgram changed = mir;
+        for (const MirFunctionInstance &one : changed.functionInstances())
+          if (one.id == chosen->id)
+            const_cast<MirFunctionInstance &>(one).definitionKind =
+                MirDefinitionKind::Declaration;
+        return expect(ClosedCalls(hir, mir).closed(),
+                      "the real program is not known as a whole") +
+               expect(!ClosedCalls(hir, changed).closed(),
+                      "a pointer from nowhere was not noticed");
+      },
+      {}, R"(
+export namespace std {
+int one(int x) { return x; }
+gti_internal::function_pointer<int(int)> chosen() {
+  return gti_internal::function_pointer_from_item<int(int)>(one);
+}
+int called() {
+  gti_internal::function_pointer<int(int)> pointer = chosen();
+  return gti_internal::function_pointer_invoke(pointer, 1);
+}
+}
+)",
+      "std/functional.gti");
+}
+
+// Making an object runs a constructor. If MIR does not say which, nobody knows
+// what runs.
+// Changed: the constructor that one `Construct` names.
+// No program was found: the nine that get to the line all name it, or copy or
+// move an object without own code.
+GTI_UNIT_TEST(region_made_up_object_without_a_constructor) {
+  return inspect(
+      R"(mut int made = 0;
+class Box {
+public:
+  int n;
+  Box(int n) : n(n) { made = made + n; }
+};
+int make() { Box box{2}; return box.n; }
+int main() { return make() - 2; }
+)",
+      [&](RegionSchemeProvider &, const HirProgram &hir,
+          const MirProgram &mir) {
+        const auto *make = function(hir, "make");
+        if (!make)
+          return expect(false, "no function");
+        MirProgram changed = mir;
+        MirInstructionId construction = 0;
+        for (MirBlock &block : bodyOf(changed, *make).blocks)
+          for (MirInstruction &one : block.instructions)
+            if (one.kind == MirInstructionKind::Construct) {
+              one.constructorTarget.reset();
+              construction = one.id;
+            }
+        const auto unknown = [&](const MirProgram &program) {
+          mir_detail::MirInvocationQueries queries(program);
+          const auto rows = bodyGlobalInvocations(
+              *findMirBody(program, {MirBodyKind::Function, make->id}), hir,
+              program, queries);
+          return std::ranges::any_of(rows, [&](const GlobalInvocation &row) {
+            return row.instruction == construction && !row.direct.known;
+          });
+        };
+        return expect(construction != 0, "no object") +
+               expect(!unknown(mir), "a real constructor is not known") +
+               expect(unknown(changed), "an unknown constructor runs nothing");
+      });
+}
+
+// A store of programs that an earlier compilation has verified does not say
+// what the lifetime check thinks of them.
+// The case asks `SemanticVisitor` directly. No program gets there:
+// `Frontend` already takes the store away (frontend.cpp:2512).
+GTI_UNIT_TEST(region_made_up_store_of_verified_programs) {
+  int failures = 0;
+  for (const bool first : {true, false})
+    for (const bool native : {true, false}) {
+      const auto cache = std::make_shared<MirVerificationCache>();
+      SemanticVisitor visitor;
+      if (first)
+        visitor.setNativeBorrowCheck(native);
+      visitor.setProceduralVerificationCache(cache);
+      if (!first)
+        visitor.setNativeBorrowCheck(native);
+      failures += expect((cache.use_count() == 1) == native,
+                         "the check has the wrong store");
+    }
+  return failures;
+}
+
+// A body for a type that is not known yet may name it. Then nothing in the body
+// has that type, or the check would have to know what it holds.
+// Changed: the type of what `one` computes, in a program that is taken for the
+// one of a constant. No program was found: the two that get to the line have
+// no value of such a type.
+GTI_UNIT_TEST(region_made_up_value_of_an_open_type) {
+  return inspect(
+      R"(int one(int x) { return x + 1; }
+int main() { return one(1) - 2; }
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        const auto *one = function(hir, "one");
+        if (!one)
+          return expect(false, "no function");
+        MirProgram changed = mir;
+        int values = 0;
+        for (MirValue &value : bodyOf(changed, *one).values) {
+          value.info.type = SemanticType::typeParameter(1);
+          ++values;
+        }
+        const auto judged = [&](const MirProgram &program) {
+          TypeTable types(program, schemes);
+          types.staged = true;
+          return generateBody(hir, program, types,
+                              {MirBodyKind::Function, one->id}, {}, {},
+                              &one->body, {})
+              .unsupported;
+        };
+        return expect(values != 0, "no value to change") +
+               expect(judged(mir).empty(), "the real body has an open type") +
+               expect(judged(changed).contains(std::string(openType)),
+                      "a value of an open type was not noticed");
+      });
+}
+
+// The initializers of a class that nobody uses with a type have open types.
+// That is no reason against them, but every other one is.
+// Changed: `Box<int>` is taken for `Box<T>` without a constructor, and its
+// values have the type of a closure that the program does not have. No program
+// was found: none that was tried has such a class in MIR.
+GTI_UNIT_TEST(region_made_up_initializers_of_an_open_class) {
+  return inspect(
+      R"(class Box<T> {
+public:
+  T item;
+  mut int count = 1 + 1;
+  Box(T item) : item(item) {}
+};
+int main() { return Box<int>(2).count - 2; }
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        MirProgram changed = mir;
+        const_cast<std::vector<MirConstructorInstance> &>(
+            changed.constructorInstances())
+            .clear();
+        MirBody *body = nullptr;
+        HirClassInstanceId box = 0;
+        for (const MirClassInstance &one : changed.classInstances()) {
+          if (one.type.arguments.size() != 1 ||
+              one.type.arguments.front() != SemanticType::Int32)
+            continue;
+          box = one.id;
+          const_cast<MirClassInstance &>(one).type.arguments = {
+              SemanticType::typeParameter(1)};
+          body = const_cast<MirBody *>(
+              findMirBody(changed, {MirBodyKind::FieldInitializers, box}));
+        }
+        if (!body || body->values.empty())
+          return expect(false, "no initializers");
+        const auto known =
+            std::ranges::find(hir.classInstances(), box, &HirClassInstance::id);
+        if (known == hir.classInstances().end())
+          return expect(false, "no class");
+        const auto judged = [&] {
+          TypeTable types(changed, schemes);
+          return generateBody(hir, changed, types,
+                              {MirBodyKind::FieldInitializers, box}, {}, {},
+                              &known->fieldInitializers, {})
+              .unsupported;
+        };
+        const auto plain = judged();
+        for (const auto &[reason, count] : plain)
+          std::cerr << reason << '\n';
+        for (MirValue &value : body->values)
+          value.info.type = SemanticType::Lambda;
+        return expect(plain.empty(), "the open class has a reason") +
+               expect(judged().contains(std::string(undefinedClosure)),
+                      "a closure without a definition was not noticed");
+      });
+}
+
+// `T<a>` says that all that is in a `T` outlives `a`. The check asks for it
+// where the variable begins.
+// Changed: nothing gives `two` its value, but it is still read. No program was
+// found: MIR stores a value in every variable that it reads.
+GTI_UNIT_TEST(region_made_up_variable_that_never_begins) {
+  const char *const reason = "a lifetime written for a local without storage";
+  return inspect(
+      R"(struct View<lifetime a> { int&<a> number; View(int&<a> number) : number(number) {} };
+int use<T>(T& item) { return 1; }
+int keeps<T, lifetime a>(T<a> item) { T<a> two = item; return use(two); }
+int main() { int x = 1; return keeps(View<_>(x)) - 1; }
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        const auto *keeps = function(hir, "keeps");
+        if (!keeps)
+          return expect(false, "no function");
+        const auto two = std::ranges::find_if(
+            keeps->body.bindings, [](const HirBinding &binding) {
+              return binding.variable &&
+                     binding.variable->name().lexeme == "two";
+            });
+        if (two == keeps->body.bindings.end())
+          return expect(false, "no variable");
+        MirProgram changed = mir;
+        MirBody &body = bodyOf(changed, *keeps);
+        std::size_t stores = 0;
+        for (MirBlock &block : body.blocks)
+          stores +=
+              std::erase_if(block.instructions, [&](const MirInstruction &one) {
+                if (!one.destination)
+                  return false;
+                const auto place = std::ranges::find(
+                    body.places, *one.destination, &MirPlace::id);
+                return place != body.places.end() &&
+                       place->root == MirPlaceRootKind::Binding &&
+                       place->binding == two->id;
+              });
+        return expect(stores != 0, "no store into the variable") +
+               expect(!unproven(checkRegions(hir, mir, schemes),
+                                MirBodyKind::Function, reason),
+                      "the real variable has no storage") +
+               expect(unproven(checkRegions(hir, changed, schemes),
+                               MirBodyKind::Function, reason),
+                      "a variable that never begins was not noticed");
+      });
+}
+
+// What the compiler itself writes in a body brings no lifetime: the element of
+// a `constexpr for`, and the bytes of a file. Without that a valid program is
+// refused.
+// Changed: what the signatures' description has judged is held back, so that
+// the search of the body meets these names. No program was found: every one
+// that was tried has them in the description. The search never meets the call
+// of `embed_bytes`, for HIR has the array's `as_span` in its place.
+GTI_UNIT_TEST(region_made_up_names_of_the_compiler) {
+  const auto directory =
+      std::filesystem::temp_directory_path() /
+      ("gti-made-up-" + std::to_string(std::random_device{}()));
+  std::filesystem::create_directory(directory);
+  std::ofstream(directory / "ten.bin") << "ten bytes!";
+  const int failures = inspect(
+      R"(import std.span;
+import std.meta;
+struct Two { int a; int b; Two(int a, int b) : a(a), b(b) {} };
+uint64_t size(std::span<uint8_t, static> data) { return data.size(); }
+uint64_t bytes() { return size(embed_bytes("ten.bin")); }
+int fields() {
+  mut int n = 0;
+  constexpr for (auto field : std::meta::fields_of<Two>()) { n += 1; }
+  return n;
+}
+int main() { return bytes() == 10u64 ? fields() - 2 : 1; }
+)",
+      [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+          const MirProgram &mir) {
+        const WrittenTypes types(schemes.declarations(), hir, mir.target());
+        int failures = 0;
+        for (const char *name : {"bytes", "fields"}) {
+          const auto *one = function(hir, name);
+          if (!one)
+            return expect(false, "no function");
+          if (const auto reason =
+                  types.reason(one->source, nullptr, one->body, {}))
+            failures += expect(false, (name + (": " + *reason)).c_str());
+        }
+        return failures;
+      },
+      {}, {}, "std/thread.gti", directory / "main.gti");
+  std::filesystem::remove_all(directory);
+  return failures;
 }
