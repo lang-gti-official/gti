@@ -16065,7 +16065,7 @@ auto SemanticVisitor::Impl::baseTypeOf(
         const TypeRef &argument = type.arguments[index];
         if (parameter.value) {
           if (const std::optional<CompileTimeValue> value =
-                  genericValueArgument(argument)) {
+                  genericValueArgument(argument, &fromScope)) {
             substitution.values.emplace(parameter.id, *value);
           }
         } else {
@@ -16132,7 +16132,8 @@ auto SemanticVisitor::Impl::typeOf(
   }
   for (auto extent = type.arrayExtents.rbegin();
        extent != type.arrayExtents.rend(); ++extent) {
-    const std::optional<CompileTimeValue> length = resolvedArrayExtent(*extent);
+    const std::optional<CompileTimeValue> length =
+        resolvedArrayExtent(*extent, &fromScope);
     if (!length || length->kind == CompileTimeValue::Unknown) {
       return SemanticType::Unknown;
     }

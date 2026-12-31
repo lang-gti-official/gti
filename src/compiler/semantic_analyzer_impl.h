@@ -5601,22 +5601,36 @@ private:
 
   [[nodiscard]] const ConstantValue *constantFor(const Symbol &symbol) const;
 
-  [[nodiscard]] std::optional<CompileTimeValue>
-  genericValueArgument(const TypeRef &argument) const;
+  // The value of a named integer constant, also where a signature is resolved
+  // and the binding has not been evaluated yet.
+  [[nodiscard]] std::optional<std::uint64_t>
+  namedUnsignedConstant(const Token &name,
+                        const std::vector<std::string> *fromScope) const;
+
+  [[nodiscard]] std::optional<CompileTimeValue> genericValueArgument(
+      const TypeRef &argument,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
   [[nodiscard]] bool
   reportGenericValueArgumentFailure(const TypeRef &argument,
                                     std::string_view context);
 
-  [[nodiscard]] ArrayExtentEvaluation
-  evaluateResolvedArrayExtent(const ArrayExtentExpr &expression) const;
+  [[nodiscard]] ArrayExtentEvaluation evaluateResolvedArrayExtent(
+      const ArrayExtentExpr &expression,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
-  [[nodiscard]] std::optional<CompileTimeValue>
-  resolvedArrayExtent(const ArrayExtentExprPtr &extent) const;
+  [[nodiscard]] std::optional<CompileTimeValue> resolvedArrayExtent(
+      const ArrayExtentExprPtr &extent,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
   void validateArrayExtent(const ArrayExtentExprPtr &extent);
 
   void validateType(const TypeRef &type, bool allowNativeFunctionType = false);
+  // Reports a signature type whose named constant had no value, or another
+  // one, when the signature was resolved.
+  void validateSignatureConstants(const TypeRef &type,
+                                  const SemanticType &resolved,
+                                  const SemanticType &recorded);
   void validateTypeWithSyntax(const TypeRef &type,
                               bool allowNativeFunctionType = false);
 
@@ -5750,10 +5764,12 @@ private:
 
   struct GenericDefaultConstant {
     std::uint64_t value = 0;
+    bool uint64 = false;
     SourceUnitId sourceUnit = 0;
     bool internalLinkage = false;
     std::string qualifiedName;
     Token declaration;
+    const VariableDecl *variable = nullptr;
   };
 
   struct GenericDefaultConstantUse {

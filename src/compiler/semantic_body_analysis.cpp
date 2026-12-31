@@ -426,7 +426,8 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   genericDefaultConstants.clear();
   registerFunctionGenericParameters(declarations, {}, false);
   throwIfCancelled();
-  genericDefaultConstants.clear();
+  // The constants recorded here stay known: signatures and their schemes are
+  // resolved before the bindings are evaluated.
   // Neither this nor the steps after the classes' members are known change what
   // a type is.
   const auto rememberTypes = [&] {
@@ -2446,8 +2447,16 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   for (const Parameter &parameter : stmt.parameters()) {
     const bool previousAllowPack = allowPackTypeReference;
     allowPackTypeReference = true;
-    if (!checked)
+    if (!checked) {
+      const std::size_t before = diagnostics.size();
       validateType(parameter.type);
+      const auto index =
+          static_cast<std::size_t>(&parameter - stmt.parameters().data());
+      if (constructorInfo && diagnostics.size() == before &&
+          index < constructorInfo->parameterTypes.size())
+        validateSignatureConstants(parameter.type, typeOf(parameter),
+                                   constructorInfo->parameterTypes[index]);
+    }
     allowPackTypeReference = previousAllowPack;
     const SemanticType declaredType = parameterBindingType(parameter);
     const SemanticType parameterType =
@@ -4066,8 +4075,14 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
       stmt.isProceduralMacro() || stmt.isConstexpr() ||
       (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
   const bool checked = declarationChecked(stmt.name());
-  if (!checked)
+  if (!checked) {
+    const std::size_t before = diagnostics.size();
     validateType(stmt.returnType());
+    if (functionInfo && diagnostics.size() == before)
+      validateSignatureConstants(
+          stmt.returnType(), typeOf(stmt.returnType(), stmt.returnMutability()),
+          functionInfo->returnType);
+  }
   allowProceduralSyntaxType = enclosingProceduralSyntaxType;
   allowPackTypeReference = enclosingPackTypeReference;
   const bool methodDeclaration = currentClass && functionDepth == 0;
@@ -4211,8 +4226,16 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     allowProceduralSyntaxType =
         stmt.isProceduralMacro() || stmt.isConstexpr() ||
         (functionInfo && syntaxIntrinsic(functionInfo->intrinsic));
-    if (!checked)
+    if (!checked) {
+      const std::size_t before = diagnostics.size();
       validateType(parameter.type);
+      const auto index =
+          static_cast<std::size_t>(&parameter - stmt.parameters().data());
+      if (functionInfo && diagnostics.size() == before &&
+          index < functionInfo->parameterTypes.size())
+        validateSignatureConstants(parameter.type, typeOf(parameter),
+                                   functionInfo->parameterTypes[index]);
+    }
     allowProceduralSyntaxType = enclosingParameterProceduralSyntaxType;
     allowPackTypeReference = enclosingParameterPackTypeReference;
     if (!intrinsicDeclaration && !checked) {

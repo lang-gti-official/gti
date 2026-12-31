@@ -5346,10 +5346,8 @@ auto SemanticVisitor::Impl::registerFunctionGenericParameters(
     } else if (const auto *externC = stmtAs<ExternCDecl>(statement.get())) {
       registerFunctionGenericParameters(externC->declarations(), scope, false);
     } else if (const auto *variable = stmtAs<VariableDecl>(statement.get())) {
-      if (!classMember) {
-        currentSourceUnit = sourceUnitFor(variable->name());
-        recordGenericDefaultConstant(*variable, scope);
-      }
+      currentSourceUnit = sourceUnitFor(variable->name());
+      recordGenericDefaultConstant(*variable, scope);
     } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
       currentSourceUnit = sourceUnitFor(function->name());
       if (function->definitionOwner())
