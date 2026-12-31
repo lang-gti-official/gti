@@ -968,8 +968,7 @@ brk('a closure in a `thread_local` needs no search', CHECK, '        result = in
 brk('a thread may outlive what its task holds', BODY, '        flow(at, region, staticRegion, "a new thread");', '        if (!BROKEN) flow(at, region, staticRegion, "a new thread");')
 brk('a scope counts as a thread', BODY, 'const bool scoped = instruction.intrinsic == IntrinsicKind::ThreadScope;', 'const bool scoped = !BROKEN && instruction.intrinsic == IntrinsicKind::ThreadScope;')
 brk('a task that nobody names is not noticed', BODY, 'if (called != (scoped ? values.size() : 1))', 'if (!BROKEN && called != (scoped ? values.size() : 1))')
-brk('a task that holds a callable is accepted', BODY, '      return unsupported("a task that holds a callable");', '      return BROKEN ? void() : unsupported("a task that holds a callable");',
-    'no callable can be sent to a thread')
+brk('a task that holds a callable is accepted', BODY, '      return unsupported("a task that holds a callable");', '      return BROKEN ? void() : unsupported("a task that holds a callable");')
 brk('the needs of a task are not asked', BODY, '    const std::vector<Region> positions =\n        applySignature(*signature, callee, at);\n    showNeeds(*signature, {});', '    const std::vector<Region> positions =\n        applySignature(*signature, BROKEN ? std::pair{MirBodyKind::Module, std::size_t{0}} : std::pair<MirBodyKind, std::size_t>(callee), at);\n    showNeeds(*signature, {});')
 brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");')
 brk('the type of a callable asks nothing of an argument', BODY, '    for (const auto &[longer, shorter] : shape.askedOfCall)\n', '    for (const auto &[longer, shorter] :\n         BROKEN ? decltype(shape.askedOfCall){} : shape.askedOfCall)\n')
