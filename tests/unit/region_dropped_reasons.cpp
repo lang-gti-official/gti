@@ -82,6 +82,30 @@ GTI_UNIT_TEST(region_dropped_other_base_of_a_static_method) {
   });
 }
 
+// One answer has no lifetimes, and the same question gets them the next time.
+// No consistent provider does that; the check must not accept the call even so.
+GTI_UNIT_TEST(region_dropped_owner_of_a_static_method) {
+  return inspected(inherited, [](RegionSchemeProvider &schemes,
+                                 const HirProgram &hir, const MirProgram &mir) {
+    int failures = 0;
+    for (int target = 0;; ++target) {
+      Schemes own(schemes);
+      int asked = 0;
+      own.substituted = [&](RegionTypes &result) {
+        if (asked++ == target)
+          result.incomplete = ": forged";
+      };
+      const bool noticed = !accepted(checkRegions(hir, mir, own));
+      if (!noticed) {
+        ++failures;
+        std::cerr << "answer " << target << " was not noticed\n";
+      }
+      if (asked <= target)
+        return failures + (target == 0 ? 1 : 0);
+    }
+  });
+}
+
 // The declarations of an atomic load differ in the memory order only, so each
 // fits the call. Whichever has no lifetimes, the call can mean it.
 GTI_UNIT_TEST(region_dropped_declaration_of_an_operation) {

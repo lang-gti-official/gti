@@ -64,6 +64,15 @@ brk('a class that does not supply the static method is not noticed', BODY,
     '      if (!type || signature.owner->size() != type->regions.size()) {\n',
     '      if (BROKEN && !type)\n        return shown;\n'
     '      if (!type || signature.owner->size() != type->regions.size()) {\n')
+brk("why a static method's class has no lifetimes is not read", TYPES,
+    '  if (owner && owner->receiver && !scheme.receiver) {\n'
+    '    const RegionTypes self = schemes.substituteRegionTypes(\n'
+    '        {*owner->receiver}, shape.substitution, {}, fresh);\n',
+    '  for (bool once = true;\n'
+    '       once && owner && owner->receiver && !scheme.receiver; once = false) {\n'
+    '    const RegionTypes self = schemes.substituteRegionTypes(\n'
+    '        {*owner->receiver}, shape.substitution, {}, fresh);\n'
+    '    if (BROKEN && self.incomplete)\n      break;\n')
 brk('a declaration without lifetimes is passed over', OPERATIONS,
     '    if (scheme.incomplete)\n      throw std::out_of_range("a declaration',
     '    if (BROKEN && scheme.incomplete)\n      continue;\n'
