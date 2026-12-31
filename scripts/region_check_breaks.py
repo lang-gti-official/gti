@@ -1375,6 +1375,10 @@ brk('a call without an owner may return a reference without a loan', LOWERING,
     'if (origin == 0 && nativeVerification && call.result &&',
     'if (!BROKEN && origin == 0 && nativeVerification && call.result &&')
 
+brk('the loan of a pack element leaves out one reference that it stores', LOWERING,
+    '            const AccessMode access = paths.front().reference.referenceAccess;\n            site.loans.push_back(',
+    '            const AccessMode access = paths.front().reference.referenceAccess;\n            if (BROKEN && paths.size() > 1)\n              paths.pop_back();\n            site.loans.push_back(')
+
 
 order = []
 

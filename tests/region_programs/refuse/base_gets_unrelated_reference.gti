@@ -1,0 +1,18 @@
+// A base may not store a reference whose lifetime nothing relates to its own.
+// The check without the native judgment accepts this program (#1733).
+//! This stores 'x' in 'this'
+//! native
+class Base<lifetime a> {
+public:
+  int&<a> n;
+  Base(int&<a> n) : n(n) {}
+};
+class Own<lifetime a, lifetime b> : public Base<a> {
+public:
+  Own(int&<b> x) : Base<a>(x) {}
+};
+int main() {
+  int one = 1;
+  Own<_, _> own{one};
+  return own.n - 1;
+}
