@@ -914,11 +914,27 @@ void TypeTable::checkSignatures(const RegionType &shown,
 }
 
 std::optional<Typed> TypeTable::written(const SignatureShape &body,
-                                        const RegionType &type) {
+                                        const RegionType &type,
+                                        const SemanticType *local) {
   // Away from every number that a body writes.
   Region next = Region{1} << 30;
-  const RegionTypes applied = schemes.substituteRegionTypes(
-      {type}, body.substitution, {}, [&] { return ++next; });
+  const RegionSource fresh = [&] { return ++next; };
+  RegionSubstitution substitution = body.substitution;
+  // The signature of a lambda need not name a type parameter that its body
+  // does. The local's own type says what it stands for, and the lifetimes in
+  // there are as open as without the written type.
+  if (local) {
+    const RegionTypes numbered = schemes.instanceRegionType(*local, fresh);
+    RegionSubstitution matched{.regions = {},
+                               .types = body.substitution.types,
+                               .values = body.substitution.values};
+    RegionBindingRemainder unused;
+    if (!numbered.incomplete && numbered.types.size() == 1 &&
+        bindRegionType(type, numbered.types.front(), matched, unused))
+      substitution.types.merge(matched.types);
+  }
+  const RegionTypes applied =
+      schemes.substituteRegionTypes({type}, substitution, {}, fresh);
   if (applied.incomplete || applied.types.size() != 1) {
     fail("a written type without lifetimes" +
          (applied.incomplete ? ": " + *applied.incomplete : std::string()));
