@@ -4581,10 +4581,21 @@ projectedMirType(const MirProgram &program, SemanticType current,
             place->projections.empty() &&
             (place->root == MirPlaceRootKind::Value ||
              place->root == MirPlaceRootKind::Temporary);
+        // A field of a temporary has no ownership key either. Its storage is
+        // the temporary's own, and the native judgment ends it there.
+        const bool temporaryField =
+            program.requiresNativeBorrowProof() &&
+            operand.kind == MirOperandKind::BorrowRead && place != nullptr &&
+            place->root == MirPlaceRootKind::Value && !place->key &&
+            !place->projections.empty() &&
+            std::ranges::all_of(place->projections, [](const auto &part) {
+              return part.kind == MirProjectionKind::Field;
+            });
         if ((operand.kind == MirOperandKind::BorrowRead ||
              operand.kind == MirOperandKind::BorrowWrite) &&
             place != nullptr && place->type.kind == SemanticType::Class &&
             place->traits.containsBorrowedState && !temporaryCarrier &&
+            !temporaryField &&
             (!instruction.ownership || !place->key ||
              *place->key != instruction.ownership->place)) {
           return verificationFailure(body, owner,
