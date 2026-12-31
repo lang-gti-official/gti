@@ -8075,6 +8075,7 @@ private:
 
   [[nodiscard]] PlaceKey placeKey(const SemanticPlace &place) const;
 
+  [[nodiscard]] static bool located(const SemanticPlace &place);
   [[nodiscard]] SemanticPlace semanticPlace(const Expr *expression);
 
   [[nodiscard]] SemanticPlace semanticPlace(const ExprPtr &expression);

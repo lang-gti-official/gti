@@ -4518,7 +4518,7 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
       semanticModel.recordCallerLocation(*foldCall, origin);
   }
   const SemanticPlace expressionPlace = semanticPlace(&expr);
-  if (expressionPlace.root != nullptr) {
+  if (located(expressionPlace)) {
     semanticModel.recordPlace(expr, placeKey(expressionPlace));
   }
   validateProjectedPlaceRead(expr);
@@ -10089,6 +10089,12 @@ auto SemanticVisitor::Impl::placeKey(const SemanticPlace &place) const
           .projections = place.projections};
 }
 
+// A constructor keeps no receiver state, but `this.field` is still the same
+// place there as `field`.
+auto SemanticVisitor::Impl::located(const SemanticPlace &place) -> bool {
+  return place.root != nullptr || place.receiver;
+}
+
 auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
     -> SemanticPlace {
   if (expression == nullptr) {
@@ -10125,7 +10131,7 @@ auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
   if (kind == ExprKind::Get) {
     const auto *member = static_cast<const Get *>(expression);
     SemanticPlace place = semanticPlace(member->object().get());
-    if (place.root == nullptr) {
+    if (!located(place)) {
       return {};
     }
     if (member->access().kind == TokenKind::ARROW) {
@@ -10150,7 +10156,7 @@ auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
     const auto *index = static_cast<const Index *>(expression);
     SemanticPlace place = semanticPlace(index->object().get());
     const SemanticType *objectType = semanticModel.findType(*index->object());
-    if (place.root != nullptr && objectType != nullptr) {
+    if (located(place) && objectType != nullptr) {
       if (const std::optional<PlaceProjection> projection =
               fixedArrayIndexProjection(*objectType, index->index(), *index)) {
         place.projections.push_back(*projection);
@@ -10178,7 +10184,7 @@ auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
       SemanticPlace place = semanticPlace(unary->rangeObject().get());
       const SemanticType *objectType =
           semanticModel.findType(*unary->rangeObject());
-      if (place.root != nullptr && objectType != nullptr &&
+      if (located(place) && objectType != nullptr &&
           objectType->kind == SemanticType::Array) {
         if (const std::optional<PlaceProjection> projection =
                 fixedArrayIndexProjection(*objectType, unary->right(),
@@ -10189,7 +10195,7 @@ auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
       }
     }
     SemanticPlace place = semanticPlace(unary->right().get());
-    if (place.root != nullptr) {
+    if (located(place)) {
       place.projections.push_back({.kind = PlaceProjectionKind::Dereference});
     }
     return place;
@@ -10205,7 +10211,7 @@ auto SemanticVisitor::Impl::semanticPlace(const ExprPtr &expression)
 auto SemanticVisitor::Impl::semanticPlace(const Set &expression)
     -> SemanticPlace {
   SemanticPlace place = semanticPlace(expression.object());
-  if (place.root == nullptr) {
+  if (!located(place)) {
     return {};
   }
   if (expression.access().kind == TokenKind::ARROW) {
@@ -10225,7 +10231,7 @@ auto SemanticVisitor::Impl::semanticPlace(const IndexSet &expression)
     -> SemanticPlace {
   SemanticPlace place = semanticPlace(expression.object());
   const SemanticType *objectType = semanticModel.findType(*expression.object());
-  if (place.root != nullptr && objectType != nullptr) {
+  if (located(place) && objectType != nullptr) {
     if (const std::optional<PlaceProjection> projection =
             fixedArrayIndexProjection(*objectType, expression.index(),
                                       expression)) {

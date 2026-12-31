@@ -1,0 +1,21 @@
+// A local that refers to `this.value` in a constructor protects the field.
+class Write {
+public:
+  mut int value;
+  Write(int start) : value(start) {
+    int& read = this.value;
+    this.value = 2; //~ ERROR GTI-S2017 overlapping borrow
+    this.value = read;
+  }
+};
+class Call {
+public:
+  mut int value;
+  void set(int next) mut { this.value = next; }
+  Call(int start) : value(start) {
+    int& read = this.value;
+    this.set(5); //~ ERROR GTI-S2017 mutable call
+    this.value = read;
+  }
+};
+int main() { return Write(1).value + Call(1).value; }
