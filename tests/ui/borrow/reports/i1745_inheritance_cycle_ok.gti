@@ -1,0 +1,5 @@
+// #1745: One of the two classes inherits from the other.
+//@ run-pass
+class L { public: L() {} };
+class Y : public L { public: Y() : L() {} };
+int main() { return 0; }

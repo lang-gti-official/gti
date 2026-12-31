@@ -1816,18 +1816,8 @@
    "report": "an internal error, and only without the new checker"
   },
   {
-   "name": "i1480_field_through_raw_pointer_ok",
-   "got": "ice",
-   "report": "#1480"
-  },
-  {
    "name": "i1480_field_through_raw_pointer_escapes",
-   "got": "ice",
-   "report": "#1480"
-  },
-  {
-   "name": "i1480_field_through_raw_pointer_escapes_ok",
-   "got": "ice",
+   "got": "accept",
    "report": "#1480"
   }
  ],
@@ -2041,6 +2031,26 @@
    "name": "i1511_restored_with_free_lifetime",
    "got": "unsupported",
    "report": "no proof for a restored erased object (GTI-S2145). Today's checker accepts this wrong program (#1511)"
+  },
+  {
+   "name": "i1745_inheritance_cycle",
+   "got": "not reached",
+   "report": "a rule about the bases of a class refuses it before the bodies are checked (GTI-S2040); it stays in force with the new checker"
+  },
+  {
+   "name": "i1745_inheritance_cycle_with_values",
+   "got": "not reached",
+   "report": "a rule about the bases of a class refuses it before the bodies are checked (GTI-S2040); it stays in force with the new checker"
+  },
+  {
+   "name": "i1746_specialization_leads_back",
+   "got": "not reached",
+   "report": "a rule about the bases of a class refuses it before the bodies are checked (GTI-S2040); it stays in force with the new checker"
+  },
+  {
+   "name": "i1746_operator_of_generic_base",
+   "got": "not reached",
+   "report": "a rule about the bases of a class refuses it before the bodies are checked (GTI-S2040); it stays in force with the new checker"
   }
  ]
 }

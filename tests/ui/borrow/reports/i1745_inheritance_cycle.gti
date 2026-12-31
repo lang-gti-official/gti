@@ -1,0 +1,7 @@
+// #1745: Two classes inherit from each other. The compiler ended with a signal.
+class L : public Y { public: L() : Y() {} };
+class Y : public L { public: Y() : L() {} };
+//~^ ERROR GTI-S2040 Inheritance cycle
+//~^^ ERROR GTI-S2000
+//~^^^ ERROR GTI-S2012
+int main() { return 0; }

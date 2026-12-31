@@ -1,0 +1,5 @@
+// #1745: The class with the smaller value is the last base.
+//@ run-pass
+class L<uint64_t N> { public: L() {} };
+class Y<uint64_t N> : public L<N - 1> { public: Y() : L<N - 1>() {} };
+int main() { Y<3> y{}; return 0; }
