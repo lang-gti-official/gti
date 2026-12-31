@@ -1,0 +1,30 @@
+// Two names that may write to the captured object overlap.
+//! Cannot create a mutable borrow
+//! native
+class Box<lifetime a> {
+public:
+  int&<a> v;
+  Box(int&<a> v) : v(v) {}
+  int get() { return v; }
+};
+class Keep<lifetime a> {
+public:
+  mut Box<a> box;
+  mut Box<a> other;
+  mut int k;
+  Keep(Box<a> box) : box(box), other(box), k(1) {}
+};
+int read(Box<_>& box) { return box.v; }
+int whole(Keep<_>& keep) { return keep.box.v; }
+int main() {
+  mut int number = 7;
+  mut Keep<_> keep{Box<_>(number)};
+  mut auto call = [mut &keep]() -> int {
+    mut Keep<_>& a = keep;
+    mut int& b = keep.k;
+    a.k = 1;
+    b = 2;
+    return a.k;
+  };
+  return call();
+}
