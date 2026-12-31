@@ -42,5 +42,16 @@
   },
   "rationale": "The body of a lambda is known wherever it is called, so the check goes by what the body needs and not by the lifetime that its parameter writes. This lambda needs nothing. Thirteen forms in which the lambda does need the lifetime are all refused on dee6c9b21, among them: it pushes the value into a list of the caller, directly, through a helper and through a generic function, keeps it in a global, and hands it to a parameter of `static`.",
   "review": "written argument, evidence.md: a lambda whose parameter is written with a longer lifetime"
+ },
+ {
+  "key": "int/class/callable_variance.function_ref_by_method_result_shorter/once/none/value",
+  "gti_sha256": "85ae77ddda43e88c3b03d7a8c6c277cee2856a553d28b4876dbd43ec247babf8",
+  "rust_sha256": "f94b3ae4f5c2e41c4a3ca67707abe14b6f13282c4a9048bcc5ea6ccd6b15bf95",
+  "outcomes": {
+   "gti": "accept",
+   "rust": "reject"
+  },
+  "rationale": "A method hands out a stored function_ref by a read-only reference and shortens the lifetime in its result. Nobody can store another callable through that reference, and a call through it gives a borrow that lives longer than promised. The neighbours are refused on dee6c9b21: a longer result, a longer or shorter parameter, and a `mut` reference, which for function_ref is refused with the signature unchanged as well.",
+  "review": "written argument, evidence.md: a stored function_ref seen with a shorter result"
  }
 ]

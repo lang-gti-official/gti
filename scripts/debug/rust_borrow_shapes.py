@@ -3099,9 +3099,27 @@ def signatures() -> tuple[Route, ...]:
                 "{ return this.item; }\n};",
                 "struct Keep<'a, 'b, 'c> { item: @g, hint: &'b $H(a), rest: [&'c &'b $H(a); 0] }\n"
                 "impl<'a, 'b, 'c> Keep<'a, 'b, 'c> { fn get(&self) -> &(@w) { &self.item } }")}
+            if rust_object:
+                # Through a `mut` reference the caller can store another callable.
+                shared, rust = texts["by_method"]
+                texts["by_mut_method"] = (
+                    shared.replace(f"{{\n  {signature(*given, kind)} item;", f"{{\n  mut {signature(*given, kind)} item;")
+                    .replace(f"\n  {signature(*wanted, kind)}&<this> get()", f"\n  mut {signature(*wanted, kind)}&<this> get() mut"),
+                    rust.replace("get(&self) -> &(", "get(&mut self) -> &mut (").replace("&self.item", "&mut self.item"))
+                if kind == "function_ref":
+                    # The lifetime of what it refers to cannot be written, so the result has the
+                    # one of `this`. Nobody may hand that on for writing, whatever the signature.
+                    shared, rust = texts["by_mut_method"]
+                    texts["by_mut_method"] = shared, rust.replace(
+                        "fn get(&mut self) -> &mut (@w)", "fn get<'s>(&'s mut self) -> &'s mut (@s)")
             for way, (gti, rust) in texts.items():
-                for mark, types in (("@g", given), ("@w", wanted)):
-                    rust = rust.replace(mark, signature(*types, rust_object=rust_object))
+                for mark, types in (("@g", given), ("@w", wanted), ("@s", wanted)):
+                    written = signature(*types, rust_object=rust_object)
+                    rust = rust.replace(mark, written.replace("'c", "'s") if mark == "@s" else written)
+                if way == "by_mut_method" and kind == "function_ref":
+                    routes.append(uncalled(f"{kind}_{way}_{change}", T(gti, rust), ("std.functional", "std.utility"),
+                                           f"callable_variance.{kind}_by_method_same"))
+                    continue
                 routes.append(uncalled(f"{kind}_{way}_{change}", T(gti, rust), ("std.functional", "std.utility"),
                                        f"callable_variance.{kind}_{way}_{right}" if right else ""))
     return tuple(routes)
@@ -3179,13 +3197,25 @@ OTHER_CONVERSIONS = {
         "fn push<'a>(out: &mut Vec<$H(a)>, x: $H(a)) { out.push(x); }\n"
         "fn f() { let call: @1fn(&mut Vec<$H(@2)>, $H(@2)) = push; }",
         ((" _", " _"), ("for<lifetime z> |z", "for<'z> |z"))),
-    # The closure keeps its argument, so it needs the longer lifetime that the new type leaves out.
+    # A closure that keeps its argument needs the longer lifetime that the new type leaves out.
     "keeps_argument_through_function_ref": (
+        "void use<lifetime b>(std::function_ref<void($H(b))>& f, $H(b) x) { f(x); }\n"
+        "void lend<lifetime a, lifetime b>(std::function_ref<void($H(a))>& f, $H(@) x, $H(a)&<b> hint) { use<@>(f, x); }",
+        "fn use_it<'b>(f: &dyn Fn($H(b)), x: $H(b)) { f(x) }\n"
+        "fn lend<'a, 'b>(f: &dyn Fn($H(a)), x: $H(@), hint: &'b $H(a)) { use_it(f, x) }", ("b", "a")),
+    "keeps_argument_through_move_only_function": (
+        "void lend<lifetime a, lifetime b>(std::move_only_function<void($H(a)) mut> f, $H(@) x, $H(a)&<b> hint) {\n"
+        "  mut std::move_only_function<void($H(@)) mut> call = std::move(f);\n  call(x);\n}",
+        "fn lend<'a, 'b>(f: Box<dyn FnMut($H(a))>, x: $H(@), hint: &'b $H(a)) {\n"
+        "  let mut call: Box<dyn FnMut($H(@))> = f;\n  call(x);\n}", ("b", "a")),
+    # The same with the closure itself.
+    "keeps_argument_in_closure": (
         "void lend<lifetime a, lifetime b>(mut std::function_ref<void($H(a)) mut> f, $H(@1) x, $H(a)&<b> hint) {\n"
-        "  mut std::function_ref<void($H(@1)) mut> call = f;\n  call(x);\n}\n"
+        "  mut std::function_ref<void($H(@1)) mut> call = std::move(f);\n  call(x);\n}\n"
         "void f() {\n  int n = 1;\n  mut std::vector<$H(_)> kept{};\n"
         "  mut auto push = [mut &kept]($H(_) x) -> void { kept.push_back(x); };\n"
-        "  { int m = 2; lend(push, $H(_)(@2), $H(_)(n)); }\n  int seen = read(kept[0u64]);\n}",
+        "  mut std::function_ref<void($H(_)) mut> erased{push};\n"
+        "  { int m = 2; lend(std::move(erased), $H(_)(@2), $H(_)(n)); }\n  int seen = read(kept[0u64]);\n}",
         "fn lend<'a, 'b>(f: &mut dyn FnMut($H(a)), x: $H(@1), hint: &'b $H(a)) {\n"
         "  let call: &mut dyn FnMut($H(@1)) = f;\n  call(x);\n}\n"
         "fn f() {\n  let n = 1;\n  let mut kept: Vec<$H(_)> = Vec::new();\n"
@@ -5129,7 +5159,10 @@ def own_storage_unwritten() -> tuple[Route, ...]:
             gti, kind, value, read, rust, rust_kind, rust_value, rust_read = OWN_CARRIERS[carrier]
             text = "text" in carrier
             given = ('"abc"', '"abc"') if owner == "Naming" else ("n", "&n")
-            place = ("own.text.view()", "own.text") if text else OWN_SOURCES["element"]
+            # An older rule refuses a view that is made and wrapped in one step from a `mut` owner or
+            # beside a number, so the text goes through a function and a local.
+            place = ("pick(own.text)" if carrier == "text" else "t", "own.text") if text else OWN_SOURCES["element"]
+            first_text = "std::string_view t = pick(own.text); " if text and carrier != "text" else ""
             bodies = value.replace("$", place[0]), rust_value.replace("$", place[1])
             kinds = kind.replace("<a>", ""), rust_kind.replace("'a", "'b")
             change, rust_change = " mut" if changes else "", "&'b mut" if changes else "&'b"
@@ -5141,7 +5174,7 @@ def own_storage_unwritten() -> tuple[Route, ...]:
             if method:
                 own = [body.replace("own.", here) for body, here in zip(bodies, ("this.", "self."))]
                 constructor = f"  {owner}("
-                text_ = [f"  {kinds[0]} get({parameter[0]}){change} {{ return {own[0]}; }}\n",
+                text_ = [f"  {kinds[0]} get({parameter[0]}){change} {{ {first_text.replace('own.', 'this.')}return {own[0]}; }}\n",
                          f"impl<'a> {owner}<'a> {{ fn get<'b>({rust_change} self{', ' + parameter[1] if extra else ''}) -> {kinds[1]} {{ {own[1]} }} }}\n"]
                 # The class of the result comes before the owner, whose method names it.
                 at = classes[0].index(f"class {owner}<")
@@ -5150,12 +5183,17 @@ def own_storage_unwritten() -> tuple[Route, ...]:
                 call = f"own.get({argument[0]})", f"own.get({argument[1]})"
             else:
                 generic = ("<T>", ", T") if extra == "generic" else ("", "")
-                functions = [f"{classes[0]}{gti}{kinds[0]} get{generic[0]}({change[1:] + ' ' if changes else ''}{owner}& own"
-                             f"{', ' + parameter[0] if extra else ''}) {{ return {bodies[0]}; }}\n",
+                head = f"{kinds[0]} get({change[1:] + ' ' if changes else ''}{owner}& own"
+                if generic[0]:  # Two parameters may borrow, so the result's lifetime must be written, as in Rust.
+                    head = f"{kind.replace('<a>', '<b>')} get<lifetime b, T>({owner}<_>&<b> own"
+                    bodies = bodies[0].replace("<_>", "<b>"), bodies[1]
+                functions = [f"{classes[0]}{gti}{head}{', ' + parameter[0] if extra else ''}) {{ {first_text}return {bodies[0]}; }}\n",
                              f"{classes[1]}{rust}fn get<'b{generic[1]}>(own: {rust_change} {owner}<'_>"
                              f"{', ' + parameter[1] if extra else ''}) -> {kinds[1]} {{ {bodies[1]} }}\n"]
                 more_ = [", " + one if extra else "" for one in argument]
                 call = f"get(own{more_[0]})", f"get({'&mut' if changes else '&'}{' ' if changes else ''}own{more_[1]})"
+            if text:
+                functions[0] = "import std.string;\nimport std.string_view;\nstd::string_view<b> pick<lifetime b>(std::string&<b> x) { return x.view(); }\n" + functions[0]
             functions = functions[0] + f"void take({owner}<_> own) {{}}\n", functions[1] + f"fn take(_own: {owner}) {{}}\n"
             hold = "int& r" if carrier == "reference" else "auto r"
             reads = f"int m = {read};", f"let m = {rust_read};"
@@ -7191,6 +7229,10 @@ class HolderProgram:
         self.at = 0 if part == "first" else len(self.fields) - 1
         self.kind = "own" if part == "own" else self.fields[self.at][0]
         self.text = self.kind in ("view", "views")
+        # Rules from before the switch refuse two spellings, and a base class with a text and a
+        # reference in every spelling. A nested part with a text is made first and moved in. A
+        # single view beside a reference is made from its owner, in the constructor.
+        self.whole_part = wrap == "nested" and any(kind in ("view", "views") for kind, _ in self.fields)
 
     def possible(self) -> bool:
         whole = self.way in HOLDER_WHOLE
@@ -7246,6 +7288,8 @@ class HolderProgram:
 
     def functions(self, at: int, inside_statement: bool) -> str:
         def kind(name: str, lifetime: str, argument: bool = False) -> str:
+            if name == "view" and argument and at == 0:
+                return f"std::string&<{lifetime}>"
             if name == "views" and argument:
                 name = "view"
             return {"ref": ("int&<$>", "&'$ i32"), "mut": ("mut int&<$>", "&'$ mut i32"), "view": ("std::string_view<$>", "&'$ str"),
@@ -7266,7 +7310,7 @@ class HolderProgram:
             text = f"{of}.{path}"
             return text if at == 0 or stored or owned and self.kind == "mut" else f"&*{text}" if self.kind == "mut" else f"&{text}"
         if at == 0:
-            made = ", ".join(f"{name}({name})" for name, (k, _) in named if k != "views")
+            made = ", ".join(f"{name}({name}{'.view()' if k == 'view' else ''})" for name, (k, _) in named if k != "views")
             fills = " ".join(f"this.{name}.push_back({name});" for name, (k, _) in named if k == "views")
             takes = ", ".join(f"{kind(k, one, True)} {name}" for name, (k, one) in named)
             method = f"{gives} part() {{ return {value('this.' + into.rstrip('.') if into else 'this')}; }}" if self.way in ("method", "temporary", "closure_reference", "closure_value") and self.wrap != "payload" else ""
@@ -7276,7 +7320,9 @@ class HolderProgram:
             text = (f"class {inside}{binders} {{ public: {' '.join(kind(k, one) + ' ' + name + ('{}' if k == 'views' else '') + ';' for name, (k, one) in named)} "
                     f"mut int own = 4; {inside}({takes}) : {made} {{ {fills} }} {own} }};\n")
             names = ", ".join(name for name, _ in named)
-            if self.wrap == "nested":
+            if self.whole_part:
+                text += f"class H{binders} {{ public: mut In{used} in; H(In{used} x) : in(std::move(x)) {{}} {method} }};\n"
+            elif self.wrap == "nested":
                 text += f"class H{binders} {{ public: mut In{used} in; H({takes}) : in(In{used}({names})) {{}} {method} }};\n"
             elif self.wrap == "base":
                 text += f"class H{binders} : public In{used} {{ public: H({takes}) : In{used}({names}) {{}} {method} }};\n"
@@ -7310,7 +7356,8 @@ class HolderProgram:
         if same or self.way in ("temporary", "holder_built"):
             arguments = ", ".join((f"{kind(k, shown[one], True)} {name}", f"{name}: {kind(k, shown[one], True)}")[at] for name, (k, one) in named)
             names = ", ".join(self.names[:len(self.fields)])
-            build = f"{types}::one(In{types[1:]}({names}))" if self.wrap == "payload" else f"{types}({names})"
+            build = (f"{types}::one(In{types[1:]}({names}))" if self.wrap == "payload"
+                     else f"{types}(In{types[1:]}({names}))" if self.whole_part else f"{types}({names})")
             text += (f"{types} build<{binder}>({arguments}) {{ return {build}; }}\n", f"fn build<{binder}>({arguments}) -> {types} {{ H::new({names}) }}\n")[at]
 
         def body(of: str, owned: bool) -> str:
@@ -7346,10 +7393,11 @@ class HolderProgram:
         texts = [k in ("view", "views") for k in kinds]
         start = " ".join((f'mut std::string {name} = std::string("ab");' if text else f"mut int {name} = 1;",
                           f'let mut {name} = String::from("ab");' if text else f"let mut {name} = 1;")[at] for name, text in zip(self.owners, texts))
-        lends = ", ".join((f"{name}.view()" if text else name, f"&{'mut ' if k == 'mut' else ''}{name}")[at]
+        lends = ", ".join((f"{name}.view()" if k == "views" else name, f"&{'mut ' if k == 'mut' else ''}{name}")[at]
                           for name, text, k in zip(self.owners, texts, kinds))
         built = self.form == "two_same" or self.way in ("temporary", "holder_built")
-        inner = f"{unnamed}::one(In{unnamed[1:]}({lends}))" if self.wrap == "payload" else f"{unnamed}({lends})"
+        inner = f"{unnamed}::one(In{unnamed[1:]}({lends}))" if self.wrap == "payload" else (
+            f"{unnamed}(In{unnamed[1:]}({lends}))" if self.whole_part else f"{unnamed}({lends})")
         made = f"build({lends})" if built else (inner, f"H::new({lends})")[at]
         obj, h = (f"mut {unnamed} h = {made};", f"let mut h = {made};")[at], "h"
         if self.wrap == "element":
