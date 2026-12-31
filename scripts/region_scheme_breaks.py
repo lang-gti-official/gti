@@ -16,7 +16,8 @@ Every break is asked twice: with the borrow check off (mode 0) and on (mode 1).
 It is caught in a mode if a case that passes without it fails there. A crash, a
 case that takes too long, or one that does not say how it ended is no answer.
 
-`--results` writes one line for each break and mode, with the case that failed.
+`--results` writes one line for each break and mode, with the case that failed,
+or the program if the case asks several of tests/region_programs.
 `--first` reads such files of earlier runs and asks those cases first. That only
 saves time: the case has to fail again, and if it does not, all others are asked.
 
@@ -27,6 +28,7 @@ cannot be told apart. A break whose anchor is gone is an error.
 
 import argparse
 import concurrent.futures
+import functools
 import os
 import re
 import shlex
@@ -509,8 +511,29 @@ def build(directory, jobs, scratch):
     return binary
 
 
+PART = re.compile(r"region_programs_(accept|refuse)_(\d+)")
+PROGRAM = re.compile(r"(accept|refuse)/(\w+)")  # of tests/region_programs
+
+
+@functools.cache
+def case_of(what):
+    """The unit case that asks this program now, or None. A case is itself.
+
+    Each part asks every so many programs, so a new program moves the others."""
+    program = PROGRAM.fullmatch(what)
+    if not program:
+        return what
+    kind, name = program.groups()
+    names = sorted(file.name for file in (ROOT / "tests/region_programs" / kind).glob("*.gti"))
+    parts = re.search(rf'judge\("{kind}", 0, (\d+)\)', (ROOT / "tests/unit/region_programs.cpp").read_text())
+    if f"{name}.gti" not in names:
+        return None
+    return f"region_programs_{kind}_{names.index(f'{name}.gti') % int(parts[1]) + 1}"
+
+
 def fails(binary, case, numbers, mode, timeout=180):
-    """Whether the case fails with these breaks. Raises RuntimeError if it does not say."""
+    """What fails with these breaks: the case, or the first program of a part.
+    Nothing if the case passes. Raises RuntimeError if it does not say."""
     # Give each case its own process. In --no-fork mode the unit runner
     # prints its final marker only after the case has returned normally.
     # A timeout, signal, early exit, skip or missing case proves nothing.
@@ -529,9 +552,13 @@ def fails(binary, case, numbers, mode, timeout=180):
     status = result.returncode
     marker = result.stdout.splitlines()[-1:]  # empty when the runner never started
     if status == 0 and marker == [f"PASS {case}".encode()]:
-        return False
+        return None
     if status > 0 and status != 77 and marker == [f"FAIL {case}".encode()]:
-        return True
+        if part := PART.fullmatch(case):
+            for name in re.findall(rf"^{part[1]} (\w+)".encode(), result.stderr or b"", re.M):
+                if case_of(f"{part[1]}/{name.decode()}") == case:
+                    return f"{part[1]}/{name.decode()}"
+        return case
     raise RuntimeError(f"{case}: status {status} without its end line")
 
 
@@ -565,8 +592,8 @@ def ask(binary, cases, number, mode):
     silent = []
     for case in cases:
         try:
-            if fails(binary, case, (number,), mode):
-                return CAUGHT, case
+            if failing := fails(binary, case, (number,), mode):
+                return CAUGHT, failing
         except RuntimeError as error:
             silent.append(str(error))
     return (SILENT, "; ".join(silent)) if silent else (MISSED, "")
@@ -574,14 +601,14 @@ def ask(binary, cases, number, mode):
 
 def ask_break(binary, cases, number, first=()):
     """The verdict for each mode. What fails in one is asked first in the next."""
-    order = [case for case in first if case in set(cases)]
+    order = [case for case in first if case in cases]
     answers = []
     for mode in MODES:
         order += [case for case in cases if case not in order]
         verdict, case = ask(binary, order, number, mode)
         answers.append((verdict, case))
         if verdict == CAUGHT:
-            order = [case] + [other for other in order if other != case]
+            order = [case_of(case)] + [other for other in order if other != case_of(case)]
     return answers
 
 
@@ -614,8 +641,9 @@ def earlier(files):
             row = line.split("\t")
             if len(row) != 5:
                 sys.exit(f"error: {file} is no file of results: {line}")
-            _, _, verdict, case, name = row
-            if verdict in (CAUGHT, TRY) and case not in first.setdefault(name, []):
+            _, _, verdict, what, name = row
+            case = case_of(what)
+            if verdict in (CAUGHT, TRY) and case and case not in first.setdefault(name, []):
                 first[name].append(case)
     return first
 

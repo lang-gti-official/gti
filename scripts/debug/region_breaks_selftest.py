@@ -50,7 +50,7 @@ class RegionBreakTest(unittest.TestCase):
             answer = table.get((case, tuple(numbers), mode), False)
             if answer is None:
                 raise RuntimeError(f"{case}: status 1 without its end line")
-            return answer
+            return case if answer else None
         return mock.patch.object(schemes, "fails", side_effect=fails)
 
     def run_main(self, table, pairs=(), known=None, options=(), cases=("region_a", "region_b")):
@@ -146,6 +146,20 @@ class RegionBreakTest(unittest.TestCase):
         with self.answers({}) as asked:
             self.assertEqual(schemes.ask_break("unit", cases, 1, first["one"]), [("not caught", "")] * 2)
             self.assertEqual(asked.call_count, 4)
+
+    def test_a_program_is_found_in_the_part_that_has_it_now(self):
+        name = sorted(file.stem for file in (schemes.ROOT / "tests/region_programs/refuse").glob("*.gti"))[-1]
+        case = schemes.case_of(f"refuse/{name}")
+        self.assertIn(case, checker.CASE.findall((schemes.ROOT / "tests/unit/region_programs.cpp").read_text()))
+        result = subprocess.CompletedProcess([], 1, f"FAIL {case}\n".encode(), f"refuse {name}\n".encode())
+        with mock.patch.object(subprocess, "run", return_value=result):
+            self.assertEqual(schemes.ask("unit", [case], 1, 0), (schemes.CAUGHT, f"refuse/{name}"))
+        self.assertIsNone(schemes.case_of("refuse/no_such_program"))
+        self.assertEqual(schemes.case_of("region_case"), "region_case")
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "last.tsv"
+            file.write_text(f"9\t0\tcaught\trefuse/{name}\tone\n9\t1\tcaught\trefuse/no_such_program\tone\n")
+            self.assertEqual(schemes.earlier([file]), {"one": [case]})
 
     def test_a_tree_that_changes_proves_nothing(self):
         for answer in (True, None):
