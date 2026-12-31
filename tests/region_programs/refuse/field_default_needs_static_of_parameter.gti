@@ -1,0 +1,16 @@
+// The default asks that `a` lasts as long as the program. `use` calls its own shorter lifetime `a`, too.
+//! This use requires a borrow with static lifetime
+//! native
+int twice<lifetime a>() requires outlives<a, static> { return 2; }
+struct Sized<lifetime a> {
+  int&<a> start;
+  int size = twice<a>();
+};
+int use<lifetime a>(int&<a> x) {
+  Sized<a> d = {.start = x};
+  return d.size;
+}
+int main() {
+  int local = 1;
+  return use(local) - 2;
+}
