@@ -1137,9 +1137,20 @@ brk('a pointer calls only what has another type', GLOBALS,
 brk('a pointer type that nobody made calls nothing', GLOBALS,
     '  if (result.empty())\n    for (const auto &[type, callee] : addressed)',
     '  if (result.empty() && !BROKEN)\n    for (const auto &[type, callee] : addressed)')
-# A case with changed facts catches it. No program was found that needs the line.
+# For this one and the five below the cases overlook GTI-S2054, which refuses each such program first.
 brk('a function pointer can come from nowhere', GLOBALS,
     '          if (pointerFromNowhere(one, program)) {', '          if (!BROKEN && pointerFromNowhere(one, program)) {')
+brk('what a foreign function gives counts only as the pointer itself', GLOBALS,
+    '    return holdsFunctionPointer(call.info.type, program, seen);', '    return BROKEN ? isFunctionPointer(call.info.type, program) : holdsFunctionPointer(call.info.type, program, seen);')
+brk('a function pointer behind a type argument is not found', GLOBALS,
+    '  if (isFunctionPointer(type, program) ||\n      std::ranges::any_of(type.arguments, inside))',
+    '  if (isFunctionPointer(type, program) ||\n      (!BROKEN && std::ranges::any_of(type.arguments, inside)))')
+brk('a function pointer in a payload is not found', GLOBALS,
+    'return std::ranges::any_of(variant.payloadTypes, inside);', 'return !BROKEN && std::ranges::any_of(variant.payloadTypes, inside);')
+brk('a function pointer in a field is not found', GLOBALS,
+    'return inside(field.type);', 'return !BROKEN && inside(field.type);')
+brk('a function pointer in a base is not found', GLOBALS,
+    'return !one || inside(one->type);', 'return !BROKEN && (!one || inside(one->type));')
 brk('a pointer that destroys an object runs nothing', GLOBALS,
     '      if (auto run = destructors(*recipe))\n        return *run;',
     '      if (auto run = destructors(*recipe))\n        return BROKEN ? std::vector<CalleeKey>{} : *run;')

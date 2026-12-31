@@ -859,21 +859,60 @@ bool holdsNativeFunction(const SemanticType &type, const MirProgram &program,
   });
 }
 
+bool isFunctionPointer(const SemanticType &type, const MirProgram &program) {
+  const auto found = program.findClassByType(type);
+  return found != program.classInstances().end() &&
+         found->compilerCapability ==
+             CompilerCapabilityTypeKind::FunctionPointer;
+}
+
+// Whether a value of the type can hold a function pointer, whatever is around
+// it. Yes if the program does not say what the type holds.
+bool holdsFunctionPointer(const SemanticType &type, const MirProgram &program,
+                          std::vector<SemanticType> &seen) {
+  const auto inside = [&](const SemanticType &part) {
+    return holdsFunctionPointer(part, program, seen);
+  };
+  if (type.kind != SemanticType::Class && type.kind != SemanticType::Enum)
+    return std::ranges::any_of(type.arguments, inside);
+  if (std::ranges::find(seen, type) != seen.end())
+    return false;
+  seen.push_back(type);
+  if (isFunctionPointer(type, program) ||
+      std::ranges::any_of(type.arguments, inside))
+    return true;
+  if (type.kind == SemanticType::Enum) {
+    // The MIR lists every enum of the program. One that is not found here has
+    // no payload.
+    const auto found =
+        std::ranges::find(program.payloadEnums(), type, &MirPayloadEnum::type);
+    return found != program.payloadEnums().end() &&
+           std::ranges::any_of(found->variants, [&](const auto &variant) {
+             return std::ranges::any_of(variant.payloadTypes, inside);
+           });
+  }
+  const auto found = program.findClassByType(type);
+  if (found == program.classInstances().end())
+    return true;
+  return std::ranges::any_of(
+             found->declaredFields,
+             [&](const auto &field) { return inside(field.type); }) ||
+         std::ranges::any_of(found->bases, [&](const HirBaseInstance &base) {
+           const auto *one = program.findClassInstance(base.instance);
+           return !one || inside(one->type);
+         });
+}
+
 // Whether a call gives back a function pointer that it was not given. Only the
 // conversion of a function or a closure may, because it names what it points
 // to.
 bool pointerFromNowhere(const MirInstruction &call, const MirProgram &program) {
-  const auto pointer = [&](const SemanticType &type) {
-    const auto found = program.findClassByType(type);
-    return found != program.classInstances().end() &&
-           found->compilerCapability ==
-               CompilerCapabilityTypeKind::FunctionPointer;
-  };
   const std::function<bool(const SemanticType &)> holds =
       [&](const SemanticType &type) {
-        return pointer(type) || std::ranges::any_of(type.arguments, holds);
+        return isFunctionPointer(type, program) ||
+               std::ranges::any_of(type.arguments, holds);
       };
-  if (call.kind != MirInstructionKind::Call || !pointer(call.info.type) ||
+  if (call.kind != MirInstructionKind::Call ||
       call.intrinsic == IntrinsicKind::FunctionPointerFromItem)
     return false;
   const auto *callee = call.functionTarget
@@ -884,7 +923,15 @@ bool pointerFromNowhere(const MirInstruction &call, const MirProgram &program) {
     return false;
   if (call.lambdaTarget)
     return false;
-  return !(call.receiver && holds(call.receiver->type)) &&
+  // A function without a body can have kept another one than it was given. The
+  // overrides of a virtual method have one.
+  if (callee && call.intrinsic == IntrinsicKind::None &&
+      !callee->virtualMethod) {
+    std::vector<SemanticType> seen;
+    return holdsFunctionPointer(call.info.type, program, seen);
+  }
+  return isFunctionPointer(call.info.type, program) &&
+         !(call.receiver && holds(call.receiver->type)) &&
          std::ranges::none_of(call.operands, [&](const auto &operand) {
            return holds(operand.type);
          });
