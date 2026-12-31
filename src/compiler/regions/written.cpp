@@ -68,9 +68,11 @@ bool isBuiltIn(TokenKind kind) {
   case TokenKind::NULLPTR_TYPE:
   case TokenKind::VOID:
   case TokenKind::AUTO:
-  // The bytes of a file, which are constants of the program.
-  case TokenKind::EMBED_BYTES:
     return true;
+  // Lowering puts a call of the array's `as_span` in the place of this one, so
+  // no body that is searched has it.
+  case TokenKind::EMBED_BYTES:
+    return false;
   default:
     return false;
   }
