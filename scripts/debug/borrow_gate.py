@@ -976,6 +976,12 @@ class Gate:
                         self.decided.add(result["key"])
                     else:
                         self.problems.append(f"{name}: {result['key']}: reviewed decision does not match the complete comparison")
+            if not stays and not self.strict:
+                alike = refused_like_the_twin(results, found, lambda key: render(all_cases[key]).gti,
+                                              lambda name: find_route(name).twin)
+                found.update({key: (NOT_JUDGED, "its valid twin gets the same error: " + why) for key, why in alike.items()})
+                for why, number in Counter(alike.values()).most_common():
+                    print(f"  not judged, because the valid twin gets the same error at the same place: {number}: {why}")
             if stays and not self.strict:
                 self.problems += [f"{name}: {found_out}" for found_out in refused_before_and_after(
                     results, found, json.loads(REFUSED_BOTH_FILE.read_text(encoding="utf-8")))]
@@ -1257,6 +1263,51 @@ def without_judged(name: str, kinds: dict[str, str], outcomes: dict[str, str]) -
     wrong = [outcomes[key] for key, kind in kinds.items() if kind == "reject"]
     judged = sum(outcome not in (UNSUPPORTED, NOT_JUDGED, CRASH) for outcome in wrong)
     return [f"coverage: {name}: 0 of {len(wrong)} wrong programs are judged"] if wrong and not judged else []
+
+
+# How the name of a wrong program becomes that of its valid twin.
+TWIN_NAMES = ("_wrong", "_right"), ("_wrong", ""), ("_before", "_after")
+
+
+def valid_twins(key: str, valid: dict[str, list[str]], twin_of) -> list[str]:
+    """The valid pairs that belong to the wrong pair `key`. `valid` has the keys for each route name."""
+    owner, holder, route = key.split("/")[:3]
+    names = [twin_of(route) or route] + [route.replace(*change) for change in TWIN_NAMES if change[0] in route]
+    # `NAME_changed_wrong` can stand beside `NAME_changed_early_right`.
+    names += [name for name in valid if route.endswith("_wrong") and name.startswith(route.removesuffix("_wrong") + "_")]
+    return [twin for name in dict.fromkeys([route, *names]) for twin in valid.get(name, ())
+            if twin.split("/")[1] == holder]
+
+
+def refused_like_the_twin(results: list[dict], found: dict[str, tuple[str, str]], text,
+                          twin_of) -> dict[str, str]:
+    """Wrong programs that a rule from before the switch refuses together with their valid twins.
+
+    The rule stands before the check. Every error of the wrong program is also in the twin, with
+    the same code at the same place, so the rejection says nothing about the fault. `text` gives
+    a pair's GTI source, and `twin_of` the route that a route names as its twin.
+    """
+    def rule(result: dict) -> set[tuple]:
+        old, new = result["gti"], result["new"]
+        if old["kind"] != "reject" or (old["codes"], old["message"]) != (new["codes"], new["message"]):
+            return set()
+        lines = text(result["key"]).splitlines()
+        return {(site["code"], site["column"], lines[site["line"] - 1]) for site in old.get("rejection_sites") or ()
+                if site["file"].get("source") == "entry" and site["line"] <= len(lines)}
+
+    refused: dict[str, dict] = {}
+    valid: dict[str, list[str]] = {}
+    for result in results:
+        if result["rust"]["kind"] == "accept" and result["new"]["kind"] == "reject":
+            refused[result["key"]] = result
+            valid.setdefault(result["key"].split("/")[2], []).append(result["key"])
+    said = {}
+    for result in results:
+        key = result["key"]
+        if result["rust"]["kind"] == "reject" and result["new"]["kind"] == "reject" and found[key][0] in (RIGHT, ELSEWHERE, SHARED):
+            if (here := rule(result)) and any(here <= rule(refused[twin]) for twin in valid_twins(key, valid, twin_of)):
+                said[key] = result["new"]["message"][:200]
+    return said
 
 
 def refused_before_and_after(results: list[dict], found: dict[str, tuple[str, str]], listed: list[dict]) -> list[str]:

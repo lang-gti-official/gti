@@ -260,6 +260,33 @@ class Judge(unittest.TestCase):
         self.assertEqual(library.compare(result, argued), result.problems[2:])
         self.assertEqual(library.record(result, argued)["argued"], argued["argued"])
 
+    def test_an_error_that_the_valid_twin_gets_too_is_no_verdict(self) -> None:
+        def result(name, rust, message="old rule", old="old rule", line=1):
+            site = {"code": "GTI-S2045", "line": line, "column": 1, "file": {"source": "entry"}}
+            return {"key": f"int/class/s.{name}/once/none/value", "rust": {"kind": rust},
+                    "gti": {"kind": "reject", "codes": ["GTI-S2045"], "message": old, "rejection_sites": [site]},
+                    "new": {"kind": "reject", "codes": ["GTI-S2045"], "message": message}}
+        wrong = result("a_changed_wrong", "reject")
+        key = wrong["key"]
+        for twin, alike in ((result("a_changed_right", "accept"), True), (result("a_changed_early_right", "accept"), True),
+                            (result("a_changed", "accept"), True), (result("b_right", "accept"), False),
+                            (result("a_changed_right", "accept", line=2), False),
+                            (result("a_changed_right", "accept", message="new rule"), False),
+                            (result("a_changed_right", "reject"), False)):
+            for outcome in (ELSEWHERE, RIGHT):
+                with self.subTest(twin=twin, outcome=outcome):
+                    said = gate.refused_like_the_twin([wrong, twin], {key: (outcome, ""), twin["key"]: (FALSE, "")}, lambda _: "one\ntwo",
+                                                      lambda _: "")
+                    self.assertEqual(key in said, alike)
+        # A route may name its twin, and an error that only the wrong program has is a verdict.
+        other = result("b", "accept")
+        found = {key: (RIGHT, ""), other["key"]: (FALSE, "")}
+        told = lambda one: gate.refused_like_the_twin([one, other], found, lambda _: "one\ntwo", lambda _: "s.b")
+        self.assertIn(key, told(wrong))
+        more = {**wrong, "gti": {**wrong["gti"], "rejection_sites": wrong["gti"]["rejection_sites"] + [
+            {"code": "GTI-S2017", "line": 2, "column": 1, "file": {"source": "entry"}}]}}
+        self.assertEqual(told(more), {})
+
     def test_a_program_that_no_checker_accepts_is_named_and_no_pass(self) -> None:
         listed = [{"programs": "*.ref_*", "count": 1, "issue": "#1", "reason": "why"}]
         for today, new, problems, outcome in (("reject", FALSE, 0, gate.REFUSED_BOTH), ("accept", FALSE, 1, FALSE), ("reject", RIGHT, 1, RIGHT)):
