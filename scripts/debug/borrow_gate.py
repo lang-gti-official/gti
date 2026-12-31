@@ -57,6 +57,10 @@ a compiler, library, Rust record, tool, program, diagnostic location or result
 require a new review. Rust differences also require --decisions. No review
 can replace a missing verdict, construction failure, crash or failed build.
 
+`borrow_gate/decisions.json` is the list for --decisions. An entry holds a pair for which a written
+argument in evidence.md says why GTI may differ from rustc. That is no approval by the owner, and a
+new entry needs the reviewer's yes first. Each run with the list prints how many there are and their names.
+
 Beside its numbers the gate prints what no program covers (`rust_borrow_not_generated.json`).
 Set GTI_SWEEP_PAUSE to a file name to make it wait while that file exists.
 """
@@ -91,7 +95,7 @@ from debug.rust_borrow_comparison import (ENFORCED_BORROW, GTI_BORROW, GTI_ICE, 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = Path(__file__).resolve().parent / "borrow_gate"
 KNOWN, UNPROVEN = DATA / "known.json", DATA / "unproven.json"
-DECIDED = "reviewed language difference"
+DECIDED = "different from rustc, with a written argument"
 RIGHT, UNSUPPORTED, ELSEWHERE, SHARED = "right", "unsupported", "rejected elsewhere", "rejected in a shared function"
 FALSE, NOT_JUDGED, INVALID, CRASH, ACCEPTED = "wrongly rejected", "not judged", "not valid GTI", "crash", "WRONGLY ACCEPTED"
 # From harmless to worst. A program may stay where the list of known ones has it, or get better.
@@ -380,6 +384,7 @@ class Gate:
         self.judged_instances: set[tuple[str, str, str]] = set()
         decisions = getattr(args, "decisions", None)
         self.decisions = load_decisions(decisions) if decisions else {}
+        self.decided: set[str] = set()
         self.reviews = borrow_replay.load_reviews(getattr(args, "replay_reviews", None))
         self.tool_commit = ""
         self.known: dict[str, dict[str, str]] = json.loads(KNOWN.read_text(encoding="utf-8")) if KNOWN.exists() else {}
@@ -962,6 +967,7 @@ class Gate:
                     rendered = render(all_cases[result["key"]])
                     if decision_matches(result, decision, rendered.gti, rendered.rust) and (not stays or result["new"]["kind"] == "accept" or decision.get("compatibility_review", "").strip()):
                         found[result["key"]] = (DECIDED, decision["rationale"] + " (" + decision["review"] + ")")
+                        self.decided.add(result["key"])
                     else:
                         self.problems.append(f"{name}: {result['key']}: reviewed decision does not match the complete comparison")
             self.evidence[name + " completed comparisons"] = results
@@ -1041,6 +1047,14 @@ class Gate:
         print("past bugs: " + "\n".join(re.findall(r"^\d+ programs\b.*|^  must .*|^  \d+ .*", text, re.M)), flush=True)
         self.problems += [f"past bugs: {line}" for line in re.findall(r"^FAIL (.*)", text, re.M)]
 
+    def print_decisions(self) -> None:
+        """At every run, so that nobody reads the number above it as all that GTI accepts and rustc refuses."""
+        for side, words in (("accept", "GTI accepts and rustc refuses"), ("reject", "GTI refuses and rustc accepts")):
+            if listed := {key: one for key, one in self.decisions.items() if one["outcomes"]["gti"] == side}:
+                seen = sum(key in self.decided for key in listed)
+                print(f"  besides, {len(listed)} programs that {words}, {seen} of them judged in this run:"
+                      + "".join(f"\n    {key} ({one['review']})" for key, one in listed.items()))
+
     def run(self) -> int:
         if self.strict:
             self.tool_commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -1068,6 +1082,7 @@ class Gate:
         # Never the first number without the others: a checker that judges nothing accepts nothing.
         print(f"\nwithout the past bugs: {wrong[ACCEPTED]} wrong programs accepted, {wrong[RIGHT]} of {wrong.total()} rejected "
               f"at the fault; {right[RIGHT]} of {right.total()} valid ones accepted, {right[FALSE]} rejected")
+        self.print_decisions()
         print_not_generated(unwritten)
         if self.strict and (unwritten.get("not_generated") or unwritten.get("refused")):
             self.problems.append("coverage: the language form inventory still contains ungenerated or unproven forms")
@@ -1264,7 +1279,7 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--previous-library", type=Path)
     parser.add_argument("--previous-sha256")
     parser.add_argument("--replay-reviews", type=Path, help="pinned explanations of complete generated comparisons")
-    parser.add_argument("--decisions", type=Path, help="exact reviewed language differences, separate from known gaps")
+    parser.add_argument("--decisions", type=Path, help="pairs that may differ from rustc, each with a written argument; every run names them")
     parser.add_argument("--source-commit", help="full commit identity of the clean compiler source")
     parser.add_argument("--compiler-sha256", help="sha256 of the compiler built from that source")
     args = parser.parse_args(arguments)

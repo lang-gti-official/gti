@@ -678,6 +678,22 @@ class StrictQualification(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     gate.load_decisions(path)
 
+    def test_every_run_names_what_may_differ_from_rustc(self):
+        with tempfile.TemporaryDirectory() as folder:
+            compiler, path = Path(folder) / "gti", Path(folder) / "decisions.json"
+            compiler.touch()
+            path.write_text((gate.DATA / "decisions.json").read_text(encoding="utf-8"), encoding="utf-8")
+            listed = json.loads(path.read_text(encoding="utf-8"))
+            self.assertTrue(all(one["review"].startswith("written argument, evidence.md: ") for one in listed))
+            for judged in (set(), {listed[0]["key"]}):
+                check = gate.Gate(argparse.Namespace(compiler=compiler, decisions=path))
+                check.decided = judged
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    check.print_decisions()
+                self.assertIn(f"{len(listed)} programs that GTI accepts and rustc refuses, {len(judged)} of them judged", out.getvalue())
+                for one in listed:
+                    self.assertIn(f"{one['key']} ({one['review']})", out.getvalue())
+
     def test_strict_options_cannot_select_or_record(self):
         for option in (["--record"], ["--only", "valid"]):
             with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
