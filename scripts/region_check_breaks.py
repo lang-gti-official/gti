@@ -592,7 +592,8 @@ brk('a closed callee without a usable row is taken for an accepted one', BODY,
 brk('a body that was not accepted gets a row', CHECK, '      if (report.verdict == RegionVerdict::Accepted) {\n        // With what', '      if (BROKEN || report.verdict == RegionVerdict::Accepted) {\n        // With what')
 brk('a temporary without a known end is passed over', BODY,
     '        unsupported("a temporary whose end is not known");\n        continue;',
-    '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;')
+    '        if (!BROKEN)\n          unsupported("a temporary whose end is not known");\n        continue;',
+    'every value of the source has a full expression, also in an initializer, so nothing needs this refusal yet')
 brk('a borrow of a thread_local may be static', BODY,
     '        if (!declaration || declaration->threadLocal) {',
     '        if (!BROKEN && (!declaration || declaration->threadLocal)) {')
