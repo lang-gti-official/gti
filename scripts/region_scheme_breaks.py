@@ -49,6 +49,8 @@ REACHED = re.compile(rb"^gti-region-break (\d+)$", re.M)
 CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:algebra|scheme|choice|intrinsic)_\w+)\)")
 
 FILES = ["region_*.cpp"]  # of tests/unit
+# The names that region_check_breaks.py asks, and the script to name for them.
+OTHER = (re.compile(r"region_(?!(?:algebra|scheme|choice|intrinsic)_)\w+"), "region_check_breaks.py")
 
 breaks = []  # (name, file, anchor, replacement)
 reached = set()  # numbers of the breaks whose line some case runs
@@ -539,6 +541,17 @@ def unit_cases():
     return sorted(cases)
 
 
+def coverage_of(cases):
+    """What becomes of each region case in tests/unit, wherever it is."""
+    every = re.compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_\w+)")
+    found = {case for path in (ROOT / "tests/unit").rglob("*.cpp") for case in every.findall(path.read_text())}
+    pattern, script = OTHER
+    left = {case for case in found - set(cases) if pattern.fullmatch(case)}
+    skipped = sorted(found - set(cases) - left)
+    return (f"{len(found)} region cases: {len(found & set(cases))} taken, {len(left)} left to {script}, "
+            f"{len(skipped)} skipped" + (": " + " ".join(skipped) if skipped else ""))
+
+
 def result_of(number, caught):
     if caught:
         return " ".join(caught)
@@ -561,10 +574,12 @@ def main():
     if options.check:
         broken_sources()
         print(f"{len(breaks)} breaks apply")
+        print(coverage_of(unit_cases()))
         return 0
     if options.build is None:
         parser.error("--build is required")
     cases = unit_cases()
+    print(coverage_of(cases), flush=True)
     with tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
         binary = build(options.build.resolve(), options.build_jobs, Path(scratch))
         if failing := caught_by(binary, cases, 0):

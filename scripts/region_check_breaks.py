@@ -1394,6 +1394,7 @@ if __name__ == "__main__":
     shared.breaks = breaks
     shared.COVERAGE = COVERAGE
     shared.FILES = ["region_*.cpp", "mir_loan_records.cpp"]
+    shared.OTHER = (re.compile(r"region_(?:algebra|scheme|choice|intrinsic)_\w+"), "region_scheme_breaks.py")
     shared.CASE = CASE
     shared.broken_sources = broken_sources
     shared.caught_by = caught_by

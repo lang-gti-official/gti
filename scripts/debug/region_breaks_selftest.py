@@ -118,11 +118,17 @@ class RegionBreakTest(unittest.TestCase):
 
     def test_one_of_the_two_asks_each_case(self):
         every = re.compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_\w+)")
-        for path in (schemes.ROOT / "tests/unit").glob("region_*.cpp"):
+        for path in (schemes.ROOT / "tests/unit").rglob("*.cpp"):
             text = path.read_text()
             asked = checker.CASE.findall(text) + schemes.CASE.findall(text)
             with self.subTest(path=path.name):
-                self.assertEqual(sorted(asked), sorted(every.findall(text)))
+                self.assertEqual(sorted(case for case in asked if case.startswith("region_")),
+                                 sorted(every.findall(text)))
+
+    def test_a_skipped_case_is_named(self):
+        cases = schemes.unit_cases()
+        self.assertRegex(schemes.coverage_of(cases), "left to region_check_breaks.py, 0 skipped$")
+        self.assertRegex(schemes.coverage_of(cases[1:]), f"1 skipped: {cases[0]}$")
 
 
 if __name__ == "__main__":
