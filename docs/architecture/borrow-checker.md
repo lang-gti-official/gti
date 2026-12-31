@@ -34,7 +34,7 @@ the call does not name needs a new row here.
 
 | The caller cannot see | Lifetimes: who answers | Globals: who answers |
 | --- | --- | --- |
-| Which override runs | The needs of every override are asked of callers of the base method (`dispatchNeeds`). What the base's signature cannot express is an error at the override (`checkOverrides`) | Every override in the program |
+| Which override runs | A call has to give an argument the lifetime that the written type of the base names, and an override may rely on that (`askedOfCall`). Other needs of every override are asked of callers of the base method (`dispatchNeeds`). What the base's signature cannot express is an error at the override (`checkOverrides`) | Every override in the program |
 | What the override or a destructor needs of its object | The type, see below | Every destructor of a derived class; `[[destroys_only(T)]]` narrows it |
 | Which destructor the end of an owner runs | The type, see below | The destructor of the owned type and of every class derived from it (`destructors`) |
 | Which function a pointer names | The conversion (`convertFunction`, `convertClosure`): the function has to fit the pointer's signature with nothing left over | Every function converted to that pointer type (`pointees`) |

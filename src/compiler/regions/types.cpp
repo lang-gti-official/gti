@@ -1664,6 +1664,8 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   // one type argument brings both; a body that needs more has to say so. The
   // interface behind an erased callable names such a lifetime like any other,
   // so its virtual methods do the same.
+  // An argument still has to have the lifetime that the object's type names
+  // (`askedOfCall`). Where a callable is for any, that asks for nothing.
   std::vector<Region> perObject;
   std::vector<Region> perCallable;
   std::vector<std::pair<Region, Region>> asked;
@@ -1710,8 +1712,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
         known->second = fresh();
         (kinds[i] == SlotKind::Value ? perObject : perCallable)
             .push_back(known->second);
-        if (kinds[i] != SlotKind::Value)
-          asked.emplace_back(region, known->second);
+        asked.emplace_back(region, known->second);
       }
       region = known->second;
     }

@@ -1,0 +1,14 @@
+// The function is judged by the type of its parameter. That nothing in the
+// program implements the interface does not count.
+//! use: a borrow
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+interface Target<T> { int invoke(T value); };
+int use(Target<View<static>>& target) {
+  int local = 3;
+  return target.invoke(View<_>(local));
+}
+int main() { return 0; }

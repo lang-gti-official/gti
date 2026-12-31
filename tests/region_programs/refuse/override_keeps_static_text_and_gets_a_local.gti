@@ -1,0 +1,21 @@
+// The override may keep the text, since the base's type says `static`. So a
+// call through the base has to give such a text.
+//! main: a borrow
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+interface Target<T> { int invoke(T value); };
+class Keep : public Target<std::string_view<static>> {
+public:
+  Keep() {}
+  int invoke(std::string_view<static> value) override {
+    slot = value;
+    return 1;
+  }
+};
+int main() {
+  std::string local{"a text that is long enough to live on the heap"};
+  Keep keep{};
+  Target<std::string_view<static>>& target = keep;
+  return target.invoke(local.view()) - 1;
+}

@@ -973,6 +973,8 @@ brk('the needs of a task are not asked', BODY, '    const std::vector<Region> po
 brk('the result of a thread is free', BODY, '      flow(at, region, staticRegion, "the result of a new thread");', '      if (!BROKEN) flow(at, region, staticRegion, "the result of a new thread");',
     'all that the task holds lives as long as the program, and so does what it returns')
 brk('the type of a callable asks nothing of an argument', BODY, '    for (const auto &[given, named] : shape.askedOfCall)\n', '    for (const auto &[given, named] :\n         BROKEN ? decltype(shape.askedOfCall){} : shape.askedOfCall)\n')
+brk('the type of a base asks nothing of an argument', TYPES, '        asked.emplace_back(region, known->second);\n', '        if (!BROKEN || kinds[i] != SlotKind::Value) asked.emplace_back(region, known->second);\n')
+brk('an override may not rely on the type of its base', OVERRIDE, '    for (const auto &[given, named] : base.askedOfCall)\n', '    for (const auto &[given, named] :\n         BROKEN ? decltype(base.askedOfCall){} : base.askedOfCall)\n')
 brk('a callable for any lifetime asks for one', BODY, '                      "an argument");\n        callableFlows.back().need = true;', '                      "an argument");\n        callableFlows.back().need = !BROKEN;')
 THREAD_RESULT = '''    relate(at, result, {result.type, {kept.begin() + 1, kept.end()}},
            "the result of a new thread");

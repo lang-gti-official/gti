@@ -1,0 +1,19 @@
+// An unwritten lifetime in a type argument is one that the caller chose, as in
+// Rust's `&dyn Target<&str>`. A local of the function does not have it.
+//! use: a borrow
+import std.string;
+import std.string_view;
+interface Target<T> { int invoke(T value); };
+class Size : public Target<std::string_view> {
+public:
+  Size() {}
+  int invoke(std::string_view value) override { return int(value.size()); }
+};
+int use(Target<std::string_view>& target) {
+  std::string local{"abc"};
+  return target.invoke(local.view());
+}
+int main() {
+  Size size{};
+  return use(size) - 3;
+}
