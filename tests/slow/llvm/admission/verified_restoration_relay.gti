@@ -1,4 +1,6 @@
-// Verified restoration relay: unrelated read and mutable source helpers retain one verified finite restoration chain.
+// Verified restoration relay: a returned read-only reference and a `mut` reference used where it is restored each keep
+// one verified finite restoration chain. A returned `mut` one is refused by design, see
+// tests/ui/borrow/retained-storage/o0/restored_reference_alias_return.gti.
 //@ build-pass
 //@ slow
 import std.memory;
@@ -12,8 +14,8 @@ public:
 unsafe Cell& relay_read(std::erased_object& object) {
   unsafe { Cell& cell = std::restore_ref<Cell>(object); return cell; }
 }
-unsafe mut Cell& relay_mut(mut std::erased_object& object) {
-  unsafe { mut Cell& cell = std::restore_mut<Cell>(object); return cell; }
+unsafe void add_to(mut std::erased_object& object, int amount) {
+  unsafe { mut Cell& cell = std::restore_mut<Cell>(object); cell.add(amount); }
 }
 int main() {
   mut int value = 3;
@@ -21,6 +23,6 @@ int main() {
   { std::erased_object& object = std::erase_ref(cell);
     unsafe { if (relay_read(object).read() != 3) return 1; } }
   { mut std::erased_object& object = std::erase_mut(cell);
-    unsafe { relay_mut(object).add(2); } }
+    unsafe { add_to(object, 2); } }
   return cell.read() == 5 ? 0 : 2;
 }

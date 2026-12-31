@@ -408,8 +408,8 @@ int main() { return address == nullptr ? 0 : 1; }
   const auto localDynamic = lang::Frontend().analyze(
       "/tmp/gti-mir-thread-local/local-dynamic.gti", R"(
 int seed() { return 7; }
-int& current() { thread_local int value = seed(); return value; }
-int main() { int& value = current(); return value - 7; }
+int current() { thread_local int value = seed(); return value; }
+int main() { return current() - 7; }
 )");
   for (const auto &diagnostic : localDynamic.diagnostics)
     std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
@@ -417,13 +417,10 @@ int main() { int& value = current(); return value - 7; }
          "dynamic local first-use declaration has an exact failure site");
   if (localDynamic.canGenerateCode())
     reject(
-        localDynamic.mir,
-        "caller witness cannot hide an unguarded callee return",
+        localDynamic.mir, "a caller cannot hide an unguarded callee read",
         [](auto &forged) {
           for (const auto address : lang::enumerateMirBodyAddresses(forged)) {
             auto *body = lang::findMirBody(forged, address);
-            if (body->returnType.kind != lang::SemanticType::Reference)
-              continue;
             for (auto &block : body->blocks)
               for (auto &instruction : block.instructions)
                 if (instruction.kind ==
