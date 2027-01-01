@@ -430,17 +430,31 @@ void testFunctionContractQueries() {
   expect(write(marker, R"gti(
 export module marker;
 export namespace device {
+#if target.os == "macos" || target.os != "macos"
   [[attribute]] struct slot {
     uint64_t number = 0;
     public: slot() = default;
   };
-  struct Measurement { uint32_t code; };
+#endif
+  class Measurement {
+#if target.os == "macos" || target.os != "macos"
+    public:
+#else
+    private:
+#endif
+    uint32_t code;
+  };
 }
 )gti") && write(api, R"gti(
 export module api;
 import marker;
+#if target.os == "macos" || target.os != "macos"
 [[device::slot(4)]]
 export device::Measurement describe(uint64_t id);
+#else
+[[device::slot(9)]]
+export device::Measurement inactive();
+#endif
 [[device::slot(5)]]
 export uint64_t describe(uint32_t id);
 [[device::slot(6)]]
@@ -506,7 +520,7 @@ export namespace device {
     uint64_t number = 0;
     public: slot() = default;
   };
-  struct Measurement { private: uint32_t code; };
+  class Measurement { private: uint32_t code; };
 }
 )gti"}});
   expect(changedVisibility.semanticValid &&

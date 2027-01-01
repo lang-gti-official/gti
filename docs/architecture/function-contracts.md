@@ -79,6 +79,22 @@ compute from the current semantic model and do not maintain a second
 persistent index. The editor uses compiler occurrences for navigation and
 reports attribute type and source position with the function signature.
 
+## Diagnosing a rejected query
+
+| Diagnostic | What to check |
+| --- | --- |
+| `GTI-S2114` / `GTI-S2115` | Supply constant arguments of the field types and apply each marker type once. |
+| `GTI-S2149` | Use a supported free function. |
+| `GTI-S2150` | Declare metadata on the canonical interface and keep repeated values consistent. |
+| `GTI-S2153` | Select a directly imported module and its visible declared marker type. |
+| `GTI-S2154` | Check public visibility and whether the interface has a portable type representation. |
+| `GTI-S2155` | Check that marker and payload declarations agree between the producer and consumer. |
+
+The compiler rejects an unsupported representation rather than publishing
+an incomplete descriptor. Keep annotated exports in source-bearing modules.
+When an automatic scalar library would discard a marker, GTI uses its
+source interface. Forcing that scalar export explicitly produces a diagnostic.
+
 ## Acceptance
 
 Run `build/gti-test tests/project/contract_pairs`. The desktop/server
@@ -90,3 +106,17 @@ rejection of an ordinary call into the other environment.
 These are compile-time contracts. A marker never creates an endpoint or
 a substitute function. Checked declaration generation and tracked output
 files remain separate proposals (RFCs 0024 and 0025).
+
+To inspect a checked-in example with separate declarations and definitions
+from the repository root, run
+
+```sh
+compiler="$PWD/build/gti"
+cd tests/project/declared_function_attributes
+"$compiler" contracts service --module api --attribute markers:feature::channel \
+  --consumer-environment desktop
+```
+
+The service reports `project`, `service_only` and `twice`. Selecting the
+desktop as producer replaces `service_only` with `desktop_only`. The
+`project` channel evaluates an earlier constant and a constexpr call to 5.

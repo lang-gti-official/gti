@@ -159,15 +159,22 @@ void encodeRegions(std::string &output, const TypeRef &type,
                    const std::map<std::string, std::size_t> &enclosing,
                    std::size_t nextIndex);
 
-void fieldVisibility(std::span<const StmtPtr> members, AccessModifier access,
+void fieldVisibility(std::span<const StmtPtr> members, AccessModifier &access,
+                     const TargetInfo &target,
                      std::map<const VariableDecl *, AccessModifier> &fields) {
   for (const auto &member : members) {
-    if (const auto *specifier = stmtAs<AccessSpecifierDecl>(member.get()))
+    if (const auto *specifier = stmtAs<AccessSpecifierDecl>(member.get())) {
       access = specifier->modifier();
-    else if (const auto *group = stmtAs<MutableFieldGroupDecl>(member.get()))
-      fieldVisibility(group->members(), access, fields);
-    else if (const auto *field = stmtAs<VariableDecl>(member.get()))
+    } else if (const auto *conditional =
+                   stmtAs<ConditionalStmt>(member.get())) {
+      if (const auto *branch = conditional->activeBranch(target))
+        fieldVisibility(*branch, access, target, fields);
+    } else if (const auto *group =
+                   stmtAs<MutableFieldGroupDecl>(member.get())) {
+      fieldVisibility(group->members(), access, target, fields);
+    } else if (const auto *field = stmtAs<VariableDecl>(member.get())) {
       fields.emplace(field, access);
+    }
   }
 }
 
@@ -344,10 +351,11 @@ private:
         return false;
     }
     std::map<const VariableDecl *, AccessModifier> visibility;
-    fieldVisibility(record.declaration->members(),
-                    record.kind == ClassKind::Class ? AccessModifier::Private
-                                                    : AccessModifier::Public,
-                    visibility);
+    AccessModifier defaultAccess = record.kind == ClassKind::Class
+                                       ? AccessModifier::Private
+                                       : AccessModifier::Public;
+    fieldVisibility(record.declaration->members(), defaultAccess,
+                    frontend.semantics.analysisSeal().target, visibility);
     number(output, record.fields.size());
     for (const auto &field : record.fields) {
       const auto access = visibility.find(field.declaration);
@@ -569,12 +577,18 @@ private:
 
 template <typename Visitor>
 void visitNamespaceDeclarations(std::span<const StmtPtr> statements,
+                                const TargetInfo &target,
                                 const Visitor &visit) {
   for (const auto &statement : statements) {
-    if (const auto *scope = stmtAs<NamespaceDecl>(statement.get()))
-      visitNamespaceDeclarations(scope->declarations(), visit);
-    else
+    if (const auto *scope = stmtAs<NamespaceDecl>(statement.get())) {
+      visitNamespaceDeclarations(scope->declarations(), target, visit);
+    } else if (const auto *conditional =
+                   stmtAs<ConditionalStmt>(statement.get())) {
+      if (const auto *branch = conditional->activeBranch(target))
+        visitNamespaceDeclarations(*branch, target, visit);
+    } else {
       visit(*statement);
+    }
   }
 }
 
@@ -629,7 +643,8 @@ const ClassTypeInfo *selectAttribute(const FrontendResult &frontend,
   const ClassTypeInfo *found = nullptr;
   bool conflict = false;
   visitNamespaceDeclarations(
-      moduleDeclarations(frontend, module), [&](const Stmt &statement) {
+      moduleDeclarations(frontend, module),
+      frontend.semantics.analysisSeal().target, [&](const Stmt &statement) {
         const auto *declaration = stmtAs<ClassDecl>(&statement);
         if (!declaration || !std::ranges::any_of(declaration->attributes(),
                                                  [](const auto &attr) {
@@ -1197,7 +1212,8 @@ discoverFunctionContracts(const FrontendResult &frontend,
   for (const auto &[owner, module] : selected) {
     snapshot.modules.push_back({owner.first, owner.second, {}});
     visitNamespaceDeclarations(
-        moduleDeclarations(frontend, *module), [&](const Stmt &statement) {
+        moduleDeclarations(frontend, *module),
+        frontend.semantics.analysisSeal().target, [&](const Stmt &statement) {
           if (!result.diagnostics.empty())
             return;
           const auto *declaration = stmtAs<FunctionDecl>(&statement);
