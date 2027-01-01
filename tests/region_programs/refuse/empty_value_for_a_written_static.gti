@@ -1,0 +1,17 @@
+// `b` is `static` here because of what the callable takes, and nothing shows that
+// `F` lives that long.
+//! a requirement on a callable that nothing shows
+import std.functional;
+import std.string;
+import std.string_view;
+using Look = std::function_ptr<void(std::string_view)>;
+class Tag<F> { public: Tag() {} };
+void show(std::string_view text) {}
+int tied<F, lifetime b>(Tag<F> tag, std::function_ptr<void(std::string_view<b>)> f)
+    requires outlives<F, b> { return 0; }
+void keep(std::string_view<static> text) {}
+int go<F>(F f) {
+  std::function_ptr<void(std::string_view<static>)> only{keep};
+  return tied(Tag<F>(), only);
+}
+int main() { return go<Look>(Look(show)); }

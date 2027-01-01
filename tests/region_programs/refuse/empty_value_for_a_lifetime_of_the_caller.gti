@@ -1,0 +1,15 @@
+// `b` is at least as long as `a`, and the signature does not say that `F` outlives
+// `a`.
+//! a requirement on a callable that nothing shows
+import std.functional;
+import std.string;
+import std.string_view;
+using Look = std::function_ptr<void(std::string_view)>;
+class Tag<F> { public: Tag() {} };
+void show(std::string_view text) {}
+int tied<F, lifetime b>(Tag<F> tag, std::function_ptr<void(std::string_view<b>)> f)
+    requires outlives<F, b> { return 0; }
+int go<F, lifetime a>(F f, std::function_ptr<void(std::string_view<a>)> other) {
+  return tied(Tag<F>(), other);
+}
+int main() { return go<Look>(Look(show), Look(show)); }
