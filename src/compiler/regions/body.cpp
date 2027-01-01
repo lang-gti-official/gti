@@ -918,8 +918,9 @@ private:
         pending.push_back(region);
       }
     };
+    add(staticRegion);
     for (Region region = 0; region < regions.size(); ++region)
-      if (region == staticRegion || regions[region].universal)
+      if (region != staticRegion && regions[region].universal)
         add(region);
     while (!pending.empty()) {
       const Region region = pending.back();
