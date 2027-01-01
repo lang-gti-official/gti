@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -106,6 +107,16 @@ struct MirBorrowRejection {
                          const MirBorrowRejection &) = default;
 };
 
+// What proof was missing is independent of whether there is a usable
+// source diagnostic. This tag explains a failed verification. It is never
+// permission to ignore an error or treat partial MIR as verified.
+enum class MirVerificationObligation {
+  Structure,
+  Publication,
+  OwnerEvidence,
+  BorrowRule,
+};
+
 struct MirVerificationError {
   MirBodyKind bodyKind = MirBodyKind::Function;
   std::size_t owner = 0;
@@ -115,6 +126,45 @@ struct MirVerificationError {
   MirBorrowRejection borrow;
   // Exact global or thread-local symbol addressed by a rejected access.
   SymbolId conflictingStorage = 0;
+  // A check may specify its own proof independently of any later source
+  // explanation. Otherwise derive it from the rejection, if present.
+  std::optional<MirVerificationObligation> invariant;
+
+  [[nodiscard]] MirVerificationObligation obligation() const {
+    if (invariant)
+      return *invariant;
+    switch (borrow.kind) {
+    case MirBorrowRejectionKind::None:
+      return MirVerificationObligation::Structure;
+    case MirBorrowRejectionKind::Conflict:
+    case MirBorrowRejectionKind::Escape:
+    case MirBorrowRejectionKind::ExpiredDependency:
+    case MirBorrowRejectionKind::ParentUse:
+    case MirBorrowRejectionKind::Supplier:
+    case MirBorrowRejectionKind::CallerRetention:
+    case MirBorrowRejectionKind::StaticRetention:
+    case MirBorrowRejectionKind::CallerReference:
+    case MirBorrowRejectionKind::UndeclaredStore:
+    case MirBorrowRejectionKind::UnprotectedStore:
+    case MirBorrowRejectionKind::DispatchedRetention:
+    case MirBorrowRejectionKind::ErasedRetention:
+    case MirBorrowRejectionKind::UnnamedResultSupplier:
+      return MirVerificationObligation::BorrowRule;
+    case MirBorrowRejectionKind::NestedCapture:
+    case MirBorrowRejectionKind::SharedConsumedGroup:
+    case MirBorrowRejectionKind::UnrepresentedRetention:
+    case MirBorrowRejectionKind::GuardedRetention:
+    case MirBorrowRejectionKind::OwnerlessRequirement:
+    case MirBorrowRejectionKind::AwaitedBorrow:
+    case MirBorrowRejectionKind::UnresolvedStore:
+    case MirBorrowRejectionKind::UnprovedResultPath:
+    case MirBorrowRejectionKind::ContainedConstructorStore:
+    case MirBorrowRejectionKind::ConstructorStoreElementBorrow:
+    case MirBorrowRejectionKind::PayloadUnresolvedBorrows:
+      return MirVerificationObligation::OwnerEvidence;
+    }
+    return MirVerificationObligation::Structure;
+  }
 };
 
 struct MirVerificationResult {

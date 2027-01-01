@@ -1862,13 +1862,15 @@ namespace {
 
 [[nodiscard]] MirVerificationResult
 failure(const MirBody &body, std::size_t owner, std::string message,
-        MirBlockId block = 0, MirInstructionId instruction = 0) {
+        MirBlockId block = 0, MirInstructionId instruction = 0,
+        std::optional<MirVerificationObligation> obligation = std::nullopt) {
   MirVerificationResult result;
   result.errors.push_back({.bodyKind = body.kind,
                            .owner = owner,
                            .block = block,
                            .instruction = instruction,
-                           .message = std::move(message)});
+                           .message = std::move(message),
+                           .invariant = obligation});
   return result;
 }
 
@@ -6461,11 +6463,11 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
         return rejected;
       };
       if (active[loan - 1] == MirLoanFlowState::Inactive) {
-        return expiredRead(
-            failure(body, owner,
-                    "loan " + std::to_string(loan) +
-                        " is used after its borrow has ended in " + context,
-                    block.id, instruction));
+        return expiredRead(failure(
+            body, owner,
+            "loan " + std::to_string(loan) +
+                " is used after its borrow has ended in " + context,
+            block.id, instruction, MirVerificationObligation::BorrowRule));
       }
       if (active[loan - 1] == MirLoanFlowState::Reserved) {
         return failure(
@@ -6473,7 +6475,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             "loan " + std::to_string(loan) +
                 " is used before its two-phase borrow is activated in " +
                 context,
-            block.id, instruction);
+            block.id, instruction, MirVerificationObligation::BorrowRule);
       }
       if (isParkedLoan(active[loan - 1])) {
         return failure(body, owner,
@@ -8031,7 +8033,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
                 body, owner,
                 "overlapping call-duration reference operands include a "
                 "mutable borrow",
-                block.id, instruction.id);
+                block.id, instruction.id,
+                MirVerificationObligation::BorrowRule);
           }
         }
       }
@@ -9088,7 +9091,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return failure(body, owner,
                          "child loan " + std::to_string(loan) +
                              " cannot exclusively reborrow a read-only parent",
-                         block.id, instruction.id);
+                         block.id, instruction.id,
+                         MirVerificationObligation::BorrowRule);
         }
         for (const auto id : liveLoanIds()) {
           const auto &other = body.loans[id - 1];
@@ -10575,7 +10579,8 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
             return failure(body, owner,
                            "derived loan " + std::to_string(loan) +
                                " cannot mutably reborrow a read-only parent",
-                           block.id, instruction.id);
+                           block.id, instruction.id,
+                           MirVerificationObligation::BorrowRule);
           }
           // A composed parent protects each of its sources; a child derived
           // through any one of them is contained, as a direct reborrow is.
@@ -10981,7 +10986,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return failure(body, owner,
                          "conditional constructor field publication is not "
                          "active at normal exit",
-                         block.id);
+                         block.id, 0, MirVerificationObligation::Publication);
         // A successful constructor publishes every cleanup-bound field along
         // with its dependency. An inactive loan is not harmless here: it
         // would let the constructed guard outlive the resource its destructor
@@ -10994,7 +10999,7 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
           return failure(body, owner,
                          "cleanup-bound constructor field dependency is not "
                          "active at successful publication",
-                         block.id);
+                         block.id, 0, MirVerificationObligation::Publication);
         }
         if (active[loan.id - 1] == MirLoanFlowState::Inactive) {
           continue;
@@ -11390,7 +11395,8 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
           return failure(body, owner,
                          "temporary borrow requires its exact owner to be live "
                          "on every incoming path",
-                         block.id, instruction.id);
+                         block.id, instruction.id,
+                         MirVerificationObligation::Publication);
       }
       if (validate && instruction.kind == MirInstructionKind::EndBorrow &&
           instruction.loan) {
@@ -15507,11 +15513,12 @@ resolveMirConstantAddress(const MirProgram &program,
 
 namespace mir_detail {
 
-MirVerificationResult verificationFailure(const MirBody &body,
-                                          std::size_t owner,
-                                          std::string message, MirBlockId block,
-                                          MirInstructionId instruction) {
-  return failure(body, owner, std::move(message), block, instruction);
+MirVerificationResult
+verificationFailure(const MirBody &body, std::size_t owner, std::string message,
+                    MirBlockId block, MirInstructionId instruction,
+                    std::optional<MirVerificationObligation> obligation) {
+  return failure(body, owner, std::move(message), block, instruction,
+                 obligation);
 }
 
 void appendVerification(MirVerificationResult &destination,
@@ -16891,7 +16898,12 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       return false;
     }
   };
-  const auto validInstructionShape = [&](const MirInstruction &instruction) {
+  const auto validInstructionShape = [&](const MirInstruction &instruction,
+                                         std::string_view &detail) {
+    const auto invalid = [&](std::string_view reason) {
+      detail = reason;
+      return false;
+    };
     if (instruction.tombstone) {
       return instruction == makeMirInstructionTombstone(instruction);
     }
@@ -17849,7 +17861,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           destination->type.kind != SemanticType::Reference &&
           instruction.operands.size() == 1 &&
           instruction.operands.front().kind == MirOperandKind::Loan)
-        return false;
+        return invalid("owning initializer cannot take an address alias");
       if (destination == nullptr ||
           destination->root != MirPlaceRootKind::Binding ||
           destination->type.kind != SemanticType::Reference) {
@@ -17859,14 +17871,15 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       // an empty placeholder in the class field-initializer body; a
       // constructor initializer supplies the actual address later.
       if (instruction.operands.empty()) {
-        return body.kind == MirBodyKind::FieldInitializers;
+        return body.kind == MirBodyKind::FieldInitializers ||
+               invalid("reference initializer has no operand");
       }
       if (instruction.operands.size() != 1 ||
           instruction.operands.front().kind != MirOperandKind::Loan ||
-          instruction.operands.front().place == 0 ||
-          destination->type.arguments.size() != 1) {
-        return false;
-      }
+          instruction.operands.front().place == 0)
+        return invalid("reference initializer requires an address loan");
+      if (destination->type.arguments.size() != 1)
+        return invalid("reference binding lacks a unique referent type");
       const MirOperand &source = instruction.operands.front();
       const MirPlace *address = body.findPlace(source.place);
       const MirLoan *loan = body.findLoan(source.loan);
@@ -17874,18 +17887,22 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           address != nullptr && address->root == MirPlaceRootKind::Loan
               ? body.findLoan(address->loan)
               : nullptr;
-      return address != nullptr && loan != nullptr &&
-             mir_detail::referenceAddressRetainsLoan(body, *address, *loan) &&
-             // A Stored loan describes external provenance, not a runtime
-             // address. A reference may name the actual carrier's place or
-             // a separately produced child address, but not that metadata.
-             (address->root != MirPlaceRootKind::Loan ||
-              (addressLoan != nullptr &&
-               addressLoan->kind != MirLoanKind::Stored)) &&
-             std::find(loan->carriers.begin(), loan->carriers.end(),
-                       destination->binding) != loan->carriers.end() &&
-             (destination->type.referenceAccess != AccessMode::Mutable ||
-              loan->access == AccessMode::Mutable);
+      if (!address || !loan ||
+          !mir_detail::referenceAddressRetainsLoan(body, *address, *loan))
+        return invalid("initializer address does not retain its loan");
+      // A Stored loan describes external provenance, not a runtime address.
+      // A reference may name the actual carrier or a separate child address.
+      if (address->root == MirPlaceRootKind::Loan &&
+          (!addressLoan || addressLoan->kind == MirLoanKind::Stored))
+        return invalid("initializer loan does not supply a runtime address");
+      if (std::find(loan->carriers.begin(), loan->carriers.end(),
+                    destination->binding) == loan->carriers.end())
+        return invalid(
+            "initializer loan does not name the binding as a carrier");
+      if (destination->type.referenceAccess == AccessMode::Mutable &&
+          loan->access != AccessMode::Mutable)
+        return invalid("mutable reference initializer requires a mutable loan");
+      return true;
     }
     case MirInstructionKind::Assign:
       return hasResult && instruction.destination &&
@@ -17950,15 +17967,16 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           instruction.functionTarget || instruction.constructorTarget ||
           instruction.lambdaTarget || instruction.fullExpressionEnd != 0 ||
           instruction.cleanupBoundaryEnd != 0 ||
-          instruction.operands.size() != 1 ||
-          !mir_detail::validCallInputType(instruction.operands.front().type,
+          instruction.operands.size() != 1)
+        return invalid("invalid operand count or staging metadata");
+      if (!mir_detail::validCallInputType(instruction.operands.front().type,
                                           instruction.info.type,
-                                          instruction.callInputKind) ||
-          (*instruction.callInputRole == MirCallInputRole::Receiver &&
-           (instruction.callInputIndex != 0 ||
-            instruction.callInputKind == HirCallInputKind::CopyValue))) {
-        return false;
-      }
+                                          instruction.callInputKind))
+        return invalid("input type does not match its parameter");
+      if (*instruction.callInputRole == MirCallInputRole::Receiver &&
+          (instruction.callInputIndex != 0 ||
+           instruction.callInputKind == HirCallInputKind::CopyValue))
+        return invalid("receiver cannot use an argument index or copy input");
       const MirOperand &operand = instruction.operands.front();
       switch (instruction.callInputKind) {
       case HirCallInputKind::RetainedReceiver: {
@@ -18024,11 +18042,15 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                instruction.lifecycle.empty() &&
                operand.kind == MirOperandKind::Value;
       case HirCallInputKind::CopyValue:
-        return validOwnedCopyInput(instruction, operand);
+        return validOwnedCopyInput(instruction, operand) ||
+               invalid("copy input does not satisfy its transfer contract");
       case HirCallInputKind::MoveValue:
-        return validOwnedMoveInput(instruction, operand);
+        return validOwnedMoveInput(instruction, operand) ||
+               invalid("move input does not satisfy its transfer contract");
       case HirCallInputKind::MoveBorrowedTemporary:
-        return validBorrowedTemporaryMoveInput(instruction, operand);
+        return validBorrowedTemporaryMoveInput(instruction, operand) ||
+               invalid("borrowed temporary move input does not satisfy its "
+                       "transfer contract");
       case HirCallInputKind::ReadBorrow:
         return !instruction.preparedParameterDrop &&
                instruction.lifecycle.empty() &&
@@ -19478,10 +19500,11 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
     for (std::size_t instructionIndex = 0;
          instructionIndex < block.instructions.size(); ++instructionIndex) {
       const MirInstruction &instruction = block.instructions[instructionIndex];
+      std::string_view shapeDetail = "shape violates the instruction contract";
       if (instruction.tombstone) {
         if (block.activeFailure != 0 || instruction.id == 0 ||
             !instructionIds.insert(instruction.id).second ||
-            !validInstructionShape(instruction) ||
+            !validInstructionShape(instruction, shapeDetail) ||
             (instruction.result && !validValue(*instruction.result))) {
           return failure(body, owner,
                          "instruction tombstone has an invalid canonical "
@@ -19705,30 +19728,49 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                     !constructedField &&
                     (!callResult || operand.place != 0 || operand.value != 0));
           });
-      if (instruction.id == 0 ||
-          !instructionIds.insert(instruction.id).second ||
-          instruction.intrinsic == IntrinsicKind::Count ||
-          (instruction.destination && !validPlace(*instruction.destination)) ||
-          (instruction.receiver && !validOperand(*instruction.receiver)) ||
-          (instruction.loan && !validLoan(*instruction.loan)) ||
-          (instruction.result && !validValue(*instruction.result)) ||
-          (instruction.preparedParameterDrop &&
-           body.findDropObligation(*instruction.preparedParameterDrop) ==
-               nullptr) ||
-          (instruction.successResultDrop &&
-           body.findDropObligation(*instruction.successResultDrop) ==
-               nullptr) ||
-          (instruction.successResultDestination &&
-           body.findPlace(*instruction.successResultDestination) == nullptr) ||
-          std::any_of(instruction.operands.begin(), instruction.operands.end(),
-                      [&](const MirOperand &operand) {
-                        return !validOperand(operand);
-                      }) ||
-          invalidLoanValueEvidence || !validInstructionShape(instruction)) {
-        return failure(body, owner,
-                       "instruction has an invalid shape or reference",
-                       block.id, instruction.id);
-      }
+      // Preserve the first failing reference. Shape checks can rely on
+      // identities being valid and must run last.
+      const auto invalidInstruction =
+          [&](std::string detail, MirVerificationObligation obligation =
+                                      MirVerificationObligation::Structure) {
+            return failure(body, owner,
+                           "instruction has an invalid shape or reference: " +
+                               std::string(lang::name(instruction.kind)) + " " +
+                               detail,
+                           block.id, instruction.id, obligation);
+          };
+      if (instruction.id == 0)
+        return invalidInstruction("has zero identity");
+      if (!instructionIds.insert(instruction.id).second)
+        return invalidInstruction("has a duplicate identity");
+      if (instruction.intrinsic == IntrinsicKind::Count)
+        return invalidInstruction("has an invalid intrinsic");
+      if (instruction.destination && !validPlace(*instruction.destination))
+        return invalidInstruction("destination place is missing");
+      if (instruction.receiver && !validOperand(*instruction.receiver))
+        return invalidInstruction("receiver operand is invalid");
+      if (instruction.loan && !validLoan(*instruction.loan))
+        return invalidInstruction("loan is missing");
+      if (instruction.result && !validValue(*instruction.result))
+        return invalidInstruction("result value is missing");
+      if (instruction.preparedParameterDrop &&
+          !body.findDropObligation(*instruction.preparedParameterDrop))
+        return invalidInstruction("prepared parameter drop is missing");
+      if (instruction.successResultDrop &&
+          !body.findDropObligation(*instruction.successResultDrop))
+        return invalidInstruction("success result drop is missing");
+      if (instruction.successResultDestination &&
+          !body.findPlace(*instruction.successResultDestination))
+        return invalidInstruction("success result destination is missing");
+      for (std::size_t i = 0; i < instruction.operands.size(); ++i)
+        if (!validOperand(instruction.operands[i]))
+          return invalidInstruction("operand " + std::to_string(i + 1) +
+                                    " is invalid");
+      if (invalidLoanValueEvidence)
+        return invalidInstruction("loan publication lacks its value evidence",
+                                  MirVerificationObligation::Publication);
+      if (!validInstructionShape(instruction, shapeDetail))
+        return invalidInstruction(std::string(shapeDetail));
       if (instruction.fullExpressionEnd != 0) {
         if (instruction.fullExpressionEnd > body.fullExpressions.size()) {
           return failure(body, owner,
@@ -20035,7 +20077,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           return failure(body, owner,
                          "return publication does not preserve the source "
                          "shell's stored dependency",
-                         block.id, instruction.id);
+                         block.id, instruction.id,
+                         MirVerificationObligation::Publication);
         }
         const bool storedCarrierReturnTransfer = [&] {
           const bool fieldPublication =

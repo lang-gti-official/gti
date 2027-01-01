@@ -73,9 +73,10 @@ struct CanonicalPlace {
   bool ambiguous = false;
 };
 
-[[nodiscard]] MirVerificationResult
-verificationFailure(const MirBody &body, std::size_t owner, std::string message,
-                    MirBlockId block = 0, MirInstructionId instruction = 0);
+[[nodiscard]] MirVerificationResult verificationFailure(
+    const MirBody &body, std::size_t owner, std::string message,
+    MirBlockId block = 0, MirInstructionId instruction = 0,
+    std::optional<MirVerificationObligation> obligation = std::nullopt);
 void appendVerification(MirVerificationResult &destination,
                         MirVerificationResult source);
 

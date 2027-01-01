@@ -7404,7 +7404,8 @@ projectedMirType(const MirProgram &program, SemanticType current,
               body, owner,
               "global call-result loan does not preserve its "
               "summarized static storage place",
-              block.id, instruction.id);
+              block.id, instruction.id,
+              MirVerificationObligation::OwnerEvidence);
         }
         continue;
       }
@@ -7748,7 +7749,7 @@ projectedMirType(const MirProgram &program, SemanticType current,
             "call-result loan does not preserve the selected "
             "receiver or argument source identity (expected " +
                 expected + ", found " + std::to_string(loan->source) + ")",
-            block.id, instruction.id);
+            block.id, instruction.id, MirVerificationObligation::OwnerEvidence);
       }
       const MirOperand *publicationInput =
           instruction.borrowOrigin == BorrowOriginKind::Receiver &&
@@ -8823,7 +8824,8 @@ projectedMirType(const MirProgram &program, SemanticType current,
                                          describe(expectedSources) +
                                          "; actual places " +
                                          describe(actualSources) + ")",
-                                     block.id, instruction.id);
+                                     block.id, instruction.id,
+                                     MirVerificationObligation::OwnerEvidence);
         }
       }
     }
@@ -11877,9 +11879,12 @@ verifyMirOpaqueReturn(const MirProgram &program,
       bindingLoans[carrier].push_back(loan.id);
     }
   }
-  const auto invalidSummary = [&](std::string message) {
-    return verificationFailure(body, instance.id, std::move(message));
-  };
+  const auto invalidSummary =
+      [&](std::string message,
+          std::optional<MirVerificationObligation> obligation = std::nullopt) {
+        return verificationFailure(body, instance.id, std::move(message), 0, 0,
+                                   obligation);
+      };
   // Draft RFC 0015: an async body returns its result into the frame, and the
   // call returns the task. The task's contract is not a fact about the body's
   // returns: it holds the loans of exactly the reference and borrowed-state
@@ -12718,7 +12723,8 @@ verifyMirOpaqueReturn(const MirProgram &program,
       }
       return verificationFailure(
           body, instance.id,
-          "owner-dependent return is missing its escaping loan", block.id);
+          "owner-dependent return is missing its escaping loan", block.id, 0,
+          MirVerificationObligation::Publication);
     }
     const MirLoan *loan = body.findLoan(*block.terminator.returnLoan);
     // A mixed carrier returned from its receiver publishes each field with
@@ -13013,7 +13019,7 @@ verifyMirOpaqueReturn(const MirProgram &program,
           body, instance.id,
           "argument-dependent return does not originate from the "
           "summarized formal parameter",
-          block.id);
+          block.id, 0, MirVerificationObligation::BorrowRule);
       // A return whose loan originates in storage this body owns (a local
       // binding, not any formal) is a borrow escape, not malformed MIR.
       // A formal the signature does not name as a supplier is equally
@@ -13788,7 +13794,8 @@ verifyMirOpaqueReturn(const MirProgram &program,
                         return !names(dependency.designatedFields);
                       }))
         return invalidSummary(
-            "return publication names a path outside its result type");
+            "return publication names a path outside its result type",
+            MirVerificationObligation::Publication);
     }
     // A signature contract, elided or written, is proved by its complete
     // dependency set rather than a body-derived positional field map.
@@ -13803,7 +13810,8 @@ verifyMirOpaqueReturn(const MirProgram &program,
                     loan->additionalDependencies.end());
       if (actual.size() != instance.returnBorrowFields.size())
         return invalidSummary(
-            "return publication loses a reference-bearing result field");
+            "return publication loses a reference-bearing result field",
+            MirVerificationObligation::Publication);
       for (std::size_t index = 0; index < actual.size(); ++index) {
         const auto &mapping = instance.returnBorrowFields[index];
         const auto &dependency = actual[index];
@@ -13851,7 +13859,8 @@ verifyMirOpaqueReturn(const MirProgram &program,
             dependency.designatedFields != mapping.resultFields ||
             dependency.access != mapping.access)
           return invalidSummary("return publication disagrees with its exact "
-                                "field-to-source contract");
+                                "field-to-source contract",
+                                MirVerificationObligation::Publication);
       }
     }
     if (instance.returnBorrowOrigin == BorrowOriginKind::Global &&
@@ -13875,7 +13884,7 @@ verifyMirOpaqueReturn(const MirProgram &program,
             body, instance.id,
             "global-dependent return does not originate from the "
             "summarized static storage place",
-            block.id);
+            block.id, 0, MirVerificationObligation::OwnerEvidence);
       }
     }
     returnedLoans.insert(loan->id);
@@ -13895,9 +13904,12 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
                                   const MirConstructorInstance &instance,
                                   bool completeProof = false) {
   const MirBody &body = instance.body;
-  const auto invalidSummary = [&](std::string message) {
-    return verificationFailure(body, instance.id, std::move(message));
-  };
+  const auto invalidSummary =
+      [&](std::string message,
+          std::optional<MirVerificationObligation> obligation = std::nullopt) {
+        return verificationFailure(body, instance.id, std::move(message), 0, 0,
+                                   obligation);
+      };
   std::vector<SemanticType> bindingTypes;
   std::unordered_set<HirBindingId> parameterBindings;
   for (const HirBindingId binding : instance.parameterBindings) {
@@ -14039,13 +14051,15 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
             matching->access != (carrier ? carrier->reference.referenceAccess
                                          : formal.referenceAccess))
           return invalidSummary(
-              "base initializer reference is missing its exact escaping loan");
+              "base initializer reference is missing its exact escaping loan",
+              MirVerificationObligation::Publication);
         if (carrier && (matching->producedBy != argument ||
                         !storedCarrierPublication(program, body, *matching,
                                                   formal, *carrier)))
           return invalidSummary(
               "base carrier publication does not transfer its exact "
-              "argument value and owner dependencies");
+              "argument value and owner dependencies",
+              MirVerificationObligation::Publication);
         const std::optional<MirPlaceId> canonicalSource =
             borrowSourceForPlace(body, matching->source, 0);
         const MirPlace *source =
@@ -14077,7 +14091,8 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
         if (!origin || origin->parameter >= instance.parameterTypes.size())
           return invalidSummary(
               "base constructor publication has no exact executable "
-              "field-to-formal origin");
+              "field-to-formal origin",
+              MirVerificationObligation::Publication);
         dependencyParameters.insert(origin->parameter);
       }
       ++storedInitializers;
@@ -14146,7 +14161,8 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
     if (matching == body.loans.end() ||
         matching->access != initializer.borrowAccess) {
       return invalidSummary(
-          "stored-reference initializer is missing its exact escaping loan");
+          "stored-reference initializer is missing its exact escaping loan",
+          MirVerificationObligation::Publication);
     }
     const std::optional<MirPlaceId> canonicalSource =
         borrowSourceForPlace(body, matching->source, 0);
@@ -14180,7 +14196,8 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
           "parameter type and permission");
     if (!initializerLoans.insert(matching->id).second) {
       return invalidSummary(
-          "multiple stored-reference initializers reuse one escaping loan");
+          "multiple stored-reference initializers reuse one escaping loan",
+          MirVerificationObligation::Publication);
     }
     if (nestedCarrier) {
       const MirClassInstance *owner = program.findClassInstance(instance.owner);
@@ -14201,14 +14218,16 @@ verifyMirConstructorBorrowSummary(const MirProgram &program,
                                     initializer.targetType, *nestedCarrier))
         return invalidSummary(
             "nested carrier publication does not transfer its exact parameter "
-            "value and owner dependency");
+            "value and owner dependency",
+            MirVerificationObligation::Publication);
       for (const auto &path : ownerPaths) {
         if (path.fields.empty() || path.fields.front() != initializer.field)
           continue;
         const auto origin = constructorFieldOrigin(program, instance, path);
         if (!origin || origin->parameter >= instance.parameterTypes.size())
           return invalidSummary("nested constructor publication has no exact "
-                                "executable field-to-formal origin");
+                                "executable field-to-formal origin",
+                                MirVerificationObligation::Publication);
         dependencyParameters.insert(origin->parameter);
       }
     }
@@ -24188,7 +24207,8 @@ equalCompleteBorrowSetsInBody(const MirBody &body,
             ? "complete dependency set disagrees with its incoming edge values"
             : "complete dependency set disagrees with exact producer/storage "
               "flow",
-        value.definitionBlock, value.definition);
+        value.definitionBlock, value.definition,
+        MirVerificationObligation::OwnerEvidence);
   }
   return {};
 }

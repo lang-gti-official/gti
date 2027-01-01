@@ -376,7 +376,8 @@ MirLowerer::lowerVerified(const HirProgram &source,
                              .block = error.block,
                              .instruction = error.instruction,
                              .message = error.message,
-                             .borrow = error.borrow});
+                             .borrow = error.borrow,
+                             .obligation = error.obligation()});
   result.program.valid_ =
       proof.valid() && exactDefinedFailureSummaries(effects, result.program);
   return result;
