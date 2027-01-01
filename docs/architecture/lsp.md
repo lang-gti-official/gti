@@ -934,10 +934,9 @@ recognize `value()`, infer an active alternative, or extend the receiver
 lifetime independently.
 
 Stored-carrier return diagnostics remain compiler authority as well. A
-by-value carrier return that selects a shell projection, a non-exact referent,
-or an incompatible dependency type publishes `GTI-S2085` with its exact return
-range and related carrier parameter; replacing it with the exact stored
-referent clears the diagnostic on the next document version. Hover continues
+by-value carrier return that selects a field of the carrier itself publishes
+`GTI-S2017` with its exact return range; replacing it with the stored referent
+clears the diagnostic on the next document version. Hover continues
 to render `std::copyable` and `std::copy_constructible` as distinct declared
 concepts. The protocol layer does not infer owner provenance from member names
 or lifecycle capability from spelling.

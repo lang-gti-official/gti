@@ -187,19 +187,19 @@ provided, the lowered-program builder checks exact source correspondence and
 replays all transformation claims; immutable lowered-program admission repeats
 that content check on its owned value. Compiler-validation settings and caller
 verification hints cannot skip this proof lineage. The proof and records are
-retained by the lowered program. This optional path still does not delegate
-legacy rules or make missing native proofs acceptable for native-required
-execution; that policy must be introduced before the checker switch.
+retained by the lowered program. A missing native proof is not acceptable for
+native-required execution.
 
-The frontend verifies the source MIR of every program it accepts: that is the
-borrow checker, and it always runs. Everything this document says the optimizer
-and the lowered-program builder verify after that, including input
-verification, the check after each edit batch and coherence replay, checks the
-compiler rather than the program. It runs when `OptimizationOptions::verifyMir`
-is set, which is the default for direct callers. The driver sets it only under
-`GTI_COMPILER_VALIDATION`, as every build-tree CTest test does, so an ordinary
-compile does not pay for it; vocabulary admission and each edit's own
-preconditions still run. The output is the same either way.
+The frontend verifies the source MIR of every program it accepts and runs the
+[borrow checker](borrow-checker.md) on it. Both always run. Everything this
+document says the optimizer and the lowered-program builder verify after that,
+including input verification, the check after each edit batch and coherence
+replay, checks the compiler rather than the program. It runs when
+`OptimizationOptions::verifyMir` is set, which is the default for direct
+callers. The driver sets it only under `GTI_COMPILER_VALIDATION`, as every
+build-tree CTest test does, so an ordinary compile does not pay for it;
+vocabulary admission and each edit's own preconditions still run. The output is
+the same either way.
 
 During intermediate edits
 the verifier can reuse a body-local success from that immutable input when the

@@ -1146,7 +1146,8 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   borrowed owners. Returning a local copy's shell reports `GTI-S2017` at the
   returned expression, with a hint to return the object by value or choose
   longer-lived storage. It offers no ownership-changing fix-it. A by-value
-  carrier parameter keeps its existing, more specific `GTI-S2085` rule below.
+  carrier parameter has the more specific `GTI-S2085` rule below, but only under
+  the earlier borrow checker (`GTI_NATIVE_BORROW_CHECK=0`).
   The same physical-origin check applies to inline fields returned by ordinary
   operators and accessors, including through reference aliases and relay calls.
   A temporary or local carrier's external owner does not extend that carrier's
@@ -1570,17 +1571,18 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   `std.atomic` unit; public unsupported type arguments fail through the
   `std::atomic_scalar` constraint. Do not replace exact identity, place,
   mutability, operand-type, or domain failures with a backend error.
-- `GTI-S2085` owns an incoherent return from a by-value direct
-  stored-reference carrier. Point at the actionable terminal token of the
-  returned expression and distinguish a carrier-shell field/projection, a
-  projection beyond the exact stored referent, an unrelated source, and a
-  returned dependency whose referent type differs from the carrier's proven
-  external referent. Relate the exact carrier parameter and suggest returning
-  either the carrier itself or its one exact stored referent. Do not offer a
-  fix-it: choosing the intended owner, value, or API shape requires user
-  intent. Ordinary reference value-type/addressability errors remain
-  `GTI-S2017`. The LSP publishes `GTI-S2085` unchanged, including its source
-  range, phase data, and related parameter.
+- `GTI-S2085` belongs to the earlier borrow checker and owns an incoherent
+  return from a by-value direct stored-reference carrier. The default checker
+  reports `GTI-S2017` or `GTI-S2127` instead. Point at the actionable terminal
+  token of the returned expression and distinguish a carrier-shell
+  field/projection, a projection beyond the exact stored referent, an unrelated
+  source, and a returned dependency whose referent type differs from the
+  carrier's proven external referent. Relate the exact carrier parameter and
+  suggest returning either the carrier itself or its one exact stored referent.
+  Do not offer a fix-it: choosing the intended owner, value, or API shape
+  requires user intent. Ordinary reference value-type/addressability errors
+  remain `GTI-S2017`. The LSP publishes `GTI-S2085` unchanged, including its
+  source range, phase data, and related parameter.
 - `GTI-S2086` owns an invalid prefix `?` propagation expression. Point at the
   operator and distinguish a non-`expected<T, E>` operand, a callable that does
   not return `expected<U, E>`, a non-identical enclosing error type, and an

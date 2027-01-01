@@ -87,10 +87,11 @@ this rule, not a library-name or hidden-range exception.
 
 Checked carrier returns must preserve the complete summarized origin set. The
 separately escaping reference-return rule for a by-value carrier still requires
-its one exact externally borrowed reference path. A shell field, unrelated
-referent or unsupported projection cannot substitute for that origin
-(`GTI-S2085`). The [stored-reference contract](ownership-and-lifetimes.md#references)
-states constructor, nested dependency, child-loan and escape boundaries.
+an externally borrowed reference path. A field of the carrier itself cannot
+substitute for that origin (`GTI-S2017`), and an unrelated referent needs the
+result's lifetime (`GTI-S2127`). The [stored-reference
+contract](ownership-and-lifetimes.md#references) states constructor, nested
+dependency, child-loan and escape boundaries.
 
 For a receiver- or argument-tied result, the stable place is the selected
 origin expression. The compiler preserves a caller-visible field path such as

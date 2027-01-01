@@ -64,7 +64,8 @@ introducing another store or a second set of invalidation rules.
 ### Reuse and the borrow check of RFC 0021
 
 To compare both checkers, `GTI_REQUIRE_REGIONS=1` beside
-`GTI_NATIVE_BORROW_CHECK=0` makes a full frontend request require both the existing checks and a complete RFC 0021 judgment.
+`GTI_NATIVE_BORROW_CHECK=0` makes a full frontend request require both the
+earlier checks and a complete RFC 0021 judgment.
 It checks the widest diagnostic program before executable trimming, including
 otherwise unused constructors and constant instances. A gap in that lowering
 is an error. The compiler keeps structural, publication and await checks in
