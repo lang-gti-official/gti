@@ -65,3 +65,8 @@ rewritten.
 
 A `test.transcript` is a project test only under a directory named
 `project`; tidy reports one anywhere else.
+
+A transcript that counts reused work sets `GTI_NATIVE_BORROW_CHECK=0`, because
+its counts belong to the earlier borrow checker. `tests/default_checker_rebuild_test.py`
+finds these projects and builds each with the default one: again without a
+change, after a change, and with an error.
