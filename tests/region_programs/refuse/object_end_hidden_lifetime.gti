@@ -1,0 +1,30 @@
+// The base does not name `z`, and its owner lives longer than what `z` borrows.
+// So what it forgets has to live for the whole program.
+//! main: the end of its value
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Target<lifetime a> {
+  std::string_view<a> name;
+public:
+  Target(std::string_view<a> name) : name(name) {}
+  virtual int size() { return 0; }
+};
+class Keeper<lifetime a, lifetime z> : public Target<a> {
+  std::string_view<z> text;
+public:
+  Keeper(std::string_view<a> name, std::string_view<z> text) : Target<a>(name), text(text) {}
+  int size() override { return int(this.text.size()); }
+};
+int main() {
+  mut std::vector<std::unique_ptr<Target<_>>> all{};
+  {
+    std::string local{"a text that is long enough to live on the heap"};
+    mut Keeper<_, _> keeper{"name", local.view()};
+    all.push_back(std::upcast_unique<Target<_>, Keeper<_, _>>(
+        std::make_unique<Keeper<_, _>>(std::move(keeper))));
+  }
+  return all[0]->size() > 0 ? 0 : 1;
+}

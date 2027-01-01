@@ -575,8 +575,7 @@ private:
   void checkOwned(const MirDropType &dropped);
   ByType<OwnedObjects> owned;
   ByType<std::set<std::string>> ownedFailures;
-  // `destroyed` is whether a destructor can end what a pointer leads to.
-  void findOwned(const Typed &value, NamedSearch &search, bool destroyed);
+  void findOwned(const Typed &value, NamedSearch &search);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
   std::map<std::pair<std::vector<HirDestructorInstanceId>, bool>, bool>

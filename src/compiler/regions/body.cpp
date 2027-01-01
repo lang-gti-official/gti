@@ -5449,7 +5449,6 @@ private:
         }
         if (effect.replaces && i == 0) {
           access(at, *holder, AccessKind::Exclusive, "a construction");
-          meetCreationNeeds(holder->typed, at);
           destroyPart(*holder, at);
           values[i].regions.insert(values[i].regions.begin(),
                                    temporaryRegion());

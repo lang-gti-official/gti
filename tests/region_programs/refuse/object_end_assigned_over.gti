@@ -1,4 +1,5 @@
-// An assignment through a reference ends the value that was there.
+// An assignment ends the value that was there, while its borrow is still alive.
+// What the destructor kept of it is read later.
 //! main: a destructor
 import std.memory;
 import std.ref_cell;
@@ -32,8 +33,7 @@ int main() {
     std::string local{"a text that is long enough to live on the heap"};
     mut Keeper<_, _> keeper{out.clone(), "start"};
     keeper.text = local.view();
-    mut Keeper<_, _>& target = keeper;
-    target = Keeper(out.clone(), "other");
+    keeper = Keeper(out.clone(), "other");
   }
   auto last = out->borrow();
   return (*last).text.size() > 0 ? 0 : 1;

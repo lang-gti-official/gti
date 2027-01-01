@@ -31,8 +31,7 @@ int main() {
     std::string local{"a text that is long enough to live on the heap"};
     mut Keeper<_, _> keeper{out.clone(), "start"};
     keeper.text = "longer lived";
-    mut Keeper<_, _>& target = keeper;
-    target = Keeper(out.clone(), "other");
+    keeper = Keeper(out.clone(), "other");
   }
   auto last = out->borrow();
   return (*last).text.size() > 0 ? 0 : 1;

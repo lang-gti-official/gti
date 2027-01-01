@@ -100,7 +100,7 @@ that the list does not count, so a new kind of type cannot be forgotten.
 | Behind a reference | Nobody ends it there. Whoever owns it or assigns over it proves it |
 | Seen as a base or interface that does not name its class | Whoever makes it one (`asBase`). A lifetime that the new type does not name has to outlive the reference, and has to be `static` for an owner. So nothing that is stored later can be too short for it |
 | In the inline storage of an erased value | No such class has a borrow: semantic analysis refuses it there |
-| Through a raw pointer, such as `std::destroy_at` | The same as for a value, from the lifetimes in the pointer's type. Only after a cast to a type without them does the `unsafe` block answer |
+| Through a raw pointer, such as `std::destroy_at` | The body that ends it asks for what the class says, from the lifetimes in the pointer's type. Each caller proves that, and so does the end of an object whose destructor does it. Only after a cast to a type without them does the `unsafe` block answer |
 | A mutable global | Nobody: it is never destroyed |
 
 ### What the type of a callable says

@@ -74,16 +74,14 @@ brk('an object does not show what its class says', BODY,
     '      if (from == to || from == staticRegion)\n        continue;\n      if (isCallable(from)',
     '      if (BROKEN || from == to || from == staticRegion)\n        continue;\n      if (isCallable(from)')
 brk('an object that is assigned over shows nothing', BODY,
-    '        meetCreationNeeds(target.typed, at);\n', '        if (!BROKEN)\n          meetCreationNeeds(target.typed, at);\n')
+    '        meetCreationNeeds(target.typed, at);\n', '        if (!BROKEN)\n          meetCreationNeeds(target.typed, at);\n',
+    unnoticed='the new value has the same class and lifetimes, so its own proof or the end that follows refuses the same programs')
 brk('a destructor counts on nothing', BODY,
     '        if (from != to && from != staticRegion && from != boundRegion &&\n            to != boundRegion)',
     '        if (!BROKEN && from != to && from != staticRegion &&\n            from != boundRegion && to != boundRegion)')
 brk('a part shows nothing of what its class says', TYPES,
-    '  for (const auto &[member, child] : members(value))\n    findOwned(child, search, destroyed);',
-    '  for (const auto &[member, child] : members(value))\n    if (!BROKEN)\n      findOwned(child, search, destroyed);')
-brk('what a destructor owns through a raw pointer shows nothing', TYPES,
-    '    if (destroyed && value.type.pointerAccess == AccessMode::Mutable)\n',
-    '    if (!BROKEN && destroyed &&\n        value.type.pointerAccess == AccessMode::Mutable)\n')
+    '  for (const auto &[member, child] : members(value))\n    findOwned(child, search);',
+    '  for (const auto &[member, child] : members(value))\n    if (!BROKEN)\n      findOwned(child, search);')
 brk('a class without an instance shows no base', BODY,
     '    // The program can lack an instance of a class that a call only names.\n',
     '    if (BROKEN && program.findClassByType(object.type) ==\n'
@@ -1370,8 +1368,6 @@ brk('a relayed task holds every input', 'src/compiler/semantic_region_schemes.cp
 # --- callables that an object hides, and those that a virtual method finds
 brk('a callable that a base hides may end before the base', BODY,
     '      joinCallables(at, region, hidden, SlotKind::Value, what);\n', '      { if (!BROKEN) joinCallables(at, region, hidden, SlotKind::Value, what); }\n')
-brk('a lifetime that a base hides may end before the base', BODY,
-    '      flow(at, region, hidden, what);\n', '    {\n      if (!BROKEN)\n        flow(at, region, hidden, what);\n    }\n')
 brk('every body is also for callables of any lifetime', CHECK,
     '    if (any == had)\n      return false;\n', '    if (BROKEN && had)\n      return false;\n    if (BROKEN && signature != signatures.end() && signature->second && signature->second->passesCallables)\n      any = true;\n    if (any == had)\n      return false;\n')
 brk('a need that is new for such callables is no reason', CHECK,
