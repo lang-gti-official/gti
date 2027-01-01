@@ -102,6 +102,19 @@ struct RegionCheckError {
   // variable can lend for.
   enum class Persistent { No, Global, ThreadLocal };
   Persistent persistent = Persistent::No;
+  // The mutable global that is borrowed, by its identity.
+  std::string global;
+  // Set if the conflict is only there because C functions can run a callback
+  // that C was given earlier: those calls, each with the callback if the
+  // program shows which one reaches the global.
+  struct CallsBack {
+    std::string function;
+    std::optional<SourceSpan> place;
+    std::string callback;
+    // The global's name, if the source has one.
+    std::string global;
+  };
+  std::vector<CallsBack> callsBack;
 };
 
 inline constexpr std::size_t staticSlotPosition =
@@ -197,6 +210,15 @@ struct RegionBodyReport {
   std::optional<LifetimeSuggestion> suggestion;
   // Why the body could not be checked, with how often.
   std::map<std::string, std::size_t> unsupported;
+  // Where each of them first is, if the source shows it.
+  std::map<std::string, SourceSpan> unsupportedAt;
+  // For a borrow of a mutable global that cannot be judged: the nearest body
+  // that the calls lead to and whose effects on globals are not known.
+  struct UnknownEffects {
+    MirBodyAddress address;
+    std::string name;
+  };
+  std::optional<UnknownEffects> unknownEffects;
   // Where `callableForOneLifetime` is a reason.
   std::optional<SourceSpan> oneLifetimeCallable;
   // Conflicts with code that only the program that uses this library knows.

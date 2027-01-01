@@ -677,6 +677,18 @@ brk('an editor asks nothing about who imports a module', FRONTEND,
 brk('an editor does not say that a build decides', FRONTEND,
     '        result.leftToBuild = report.openQuestions;', '        result.leftToBuild = BROKEN ? 0 : report.openQuestions;')
 
+# --- what an error names first
+brk('a reason that follows from another is told first', MESSAGES,
+    '    return std::tuple(reason == callsUncovered', '    return std::tuple(BROKEN ? 0 : reason == callsUncovered')
+brk('reasons are told by their text', MESSAGES, 'place ? place->start : 0);', 'place && !BROKEN ? place->start : 0);')
+brk('what follows is told among the causes', MESSAGES, '(follows ? following : result)', '(follows && !BROKEN ? following : result)')
+brk('a borrow of a global does not name the unknown body', 'src/compiler/regions/check.cpp',
+    'found->second != key)', 'found->second != key && !BROKEN)')
+brk('unsafe is advised where the global is reached without C', 'src/compiler/regions/globals.cpp',
+    '      if (!follow(key, one))', '      if (!follow(key, one) && !BROKEN)')
+brk('unsafe is advised for a callback given in the call', 'src/compiler/regions/globals.cpp',
+    '            !callsBack(*callee, true, hir, program);', '            (BROKEN || !callsBack(*callee, true, hir, program));')
+
 # --- rows of an earlier build
 brk('a stored row relates nothing', BODY,
     '        recorded.insert_or_assign(key, std::move(*needs));',

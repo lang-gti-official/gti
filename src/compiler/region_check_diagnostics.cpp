@@ -9,6 +9,7 @@
 #include "regions/suggestion.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -430,11 +431,15 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
         (ends(error) ? "Declare " + owner + " before '" + error.holder + "'."
                      : "End the scope of '" + error.holder + "' before using " +
                            owner + " again."));
-  else if (error.access == RegionCheckError::Access::Callee)
+  else if (error.access == RegionCheckError::Access::Callee) {
+    if (!error.callsBack.empty())
+      diagnostic.hints.push_back(
+          "If '" + error.callsBack.front().function +
+          "' runs no callback, write `unsafe { ... }` around its call.");
     diagnostic.hints.push_back("End the borrow of persistent storage before "
                                "this call, or avoid accessing the same storage "
                                "inside the call.");
-  else if (ends(error))
+  } else if (ends(error))
     diagnostic.hints.push_back("Keep the owner alive until the last use of "
                                "the borrow, or store an owned value.");
   else if (error.laterUse)
@@ -552,6 +557,18 @@ void explainCallee(const RegionCheckError &error, const HirProgram &hir,
       notes.push_back(
           {std::move(*place),
            "The conflicting transitive storage access occurs here."});
+    for (const RegionCheckError::CallsBack &one : error.callsBack)
+      if (one.place)
+        notes.push_back(
+            {*one.place,
+             "'" + one.function +
+                 "' is a C function and may run a callback that C was given" +
+                 (one.callback.empty()
+                      ? ". This program does not show which."
+                      : ". '" + one.callback + "' is one, and running it " +
+                            (error.exclusiveBorrow ? "uses " : "changes ") +
+                            (one.global.empty() ? "the borrowed storage."
+                                                : "'" + one.global + "'."))});
     // The library that compiled the function proved nothing about it.
     const MirInstruction *const call =
         findInstruction(*code, error.instruction);
@@ -747,6 +764,33 @@ std::vector<const RegionBodyReport *> unprovenCallees(const MirBody &body,
   return found;
 }
 
+constexpr std::string_view globalUnresolved = "a borrow of a mutable global";
+
+// The reason to tell of those that a body has: the first in the source that is
+// its own. That calls are not covered, or what they do to a global, follows
+// from another reason or another body.
+const std::string &toldReason(const RegionBodyReport &body,
+                              const SourceSpan &site) {
+  const auto rank = [&](const std::string &reason) {
+    const auto found = body.unsupportedAt.find(reason);
+    const SourceSpan *place =
+        found == body.unsupportedAt.end() ? nullptr : &found->second;
+    if (reason == callableForOneLifetime && body.oneLifetimeCallable)
+      place = &*body.oneLifetimeCallable;
+    return std::tuple(reason == callsUncovered     ? 2
+                      : reason == globalUnresolved ? 1
+                                                   : 0,
+                      !place                         ? 2
+                      : place->source == site.source ? 0
+                                                     : 1,
+                      place ? place->start : 0);
+  };
+  return std::ranges::min_element(
+             body.unsupported, {},
+             [&](const auto &one) { return rank(one.first); })
+      ->first;
+}
+
 // A missing body is never an empty function. Inspect the actual program as
 // well as the totals, so another body's duplicate verdict cannot fill a gap.
 bool complete(const RegionCheckReport &report, const HirProgram &hir,
@@ -888,6 +932,8 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
                            "Internal compiler error in the lifetime checker. " +
                                internal)};
   std::vector<Diagnostic> result;
+  // Those that end with the repair of another body, told after all others.
+  std::vector<Diagnostic> following;
   if (!complete(report, hir, mir))
     result.push_back(makeDiagnostic(DiagnosticId::RegionProofIncomplete, entry,
                                     {"the complete program"}));
@@ -916,14 +962,16 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
       auto diagnostic =
           makeDiagnostic(DiagnosticId::RegionProofIncomplete, site,
                          {body.name.empty() ? "this body" : body.name});
+      bool follows = false;
       if (!body.unsupported.empty()) {
-        if (body.unsupported.contains(std::string(callableForOneLifetime))) {
+        const std::string &reason = toldReason(body, site);
+        if (reason == callableForOneLifetime) {
           if (!proofHints && body.oneLifetimeCallable)
             diagnostic.primary = *body.oneLifetimeCallable;
           diagnostic.message = oneLifetimeMessage;
           diagnostic.hints.emplace_back(oneLifetimeHint);
         } else {
-          const std::string &reason = body.unsupported.begin()->first;
+          follows = reason == callsUncovered;
           const MirBody *const code = !proofHints && reason == callsUncovered
                                           ? findMirBody(mir, body.address)
                                           : nullptr;
@@ -939,6 +987,21 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
                                  "' has no proof of its own, so no call of it "
                                  "can be proven."});
               }
+          if (!proofHints && reason == globalUnresolved &&
+              body.unknownEffects) {
+            follows = true;
+            const auto &unknown = *body.unknownEffects;
+            const auto one =
+                reports.find(Key{unknown.address.kind, unknown.address.owner});
+            if (const auto place = regionDeclaration(hir, unknown.address))
+              diagnostic.related.push_back(
+                  {*place, "It is not known which globals '" + unknown.name +
+                               "' changes, and this body can run it while it "
+                               "borrows one."});
+            if (one == reports.end() ||
+                one->second->verdict != RegionVerdict::Accepted)
+              callee = unknown.name;
+          }
           diagnostic.hints.push_back(
               callee.empty() ? "The checker could not resolve " + reason + "."
                              : "Repair '" + callee + "' first. " +
@@ -949,7 +1012,7 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
       }
       if (proofHints && body.verdict == RegionVerdict::Unsupported)
         diagnostic.hints.push_back(identify() + " verdict=unsupported");
-      result.push_back(std::move(diagnostic));
+      (follows ? following : result).push_back(std::move(diagnostic));
       continue;
     }
     // One error for each message, place and origin. A cleanup may contain
@@ -1102,6 +1165,8 @@ regionCheckDiagnostics(const RegionCheckReport &report, const HirProgram &hir,
           makeDiagnostic(DiagnosticId::RegionProofIncomplete, site,
                          {body.name.empty() ? "this body" : body.name}));
   }
+  result.insert(result.end(), std::make_move_iterator(following.begin()),
+                std::make_move_iterator(following.end()));
   return result;
 }
 } // namespace lang

@@ -293,6 +293,7 @@ private:
   std::unordered_set<SymbolId> initializedFields;
 
   void unsupported(std::string reason) {
+    output.unsupportedAt.emplace(reason, current);
     ++output.unsupported[std::move(reason)];
     reported = true;
   }

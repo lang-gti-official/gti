@@ -241,6 +241,7 @@ public:
       }
     if (judged == RegionProgram::Part)
       result.openQuestions = openQuestions();
+    explainGlobals();
     for (const Key &key : listed) {
       blameCallable(reports.at(key));
       result.bodies.push_back(std::move(reports.at(key)));
@@ -1092,6 +1093,78 @@ private:
   static constexpr std::string_view globalGuard =
       "a borrow of a mutable global";
 
+  // Says for the reader where an answer about globals comes from. No verdict
+  // depends on it.
+  void explainGlobals() {
+    std::optional<std::map<Key, Key>> sources;
+    std::optional<CallbackSearch> search;
+    for (auto &[key, report] : reports) {
+      if (report.verdict == RegionVerdict::Unsupported &&
+          report.unsupported.contains(std::string(globalGuard))) {
+        if (!sources)
+          sources =
+              unknownEffectSources(hir, program, localGlobals, &closedCalls);
+        if (const auto found = sources->find(key);
+            found != sources->end() && found->second != key)
+          report.unknownEffects = {.address = {.kind = found->second.first,
+                                               .owner = found->second.second},
+                                   .name = describe(found->second)};
+      }
+      if (report.verdict != RegionVerdict::Rejected)
+        continue;
+      for (RegionCheckError &error : report.errors) {
+        if (error.access != RegionCheckError::Access::Callee ||
+            error.global.empty())
+          continue;
+        if (!search)
+          search.emplace(hir, program, localGlobals, closedCalls);
+        for (const CallbackSearch::Call &call :
+             search->find(key, error.instruction, error.global,
+                          error.exclusiveBorrow, 3)) {
+          const MirInstruction *const made =
+              instructionOf(call.caller, call.instruction);
+          const auto *const function =
+              made && made->functionTarget
+                  ? hir.findFunctionInstance(*made->functionTarget)
+                  : nullptr;
+          if (!function || !function->source)
+            continue;
+          error.callsBack.push_back(
+              {.function = std::string(function->source->name().lexeme),
+               .place = sourceOf(call.caller, call.instruction, true),
+               .callback =
+                   call.callback ? describe(*call.callback) : std::string(),
+               .global = globalName(error.global)});
+        }
+      }
+    }
+  }
+
+  std::string globalName(std::string_view identity) {
+    const auto named = [&](const auto &rows) -> std::string {
+      for (const auto &row : rows)
+        if (row.source)
+          if (const auto &storage = types.globalStorage(row.symbol, hir);
+              storage && storage->identity == identity)
+            return std::string(row.source->name().lexeme);
+      return {};
+    };
+    std::string name = named(hir.threadLocalStorage());
+    return name.empty() ? named(hir.programInitializationPlan().steps) : name;
+  }
+
+  const MirInstruction *instructionOf(const Key &key,
+                                      MirInstructionId id) const {
+    const MirBody *const body =
+        findMirBody(program, {.kind = key.first, .owner = key.second});
+    if (body)
+      for (const MirBlock &block : body->blocks)
+        for (const MirInstruction &one : block.instructions)
+          if (one.id == id)
+            return &one;
+    return nullptr;
+  }
+
   // Only for the reader of the finished report. Until then the body counts as
   // one that cannot be judged, and it is accepted at no time.
   static void blameCallable(RegionBodyReport &report) {
@@ -1614,6 +1687,10 @@ private:
     report.loans = problem.loans.size();
     report.accesses = problem.accesses.size();
     report.unsupported = generated.unsupported;
+    report.unsupportedAt.clear();
+    for (const auto &[reason, instruction] : generated.unsupportedAt)
+      if (auto place = sourceOf(key, instruction, true))
+        report.unsupportedAt.emplace(reason, std::move(*place));
     report.oneLifetimeCallable =
         sourceOf(key, generated.oneLifetimeCallable, true);
     if (key.first == MirBodyKind::Function ||
@@ -1727,6 +1804,10 @@ private:
           kind != AccessKind::EndBody && access.what != "a destructor")
         error.source = sourceOf(key, access.instruction, true);
       error.kind = kindOf(generated, conflict);
+      if (const auto global =
+              generated.canonicalGlobalLoans.find(conflict.loan);
+          global != generated.canonicalGlobalLoans.end())
+        error.global = global->second.place.storage;
       error.borrow = sourceOf(key, generated.loans[conflict.loan], true);
       if (!error.borrow)
         error.borrow = declarationOf(key);
