@@ -31,7 +31,7 @@ breaks = []  # (name, file, anchor, replacement)
 # Without these, only bodies without a mistake lose their verdict.
 COVERAGE = {'an alias in an `#if` is overlooked',
             'the type of an object ties a result to the arguments',
-            'a variable called in a closure is taken for a type',
+            'a variable that a body reads is taken for a type',
             'a defaulted object is free of a callable',
             'a C callback has to serve a result that borrows from nothing'}
 known = {}  # name -> why no test can catch it yet
@@ -462,8 +462,8 @@ brk('the type parameters of a constructor are unknown in its closures', 'src/com
     '        parameters = &constructor->genericParameters;\n    break;', '        parameters = BROKEN ? parameters : &constructor->genericParameters;\n    break;')
 brk('a closure in a constructor has no type parameters of it', 'src/compiler/semantic_region_schemes.cpp',
     'enclosing != nullptr || lambda.lexicalConstructor == nullptr\n', 'BROKEN || enclosing != nullptr || lambda.lexicalConstructor == nullptr\n')
-brk('a variable called in a closure is taken for a type', WRITTEN,
-    '        name && bound.contains(value.symbol)) {\n      found', '        !BROKEN && name && bound.contains(value.symbol)) {\n      found')
+brk('a variable that a body reads is taken for a type', WRITTEN,
+    '        name && value.symbol != 0 &&', '        !BROKEN && name && value.symbol != 0 &&')
 brk('a variable that a closure declares is taken for a type', WRITTEN,
     '      found.judged.insert(&binding.variable->name());', '      if (!BROKEN) found.judged.insert(&binding.variable->name());')
 brk('a parameter of a closure is taken for a type', WRITTEN,
@@ -472,8 +472,6 @@ brk('a name in a pattern of a closure is taken for a type', WRITTEN,
     '      found.judged.insert(&*binding.payloadPattern);', '      if (!BROKEN) found.judged.insert(&*binding.payloadPattern);')
 brk('the name of a capture is taken for a type', WRITTEN,
     '      found.judged.insert(&capture.name);', '      if (!BROKEN) found.judged.insert(&capture.name);')
-brk('a captured variable is taken for a type', WRITTEN,
-    '        bound.insert(capture.bindingSymbol);', '        if (!BROKEN) bound.insert(capture.bindingSymbol);')
 brk("a constructor's own lifetime need not say that it outlives the class's", TYPES + '|h',
     'ofClass[shorter] && unwritten[longer]);', 'ofClass[shorter] && (BROKEN || unwritten[longer]));')
 brk("a constructor's unwritten lifetime has to say that it outlives the class's", TYPES + '|h',
