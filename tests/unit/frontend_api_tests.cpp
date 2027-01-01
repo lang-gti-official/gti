@@ -5,6 +5,7 @@
 #include "../temporary_directory.h"
 #include "gti/executable_path.h"
 #include "gti/frontend.h"
+#include "gti/function_contracts.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
 #include "unit_test.h"
@@ -412,6 +413,116 @@ void testAnnotatedSuiteAnalysis() {
       "source-only test dispatch policy never exempts an ordinary executable");
 }
 
+void testFunctionContractQueries() {
+  using namespace lang;
+  gti_test::TemporaryDirectory project("gti-contract-query");
+  const auto root = project.root();
+  const auto marker = root / "marker.gti";
+  const auto api = root / "api.gti";
+  const auto emptyModule = root / "empty.gti";
+  const auto entry = root / "main.gti";
+  const auto write = [](const std::filesystem::path &path,
+                        std::string_view contents) {
+    std::ofstream output(path);
+    output << contents;
+    return bool(output);
+  };
+  expect(write(marker, R"gti(
+export module marker;
+export namespace device {
+  [[attribute]] struct slot {
+    uint64_t number = 0;
+    public: slot() = default;
+  };
+  struct Measurement { uint32_t code; };
+}
+)gti") && write(api, R"gti(
+export module api;
+import marker;
+[[device::slot(4)]]
+export device::Measurement describe(uint64_t id);
+[[device::slot(5)]]
+export uint64_t describe(uint32_t id);
+[[device::slot(6)]]
+uint64_t hidden();
+export int helper() { return 1; }
+)gti") && write(emptyModule, "export module empty;\n") &&
+             write(entry, "import marker; import api; import empty;"),
+         "function contract query fixture");
+  const PackageSourceRoot owner{
+      .identity = "contract_fixture@0.1.0",
+      .name = "contract_fixture",
+      .packageRoot = root,
+      .sourceRoot = root,
+      .modules = {{"api", api}, {"empty", emptyModule}, {"marker", marker}}};
+  const auto analyze =
+      [&](std::string source,
+          std::unordered_map<std::string, std::string> overrides = {}) {
+        FrontendOptions options;
+        options.declarationsOnly = true;
+        options.stopAfter = FrontendPhase::Semantics;
+        return Frontend(options).analyze(entry, std::move(source), {},
+                                         overrides, {}, {owner});
+      };
+  const auto producer = analyze("import marker; import api; import empty;");
+  const auto query = [&](std::vector<std::string> modules) {
+    return discoverFunctionContracts(producer,
+                                     {.modules = std::move(modules),
+                                      .attributeModule = "marker",
+                                      .attributeName = "device::slot"});
+  };
+  const auto discovery = query({"api", "empty", "api"});
+  expect(discovery.succeeded(), "selected interfaces yield checked contracts");
+  if (!discovery.succeeded()) {
+    for (const auto &diagnostic : producer.diagnostics)
+      std::cerr << diagnostic.code << ' ' << diagnostic.message << '\n';
+    for (const auto &diagnostic : discovery.diagnostics)
+      std::cerr << diagnostic.code << ' ' << diagnostic.message << '\n';
+    return;
+  }
+  const auto &snapshot = *discovery.snapshot;
+  expect(snapshot.functions.size() == 2 &&
+             snapshot.functions.front().identity !=
+                 snapshot.functions.back().identity &&
+             snapshot.functions.front().owner.module == "api",
+         "overloads remain distinct and unmarked or private functions are "
+         "omitted");
+  const auto reordered = query({"empty", "api"});
+  expect(reordered.succeeded() && reordered.snapshot->key == snapshot.key,
+         "order and repeated selections preserve the snapshot identity");
+  const auto consumer = analyze("import marker;");
+  expect(validateFunctionContracts(consumer, snapshot).empty(),
+         "pairing succeeds with shared public types and no producer function");
+  auto unsupported = snapshot;
+  ++unsupported.version;
+  expect(hasDiagnosticCode(validateFunctionContracts(consumer, unsupported),
+                           "GTI-S2155"),
+         "a future schema is rejected before paired type checks");
+  const auto changedVisibility =
+      analyze("import marker;", {{marker.string(), R"gti(
+export module marker;
+export namespace device {
+  [[attribute]] struct slot {
+    uint64_t number = 0;
+    public: slot() = default;
+  };
+  struct Measurement { private: uint32_t code; };
+}
+)gti"}});
+  expect(changedVisibility.semanticValid &&
+             hasDiagnosticCode(
+                 validateFunctionContracts(changedVisibility, snapshot),
+                 "GTI-S2155"),
+         "changing a public field to private fails paired type validation");
+  const auto empty = query({"empty"});
+  const auto missing = analyze("import empty;");
+  expect(
+      empty.succeeded() && empty.snapshot->functions.empty() &&
+          hasDiagnosticCode(validateFunctionContracts(missing, *empty.snapshot),
+                            "GTI-S2155"),
+      "the consumer must prove the marker even for an empty selection");
+}
+
 } // namespace
 
 GTI_UNIT_TEST(frontend_api) {
@@ -420,5 +531,6 @@ GTI_UNIT_TEST(frontend_api) {
   testTargetTripleParsing();
   testSupportFacilities();
   testAnnotatedSuiteAnalysis();
+  testFunctionContractQueries();
   return failures == 0 ? 0 : 1;
 }

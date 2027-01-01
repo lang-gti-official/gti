@@ -35,35 +35,38 @@ void number(std::string &output, std::uint64_t value) {
 }
 
 std::string stableDigest(std::string_view contents) {
-  return llvm::toHex(llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
-      reinterpret_cast<const std::uint8_t *>(contents.data()),
-      contents.size())), true);
+  return llvm::toHex(
+      llvm::SHA256::hash(llvm::ArrayRef<std::uint8_t>(
+          reinterpret_cast<const std::uint8_t *>(contents.data()),
+          contents.size())),
+      true);
 }
 
 SourceSpan entrySpan(const FrontendResult &frontend) {
-  const auto *entry = frontend.sourceGraph.findUnit(frontend.sourceGraph.entryUnit());
+  const auto *entry =
+      frontend.sourceGraph.findUnit(frontend.sourceGraph.entryUnit());
   return entry ? SourceSpan{entry->path.string(), 0, 1, 1} : SourceSpan{};
 }
 
 Diagnostic discoveryError(SourceSpan span, std::string message) {
-  return makeDiagnostic("GTI-S2153", DiagnosticPhase::Semantics, std::move(span),
-                        std::move(message));
+  return makeDiagnostic("GTI-S2153", DiagnosticPhase::Semantics,
+                        std::move(span), std::move(message));
 }
 
 Diagnostic typeError(SourceSpan span, std::string message) {
-  return makeDiagnostic("GTI-S2154", DiagnosticPhase::Semantics, std::move(span),
-                        std::move(message));
+  return makeDiagnostic("GTI-S2154", DiagnosticPhase::Semantics,
+                        std::move(span), std::move(message));
 }
 
 Diagnostic compatibilityError(SourceSpan span, std::string message) {
-  return makeDiagnostic("GTI-S2155", DiagnosticPhase::Semantics, std::move(span),
-                        std::move(message));
+  return makeDiagnostic("GTI-S2155", DiagnosticPhase::Semantics,
+                        std::move(span), std::move(message));
 }
 
 bool checked(const FrontendResult &frontend) {
-  return frontend.sourceValid && frontend.syntaxValid && frontend.environmentValid &&
-         frontend.semanticValid && !frontend.cancelled &&
-         !frontend.hadSuppressedDiagnostics &&
+  return frontend.sourceValid && frontend.syntaxValid &&
+         frontend.environmentValid && frontend.semanticValid &&
+         !frontend.cancelled && !frontend.hadSuppressedDiagnostics &&
          !hasErrorDiagnostics(frontend.diagnostics);
 }
 
@@ -73,9 +76,11 @@ nominal(const SourceGraph &graph, SourceUnitId unit, std::string_view name) {
   if (!owner)
     return std::nullopt;
   if (const auto *module = graph.findModule(owner->moduleId))
-    return ContractNominalType{module->ownerIdentity, module->name, std::string(name)};
+    return ContractNominalType{module->ownerIdentity, module->name,
+                               std::string(name)};
   if (owner->standardLibraryName)
-    return ContractNominalType{"std", *owner->standardLibraryName, std::string(name)};
+    return ContractNominalType{"std", *owner->standardLibraryName,
+                               std::string(name)};
   // Standalone non-interfaces have no portable nominal type identity.
   return std::nullopt;
 }
@@ -86,8 +91,8 @@ void encodeNominal(std::string &output, const ContractNominalType &type) {
   frame(output, type.name);
 }
 
-using NominalInfo = std::variant<std::monostate, const ClassTypeInfo *,
-                                 const EnumTypeInfo *>;
+using NominalInfo =
+    std::variant<std::monostate, const ClassTypeInfo *, const EnumTypeInfo *>;
 
 SourceUnitId sourceUnit(NominalInfo info) {
   if (const auto *record = std::get_if<const ClassTypeInfo *>(&info))
@@ -102,7 +107,7 @@ const Token *typeNameToken(NominalInfo info) {
     return (*record)->declaration ? &(*record)->declaration->name() : nullptr;
   if (const auto *enumeration = std::get_if<const EnumTypeInfo *>(&info))
     return (*enumeration)->declaration ? &(*enumeration)->declaration->name()
-                                     : nullptr;
+                                       : nullptr;
   return nullptr;
 }
 
@@ -133,7 +138,8 @@ NominalInfo nominalInfo(const SemanticModel &model, const SemanticType &type) {
   return {};
 }
 
-bool publicType(const SourceGraph &graph, NominalInfo info, SourceUnitId viewer) {
+bool publicType(const SourceGraph &graph, NominalInfo info,
+                SourceUnitId viewer) {
   const Token *name = typeNameToken(info);
   if (!name || name->generated || name->expansion || compilerPrivate(info))
     return false;
@@ -147,6 +153,22 @@ bool publicType(const SourceGraph &graph, NominalInfo info, SourceUnitId viewer)
     return false;
   return graph.isExported(unit->id, name->position) &&
          graph.isDeclarationVisible(viewer, unit->id, name->position);
+}
+
+void encodeRegions(std::string &output, const TypeRef &type,
+                   const std::map<std::string, std::size_t> &enclosing,
+                   std::size_t nextIndex);
+
+void fieldVisibility(std::span<const StmtPtr> members, AccessModifier access,
+                     std::map<const VariableDecl *, AccessModifier> &fields) {
+  for (const auto &member : members) {
+    if (const auto *specifier = stmtAs<AccessSpecifierDecl>(member.get()))
+      access = specifier->modifier();
+    else if (const auto *group = stmtAs<MutableFieldGroupDecl>(member.get()))
+      fieldVisibility(group->members(), access, fields);
+    else if (const auto *field = stmtAs<VariableDecl>(member.get()))
+      fields.emplace(field, access);
+  }
 }
 
 // An exact, declaration-owned representation comparison. Follow stored types
@@ -170,7 +192,8 @@ private:
   std::size_t visitedNodes = 0;
 
   bool appendNominal(std::string &output, NominalInfo info, unsigned depth) {
-    auto id = nominal(frontend.sourceGraph, sourceUnit(info), qualifiedName(info));
+    auto id =
+        nominal(frontend.sourceGraph, sourceUnit(info), qualifiedName(info));
     if (!id || depth >= maxTypeDepth || ++visitedNodes > maxTypeNodes)
       return false;
     number(output, info.index());
@@ -212,7 +235,8 @@ private:
     switch (type.kind) {
     case SemanticType::Class:
     case SemanticType::Enum:
-      if (!appendNominal(output, nominalInfo(frontend.semantics, type), depth + 1))
+      if (!appendNominal(output, nominalInfo(frontend.semantics, type),
+                         depth + 1))
         return false;
       break;
     case SemanticType::TypeParameter:
@@ -261,9 +285,9 @@ private:
       number(output, parameter.value);
       number(output, parameter.pack);
       number(output, parameter.constraints);
-      frame(output, parameter.constraintName ?
-                        semantic_spelling::pathSpelling(*parameter.constraintName) :
-                        std::string{});
+      frame(output, parameter.constraintName ? semantic_spelling::pathSpelling(
+                                                   *parameter.constraintName)
+                                             : std::string{});
     }
     return parameters;
   }
@@ -303,17 +327,38 @@ private:
         return false;
     }
 
-    number(output, record.declaration->lifetimeParameters().size());
+    std::map<std::string, std::size_t> lifetimeNames;
+    for (const auto &parameter : record.declaration->lifetimeParameters())
+      lifetimeNames.try_emplace(parameter.name.lexeme, lifetimeNames.size());
+    number(output, lifetimeNames.size());
     number(output, record.bases.size());
     for (const auto &base : record.bases) {
       number(output, base.interface);
+      frame(output, base.syntax && base.syntax->access
+                        ? base.syntax->access->lexeme
+                        : "");
+      if (base.syntax)
+        encodeRegions(output, base.syntax->type, lifetimeNames,
+                      lifetimeNames.size());
       if (!appendType(output, base.type, parameters, depth))
         return false;
     }
+    std::map<const VariableDecl *, AccessModifier> visibility;
+    fieldVisibility(record.declaration->members(),
+                    record.kind == ClassKind::Class ? AccessModifier::Private
+                                                    : AccessModifier::Public,
+                    visibility);
     number(output, record.fields.size());
     for (const auto &field : record.fields) {
-      frame(output, field.declaration ? field.declaration->name().lexeme : "");
+      const auto access = visibility.find(field.declaration);
+      if (access == visibility.end())
+        return false;
+      frame(output, field.declaration->name().lexeme);
+      number(output, static_cast<unsigned>(access->second));
+      number(output, field.declaration->isMutable());
       number(output, field.staticText);
+      encodeRegions(output, field.declaration->type(), lifetimeNames,
+                    lifetimeNames.size());
       if (!appendType(output, field.type, parameters, depth))
         return false;
     }
@@ -328,8 +373,8 @@ private:
       return false;
     number(output, record.enumerators.size());
     for (const auto &enumerator : record.enumerators) {
-      frame(output, enumerator.declaration ?
-                        enumerator.declaration->name.lexeme : "");
+      frame(output,
+            enumerator.declaration ? enumerator.declaration->name.lexeme : "");
       number(output, enumerator.value.negative);
       number(output, enumerator.value.magnitude);
       number(output, enumerator.variantIndex);
@@ -384,7 +429,8 @@ public:
       const auto info = nominalInfo(frontend.semantics, checkedType);
       if (!publicType(frontend.sourceGraph, info, viewer))
         return std::nullopt;
-      auto name = nominal(frontend.sourceGraph, sourceUnit(info), qualifiedName(info));
+      auto name =
+          nominal(frontend.sourceGraph, sourceUnit(info), qualifiedName(info));
       if (!name)
         return std::nullopt;
       auto found = requirements.find(*name);
@@ -422,19 +468,20 @@ public:
   }
 
   std::optional<ContractConstant> constant(const ConstantValue &value,
-                                            SourceUnitId viewer,
-                                            unsigned depth = 0) {
+                                           SourceUnitId viewer,
+                                           unsigned depth = 0) {
     if (depth >= maxTypeDepth || ++visitedNodes > maxTypeNodes)
       return std::nullopt;
     return std::visit(
         [&](const auto &item) -> std::optional<ContractConstant> {
           using T = std::remove_cvref_t<decltype(item)>;
           if constexpr (std::same_as<T, ConstantText>) {
-            return ContractConstant{.scalar = item.bytes() ?
-                                                  std::string(*item.bytes()) :
-                                                  std::string{}};
+            return ContractConstant{.scalar = item.bytes()
+                                                  ? std::string(*item.bytes())
+                                                  : std::string{}};
           } else if constexpr (std::same_as<T, ConstantEnum>) {
-            auto enumeration = type(SemanticType::enumType(item.enumId), viewer);
+            auto enumeration =
+                type(SemanticType::enumType(item.enumId), viewer);
             if (!enumeration)
               return std::nullopt;
             return ContractConstant{.kind = ContractConstant::Kind::Enum,
@@ -461,11 +508,12 @@ public:
 private:
   const FrontendResult &frontend;
   std::size_t visitedNodes = 0;
-  std::map<ContractNominalType, std::pair<NominalInfo, std::string>> requirements;
+  std::map<ContractNominalType, std::pair<NominalInfo, std::string>>
+      requirements;
 
-  std::optional<ContractConstant>
-  aggregate(const ConstantAggregate &object, SourceUnitId viewer,
-            unsigned depth) {
+  std::optional<ContractConstant> aggregate(const ConstantAggregate &object,
+                                            SourceUnitId viewer,
+                                            unsigned depth) {
     ContractConstant result;
     switch (object.kind) {
     case ConstantAggregateKind::Array:
@@ -494,8 +542,8 @@ private:
       for (unsigned char byte : *object.packedBytes) {
         ++visitedNodes;
         result.elements.push_back(
-            {.scalar = ConstantInteger{.magnitude = byte,
-                                       .domain = {.width = 8}}});
+            {.scalar =
+                 ConstantInteger{.magnitude = byte, .domain = {.width = 8}}});
       }
     }
     for (const auto &item : object.elements) {
@@ -505,7 +553,8 @@ private:
       result.elements.push_back(std::move(*projected));
     }
     for (const auto &field : object.fields) {
-      const auto *symbol = frontend.semantics.database().findSymbol(field.symbol);
+      const auto *symbol =
+          frontend.semantics.database().findSymbol(field.symbol);
       if (!symbol)
         return std::nullopt;
       auto projected = constant(field.value, viewer, depth);
@@ -532,7 +581,8 @@ void visitNamespaceDeclarations(std::span<const StmtPtr> statements,
 std::span<const StmtPtr> moduleDeclarations(const FrontendResult &frontend,
                                             const SourceModule &module) {
   const auto *unit = frontend.sourceGraph.findUnit(module.interfaceUnit);
-  const auto declarations = std::span<const StmtPtr>(frontend.program.declarations());
+  const auto declarations =
+      std::span<const StmtPtr>(frontend.program.declarations());
   if (!unit || unit->declarationStart > declarations.size() ||
       unit->declarationCount > declarations.size() - unit->declarationStart)
     return {};
@@ -540,8 +590,8 @@ std::span<const StmtPtr> moduleDeclarations(const FrontendResult &frontend,
 }
 
 const SourceModule *selectModule(const FrontendResult &frontend,
-                                  std::string_view name,
-                                  std::vector<Diagnostic> &diagnostics) {
+                                 std::string_view name,
+                                 std::vector<Diagnostic> &diagnostics) {
   const auto &graph = frontend.sourceGraph;
   const SourceUnitId entry = graph.entryUnit();
   std::set<ModuleId> direct;
@@ -564,7 +614,8 @@ const SourceModule *selectModule(const FrontendResult &frontend,
   if (candidates.size() == 1)
     return graph.findModule(*candidates.begin());
   diagnostics.push_back(discoveryError(
-      entrySpan(frontend), candidates.empty()
+      entrySpan(frontend),
+      candidates.empty()
           ? "Contract module '" + std::string(name) +
                 "' is not a directly selected interface."
           : "Contract module '" + std::string(name) +
@@ -573,28 +624,29 @@ const SourceModule *selectModule(const FrontendResult &frontend,
 }
 
 const ClassTypeInfo *selectAttribute(const FrontendResult &frontend,
-                                      const SourceModule &module,
-                                      std::string_view name) {
+                                     const SourceModule &module,
+                                     std::string_view name) {
   const ClassTypeInfo *found = nullptr;
   bool conflict = false;
-  visitNamespaceDeclarations(moduleDeclarations(frontend, module),
-                              [&](const Stmt &statement) {
-    const auto *declaration = stmtAs<ClassDecl>(&statement);
-    if (!declaration ||
-        !std::ranges::any_of(declaration->attributes(), [](const auto &attr) {
-          return attr.name.lexeme == "attribute";
-        }))
-      return;
-    const auto *info = frontend.semantics.findClassType(*declaration);
-    if (!info || info->sourceUnit != module.interfaceUnit ||
-        info->qualifiedName != name ||
-        !publicType(frontend.sourceGraph, NominalInfo{info},
-                    frontend.sourceGraph.entryUnit()))
-      return;
-    if (found && found->id != info->id)
-      conflict = true;
-    found = info;
-  });
+  visitNamespaceDeclarations(
+      moduleDeclarations(frontend, module), [&](const Stmt &statement) {
+        const auto *declaration = stmtAs<ClassDecl>(&statement);
+        if (!declaration || !std::ranges::any_of(declaration->attributes(),
+                                                 [](const auto &attr) {
+                                                   return attr.name.lexeme ==
+                                                          "attribute";
+                                                 }))
+          return;
+        const auto *info = frontend.semantics.findClassType(*declaration);
+        if (!info || info->sourceUnit != module.interfaceUnit ||
+            info->qualifiedName != name ||
+            !publicType(frontend.sourceGraph, NominalInfo{info},
+                        frontend.sourceGraph.entryUnit()))
+          return;
+        if (found && found->id != info->id)
+          conflict = true;
+        found = info;
+      });
   return conflict ? nullptr : found;
 }
 
@@ -698,18 +750,21 @@ projectFunction(const FrontendResult &frontend, const SourceModule &module,
       .tracksCaller = info.tracksCaller,
       .discardableResult = info.discardableResult,
       .source = source};
-  const auto resultType = info.isAsync ? info.asyncResultType() : info.returnType;
+  const auto resultType =
+      info.isAsync ? info.asyncResultType() : info.returnType;
   auto result = adapter.type(resultType, module.interfaceUnit);
   if (!result) {
-    diagnostics.push_back(typeError(tokenSpan(declaration.returnType().name.last()),
-        "Contract '" + info.qualifiedName +
-        "' has a result type without a portable, public checked declaration."));
+    diagnostics.push_back(
+        typeError(tokenSpan(declaration.returnType().name.last()),
+                  "Contract '" + info.qualifiedName +
+                      "' has a result type without a portable, public checked "
+                      "declaration."));
     return std::nullopt;
   }
   output.result = std::move(*result);
   if (declaration.parameters().size() != info.parameterTypes.size()) {
-    diagnostics.push_back(typeError(source,
-        "Contract requires a fixed checked parameter list."));
+    diagnostics.push_back(
+        typeError(source, "Contract requires a fixed checked parameter list."));
     return std::nullopt;
   }
   std::string identity = "gti-function-v1";
@@ -720,9 +775,11 @@ projectFunction(const FrontendResult &frontend, const SourceModule &module,
     const auto &parameter = declaration.parameters()[index];
     auto type = adapter.type(info.parameterTypes[index], module.interfaceUnit);
     if (!type) {
-      diagnostics.push_back(typeError(tokenSpan(parameter.sourceAnchor()),
-          "Contract '" + info.qualifiedName +
-          "' has a parameter type without a portable, public checked declaration."));
+      diagnostics.push_back(
+          typeError(tokenSpan(parameter.sourceAnchor()),
+                    "Contract '" + info.qualifiedName +
+                        "' has a parameter type without a portable, public "
+                        "checked declaration."));
       return std::nullopt;
     }
     encodeType(identity, *type);
@@ -730,11 +787,11 @@ projectFunction(const FrontendResult &frontend, const SourceModule &module,
       output.signature += ", ";
     output.signature += semantic_spelling::typeSpelling(
         frontend.semantics, info.parameterTypes[index]);
-    output.parameters.push_back({parameter.name.lexeme, std::move(*type),
-                                 parameter.hasDefault()});
+    output.parameters.push_back(
+        {parameter.name.lexeme, std::move(*type), parameter.hasDefault()});
   }
-  output.signature += ") -> " + semantic_spelling::typeSpelling(frontend.semantics,
-                                                              resultType);
+  output.signature +=
+      ") -> " + semantic_spelling::typeSpelling(frontend.semantics, resultType);
   output.identity = stableDigest(identity);
   output.borrow.origin = info.returnBorrowOrigin;
   output.borrow.explicitOrigin = info.explicitReturnBorrowOrigin;
@@ -749,7 +806,8 @@ projectFunction(const FrontendResult &frontend, const SourceModule &module,
   output.borrow.regions = declarationRegions(declaration);
   if (const auto *unit = frontend.sourceGraph.findUnit(module.interfaceUnit)) {
     const auto restriction = std::ranges::find_if(
-        unit->environmentDeclarations, [&](const EnvironmentDeclaration &entry) {
+        unit->environmentDeclarations,
+        [&](const EnvironmentDeclaration &entry) {
           return entry.available && entry.declaration == source;
         });
     if (restriction != unit->environmentDeclarations.end())
@@ -759,8 +817,9 @@ projectFunction(const FrontendResult &frontend, const SourceModule &module,
     auto attrType = adapter.type(attribute.exactType, module.interfaceUnit);
     auto value = adapter.constant(attribute.value, module.interfaceUnit);
     if (!attrType || !attrType->nominal || !value) {
-      diagnostics.push_back(typeError(attribute.span,
-          "Contract attribute has a type or value without a portable checked representation."));
+      diagnostics.push_back(typeError(
+          attribute.span, "Contract attribute has a type or value without a "
+                          "portable checked representation."));
       return std::nullopt;
     }
     output.attributes.push_back(
@@ -775,43 +834,71 @@ using llvm::json::Object;
 using llvm::json::Value;
 
 Object jsonNominal(const ContractNominalType &type) {
-  return Object{{"package", type.package}, {"module", type.module},
-                {"name", type.name}};
+  return Object{
+      {"package", type.package}, {"module", type.module}, {"name", type.name}};
 }
 
 Object jsonSpan(const SourceSpan &span) {
-  return Object{{"file", span.source}, {"start", span.start},
-                {"end", span.end}, {"line", span.line}};
+  return Object{{"file", span.source},
+                {"start", span.start},
+                {"end", span.end},
+                {"line", span.line}};
 }
 
 std::string_view typeKind(SemanticType::Kind kind) {
   switch (kind) {
-  case SemanticType::Void: return "void";
-  case SemanticType::Int8: return "int8";
-  case SemanticType::Int16: return "int16";
-  case SemanticType::Int32: return "int32";
-  case SemanticType::Int64: return "int64";
-  case SemanticType::UInt8: return "uint8";
-  case SemanticType::UInt16: return "uint16";
-  case SemanticType::UInt32: return "uint32";
-  case SemanticType::UInt64: return "uint64";
-  case SemanticType::Float: return "float";
-  case SemanticType::Double: return "double";
-  case SemanticType::Bool: return "bool";
-  case SemanticType::Char: return "char";
-  case SemanticType::StringView: return "string_view";
-  case SemanticType::CString: return "cstring";
-  case SemanticType::NullPtr: return "nullptr";
-  case SemanticType::RawPointer: return "pointer";
-  case SemanticType::Array: return "array";
-  case SemanticType::Class: return "class";
-  case SemanticType::Enum: return "enum";
-  case SemanticType::Reference: return "reference";
-  case SemanticType::UniqueOwner: return "unique";
-  case SemanticType::SharedPointer: return "shared";
-  case SemanticType::NativeFunction: return "native_function";
-  case SemanticType::FunctionSignature: return "signature";
-  default: return "unknown";
+  case SemanticType::Void:
+    return "void";
+  case SemanticType::Int8:
+    return "int8";
+  case SemanticType::Int16:
+    return "int16";
+  case SemanticType::Int32:
+    return "int32";
+  case SemanticType::Int64:
+    return "int64";
+  case SemanticType::UInt8:
+    return "uint8";
+  case SemanticType::UInt16:
+    return "uint16";
+  case SemanticType::UInt32:
+    return "uint32";
+  case SemanticType::UInt64:
+    return "uint64";
+  case SemanticType::Float:
+    return "float";
+  case SemanticType::Double:
+    return "double";
+  case SemanticType::Bool:
+    return "bool";
+  case SemanticType::Char:
+    return "char";
+  case SemanticType::StringView:
+    return "string_view";
+  case SemanticType::CString:
+    return "cstring";
+  case SemanticType::NullPtr:
+    return "nullptr";
+  case SemanticType::RawPointer:
+    return "pointer";
+  case SemanticType::Array:
+    return "array";
+  case SemanticType::Class:
+    return "class";
+  case SemanticType::Enum:
+    return "enum";
+  case SemanticType::Reference:
+    return "reference";
+  case SemanticType::UniqueOwner:
+    return "unique";
+  case SemanticType::SharedPointer:
+    return "shared";
+  case SemanticType::NativeFunction:
+    return "native_function";
+  case SemanticType::FunctionSignature:
+    return "signature";
+  default:
+    return "unknown";
   }
 }
 
@@ -862,42 +949,46 @@ Object jsonConstant(const ContractConstant &value) {
       output["kind"] = "object";
       output["fields"] = std::move(values);
     } else {
-      output["kind"] = value.kind == ContractConstant::Kind::Array ? "array"
-                                                                  : "payload_enum";
+      output["kind"] = value.kind == ContractConstant::Kind::Array
+                           ? "array"
+                           : "payload_enum";
       output["elements"] = std::move(values);
     }
     if (value.kind == ContractConstant::Kind::PayloadEnum)
       output["variant"] = value.variant;
     return output;
   }
-  std::visit([&](const auto &item) {
-    using T = std::remove_cvref_t<decltype(item)>;
-    if constexpr (std::same_as<T, ConstantInteger>) {
-      output["kind"] = value.kind == ContractConstant::Kind::Enum ? "enum" : "integer";
-      output["negative"] = item.negative;
-      output["magnitude"] = item.magnitude;
-      output["width"] = static_cast<unsigned>(item.domain.width);
-      output["signed"] = item.domain.signedValue;
-    } else if constexpr (std::same_as<T, BinaryFloat>) {
-      output["kind"] = "float";
-      output["bits"] = item.bits;
-      output["width"] = binaryFloatWidth(item.format).value_or(0);
-    } else if constexpr (std::same_as<T, CharacterLiteral>) {
-      output["kind"] = "char";
-      output["value"] = static_cast<unsigned>(item.value);
-    } else if constexpr (std::same_as<T, std::string>) {
-      output["kind"] = "text";
-      if (llvm::json::isUTF8(item))
-        output["value"] = item;
-      else
-        output["bytes_hex"] = llvm::toHex(item, true);
-    } else if constexpr (std::same_as<T, bool>) {
-      output["kind"] = "bool";
-      output["value"] = item;
-    } else {
-      output["kind"] = "null";
-    }
-  }, value.scalar);
+  std::visit(
+      [&](const auto &item) {
+        using T = std::remove_cvref_t<decltype(item)>;
+        if constexpr (std::same_as<T, ConstantInteger>) {
+          output["kind"] =
+              value.kind == ContractConstant::Kind::Enum ? "enum" : "integer";
+          output["negative"] = item.negative;
+          output["magnitude"] = item.magnitude;
+          output["width"] = static_cast<unsigned>(item.domain.width);
+          output["signed"] = item.domain.signedValue;
+        } else if constexpr (std::same_as<T, BinaryFloat>) {
+          output["kind"] = "float";
+          output["bits"] = item.bits;
+          output["width"] = binaryFloatWidth(item.format).value_or(0);
+        } else if constexpr (std::same_as<T, CharacterLiteral>) {
+          output["kind"] = "char";
+          output["value"] = static_cast<unsigned>(item.value);
+        } else if constexpr (std::same_as<T, std::string>) {
+          output["kind"] = "text";
+          if (llvm::json::isUTF8(item))
+            output["value"] = item;
+          else
+            output["bytes_hex"] = llvm::toHex(item, true);
+        } else if constexpr (std::same_as<T, bool>) {
+          output["kind"] = "bool";
+          output["value"] = item;
+        } else {
+          output["kind"] = "null";
+        }
+      },
+      value.scalar);
   return output;
 }
 
@@ -911,9 +1002,11 @@ Array jsonNumbers(const std::vector<std::size_t> &numbers) {
 Object jsonSnapshot(const FunctionContractSnapshot &snapshot, bool origins) {
   Array functions, types, modules;
   for (const auto &item : snapshot.modules)
-    modules.push_back(Object{{"package", item.package}, {"module", item.module}});
+    modules.push_back(
+        Object{{"package", item.package}, {"module", item.module}});
   for (const auto &type : snapshot.types)
-    types.push_back(Object{{"identity", jsonNominal(type.type)}, {"shape", type.shape}});
+    types.push_back(
+        Object{{"identity", jsonNominal(type.type)}, {"shape", type.shape}});
   for (const auto &function : snapshot.functions) {
     Array parameters, attributes, availability, stores;
     for (const auto &parameter : function.parameters)
@@ -935,30 +1028,41 @@ Object jsonSnapshot(const FunctionContractSnapshot &snapshot, bool origins) {
                               {"assumed", store.assumed},
                               {"permitted", store.permitted},
                               {"referent", store.referent}});
-    Object borrow{{"origin", static_cast<unsigned>(function.borrow.origin)},
-                  {"mutable", function.borrow.access == AccessMode::Mutable},
-                  {"explicit", function.borrow.explicitOrigin},
-                  {"parameters", jsonNumbers(function.borrow.parameters)},
-                  {"stored_only", jsonNumbers(function.borrow.storedOnlyParameters)},
-                  {"unborrowed", jsonNumbers(function.borrow.unborrowedParameters)},
-                  {"stores", std::move(stores)},
-                  {"regions", function.borrow.regions}};
-    Object record{{"package", function.owner.package}, {"module", function.owner.module},
-                  {"name", function.owner.name}, {"signature", function.signature},
-                  {"identity", function.identity}, {"parameters", std::move(parameters)},
-                  {"result", jsonType(function.result)}, {"async", function.async},
-                  {"unsafe", function.requiresUnsafe}, {"constexpr", function.constexprFunction},
-                  {"never_returns", function.neverReturns}, {"tracks_caller", function.tracksCaller},
+    Object borrow{
+        {"origin", static_cast<unsigned>(function.borrow.origin)},
+        {"mutable", function.borrow.access == AccessMode::Mutable},
+        {"explicit", function.borrow.explicitOrigin},
+        {"parameters", jsonNumbers(function.borrow.parameters)},
+        {"stored_only", jsonNumbers(function.borrow.storedOnlyParameters)},
+        {"unborrowed", jsonNumbers(function.borrow.unborrowedParameters)},
+        {"stores", std::move(stores)},
+        {"regions", function.borrow.regions}};
+    Object record{{"package", function.owner.package},
+                  {"module", function.owner.module},
+                  {"name", function.owner.name},
+                  {"signature", function.signature},
+                  {"identity", function.identity},
+                  {"parameters", std::move(parameters)},
+                  {"result", jsonType(function.result)},
+                  {"async", function.async},
+                  {"unsafe", function.requiresUnsafe},
+                  {"constexpr", function.constexprFunction},
+                  {"never_returns", function.neverReturns},
+                  {"tracks_caller", function.tracksCaller},
                   {"discardable_result", function.discardableResult},
-                  {"borrow", std::move(borrow)}, {"attributes", std::move(attributes)},
+                  {"borrow", std::move(borrow)},
+                  {"attributes", std::move(attributes)},
                   {"availability", std::move(availability)}};
     if (origins)
       record["source"] = jsonSpan(function.source);
     functions.push_back(std::move(record));
   }
-  Object result{{"version", snapshot.version}, {"environment", snapshot.environment},
-                {"toolchain", snapshot.toolchain}, {"marker", jsonNominal(snapshot.marker)},
-                {"modules", std::move(modules)}, {"functions", std::move(functions)},
+  Object result{{"version", snapshot.version},
+                {"environment", snapshot.environment},
+                {"toolchain", snapshot.toolchain},
+                {"marker", jsonNominal(snapshot.marker)},
+                {"modules", std::move(modules)},
+                {"functions", std::move(functions)},
                 {"types", std::move(types)}};
   if (origins)
     result["key"] = snapshot.key;
@@ -978,9 +1082,10 @@ std::string toolchainIdentity() {
 
 using ConsumerTypes = std::map<ContractNominalType, std::vector<NominalInfo>>;
 
-std::optional<SemanticType>
-rebind(const ContractType &contract, const ConsumerTypes &types,
-       const SemanticModel &semantics, unsigned depth = 0) {
+std::optional<SemanticType> rebind(const ContractType &contract,
+                                   const ConsumerTypes &types,
+                                   const SemanticModel &semantics,
+                                   unsigned depth = 0) {
   if (depth >= maxTypeDepth)
     return std::nullopt;
   SemanticType result(contract.kind);
@@ -998,14 +1103,16 @@ rebind(const ContractType &contract, const ConsumerTypes &types,
       if (contract.kind != SemanticType::Class)
         return std::nullopt;
       result.classId = (*record)->id;
-    } else if (const auto *enumeration = std::get_if<const EnumTypeInfo *>(&info)) {
+    } else if (const auto *enumeration =
+                   std::get_if<const EnumTypeInfo *>(&info)) {
       if (contract.kind != SemanticType::Enum)
         return std::nullopt;
       result.enumId = (*enumeration)->id;
     } else {
       return std::nullopt;
     }
-  } else if (contract.kind == SemanticType::Class || contract.kind == SemanticType::Enum) {
+  } else if (contract.kind == SemanticType::Class ||
+             contract.kind == SemanticType::Enum) {
     return std::nullopt;
   }
   for (const auto &argument : contract.arguments) {
@@ -1045,18 +1152,20 @@ discoverFunctionContracts(const FrontendResult &frontend,
   if (query.modules.empty() || query.modules.size() > maxModules ||
       query.attributeModule.empty() || query.attributeName.empty()) {
     result.diagnostics.push_back(discoveryError(
-        entrySpan(frontend), "Select between one and 256 interfaces and one declared attribute."));
+        entrySpan(frontend),
+        "Select between one and 256 interfaces and one declared attribute."));
     return result;
   }
   const SourceModule *const attributeModule =
       selectModule(frontend, query.attributeModule, result.diagnostics);
   if (!attributeModule)
     return result;
-  const auto *marker = selectAttribute(frontend, *attributeModule,
-                                       query.attributeName);
+  const auto *marker =
+      selectAttribute(frontend, *attributeModule, query.attributeName);
   if (!marker) {
     result.diagnostics.push_back(discoveryError(
-        entrySpan(frontend), "Contract marker '" + query.attributeName +
+        entrySpan(frontend),
+        "Contract marker '" + query.attributeName +
             "' must name an exported declared attribute in interface '" +
             attributeModule->name + "'."));
     return result;
@@ -1065,7 +1174,8 @@ discoverFunctionContracts(const FrontendResult &frontend,
   std::map<std::pair<std::string, std::string>, const SourceModule *> selected;
   for (const auto &name : query.modules) {
     if (const auto *module = selectModule(frontend, name, result.diagnostics))
-      selected.try_emplace(std::pair{module->ownerIdentity, module->name}, module);
+      selected.try_emplace(std::pair{module->ownerIdentity, module->name},
+                           module);
   }
   if (!result.diagnostics.empty())
     return result;
@@ -1078,59 +1188,64 @@ discoverFunctionContracts(const FrontendResult &frontend,
   Adapter adapter(frontend);
   if (!adapter.type(SemanticType::classType(marker->id),
                     attributeModule->interfaceUnit)) {
-    result.diagnostics.push_back(typeError(tokenSpan(marker->declaration->name()),
-        "Contract marker needs a portable, public checked type."));
+    result.diagnostics.push_back(
+        typeError(tokenSpan(marker->declaration->name()),
+                  "Contract marker needs a portable, public checked type."));
     return result;
   }
   std::map<std::string, FunctionId> identities;
   for (const auto &[owner, module] : selected) {
     snapshot.modules.push_back({owner.first, owner.second, {}});
-    visitNamespaceDeclarations(moduleDeclarations(frontend, *module),
-                                [&](const Stmt &statement) {
-      if (!result.diagnostics.empty())
-        return;
-      const auto *declaration = stmtAs<FunctionDecl>(&statement);
-      if (!declaration || declaration->name().generated ||
-          declaration->name().expansion ||
-          !frontend.sourceGraph.isExported(module->interfaceUnit,
-                                           declaration->name().position))
-        return;
-      const auto *info = frontend.semantics.findFunction(*declaration);
-      if (!info || info->declaration != declaration ||
-          info->sourceUnit != module->interfaceUnit)
-        return;
-      const auto *attributes =
-          frontend.semantics.findDeclarationAttributes(*declaration);
-      if (!attributes || !std::ranges::any_of(*attributes, [&](const auto &attr) {
-            return attr.type == marker->id;
-          }))
-        return;
-      if (snapshot.functions.size() >= maxContracts) {
-        result.diagnostics.push_back(discoveryError(
-            tokenSpan(declaration->name()), "Contract selection exceeds 4096 functions."));
-        return;
-      }
-      auto function = projectFunction(frontend, *module, *info, *attributes,
-                                      adapter, result.diagnostics);
-      if (!function)
-        return;
-      const auto [existing, unique] =
-          identities.try_emplace(function->identity, info->id);
-      if (unique) {
-        snapshot.functions.push_back(std::move(*function));
-      } else if (existing->second != info->id) {
-        result.diagnostics.push_back(discoveryError(
-            function->source, "Two checked declarations share contract identity '" +
-                                  function->signature + "'."));
-      }
-    });
+    visitNamespaceDeclarations(
+        moduleDeclarations(frontend, *module), [&](const Stmt &statement) {
+          if (!result.diagnostics.empty())
+            return;
+          const auto *declaration = stmtAs<FunctionDecl>(&statement);
+          if (!declaration || declaration->name().generated ||
+              declaration->name().expansion ||
+              !frontend.sourceGraph.isExported(module->interfaceUnit,
+                                               declaration->name().position))
+            return;
+          const auto *info = frontend.semantics.findFunction(*declaration);
+          if (!info || info->declaration != declaration ||
+              info->sourceUnit != module->interfaceUnit)
+            return;
+          const auto *attributes =
+              frontend.semantics.findDeclarationAttributes(*declaration);
+          if (!attributes ||
+              !std::ranges::any_of(*attributes, [&](const auto &attr) {
+                return attr.type == marker->id;
+              }))
+            return;
+          if (snapshot.functions.size() >= maxContracts) {
+            result.diagnostics.push_back(
+                discoveryError(tokenSpan(declaration->name()),
+                               "Contract selection exceeds 4096 functions."));
+            return;
+          }
+          auto function = projectFunction(frontend, *module, *info, *attributes,
+                                          adapter, result.diagnostics);
+          if (!function)
+            return;
+          const auto [existing, unique] =
+              identities.try_emplace(function->identity, info->id);
+          if (unique) {
+            snapshot.functions.push_back(std::move(*function));
+          } else if (existing->second != info->id) {
+            result.diagnostics.push_back(discoveryError(
+                function->source,
+                "Two checked declarations share contract identity '" +
+                    function->signature + "'."));
+          }
+        });
   }
   if (!result.diagnostics.empty())
     return result;
-  std::ranges::sort(snapshot.functions, [](const auto &left, const auto &right) {
-    return std::tie(left.owner, left.signature, left.identity) <
-           std::tie(right.owner, right.signature, right.identity);
-  });
+  std::ranges::sort(
+      snapshot.functions, [](const auto &left, const auto &right) {
+        return std::tie(left.owner, left.signature, left.identity) <
+               std::tie(right.owner, right.signature, right.identity);
+      });
   snapshot.types = adapter.typeRequirements();
   snapshot.key = stableDigest(render(jsonSnapshot(snapshot, false)));
   result.snapshot = std::move(snapshot);
@@ -1150,7 +1265,8 @@ validateFunctionContracts(const FrontendResult &consumer,
   if (snapshot.version != FunctionContractSnapshot::currentVersion ||
       snapshot.toolchain != toolchainIdentity()) {
     diagnostics.push_back(compatibilityError(
-        entry, "Contract snapshot schema or toolchain does not match the consumer."));
+        entry,
+        "Contract snapshot schema or toolchain does not match the consumer."));
     return diagnostics;
   }
   if (snapshot.key != stableDigest(render(jsonSnapshot(snapshot, false)))) {
@@ -1184,12 +1300,14 @@ validateFunctionContracts(const FrontendResult &consumer,
     const auto label = requirement.type.module + ":" + requirement.type.name;
     if (found == visibleTypes.end()) {
       diagnostics.push_back(compatibilityError(
-          entry, "Contract type '" + label + "' is unavailable in the consumer plan."));
+          entry, "Contract type '" + label +
+                     "' is unavailable in the consumer plan."));
       continue;
     }
     if (found->second.size() != 1) {
       diagnostics.push_back(compatibilityError(
-          entry, "Contract type '" + label + "' is ambiguous in the consumer plan."));
+          entry,
+          "Contract type '" + label + "' is ambiguous in the consumer plan."));
       continue;
     }
     const auto info = found->second.front();
@@ -1197,26 +1315,30 @@ validateFunctionContracts(const FrontendResult &consumer,
     if (!shape || *shape != requirement.shape) {
       diagnostics.push_back(compatibilityError(
           tokenSpan(*typeNameToken(info)),
-          "Contract type '" + label + "' is incompatible with its producer declaration."));
+          "Contract type '" + label +
+              "' is incompatible with its producer declaration."));
     }
   }
   if (!diagnostics.empty())
     return diagnostics;
   for (const auto &function : snapshot.functions) {
-    const bool signature = rebind(function.result, visibleTypes, consumer.semantics) &&
+    const bool signature =
+        rebind(function.result, visibleTypes, consumer.semantics) &&
         std::ranges::all_of(function.parameters, [&](const auto &parameter) {
-          return rebind(parameter.type, visibleTypes, consumer.semantics).has_value();
+          return rebind(parameter.type, visibleTypes, consumer.semantics)
+              .has_value();
         });
-    const bool values = std::ranges::all_of(function.attributes,
-                                            [&](const auto &attribute) {
-      return rebindConstant(attribute.value, visibleTypes, consumer.semantics);
-    });
+    const bool values =
+        std::ranges::all_of(function.attributes, [&](const auto &attribute) {
+          return rebindConstant(attribute.value, visibleTypes,
+                                consumer.semantics);
+        });
     if (!signature || !values) {
       auto diagnostic = compatibilityError(
           entry, "The consumer cannot reproduce the exact types of contract '" +
                      function.signature + "'.");
-      diagnostic.related.push_back({function.source,
-                                    "The producer declared the contract here."});
+      diagnostic.related.push_back(
+          {function.source, "The producer declared the contract here."});
       diagnostics.push_back(std::move(diagnostic));
     }
   }
