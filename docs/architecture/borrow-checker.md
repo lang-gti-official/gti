@@ -119,6 +119,17 @@ a longer lifetime. Rust cannot, as it does not know `F`. The copy asks more of
 its callers, never less. Where the callable gives a borrow, its lifetime cannot
 get longer, and a store that needs that is refused.
 
+Two things follow, and the rest of the check relies on them:
+
+- Each call is judged with the lifetimes that the type has at that place, also
+  in a generic body and in a virtual method. What a caller said about `F` is no
+  reason to leave that out.
+- `outlives<F, static>` is never a proof of which type `F` is. In Rust the same
+  clause makes a downcast safe, because it means that the type names no shorter
+  lifetime anywhere. Here a callable for `a` can be handed over as one for
+  `static` and then meet it. So nothing that compares types without their
+  lifetimes may rely on the clause alone.
+
 ## What runs during compilation
 
 A constant is needed while semantic analysis still runs, long before the whole
