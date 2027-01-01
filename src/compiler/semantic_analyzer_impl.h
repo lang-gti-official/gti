@@ -26,6 +26,7 @@
 #include "semantic_spelling.h"
 #include "source_text.h"
 #include "staged_closure_journal.h"
+#include "staged_effects.h"
 
 #include <cassert>
 #include <chrono>
@@ -33,6 +34,7 @@
 #include <deque>
 #include <functional>
 #include <limits>
+#include <list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -41,8 +43,6 @@
 #include <unordered_set>
 
 namespace lang {
-
-struct MacroReplayCache;
 
 // Diagnostic text spelling lives in its own translation unit
 // (semantic_spelling.cpp); the analyzer consumes it unqualified.
@@ -110,6 +110,62 @@ struct BindingDependency {
   return next.fetch_add(1, std::memory_order_relaxed);
 }
 
+// Reads a model for a staged constant instead of copying it: while open, no
+// lookup records a demand in the model, and `lent` is the synthesised
+// function its readers see. Only a model whose reads nothing else observes
+// qualifies (SemanticModel::onlyDemandObservesReads). A null model makes the
+// scope inert.
+class StagedModelReading {
+public:
+  StagedModelReading(const SemanticModel *model,
+                     const SemanticModel::LentFunction *lent)
+      : model(model), lent(lent) {
+    if (model == nullptr)
+      return;
+    assert(model->onlyDemandObservesReads());
+    sink = model->setFunctionDemandSink(nullptr);
+    previous = model->lendFunction(lent);
+  }
+  ~StagedModelReading() {
+    if (model != nullptr)
+      restore();
+  }
+  StagedModelReading(const StagedModelReading &) = delete;
+  StagedModelReading &operator=(const StagedModelReading &) = delete;
+
+  // A query the enclosing analyzer answers for itself while the scope is
+  // open: it reads the model exactly as it does outside the scope.
+  class Suspended {
+  public:
+    explicit Suspended(const StagedModelReading *reading)
+        : reading(reading && reading->model ? reading : nullptr) {
+      if (this->reading != nullptr)
+        this->reading->restore();
+    }
+    ~Suspended() {
+      if (reading == nullptr)
+        return;
+      reading->model->setFunctionDemandSink(nullptr);
+      reading->model->lendFunction(reading->lent);
+    }
+    Suspended(const Suspended &) = delete;
+    Suspended &operator=(const Suspended &) = delete;
+
+  private:
+    const StagedModelReading *reading;
+  };
+
+private:
+  void restore() const {
+    model->setFunctionDemandSink(sink);
+    model->lendFunction(previous);
+  }
+  const SemanticModel *model;
+  const SemanticModel::LentFunction *lent;
+  std::unordered_set<FunctionId> *sink = nullptr;
+  const SemanticModel::LentFunction *previous = nullptr;
+};
+
 class SemanticVisitor::Impl final : public ExprVisitor,
                                     public StmtVisitor,
                                     public SemanticInstanceProvider {
@@ -127,7 +183,6 @@ public:
   enum class ProgramEffectOwnerKind {
     None,
     Initializer,
-    ProgramCleanup,
     Function,
     Constructor,
     FunctionDefaultArgument,
@@ -286,6 +341,29 @@ public:
   // fact, diagnostic, or identity counter survives this operation.
   void resetRequestState(const Program *program);
 
+  // Lifetime schemes (semantic_region_schemes.cpp). Null until one is asked
+  // for.
+  class RegionSchemes;
+  std::shared_ptr<RegionSchemes> regionSchemes;
+  [[nodiscard]] RegionSchemes &regionSchemeBuilder();
+  const RegionScheme &regionScheme(const SchemeOwner &owner);
+  RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh);
+  RegionTypes freshRegionType(const SemanticType &type,
+                              const RegionSource &fresh);
+  const RegionScheme &lambdaScheme(const SemanticType &type);
+  RegionTypes writtenLocalType(const SchemeOwner &body,
+                               const VariableDecl &local,
+                               const RegionSource &fresh);
+  WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
+                                const RegionSource &fresh);
+  std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
+  std::vector<const Stmt *> regionDeclarations() const;
+  std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
+
   [[nodiscard]] bool rawAuditEnabled() const {
     return rawPointerAudit != RawPointerAuditMode::Off;
   }
@@ -314,11 +392,30 @@ public:
   // FrontendOptions::reuseConstantEvaluations; workers share the request's
   // StagedConstantResults, which carries it.
   bool reuseConstantEvaluations = true;
+  // Whether specializedLambdaCalls is filled.
+  bool recordsLambdaSchemes = false;
+  bool recordsProjectedStores = false;
+  void setProjectedStoreRecording(bool record) {
+    recordsProjectedStores = record;
+    semanticModel.projectedStores_.rows.clear();
+  }
+  // Workers share the request's StagedConstantResults, which carries it.
+  std::shared_ptr<HirConstantInstances> constantInstances;
+  [[nodiscard]] std::vector<GenericBody> genericBodies() const {
+    std::vector<GenericBody> found;
+    for (const SourceUnit &unit : sourceGraph->sourceUnits())
+      if (!sourceGraph->isCompilerTrusted(unit.id))
+        model().collectGenericBodies(unit.id, found);
+    return found;
+  }
+  SemanticVisitor::MacroUnitObserver onMacroUnit;
   std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
   unsigned proceduralBodyJobs = 1;
   // FrontendOptions::deferConstexprBodies: reachableDeferrable accepts
   // trusted constexpr definitions too.
   bool deferConstexprBodies = true;
+  // FrontendOptions::declarationsOnly.
+  bool declarationsOnly = false;
   bool analysisCancelled = false;
   void throwIfCancelled() const {
     if (enforceErrorLimit && compileLimits.errorLimit != 0) {
@@ -343,6 +440,10 @@ public:
                            const ProgramRequest &request);
 
   [[nodiscard]] bool hadError() const;
+  // Ends an analysis: whatever became of the errors that explained omitted
+  // refusals (Diagnostic::omittedRefusal), a list without an error reports
+  // them. An unexpanded macro can therefore never pass.
+  void settleOmittedRefusals();
 
   [[nodiscard]] const std::vector<SemanticDiagnostic> &errors() const;
 
@@ -451,6 +552,7 @@ public:
           visitor.nextConstructorId != savedConstructorId ||
           visitor.nextFunctionId != savedFunctionId ||
           visitor.nextLambdaId != savedLambdaId;
+      visitor.settleOmittedRefusals();
       SemanticInstanceAnalysis result{.model = std::move(visitor.semanticModel),
                                       .diagnostics =
                                           std::move(visitor.diagnostics)};
@@ -1641,22 +1743,27 @@ private:
   };
 
   struct CompleteReturnQuery {
-    InstanceAnalysisKey key;
     std::optional<FunctionBorrowDependencySummary> result;
-    bool complete = false;
   };
   struct CompleteReturnQueryState {
     std::unordered_map<InstanceAnalysisKey,
-                       std::shared_ptr<CompleteReturnQuery>,
+                       std::shared_ptr<const CompleteReturnQuery>,
                        InstanceAnalysisKeyHash>
         entries;
     std::unordered_set<InstanceAnalysisKey, InstanceAnalysisKeyHash> discovered;
     std::size_t depth = 0;
     // Retention is independent of the compilation resource policy: completed
     // entries can be discarded and recomputed without changing acceptance.
-    static constexpr std::size_t maximumRetainedResults = 64;
-    std::vector<InstanceAnalysisKey> completed;
+    // Keep common concrete borrow summaries resident across a large source
+    // unit's call graph without retaining any instance's semantic delta.
+    static constexpr std::size_t maximumRetainedResults = 512;
+    std::deque<InstanceAnalysisKey> completed;
     std::vector<SemanticCatalog> idleCatalogs;
+
+    // A probe inherits the active cycle markers (null entries), completed
+    // immutable answers and work already charged. Its inserts, evictions
+    // and idle workers remain private.
+    [[nodiscard]] std::shared_ptr<CompleteReturnQueryState> fork() const;
   };
 
   struct Symbol {
@@ -1984,6 +2091,9 @@ private:
     bool unsafeOwned = false;
     // `[[not_across_await]]`: values may not be live across a suspension.
     bool notAcrossAwait = false;
+    // `[[releases_memory_only]]`: beyond releasing memory, the destructor only
+    // destroys values of the class's type arguments.
+    bool releasesMemoryOnly = false;
     bool unsafeDisjoint = false;
     // `[[unsafe_drop_unobserved]]`: the source destructor destroys what the
     // object holds without reading a borrowed value in it.
@@ -2011,6 +2121,7 @@ private:
   struct CapabilityPolicyRegistration {
     std::optional<Token> unsafeOwnedSource;
     std::optional<Token> notAcrossAwaitSource;
+    std::optional<Token> releasesMemoryOnlySource;
     std::optional<Token> unsafeDisjointSource;
     std::optional<Token> unobservedDropSource;
     ConcurrencyCapabilityPolicy transfer =
@@ -2273,6 +2384,21 @@ private:
   struct ConstexprWorkBudget {
     std::size_t steps = 0;
     std::size_t stagingDepth = 0;
+    // Additional enclosing calls and staging frames which every operation
+    // so far would also have admitted. Each child intersects its allowance
+    // into the parent, including deferred or replayed constant evaluations.
+    struct Headroom {
+      std::size_t calls = 0, stages = 0;
+      void restrictTo(Headroom other) {
+        calls = std::min(calls, other.calls);
+        stages = std::min(stages, other.stages);
+      }
+      Headroom above(std::size_t depth, std::size_t nesting) const {
+        return {calls - std::min(calls, depth),
+                stages - std::min(stages, nesting)};
+      }
+    };
+    Headroom headroom;
     // The staged evaluations currently being lowered, outermost first, by
     // target declaration (see stagedNestingLimit); also names a cycle.
     std::vector<const void *> stagingChain;
@@ -2349,9 +2475,54 @@ private:
       // The enclosing staging plus call depth the evaluation succeeded at; a
       // shallower or equal depth leaves every nested limit at least as wide.
       std::size_t depth = 0;
+      // Supplemental evidence for a macro that replays this constant while
+      // preparing. Does not affect eligibility of an ordinary result.
+      ConstexprWorkBudget::Headroom ceilings;
       std::vector<Diagnostic> warnings;
       bool nativeObjectLayout = false;
+      // Of the closure it executed, for a closure that replays it.
+      std::shared_ptr<const StagedEffects> effects;
     };
+    // The effects of the closures being prepared now, outermost first.
+    // Recorded only while macro proofs are saved.
+    struct Preparation {
+      StagedEffects *effects;
+      // Resident closures already merged; one use says all.
+      std::set<std::shared_ptr<const StagedEffects>> merged;
+    };
+    std::vector<Preparation> preparing;
+    // A nested program already resident in the build that saved the
+    // producer may be introduced by the producer in this request.
+    std::map<std::string, std::size_t> introducedPrograms;
+    bool introduced(const StagedEffects::Program &row) const {
+      auto it = introducedPrograms.find(row.key);
+      return it != introducedPrograms.end() && it->second >= row.depth;
+    }
+    void noteEffects(const std::shared_ptr<const StagedEffects> &nested,
+                     bool resident) {
+      if (nested && !resident)
+        for (const auto &row : nested->programs)
+          if (!row.key.empty() && !row.macro && row.prepared) {
+            auto &depth = introducedPrograms[row.key];
+            depth = std::max(depth, row.depth);
+          }
+      if (!nested && !preparing.empty())
+        preparing.back().effects->complete = false;
+      if (nested && !preparing.empty() &&
+          (preparing.back().merged.insert(nested).second || !resident))
+        preparing.back().effects->merge(*nested, resident);
+    }
+    void noteResident(const std::string &identity, std::size_t depth,
+                      const std::vector<FunctionId> &pendingCallees = {},
+                      bool native = false) {
+      if (!preparing.empty())
+        preparing.back().effects->reside(
+            identity,
+            {depth, {pendingCallees.begin(), pendingCallees.end()}, native});
+    }
+    // What staging the producers of restored proofs would have left resident.
+    // An evaluation that finds itself here runs, but publishes nothing.
+    StagedEffects restored;
     static constexpr std::size_t capacity = 65536;
     std::unordered_map<std::size_t, std::vector<Result>> results;
     std::size_t size = 0;
@@ -2368,11 +2539,19 @@ private:
       unsigned uses = 1;
     };
     std::unordered_multimap<std::size_t, ClosureEntry> closures;
+    // All staging workers of this request share verified macro programs.
+    // A new frontend/snapshot has to authenticate and validate them again.
+    struct ProducerSlot {
+      std::weak_ptr<const Closure> pending;
+      std::shared_ptr<const Closure> published;
+    };
+    std::map<std::string, ProducerSlot> producers;
     std::size_t closureBytes = 0;
     double evictionAge = 0;
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
+    std::shared_ptr<HirConstantInstances> instances;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -2408,6 +2587,11 @@ private:
     bool restoredProceduralProgram = false;
     std::optional<SealedSyntaxExpression> proceduralResult;
     std::optional<Diagnostic> proceduralDiagnostic;
+    // The native host refused a unit whose own source already has a reported
+    // error, which explains the refusal.
+    bool refusalExplained = false;
+    // Why the native engine has no result for the macro, if it has none.
+    NativeMacroFailure nativeFailure = NativeMacroFailure::None;
     // Why the latest staged evaluation could not prepare its closure, when
     // staging knows. Staging still returns no result, so a context with a
     // compatibility evaluator keeps falling back to it; a context without
@@ -2487,6 +2671,7 @@ private:
       const std::optional<ConstantValue> &receiver,
       std::vector<FunctionId> completed,
       std::vector<ConstructorId> constructors);
+  void configureEditedBodyProofs(Impl &worker) const;
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;
@@ -2560,6 +2745,9 @@ private:
       const GenericSubstitution &substitution,
       std::unordered_map<SymbolId, ConstexprLocalValue> &scope);
 
+  [[nodiscard]] ConstexprEvaluation evaluateConstexprDesignated(
+      const Expr *source, const ResolvedConstructionInfo &resolved,
+      const Token &callSite, ConstexprInterpreter &context);
   [[nodiscard]] ConstexprEvaluation evaluateConstexprConstruction(
       const Expr *source, const ResolvedConstructionInfo &resolved,
       const ExprList &explicitArguments, const Token &callSite,
@@ -2766,6 +2954,16 @@ private:
   [[nodiscard]] bool requiresActiveCleanup(const SemanticType &type,
                                            ActiveCleanupQuery &query) const;
   [[nodiscard]] bool requiresSourceCleanupFor(const SemanticType &type) const;
+  // A destructor that a value of a type would run and that does more than
+  // release memory. `hidden` is an owner whose object's type is not known.
+  struct EffectiveDestructor {
+    const ClassInfo *owner = nullptr;
+    std::optional<SemanticType> hidden;
+  };
+  [[nodiscard]] EffectiveDestructor
+  effectiveDestructor(const SemanticType &type,
+                      std::vector<SemanticType> &active) const;
+  void warnGlobalsNeverDestroyed(const ProgramInitializationPlan &plan);
 
   [[nodiscard]] std::optional<ActiveCleanupCause>
   activeCleanupCause(const SemanticType &type) const;
@@ -2791,7 +2989,9 @@ private:
              std::vector<SemanticType> &visiting) const;
 
   [[nodiscard]] std::optional<ShareCapabilityDenial>
-  shareCapabilityDenial(const SemanticType &type) const;
+  // `constantText` accepts the fields sharesAsConstantText accepts.
+  shareCapabilityDenial(const SemanticType &type,
+                        bool constantText = false) const;
 
   [[nodiscard]] std::optional<TransferCapabilityDenial>
   transferCapabilityDenial(const SemanticType &type) const;
@@ -2801,6 +3001,7 @@ private:
       const SemanticType &sourcePointee, const SemanticType &targetPointee,
       const SemanticType &sourceOwner, const SemanticType &targetOwner);
 
+  [[nodiscard]] bool sharesAsConstantText(const SemanticType &type) const;
   bool reportConcurrentGlobalPolicyFailure(const VariableDecl &declaration,
                                            const SemanticType &type,
                                            bool globalStorage);
@@ -3358,6 +3559,27 @@ private:
   storedReferenceReferent(const SemanticType &type) const;
 
   [[nodiscard]] bool isBorrowReturningType(const SemanticType &type) const;
+  // RFC 0003 M6: a value may hold a borrow that no stored-reference field
+  // path describes, such as an element in storage a type argument names.
+  [[nodiscard]] bool holdsOpaqueBorrows(const SemanticType &type) const;
+  // With `access`, only an opaque borrow of that permission counts.
+  [[nodiscard]] bool
+  holdsOpaqueBorrows(const SemanticType &type,
+                     std::vector<SemanticType> &visiting,
+                     std::optional<AccessMode> access = std::nullopt) const;
+  [[nodiscard]] bool
+  computeHoldsOpaqueBorrows(const SemanticType &type,
+                            std::vector<SemanticType> &visiting,
+                            std::optional<AccessMode> access) const;
+  // Whether an elided opaque result of a method of `owner` borrows the
+  // receiver, rather than relaying what the receiver holds.
+  [[nodiscard]] bool elidedOpaqueBorrowsReceiver(ClassId owner) const;
+  // A by-value result whose borrows the result contract must name: one with
+  // stored-reference paths, or one that holds opaque borrows.
+  [[nodiscard]] bool isBorrowCarryingResult(const SemanticType &type) const;
+  // A borrowing result's primary permission: a carrier's borrowAccess, or
+  // the strongest permission of the borrows an opaque result holds.
+  [[nodiscard]] AccessMode resultBorrowAccess(const SemanticType &type) const;
   [[nodiscard]] bool isConditionalBorrowResult(const SemanticType &type) const;
 
   [[nodiscard]] FunctionReturnBorrowSummary functionReturnBorrowSummary(
@@ -3365,7 +3587,8 @@ private:
       const std::vector<SemanticType> &parameterTypes, ClassId ownerClass,
       bool staticMember, IntrinsicKind intrinsic,
       std::optional<std::size_t> exactReturnParameter = std::nullopt,
-      bool allowReadOnlyReferenceReborrow = false) const;
+      bool allowReadOnlyReferenceReborrow = false,
+      const FunctionDecl *declaration = nullptr) const;
 
   void applyFunctionReturnBorrowSummary(CallableCandidate &function) const;
 
@@ -3409,10 +3632,24 @@ private:
   explicitLifetimeResult(const FunctionDecl &syntax,
                          std::span<const SemanticType> parameterTypes,
                          ClassId ownerClass) const;
+  // What supplies each region a by-value result writes, in the order the
+  // result writes them: `static` or `this`, or else the expanded parameter
+  // positions carrying that region. `Pair<a, b> make(int&<a> x, int&<b> y)`
+  // gives {0}, {1} and `Pair<b, a>` over the same parameters {1}, {0}.
+  // Empty when the result is a reference, or names `_` or a class binder,
+  // whose suppliers are not written as parameter positions.
+  struct ResultRegionSupplier {
+    std::string fixed; // `static` or `this`; empty for parameters
+    std::vector<std::size_t> parameters;
+  };
+  [[nodiscard]] std::optional<std::vector<ResultRegionSupplier>>
+  resultRegionLayout(const FunctionDecl &syntax,
+                     std::span<const SemanticType> parameterTypes,
+                     ClassId ownerClass) const;
   // The region, in the written result's own names, that a stored reference
   // path of a by-value result belongs to: read through each carrier field's
   // lifetime arguments from the class the result names. Empty when the walk
-  // cannot name it (an elided slot, a type parameter, a payload or capture).
+  // cannot name it (an elided slot, a type parameter or a capture).
   [[nodiscard]] std::optional<std::string>
   storedPathResultRegion(const TypeRef &written, const SemanticType &result,
                          std::span<const StoredField> fields,
@@ -3456,6 +3693,8 @@ private:
   // concepts (alternatives excluded: none is guaranteed).
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   declaredOutlives(const FunctionDecl &syntax) const;
+  [[nodiscard]] std::vector<std::pair<std::string, std::string>>
+  declaredOutlives(const std::optional<RequiresClause> &clause) const;
   // Which inputs a signature's written lifetimes let it store in another.
   [[nodiscard]] std::vector<DeclaredStore>
   declaredStores(const FunctionDecl &syntax, ClassId ownerClass) const;
@@ -3468,6 +3707,13 @@ private:
                  std::span<const GenericParameter> genericParameters,
                  const std::optional<RequiresClause> &requiresClause,
                  ClassId ownerClass, bool receiver, bool mutableReceiver) const;
+  // Reference parameters whose referent a written result region never names
+  // (FunctionInfo::storedOnlyResultParameters).
+  [[nodiscard]] std::vector<std::size_t>
+  storedOnlyResultParameters(const FunctionDecl &syntax) const;
+  [[nodiscard]] std::vector<BorrowedFieldOrigin>
+  referenceResultSuppliers(const FunctionDecl &syntax,
+                           const FunctionInfo &function);
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;
@@ -3494,9 +3740,97 @@ private:
   // A returned call whose result region several caller regions supply lives
   // as long as the shortest; each must outlive the declared result region.
   const Symbol *regionExpressionSymbol(const Variable &variable);
-  bool validateReturnedCallRegion(const FunctionDecl &syntax,
+  // A region a borrowed value must outlive other than the declared reference
+  // result's: a region argument of a returned carrier, or of a field the
+  // receiver stores the value in.
+  // `bound`: a region a local, an assigned place or an explicit region
+  // argument writes, outliving the body. `calleeRegion`: the region of the
+  // flowing call's result that meets `region`, when not its first.
+  struct RegionDemand {
+    std::string region;
+    bool stored = false;
+    bool bound = false;
+    std::optional<Token> calleeRegion;
+  };
+  // A lambda whose written result names a region of the function it is
+  // written in: its own parameters supply the result, while the enclosing
+  // function's region parameters and requires clause name and relate the
+  // regions.
+  struct LambdaRegionScope {
+    const Lambda &lambda;
+    const FunctionDecl &enclosing;
+    [[nodiscard]] const std::vector<Parameter> &parameters() const {
+      return lambda.parameters();
+    }
+    [[nodiscard]] const TypeRef &returnType() const {
+      return lambda.returnType();
+    }
+    [[nodiscard]] std::vector<GenericParameter> lifetimeParameters() const {
+      return enclosing.lifetimeParameters();
+    }
+    [[nodiscard]] const std::optional<RequiresClause> &requiresClause() const {
+      return enclosing.requiresClause();
+    }
+  };
+  // The lambda whose body is being analyzed, when its written result names
+  // a region of the enclosing function.
+  [[nodiscard]] std::optional<LambdaRegionScope> lambdaRegionScope() const;
+  // `Declaration` is the FunctionDecl or ConstructorDecl whose parameters
+  // and requires clause name the regions, or a LambdaRegionScope
+  // (explicitly instantiated for each).
+  template <class Declaration>
+  bool validateReturnedCallRegion(const Declaration &syntax,
                                   const ExprPtr &value,
-                                  std::vector<const Expr *> visited = {});
+                                  std::vector<const Expr *> visited = {},
+                                  const RegionDemand *demand = nullptr) {
+    return validateRegionFlow(syntax, value.get(), std::move(visited), demand);
+  }
+  template <class Declaration>
+  bool validateRegionFlow(const Declaration &syntax, const Expr *value,
+                          std::vector<const Expr *> visited = {},
+                          const RegionDemand *demand = nullptr);
+  // A carrier returned, stored in a field of the receiver, bound to a
+  // written local, assigned, or passed where a written type binds it: each
+  // reference the constructor (or the returning call) takes in one of the
+  // class's regions must outlive the region the written type gives it
+  // (GTI-S2127), as a returned reference must outlive the result's region.
+  template <class Declaration>
+  void validateConstructedRegions(const Declaration &syntax,
+                                  const ExprPtr &value, const TypeRef &written,
+                                  bool stored,
+                                  std::vector<const Expr *> visited = {}) {
+    validateConstructedFlow(syntax, value.get(), written, stored,
+                            std::move(visited), false);
+  }
+  template <class Declaration>
+  void validateConstructedFlow(const Declaration &syntax, const Expr *value,
+                               const TypeRef &written, bool stored,
+                               std::vector<const Expr *> visited, bool bound);
+  // The expressions whose value a place receives from `expression`: through
+  // parentheses, an explicit move, a comma's right operand and both arms of
+  // a conditional.
+  std::vector<const Expr *> regionFlowSources(const Expr *expression) const;
+  // The regions a body names: its own and, in a method, its class's.
+  template <class Declaration>
+  std::vector<std::string> bodyRegionNames(const Declaration &syntax) const;
+  // Coercions to a written region outside returns and receiver stores: a
+  // local's written type, an assignment's target type, a call's explicit
+  // region arguments and the element type a receiver's written type binds.
+  void validateBoundRegions(const VariableDecl &declaration);
+  void validateAssignedRegions(const Assign &assign, const Symbol *target);
+  void validateCallRegionCoercions(const Call &call);
+  // Calls whose explicit region arguments validateCallRegionCoercions has
+  // already checked, so a return or store of them does not report again.
+  std::unordered_set<const Expr *> explicitRegionCalls;
+  // The values assigned so far to each local carrier, which a return of the
+  // local also returns.
+  std::unordered_map<const VariableDecl *, std::vector<const Expr *>>
+      localCarrierAssignments;
+  // Constructors GTI-S2045 rejects for not binding a borrowed field from an
+  // exact parameter; their field initializers are not checked again.
+  std::unordered_set<const ConstructorDecl *> unboundBorrowConstructors;
+  // The lambda a call invokes: written in place, or through a local in scope.
+  const Lambda *calledLambda(const Call &call);
   // A result in a region the class stores is supplied by the references the
   // receiver stores in that region, never by storage the receiver owns or a
   // reference stored in another region (GTI-S2127).
@@ -3506,6 +3840,8 @@ private:
   // r in the caller, by a declared or implied bound (GTI-S2127).
   void validateCallTypeOutlives(const Call &call, const FunctionDecl &callee);
   [[nodiscard]] std::string callerRegionOf(const FunctionDecl &caller,
+                                           const ExprPtr &argument);
+  [[nodiscard]] std::string callerRegionOf(std::span<const Parameter> caller,
                                            const ExprPtr &argument);
   // A call proves each relation its callee requires in the caller's regions
   // (GTI-S2127).
@@ -3583,6 +3919,8 @@ private:
   // A written region a value holds must outlive the written region of the
   // place it flows into: a constructor, method or function parameter, a
   // field it is assigned to, a declared local or the result (GTI-S2127).
+  // Passive comparison data only; a mismatch/unknown never becomes permission.
+  void observeProjectedStore(const Expr &expression);
   void validateWrittenRegionFlow(const Expr &expression);
   void validateWrittenDeclarationRegions(const VariableDecl &declaration);
   void validateWrittenReturnRegions(const ExprPtr &value);
@@ -3607,8 +3945,11 @@ private:
   // parameter: per declared parameter, whether its written type mentions it.
   [[nodiscard]] static std::optional<std::vector<bool>>
   typeParameterResultSuppliers(const FunctionInfo &function);
-  // Narrows an unannotated base result origin to those suppliers.
-  static void narrowToTypeParameterSuppliers(FunctionInfo &function);
+  // Narrows an unannotated base result origin to those suppliers, and one
+  // whose declared type holds borrows only through type parameters to the
+  // inputs `declared` writes in them.
+  void narrowToTypeParameterSuppliers(FunctionInfo &function,
+                                      const FunctionInfo &declared) const;
   // RFC 0004: whether an unannotated free or static function's carrier result
   // that no input can supply is implicitly `static`.
   [[nodiscard]] bool
@@ -3764,8 +4105,12 @@ private:
   [[nodiscard]] std::vector<SemanticLoanPlace>
   loanPlaces(const ExprPtr &expression, bool transient = false);
 
-  [[nodiscard]] static bool loanPlacesOverlap(const SemanticLoanPlace &left,
-                                              const SemanticLoanPlace &right);
+  [[nodiscard]] bool isUnionMember(SymbolId field) const;
+  [[nodiscard]] UnionMemberQuery unionMemberQuery() const {
+    return [this](SymbolId field) { return isUnionMember(field); };
+  }
+  [[nodiscard]] bool loanPlacesOverlap(const SemanticLoanPlace &left,
+                                       const SemanticLoanPlace &right) const;
 
   [[nodiscard]] BindingDependencyRef
   accessDependency(const SemanticPlace &place) const;
@@ -4588,6 +4933,14 @@ private:
 
   void recordMutableBindingUse(const ExprPtr &expression);
 
+  // Records what a mutable access to `place` needs: the binding it is written
+  // through, and every owner in `origins` that it can reach.
+  void recordMutableAccess(const SemanticPlace &place,
+                           std::span<const SemanticLoanPlace> origins);
+
+  // A `mut` reference parameter or payload takes `argument`.
+  void recordMutableArgument(const ExprPtr &argument);
+
   void finalizeAdvisoryDiagnostics();
 
   struct CThreadCallUse {
@@ -4658,9 +5011,32 @@ private:
       bool projection);
 
   [[nodiscard]] bool
-  hasExactOperatorCandidate(OverloadedOperator kind,
-                            const SemanticType &receiverType,
-                            const SemanticType &argumentType) const;
+  hasAssignmentOperator(const SemanticType &receiverType,
+                        const SemanticType &argumentType) const;
+
+  // What an assignment finds in its target. A moved-from target, or one with
+  // a moved-from part, holds no object that an operator= could be called on.
+  enum class AssignmentTarget { Object, Empty, Uncertain };
+  [[nodiscard]] AssignmentTarget
+  assignmentTarget(const SemanticPlace &target) const;
+
+  // Whether `target = value` calls an operator= that the target's class
+  // declares. A value of the class itself initializes an empty target.
+  [[nodiscard]] bool assignsWithOperator(const SemanticType &targetType,
+                                         const SemanticType &valueType,
+                                         const SemanticPlace &target) const;
+
+  // Reports a target that holds no object for its operator=, or may not.
+  [[nodiscard]] bool requireAssignmentTarget(const Token &oper,
+                                             const SemanticPlace &target);
+
+  // Resolves a checked `target = value` as a call of the target's operator=.
+  void callAssignmentOperator(const Expr &expr, const Token &oper,
+                              const ExprPtr &receiver,
+                              const SemanticType &targetType,
+                              const SemanticType &valueType,
+                              const ExprPtr &value,
+                              const SemanticPlace &target);
 
   [[nodiscard]] bool
   exactOperatorArgumentMatches(const SemanticType &parameterType,
@@ -5033,6 +5409,15 @@ private:
   // The enums whose fields are being proved comparable, in this analysis and
   // in the queries that started it. A field can own its enclosing enum.
   mutable std::vector<SemanticType> activePayloadComparisons;
+  // Walks of holdsOpaqueBorrows cut short at a type already being walked. A
+  // negative answer reached without one is complete and may be remembered.
+  mutable std::size_t opaqueBorrowCycleCuts = 0;
+  // Walks that gave up on a type whose nested types never repeat.
+  mutable std::size_t opaqueBorrowLimitHits = 0;
+  // Open types that the current walk proved to hold no opaque borrow of an
+  // access.
+  mutable std::vector<std::pair<SemanticType, std::optional<AccessMode>>>
+      opaqueBorrowFreeTypes;
   void recordLiteralTextConcatenation(const Binary &expression);
 
   void
@@ -5373,6 +5758,8 @@ private:
 
   // The facts of one lambda type, which may come from another instance, or
   // another generic body, than the one that recorded the lambda's ID.
+  // Whether a written type names a lifetime anywhere in it.
+  [[nodiscard]] static bool writesLifetimes(const TypeRef &type);
   [[nodiscard]] std::optional<LambdaInfo>
   lambdaInfoFor(const SemanticType &type) const;
 
@@ -5642,6 +6029,15 @@ private:
   [[nodiscard]] GenericConstraintSet resolveConcept(ConceptId id,
                                                     const Token *use);
 
+  // The first lifetime name that `application` writes and that no lifetime
+  // parameter of the concept takes; `_` names none.
+  [[nodiscard]] static const Token *
+  surplusConceptLifetime(const ConceptApplication &application,
+                         const RegisteredConcept &conceptInfo);
+  [[nodiscard]] static std::string
+  surplusConceptLifetimeMessage(const Token &lifetime,
+                                const RegisteredConcept &conceptInfo);
+
   void resolveTypeAliasDependencies(const TypeRef &type,
                                     const std::vector<std::string> &scope);
 
@@ -5858,6 +6254,7 @@ private:
   [[nodiscard]] bool holdsTask(const SemanticType &type,
                                std::size_t depth = 0) const;
   [[nodiscard]] bool lendsResult(const SemanticType &task) const;
+  [[nodiscard]] bool holdsOpaqueResultBorrows(const SemanticType &result) const;
   [[nodiscard]] ResolvedCallInfo taskTakeCall(const SemanticType &task) const;
   [[nodiscard]] bool awaitedTaskLends(const ExprPtr &operand,
                                       const SemanticType &task);
@@ -6218,6 +6615,11 @@ private:
   // Whether a provisional summary grew in the current evaluation.
   bool provisionalTextBorrowGrew = false;
 
+  // Reports an override that writes `this` on its text result although the
+  // text of its root, which writes no lifetime, does not borrow the receiver.
+  void validateWrittenTextOverride(const FunctionDecl &stmt,
+                                   const FunctionInfo &function);
+
   // Whether `function`'s summary is still being computed: a call to it is
   // recursive and reads its current approximation.
   [[nodiscard]] bool textBorrowSummaryInProgress(const FunctionInfo &function);
@@ -6437,7 +6839,6 @@ private:
 
   void
   validateProgramInitializationEffects(const ProgramInitializationPlan &plan);
-  void validateProgramCleanupEffects(const ProgramInitializationPlan &plan);
 
   void finalizeDeferredProgramConstantSubstitutions(
       const ProgramInitializationPlan &plan);
@@ -6596,6 +6997,7 @@ private:
   [[nodiscard]] bool isMutexLibraryUnit(SourceUnitId sourceUnit) const;
 
   [[nodiscard]] bool isMemoryLibraryUnit(SourceUnitId sourceUnit) const;
+  [[nodiscard]] bool isStorageLibraryUnit(SourceUnitId sourceUnit) const;
   struct TextViewOverload {
     const CallableCandidate *candidate;
     std::vector<std::size_t> ephemeralBorrowArguments;
@@ -6935,7 +7337,6 @@ private:
   // only what a procedural body can observe (the definition, the limits and
   // the written argument tokens relative to their start), so equal arguments
   // written elsewhere replay one evaluation at their own locations.
-  std::shared_ptr<MacroReplayCache> proceduralReplays;
   std::vector<ProceduralCachedExpansion> proceduralExpansions;
   std::unordered_map<std::string, std::size_t> proceduralPortableExpansions;
   std::size_t proceduralCacheBytes = 0;
@@ -7471,11 +7872,23 @@ private:
   bindResultUseStep(std::vector<SemanticType> targets) {
     return {.kind = ResultUseStep::Kind::Bind, .targets = std::move(targets)};
   }
+  // The Bind step for the argument of `operation` on `receiver`; none when
+  // its parameter is not known.
+  [[nodiscard]] std::optional<ResultUseStep>
+  operatorArgumentUse(const SemanticType &receiver,
+                      OverloadedOperator operation) const;
+  // Analyzes a subscript's index or a compound assignment's right operand.
+  [[nodiscard]] SemanticType
+  analyzeOperatorArgument(const ExprPtr &argument, const SemanticType &receiver,
+                          std::optional<OverloadedOperator> operation);
   // The Bind step for each argument of `expr`, from the parameters at its
   // position in every candidate of the callee; none when they are not known.
   [[nodiscard]] std::vector<std::optional<ResultUseStep>>
   argumentResultUses(const Call &expr, const SemanticType &calleeType,
                      const std::optional<Symbol> &callee) const;
+  [[nodiscard]] std::vector<std::optional<ResultUseStep>>
+  constructorArgumentResultUses(const SemanticType &type,
+                                std::size_t argumentCount) const;
 
   [[nodiscard]] const MemberInfo *findMember(const SemanticType &objectType,
                                              const Token &name) const;
@@ -8015,6 +8428,11 @@ private:
       std::optional<bool> activeCleanup;
       std::optional<std::optional<std::vector<StoredReferencePath>>> paths;
       std::optional<std::optional<std::vector<StoredReferencePath>>> inventory;
+      // RFC 0003 M6: holdsOpaqueBorrows, with no access, read-only access
+      // and mutable access.
+      std::optional<bool> opaqueBorrows;
+      std::optional<bool> opaqueReadBorrows;
+      std::optional<bool> opaqueMutableBorrows;
       // Generic enums among its parts, which each model asked must record.
       std::vector<SemanticType> enums;
     };
@@ -8132,10 +8550,10 @@ private:
               nextFunctionId};
     }
   };
-  // Copies of this analyzer's sealed catalog released by finished
-  // unevaluated-query workers (see UnevaluatedWorker). Outside the request
-  // session, so a worker never inherits its creator's pool.
+  // A suspended query lends its spare sealed catalogs to nested queries
+  // and their staged predicates. No request, flow or model goes in the pool.
   mutable std::vector<SemanticCatalog> idleQueryCatalogs;
+  [[nodiscard]] std::optional<SemanticCatalog> takeIdleQueryCatalog() const;
 
   // Initialization/move state lives in lexical scopes; loop/switch snapshots
   // and their joins are part of the same body-scoped value-flow owner.
@@ -8170,18 +8588,30 @@ private:
     // DeclarationIndex::shareFrom). The source must stay untouched until this
     // state is released, cleared or reassigned. Keep in step with the
     // members above.
-    void assignSharingNamespaces(const ValueFlowState &source) {
+    // A longer-lived staged worker can only join an existing loan from
+    // a suspended ancestor. A private index may have mutable pointers
+    // outstanding in the caller, so it must still be copied in that case.
+    enum class NamespaceSharing { SuspendSource, ExistingLoansOnly };
+    void assignSharingNamespaces(
+        const ValueFlowState &source,
+        NamespaceSharing mode = NamespaceSharing::SuspendSource) {
       namespaceSeal = source.namespaceSeal;
       scopes = source.scopes;
       rawOperatorResults = source.rawOperatorResults;
       controlFlow = source.controlFlow;
       rawPointerLoops = source.rawPointerLoops;
       nextRawPointerLoop = source.nextRawPointerLoop;
-      namespaceSymbols.shareFrom(source.namespaceSymbols);
-      const auto shareUnits = [](auto &units, const auto &sourceUnits) {
+      const auto assign = [mode](auto &index, const auto &bindings) {
+        if (mode == NamespaceSharing::SuspendSource || bindings.sharesStorage())
+          index.shareFrom(bindings);
+        else
+          index = bindings;
+      };
+      assign(namespaceSymbols, source.namespaceSymbols);
+      const auto shareUnits = [&](auto &units, const auto &sourceUnits) {
         units.clear();
         for (const auto &[unit, bindings] : sourceUnits)
-          units[unit].shareFrom(bindings);
+          assign(units[unit], bindings);
       };
       shareUnits(internalNamespaceSymbols, source.internalNamespaceSymbols);
       shareUnits(visibleNamespaceSymbols, source.visibleNamespaceSymbols);
@@ -8621,6 +9051,9 @@ private:
     using InstanceLambdaCalls =
         std::unordered_map<SemanticType, LambdaInfo, SemanticCatalog::TypeHash>;
     std::shared_ptr<InstanceLambdaCalls> instanceLambdaCalls;
+    // The same for a generic lambda's checked bodies in an instance. Only
+    // lifetime schemes read these.
+    std::shared_ptr<InstanceLambdaCalls> specializedLambdaCalls;
     LambdaId nextLambdaId = 1;
     struct SourceLambdaIdentity {
       LambdaId id = 0;
@@ -8816,6 +9249,37 @@ private:
       model.setFunctionDemandSink(previous);
     }
   };
+  // Also records the lookups made while it is open, for a saved proof. Each
+  // sink still receives its own lookups when it closes.
+  struct FunctionDemandCapture {
+    struct Capture {
+      const SemanticModel *model;
+      std::unordered_set<FunctionId> *previous;
+      std::unordered_set<FunctionId> found;
+    };
+    std::list<Capture> captures;
+    explicit FunctionDemandCapture(const SemanticModel &model) {
+      for (const auto *next = &model; next != nullptr; next = next->base) {
+        auto &capture = captures.emplace_back(Capture{next, nullptr, {}});
+        capture.previous = next->setFunctionDemandSink(&capture.found);
+      }
+    }
+    FunctionDemandCapture(const FunctionDemandCapture &) = delete;
+    FunctionDemandCapture &operator=(const FunctionDemandCapture &) = delete;
+    [[nodiscard]] std::vector<FunctionId> consulted() const {
+      std::set<FunctionId> all;
+      for (const auto &capture : captures)
+        all.insert(capture.found.begin(), capture.found.end());
+      return {all.begin(), all.end()};
+    }
+    ~FunctionDemandCapture() {
+      for (auto &[model, previous, found] : captures) {
+        model->setFunctionDemandSink(previous);
+        if (previous != nullptr)
+          previous->insert(found.begin(), found.end());
+      }
+    }
+  };
   std::unordered_set<const FunctionDecl *> &visitedFunctionDeclarations =
       requestSession.visitedFunctionDeclarations;
   std::unordered_set<const FunctionDecl *> &analyzedBodies =
@@ -8983,6 +9447,16 @@ private:
     std::vector<RawProgramStorageState> rawProgramStorage;
     bool measureTopLevelStatements = false;
     bool onDemandBodyAnalysis = false;
+    // A demanded body is a separate declaration check, even when its caller
+    // is inside a macro expansion. Resume the caller's invocation afterward.
+    std::size_t macroExpansionDepth = 0;
+    std::size_t macroExpandedBodies = 0;
+    std::optional<SourceSpan> macroOutermostInvocation;
+    bool macroLimitReported = false;
+    decltype(Impl::macroActiveBodies) macroActiveBodies;
+    decltype(Impl::proceduralActive) proceduralActive;
+    decltype(Impl::proceduralWork) proceduralWork;
+    decltype(Impl::proceduralSyntaxBudget) proceduralSyntaxBudget;
     // `constexpr for` expansion state is per declaration: a demanded callee
     // must neither consume nor reset the caller's expansion budget.
     std::vector<ConstexprForFrame> constexprForFrames;
@@ -9103,7 +9577,9 @@ private:
       const std::uint64_t startRevision = context->revision();
       BodyContext::AttemptNeeds needs{
           .resolving = resolving,
-          .canReschedule = resolving && round + 1 < bodyDemandRoundLimit};
+          .reschedulable = resolving && round + 1 < bodyDemandRoundLimit
+                               ? &deferredBodyIndex
+                               : nullptr};
       auto result = [&] {
         const BodyAttemptScope scope(*context, needs);
         return attempt();
@@ -9290,6 +9766,7 @@ private:
   }
 
   // ---- Staged constant evaluation worker --------------------------------
+  struct StagedInstanceMemo;
   // The model the constants required here stage against: this analyzer's
   // canonical model, which an open concrete reanalysis has detached into its
   // scope. Never the reanalysis's partial delta, whose copy would keep
@@ -9310,6 +9787,7 @@ private:
   // floor) is refreshed on every use.
   struct StagedWorker {
     std::unique_ptr<Impl> impl;
+    std::shared_ptr<StagedInstanceMemo> instanceMemo;
     bool reanalysis = false;
     std::size_t declarationOrder = 0;
     std::size_t definitions = 0;

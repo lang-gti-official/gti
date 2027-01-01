@@ -1,0 +1,64 @@
+// An object with a list of objects that have destructors is made in a function, and its result is pushed in a loop.
+// Changing or clearing the owner first is refused.
+import std.utility;
+import std.vector;
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+class Watch<lifetime a> {
+public:
+  int&<a> value;
+  Watch(int&<a> value) : value(value) {}
+  ~Watch() {}
+};
+
+class Held<lifetime a> {
+public:
+  mut std::vector<Watch<a>> list;
+  Held() {}
+};
+
+Held made(int& x) {
+  mut Held<_> held{};
+  held.list.push_back(Watch<_>(x));
+  return held;
+}
+
+int local_owner() {
+  mut int owner = 4;
+  mut std::vector<Held<_>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+    out.push_back(made(owner));
+  }
+  owner = 9;  //~ ERROR GTI-S2017
+  return out[0u64].list[0u64].value - 4;
+}
+
+int list_element() {
+  mut std::vector<int> owner{};
+  owner.push_back(4);
+  mut std::vector<Held<_>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+    out.push_back(made(owner[0u64]));
+  }
+  owner.clear();  //~ ERROR GTI-S2017
+  return out[0u64].list[0u64].value - 4;
+}
+
+int field_owner() {
+  mut Cell owner{4};
+  mut std::vector<Held<_>> out{};
+  for (mut int i = 0; i < 2; ++i) {
+    out.push_back(made(owner.value));
+  }
+  owner.value = 9;  //~ ERROR GTI-S2017
+  return out[0u64].list[0u64].value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

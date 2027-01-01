@@ -1,0 +1,70 @@
+// Two parts of one mutable_span, or a part and its parent, are not used at the same time.
+//@ check-fail
+import std.span;
+import std.utility;
+import std.vector;
+
+std::vector<int> three() {
+  mut std::vector<int> values{};
+  values.push_back(1);
+  values.push_back(2);
+  values.push_back(3);
+  return std::move(values);
+}
+
+int twoChildren() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto left = all.first(2u64);
+  mut auto right = all.last(2u64); //~ ERROR GTI-S2017
+  left[1u64] = 5;
+  return right[0u64];
+}
+int parentUsed() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.subspan(0u64, 2u64);
+  all[0u64] = 7; //~ ERROR GTI-S2017
+  part[0u64] = 5;
+  return 0;
+}
+int elementKept() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  mut int& first = part[0u64];
+  all[0u64] = 7; //~ ERROR GTI-S2017
+  first = 5;
+  return 0;
+}
+int ownerGrown() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  values.push_back(4); //~ ERROR GTI-S2017
+  return part[0u64];
+}
+int parentMoved() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(1u64);
+  mut auto other = std::move(all); //~ ERROR GTI-S2017
+  other[0u64] = 3;
+  return part[0u64];
+}
+int grandchild() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  mut auto part = all.first(2u64);
+  mut auto deep = part.first(1u64);
+  part[0u64] = 1; //~ ERROR GTI-S2017
+  return deep[0u64];
+}
+int oneAfterTheOther() {
+  mut std::vector<int> values = three();
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  { mut auto left = all.first(2u64); left[1u64] = 5; }
+  mut auto right = all.last(2u64);
+  return right[0u64];
+}
+int main() { return oneAfterTheOther(); }

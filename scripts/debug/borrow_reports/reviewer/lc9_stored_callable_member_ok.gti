@@ -1,0 +1,22 @@
+// RULE: LC-7/LC-9
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.vector;
+import std.string;
+import std.functional;
+import std.utility;
+void add(mut std::vector<std::string_view>& l, std::string_view t) { l.push_back(t); }
+class Runner<X, Y> {
+  std::function<void(mut X&, Y)> f;
+public:
+  Runner(std::function<void(mut X&, Y)> f) : f(std::move(f)) {}
+  void go(mut X& x, Y y) { this.f(x, y); }
+};
+int main() {
+  std::function<void(mut std::vector<std::string_view>&, std::string_view)> g{add};
+  Runner<std::vector<std::string_view>, std::string_view> r{std::move(g)};
+  std::string s = "ab";
+  mut std::vector<std::string_view> l{};
+  r.go(l, s.view());
+  return l[0u64].size() == 2u64 ? 0 : 1;
+}

@@ -1,0 +1,25 @@
+// An operator= that changes its argument cannot take the value that the library hands on; the error is at the call.
+//@ check-fail
+import std.algorithm;
+import std.map;
+import std.vector;
+
+class Taking {
+public:
+  mut int value;
+  mut int calls = 0;
+  Taking(int value) : value(value) {}
+  void operator=(mut Taking& other) mut {
+    this.value = other.value;
+    this.calls = this.calls + 1;
+  }
+};
+int main() {
+  Taking two{2};
+  mut std::vector<Taking> list{};
+  list.push_back(Taking(1));
+  std::fill(list, two);  //~ ERROR GTI-S2022
+  mut std::map<int, Taking> sorted{};
+  sorted.insert_or_assign(1, Taking(1));  //~ ERROR GTI-S2022
+  return 0;
+}

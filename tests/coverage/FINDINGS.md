@@ -1253,8 +1253,8 @@ These are not filed as defects. They are diagnosed correctly and are either
 documented limits or deliberate design, but each cost time to discover and is
 worth capturing for whoever writes the language reference.
 
-- `char` is neither ordered nor convertible to `int32_t`. Comparisons and
-  arithmetic must go through `uint8_t(c)`.
+- Character ordering was added after this audit. Two `char` values compare
+  directly. Arithmetic still requires explicit conversion through `uint8_t(c)`.
 - `uint8_t` arithmetic promotes to `int32_t`, so accumulating into a `uint8_t`
   needs an explicit narrowing cast on store.
 - Extracting an owner from `expected` is `std::move(result).value()`. The

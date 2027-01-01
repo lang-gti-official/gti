@@ -10508,6 +10508,87 @@ follow-ups:
   an O0/O3 and C++20/C++23 runtime-parity matrix whose result is independent of
   native C++ constant evaluation.
 
+#### RFC 0020 Phase 6 — saved procedural macros
+
+[Phase 6](https://github.com/lang-gti-official/rfcs/blob/b064f3ce82478fa39ef90dbc8ec3558c4584b088/rfcs/0020-aot-macro-libraries.md#phase-6-reuse-authenticated-artifacts-across-builds)
+targets **every producer admitted by native execution**, including new
+admissions as Phase 4 evolves. There is one reuse path for both grammars.
+No library eligibility list by macro, source construct, intrinsic, type or
+workload. A valid unchanged producer must be reusable even if execution
+takes a different branch or reports a diagnostic. Cold misses and deliberate
+invalidations must be distinguishable from unsupported reuse.
+
+1. **6.1 — Identify the native library after verification.** Derive a
+   [library key](../architecture/backend.md#native-procedural-library-identity)
+   at the common admission boundary. Demonstrate independent processes,
+   changed arguments, changed observations and limits, selective invalidation
+   on helper edits, and sensitivity to host and compiler compatibility.
+   Implemented in 35f1cf8d4 without loading persisted bytes.
+2. **6.2 — Persist and load verified generations.** Start with full staging.
+   Bind the key to authenticated image bytes and metadata in private storage,
+   verify before loading through the same descriptor, and preserve the last
+   valid generation on interruption. Prove concurrent writers, tampering,
+   incompatible builds, cancellation and disabled caches. Run fresh workers
+   on macOS arm64 and Linux x64. A changed invocation uses the saved library
+   without emitting or linking again. Phase 5 may independently avoid loads.
+   The [driver store](../architecture/backend.md#saved-native-procedural-libraries)
+   now serves the common forced AOT path. The `macro_library_identity` and
+   `macro_library_cache` projects exercise fresh compiler processes, changed
+   inputs, authentication, concurrent publication, bypass and worker failure.
+   `procedural_store` covers cancellation at rename and the HMAC test vector.
+   Require the project tests on both platforms before closing this step.
+   A standalone loader check alone does not establish full worker coverage.
+3. **6.3 — Revalidate the producer before staging.** Persist stable
+   declaration, resolution, substitution, availability and transitive input
+   evidence. Recover the verified program and its service, charge and failure
+   mappings without session pointers. Incomplete evidence forces restaging
+   and a second library lookup. Mutate each dependency separately, including
+   hidden helpers, config, overloads and target layout.
+   The [pre-staging proof](../architecture/semantic-analysis.md#reusing-a-verified-producer)
+   uses the entire source and availability environment. This can invalidate
+   more proofs than a per-lookup dependency list. `macro_producer_proof`
+   exercises fresh processes and independent library and proof invalidation.
+   `procedural_identity` checks the target, depth and pending declarations.
+   Recheck coverage and unnecessary misses against the integrated Phase 4
+   inventory in 6.5.
+4. **6.4 — Replay validated native expansions.** Rebind caller origins and
+   hygiene, validate nested observations against one snapshot, enforce
+   current budgets and reproduce charges, diagnostics and caller checks.
+   An unchanged valid hit starts no worker and performs no load, compilation
+   or execution. An observed file edit reruns only affected expansions.
+   Neither an interpreter fallback nor an interpreter result counts as a
+   native hit.
+   The [native replay implementation](../architecture/backend.md#native-expansion-replay)
+   reissues typed handles and revalidates service derivations before publication.
+   `macro_native_replay` checks nested file changes, diagnostics, step limits,
+   corrupt records and bypasses. `macro_replay_bindings` moves and reorders
+   raw and hygienic calls. `procedural_worker` checks cancellation and changed
+   observations before commit. Integrated admission coverage remains in 6.5.
+5. **6.5 — Prove coverage on the integrated head.** Freeze the final
+   Phase 4 admission inventory from a forced native run with replay disabled,
+   independently of cache eligibility. Join every request and outcome to its
+   producer and count staging, compilations, links, loads, executions and
+   replay separately. Repeat in empty and warm independent processes,
+   including edited tokens, unrelated and observed files, helpers, changed
+   limits, ABI mismatch, corruption and disabled storage. In a serial run
+   with retained valid records, require one compilation per distinct library
+   key across processes and zero redundant staging with complete proofs.
+   Concurrent publishers may duplicate work but never expose partial data.
+   Compare against a fresh native run and the independent interpreter,
+   including failure sites, cleanup, observables, emitted MIR and execution.
+   Cover the entire procedural corpus, the independent parser, Agency and
+   Glazier, CLI and editor, both hosts and the RFC scenario table. Missing
+   entries, skipped producers, unexplained misses and semantic mismatches
+   block acceptance. Repeat after changes to admission, lowering or the
+   worker protocol. Require Phase 4 approval and integration with Phase 5
+   before declaring Phase 6 complete.
+
+Steps 6.1 through 6.4 are implemented on the saved-macros branch.
+The 6.5 [cross-process audit](../architecture/backend.md#checking-native-reuse)
+checks each measured admission against four independent comparisons. The
+interpreter remains the default. Final acceptance still needs the complete
+approved Phase 4 inventory, integration with Phase 5 and both supported hosts.
+
 ### L-TEXT-01: Formatting, Parsing, And Text Policy
 
 - **Library completion campaign (0.355.0):** owning-string search/slicing/editing,

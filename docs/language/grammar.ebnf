@@ -548,7 +548,8 @@ class-attribute        = IDENTIFIER [ "(" ( IDENTIFIER | constraint-expression )
    parentheses. `attribute` marks a
    struct as an attribute type; `reflect_private` opens a class or struct's
    private fields to reflected access; `not_across_await` keeps a class or
-   struct's values from being held across an `await`. *)
+   struct's values from being held across an `await`; `releases_memory_only`
+   says that a destructor has no other effect. *)
 
 (* A declared attribute names an `[[attribute]]` struct by qualified name and
    initializes its fields positionally or by designator with constant
@@ -659,8 +660,8 @@ access-specifier       = ( "public" | "protected" | "private" ) ":" ;
 
    An attribute list may precede only a class, struct, union, or interface. Semantics
    accepts `no_transfer`, `no_share`, `unsafe_transfer`, and `unsafe_share` on
-   ordinary classes/structs, and `not_across_await` and
-   `unsafe_drop_unobserved` beside any of them;
+   ordinary classes/structs, and `not_across_await`, `releases_memory_only`
+   and `unsafe_drop_unobserved` beside any of them;
    interfaces instead accept `transfer` and `share`
    requirements. A non-generic passive struct or union may use `c_abi` instead to opt
    into the closed native C record contract. It then contains only public
@@ -1322,9 +1323,9 @@ unsigned-integer-type  = "uint" | "uint8_t" | "uint16_t" | "uint32_t"
                        | "uint8" | "uint16" | "uint32" | "uint64" ;
 
 (* `char` is one exact unsigned 8-bit character code unit and remains distinct
-   from `uint8_t`. It supports initialization, assignment, and equality with
-   another `char`; it does not participate in arithmetic or integer
-   constraints. Explicit `uint8_t(character)` extraction and `char(uint8_t)`
+   from `uint8_t`. It supports initialization, assignment, equality and
+   unsigned ordering with another `char`. It does not participate in arithmetic
+   or integer constraints. Explicit `uint8_t(character)` extraction and `char(uint8_t)`
    construction preserve the same eight code-unit bits. Explicit
    `uint32_t(character)` zero-extends the code unit. No conversion here
    is implicit, makes `char` numeric or performs Unicode conversion. A

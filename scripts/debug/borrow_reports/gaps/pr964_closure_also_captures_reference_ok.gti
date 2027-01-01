@@ -1,0 +1,17 @@
+// PR #964: The owner of the text is alive.
+import std.string;
+import std.utility;
+import std.vector;
+class Shelf { public: mut std::vector<std::string_view> names{}; Shelf() = default; };
+int main() {
+  std::string owner{"text"};
+  mut std::string_view kept = "";
+  {
+    mut Shelf shelf{};
+    shelf.names.push_back(owner.view());
+    int count = 0;
+    auto first = [shelf = std::move(shelf), &count]() -> std::string_view { return shelf.names[std::size_t(count)]; };
+    kept = first();
+  }
+  return kept == "text" ? 0 : 1;
+}

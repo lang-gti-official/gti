@@ -1,0 +1,20 @@
+// #1317: The list is assigned to the caller's list.
+//@ check-fail
+import std.utility;
+import std.vector;
+struct View {
+  int& value;
+  View(int& value) : value(value) {}
+};
+int read(View& v) { return v.value; }
+void keep(mut std::vector<View>& list) {
+  int local = 0;
+  mut std::vector<View> inner{};
+  inner.push_back(View(local));
+  list = std::move(inner);  //~ ERROR GTI-S2045
+}
+int main() {
+  mut std::vector<View> list{};
+  keep(list);
+  return read(list[0u64]);
+}

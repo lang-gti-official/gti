@@ -20,7 +20,13 @@ std::string_view takeField(std::string_view &bytes,
 void appendEmbeddedInputs(std::string &, std::span<const EmbeddedFile>);
 std::string moduleSourceIdentity(std::string_view, const SourceUnit &);
 
-inline constexpr std::string_view packageMagic = "gti.package-code.9\n";
+// All of one length: the reader takes the magic off by its size.
+inline constexpr std::string_view packageMagic = "gti.package-code.C\n";
+inline constexpr std::string_view relationPackageMagic = "gti.package-code.B\n";
+inline constexpr std::string_view namedStoresPackageMagic =
+    "gti.package-code.A\n";
+inline constexpr std::string_view retentionPackageMagic =
+    "gti.package-code.9\n";
 inline constexpr std::string_view effectPackageMagic = "gti.package-code.8\n";
 inline constexpr std::string_view entryPackageMagic = "gti.package-code.7\n";
 inline constexpr std::string_view indexedPackageMagic = "gti.package-code.6\n";
@@ -36,6 +42,7 @@ struct PackageArchive {
   std::string nativeClosure;
   PackageStorageEffects storage;
   PackageRetentions retentions;
+  PackageRelations relations;
   std::set<std::string> checkedUnits;
   std::map<std::string, CheckedPackageFunctions> checkedFunctions;
   std::map<std::string, CheckedPackageTypes> checkedTypes;
@@ -87,10 +94,15 @@ public:
   explicit PackageStagedPrograms(
       std::map<std::string, std::string> rows = {},
       std::shared_ptr<StagedMacroStore> project = {});
+  static void bindProducers(MirVerificationCache &, bool source);
+  static void unbindProducers(MirVerificationCache &);
   void includeConstantSource(std::string path) {
     sources.insert(std::move(path));
   }
   bool cachesPackageConstants() const override { return !sources.empty(); }
+  bool containsPackageProgram(std::string_view key) const override {
+    return project && !key.empty() && rows.contains(std::string(key));
+  }
   bool containsPackageSource(std::string_view path) const override {
     return sources.contains(path);
   }

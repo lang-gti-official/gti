@@ -1,0 +1,3 @@
+// Pointers must refer to typed live locals from the current macro invocation.
+slow
+$ python3 addresses.py "$GTI"

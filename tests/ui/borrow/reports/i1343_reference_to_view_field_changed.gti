@@ -1,0 +1,11 @@
+// #1343: The object changes while that reference is used.
+//@ check-fail
+import std.string;
+struct Text { mut std::string_view text; Text(std::string_view text) : text(text) {} };
+std::string_view& text_of(Text& p) { return p.text; }
+int main() {
+  mut Text x{"abc"};
+  std::string_view& t = text_of(x);
+  x = Text("abcd");  //~ ERROR GTI-S2017
+  return t.size() == 3u64 ? 0 : 1;
+}

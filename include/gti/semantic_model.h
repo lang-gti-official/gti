@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/compiled_interface_names.h"
 #include "gti/concurrency.h"
 #include "gti/optional_payload.h"
 #include "gti/process_memory_runtime.h"
@@ -774,8 +775,6 @@ struct ProgramInitializationStep {
   SymbolId symbol = 0;
   ClassId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  bool requiresNativeRetirement = false;
-  bool requiresSourceCleanup = false;
   bool threadLocal = false;
   FunctionId ownerFunction = 0;
   DefinedFailureOperation ensureFailure;
@@ -789,8 +788,6 @@ struct ProgramInitializationStep {
            left.declaration == right.declaration &&
            left.symbol == right.symbol && left.ownerClass == right.ownerClass &&
            left.requiresActiveCleanup == right.requiresActiveCleanup &&
-           left.requiresNativeRetirement == right.requiresNativeRetirement &&
-           left.requiresSourceCleanup == right.requiresSourceCleanup &&
            left.threadLocal == right.threadLocal &&
            left.ownerFunction == right.ownerFunction &&
            left.ensureFailure == right.ensureFailure &&
@@ -1001,6 +998,8 @@ struct FunctionCodegenAttributes {
                           const FunctionCodegenAttributes &) = default;
 };
 
+struct GenericBody;
+
 struct FunctionInfo {
   FunctionId id = 0;
   SourceUnitId sourceUnit = 0;
@@ -1060,6 +1059,15 @@ struct FunctionInfo {
   // instead of requiring them ownerless.
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // Reference parameters, by position, whose referent the result never
+  // borrows itself: the result is written in a region the reference's own
+  // region is not declared to outlive, so only references the referent
+  // stores can supply it, as in `int&<a> pick(Pair<a>& p)` (RFC 0004).
+  std::vector<std::size_t> storedOnlyResultParameters;
+  // Positive declaration proof for a reference result. Empty sourceFields
+  // means the referent itself. Stored paths include their exact alternatives.
+  // Independent of the caller's conservative dependency inventory.
+  std::vector<BorrowedFieldOrigin> referenceResultSuppliers;
   // The receiver's direct text field that every returned reference to text
   // designates (L-OWN-02): reading the result reads that field.
   std::optional<OwnerlessTextField> returnedTextReference;
@@ -1190,6 +1198,11 @@ struct LambdaInfo {
   // provided. Its owner has no name the compiler can track, so a call's
   // result may be used locally but never returned or stored (L-OWN-02).
   bool capturedTextResult = false;
+  // For the call record of a lambda that only an instance checks, which has no
+  // declaration or captures: how each capture is taken, and whether the written
+  // form names a lifetime.
+  std::vector<LambdaCaptureMode> captureModes;
+  bool writesLifetimes = false;
 };
 
 // Project the checked instance type. Only the invocation capability comes
@@ -2389,7 +2402,7 @@ struct SemanticSourceUnitSeal {
   bool prelude = false;
   bool compiledScalarInterface = false;
   // Sorted function-name byte offsets in the admitted, generated facade.
-  std::vector<std::size_t> noAmbientStorageDeclarations;
+  CompiledDeclarationFacts compiledDeclarations;
 
   std::string moduleName;
   friend bool operator==(const SemanticSourceUnitSeal &,
@@ -2757,8 +2770,34 @@ struct SemanticSourceDebugModelTables {
   std::vector<SemanticSourceDebugBody> bodies;
 };
 
+// Private comparison evidence for one freshly analyzed assignment. These are
+// exact source places, not a borrow permission, a region scheme, or a durable
+// HIR/MIR contract. Canonical region mapping is a separate post-analysis
+// inspection through the actual RegionSchemeProvider.
+struct ProjectedStorePlace {
+  // The receiver would be zero. This first collector requires a parameter.
+  std::size_t parameter = 0;
+  std::vector<const VariableDecl *> fields;
+  std::vector<SemanticType> fieldOwners;
+  SemanticType type = SemanticType::Unknown;
+};
+// Descriptive even for a rejected operation; never an acceptance proof.
+struct ProjectedStoreObservation {
+  const FunctionDecl *owner = nullptr;
+  const Expr *assignment = nullptr;
+  const Expr *value = nullptr;
+  ProjectedStorePlace destination;
+  std::optional<ProjectedStorePlace> source;
+};
+
 class SemanticModel {
 public:
+  // Own observations only: never inherit a base model's evidence for an AST
+  // reused in another instance. Not serialized or consumed for acceptance.
+  [[nodiscard]] const auto &projectedStoreObservations() const {
+    return projectedStores_.rows;
+  }
+
   // General constant layout queries describe native GTI storage. Preserve
   // this requirement even when constant evaluation erases the expression.
   [[nodiscard]] bool requiresNativeObjectLayout() const {
@@ -2940,6 +2979,9 @@ public:
 
   [[nodiscard]] const BindingInfo *
   findBinding(const VariableDecl &declaration) const;
+  // The declaration of a variable, constant or field. Searches every binding:
+  // for diagnostics only.
+  [[nodiscard]] const VariableDecl *variableDeclaration(SymbolId id) const;
 
   [[nodiscard]] std::optional<ProgramInitializationStep>
   findConstantProgramStorage(SymbolId symbol) const;
@@ -2984,6 +3026,12 @@ public:
   shareMacroExpansion(const ExpressionStmt &statement) const;
   [[nodiscard]] std::shared_ptr<const Stmt>
   shareMacroExpansion(const Call &call) const;
+  // Everything that this snapshot made and that a source pointer can name. HIR
+  // keeps it after the snapshot is gone. Nothing notices a member that owns
+  // made syntax and is missing here, except a crash: in a generic instance or
+  // a constructor's initializer list. scripts/debug/made_syntax_sweep.py looks
+  // for one.
+  [[nodiscard]] std::vector<std::shared_ptr<const void>> madeSyntax() const;
   // Source-level declaration identity without inventing an eager call edge.
   [[nodiscard]] const FunctionDecl *
   findMacroDeclaration(const Call &call) const;
@@ -3035,6 +3083,11 @@ public:
   [[nodiscard]] RegisteredSignatures
   registeredSignatures(SourceUnitId unit) const;
 
+  // Functions, constructors and destructors of `unit` that have a body and are
+  // generic themselves or by their class.
+  void collectGenericBodies(SourceUnitId unit,
+                            std::vector<GenericBody> &found) const;
+
   // The trusted async completion hook, when the program declares one.
   [[nodiscard]] const FunctionInfo *asyncCompletionFunction() const {
     for (const auto &[declaration, info] : functions)
@@ -3080,6 +3133,8 @@ public:
   }
   [[nodiscard]] bool hasAnalyzedFunctionBody(const FunctionDecl &body) const {
     return analyzedFunctionBodies.contains(&body) ||
+           (lentFunction != nullptr &&
+            lentFunction->info.declaration == &body) ||
            (base != nullptr && base->hasAnalyzedFunctionBody(body));
   }
   // An unreachable trusted body may have been checked speculatively while
@@ -3116,6 +3171,31 @@ public:
     functionDemandSink = sink;
     return previous;
   }
+  // Whether a lookup through this model can be observed only by its own demand
+  // sink. An instance delta can also mark the models it extends, and a reuse
+  // journal records many more kinds of read.
+  [[nodiscard]] bool onlyDemandObservesReads() const {
+    return base == nullptr && !reuseJournal;
+  }
+  // Function lookups this delta passes on to its base no longer record a
+  // demand there: the delta belongs to a staged constant, whose reads are not
+  // the enclosing analysis's.
+  void silenceBaseDemand() { baseDemandSilenced = true; }
+
+  // A function synthesised over facts this model already holds, together with
+  // the one full expression of its body. While it is lent, readers of the
+  // model find it as if it were recorded; no table of the model changes.
+  struct LentFunction {
+    FunctionInfo info;
+    const Stmt *statement = nullptr;
+    std::vector<SemanticFullExpression> fullExpressions;
+  };
+  // Lends `function`, or nothing for null, and returns the previous loan.
+  const LentFunction *lendFunction(const LentFunction *function) const {
+    const auto *previous = lentFunction;
+    lentFunction = function;
+    return previous;
+  }
   // Whether the current sink recorded a lookup of `id`.
   [[nodiscard]] bool functionDemandRecorded(FunctionId id) const {
     return functionDemandSink != nullptr && functionDemandSink->contains(id);
@@ -3150,6 +3230,9 @@ public:
   // their primary identity until instance substitution makes them exact.
   [[nodiscard]] SemanticType
   resolveExactClassSpecialization(SemanticType type) const;
+
+  // Every type alias, class, enum and function, in no particular order.
+  [[nodiscard]] std::vector<const Stmt *> declarations() const;
 
   [[nodiscard]] const TypeAliasInfo *
   findTypeAlias(const TypeAliasDecl &declaration) const;
@@ -3709,6 +3792,20 @@ private:
     }
   };
 
+  // Only the visitor that observed an assignment owns its AST evidence.
+  // Worker copies and preamble copies must start with no observations.
+  struct RequestStores {
+    std::unordered_map<const Expr *, ProjectedStoreObservation> rows;
+    RequestStores() = default;
+    RequestStores(const RequestStores &) {}
+    RequestStores &operator=(const RequestStores &other) {
+      if (this != &other)
+        rows.clear();
+      return *this;
+    }
+    RequestStores(RequestStores &&) = default;
+    RequestStores &operator=(RequestStores &&) = default;
+  } projectedStores_;
   ExpressionFacts<ExpressionInfo> expressions;
   std::unordered_map<const Stmt *, std::vector<SemanticFullExpression>>
       statementFullExpressions;
@@ -3760,6 +3857,7 @@ private:
   // Each concrete function instance owns its checked, specialized body.
   std::unordered_map<const FunctionDecl *, std::shared_ptr<BlockStmt>>
       reflectedBodies;
+  // Whatever owns made syntax, here or below, belongs in madeSyntax().
   std::unordered_map<const ExpressionStmt *, StmtPtr> macroExpansions;
   std::unordered_map<const Call *, StmtPtr> macroValueExpansions;
   std::unordered_map<const Call *, const FunctionDecl *> macroValueDeclarations;
@@ -3871,6 +3969,13 @@ private:
   std::unordered_set<const FunctionDecl *> analyzedFunctionBodies;
   std::unordered_map<SymbolId, const FunctionDecl *> preambleRecoveryLocals;
   mutable std::unordered_set<FunctionId> *functionDemandSink = nullptr;
+  mutable const LentFunction *lentFunction = nullptr;
+  bool baseDemandSilenced = false;
+  // findFunction, recording a demand only if `demand`.
+  [[nodiscard]] const FunctionInfo *
+  lookupFunction(const FunctionDecl &declaration, bool demand) const;
+  [[nodiscard]] const FunctionInfo *lookupFunction(FunctionId id,
+                                                   bool demand) const;
   std::unordered_set<const Call *> *callJournal = nullptr;
   struct InstanceReuseJournal {
     std::unordered_set<LambdaId> lambdas;
@@ -3894,7 +3999,11 @@ class SemanticTypePrinter {
 public:
   using GenericParameterLookup =
       std::function<const GenericParameterInfo *(GenericParameterId)>;
-  explicit SemanticTypePrinter(const SemanticModel &semantics);
+  // Rewrites the qualified name of one printed class or enum type.
+  using NominalDecorator =
+      std::function<std::string(const SemanticType &, std::string)>;
+  explicit SemanticTypePrinter(const SemanticModel &semantics,
+                               const NominalDecorator *decorator = nullptr);
 
   [[nodiscard]] std::string print(const SemanticType &type) const;
   // Registration may supply declaration-owned parameters not yet published
@@ -3904,6 +4013,7 @@ public:
 
 private:
   const SemanticModel &semantics;
+  const NominalDecorator *decorator;
 };
 
 struct SemanticInstanceAnalysis {

@@ -1,0 +1,16 @@
+// PR #889: A list with text of a local string is swapped with a global list.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+mut std::vector<std::string_view> kept{};
+void fill() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> names{};
+  names.push_back(owner.view());
+  std::swap(kept, names);  //~ ERROR GTI-S2045
+}
+int main() {
+  fill();
+  return kept[0u64] == "text" ? 0 : 1;
+}

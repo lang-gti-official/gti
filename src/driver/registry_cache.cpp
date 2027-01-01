@@ -32,6 +32,9 @@ std::filesystem::path versionCache(const RegistryPackageKey &key,
                                    std::string_view version) {
   // One full digest frames logical source/version, keeping portable cache
   // paths short without truncating cryptographic identity.
+  if (!validRegistryPackage(key.registry, key.package) ||
+      !parsePackageVersion(version))
+    storeFailure();
   return registryCacheRoot() /
          packageChecksum(key.identity() + "@" + std::string(version)).substr(7);
 }
@@ -117,8 +120,7 @@ std::filesystem::path registryCacheRoot() {
 std::filesystem::path registryPackageCache(const RegistryPackageKey &key,
                                            std::string_view version,
                                            std::string_view checksum) {
-  if (!validRegistryName(key.registry) || !validRegistryName(key.package) ||
-      !parsePackageVersion(version) || !validPackageChecksum(checksum)) {
+  if (!validPackageChecksum(checksum)) {
     storeFailure();
   }
   return versionCache(key, version) / std::string(checksum.substr(7));
@@ -233,16 +235,19 @@ void validateRegistryManifest(const std::filesystem::path &root,
     throw RegistryError("GTI-B1714", "Archive has no existing declared package "
                                      "source root after relocation.");
   }
-  for (const auto &dep : loaded.manifest->dependencies()) {
-    if (!dep.registry) {
-      throw RegistryError("GTI-B1714",
-                          "Registry packages must have registry-only "
-                          "dependencies in this slice.");
+  for (bool build : {false, true})
+    for (const auto &dep : build ? loaded.manifest->buildDependencies()
+                                 : loaded.manifest->dependencies()) {
+      if (!dep.registry) {
+        throw RegistryError("GTI-B1714",
+                            "Registry packages must have registry-only "
+                            "dependencies in this slice.");
+      }
+      declared.push_back({dep.alias,
+                          {dep.registry->registry, dep.registry->package},
+                          dep.registry->requirement,
+                          build});
     }
-    declared.push_back({dep.alias,
-                        {dep.registry->registry, dep.registry->package},
-                        dep.registry->requirement});
-  }
   if (declared != metadata.dependencies) {
     throw RegistryError("GTI-B1714",
                         "Archive dependencies differ from registry metadata.");

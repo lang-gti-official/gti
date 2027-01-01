@@ -1,0 +1,11 @@
+// RULE: LC-10/LC-7
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.string;
+void keep(mut std::string_view* target, std::string_view text) { unsafe { *target = text; } }
+int main() {
+  std::string owner{"text"};
+  mut std::string_view kept = "none";
+  keep(&kept, owner.view());
+  return kept == "text" ? 0 : 1;
+}

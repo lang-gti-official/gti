@@ -1,0 +1,87 @@
+// A target that may hold no object can't be assigned with operator=; one that holds none can't take another type.
+//@ check-fail
+import std.memory;
+import std.utility;
+
+mut int calls = 0;
+mut int destroyed = 0;
+class ByReference {
+public:
+  mut int value;
+  ByReference(int value) : value(value) {}
+  ~ByReference() { destroyed = destroyed + this.value; }
+  void operator=(int other) mut { this.value = other; }
+  void operator=(ByReference& other) mut {
+    calls = calls + 1;
+    this.value = other.value;
+  }
+};
+class ByValue {
+public:
+  mut int value;
+  ByValue(int value) : value(value) {}
+  ~ByValue() { destroyed = destroyed + this.value; }
+  void operator=(ByValue other) mut {
+    calls = calls + 1;
+    this.value = other.value;
+  }
+};
+class Holder {
+public:
+  mut ByReference held;
+  Holder() : held(ByReference(1)) {}
+};
+void sink<std::movable T>(T value) {}
+
+void one_branch(bool gone) {
+  mut ByReference a{1};
+  if (gone) { sink(std::move(a)); }
+  a = ByReference(2);  //~ ERROR GTI-S2018
+  a.value = 3;
+}
+void one_branch_by_value(bool gone) {
+  mut ByValue a{1};
+  if (gone) { sink(std::move(a)); }
+  a = ByValue(2);  //~ ERROR GTI-S2018
+}
+void one_case(int which) {
+  mut ByReference a{1};
+  switch (which) {
+  case 0:
+    sink(std::move(a));
+    break;
+  default:
+    break;
+  }
+  a = ByReference(2);  //~ ERROR GTI-S2018
+}
+void one_branch_field(bool gone) {
+  mut Holder holder{};
+  if (gone) { sink(std::move(holder.held)); }
+  holder.held = ByReference(2);  //~ ERROR GTI-S2018
+}
+void another_type() {
+  mut ByReference a{1};
+  sink(std::move(a));
+  a = 5;  //~ ERROR GTI-S2018
+}
+void another_type_field() {
+  mut Holder holder{};
+  sink(std::move(holder.held));
+  holder.held = 5;  //~ ERROR GTI-S2018
+}
+void no_copy() {
+  mut ByReference a{1};
+  ByReference b{2};
+  sink(std::move(a));
+  a = b;  //~ ERROR GTI-S2003
+}
+void no_copy_field() {
+  mut Holder holder{};
+  ByReference b{2};
+  sink(std::move(holder.held));
+  holder.held = b;  //~ ERROR GTI-S2003
+}
+int main() {
+  return 0;
+}

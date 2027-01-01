@@ -1,0 +1,1 @@
+- Fix an internal compiler error when a readonly temporary argument takes a subview of a conditional choosing between an owner-backed view and literal text. The subview retains its possible owner through the call.

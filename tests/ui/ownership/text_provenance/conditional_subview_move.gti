@@ -1,0 +1,9 @@
+// Both the outer call and the subview keep the selected owner alive.
+import std.string;
+import std.utility;
+int consume(std::string owner) { return int(owner.size()); }
+int inspect(std::string_view& value, int extra) { return int(value.size()) + extra; }
+int selected(bool choose) {
+  std::string owner{"hello"};
+  return inspect((choose ? "world" : owner.view()).substr(0, 2), consume(std::move(owner))); //~ ERROR GTI-S2017
+}

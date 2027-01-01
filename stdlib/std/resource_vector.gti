@@ -135,14 +135,15 @@ public:
   }
 };
 
-[[unsafe_disjoint]] class resource_vector_mut_iterator<std::storage_element T, std::memory_resource R, uint64_t Reverse = 0> {
+[[unsafe_disjoint]] class resource_vector_mut_iterator<std::storage_element T, std::memory_resource R, uint64_t Reverse = 0,
+                                                     lifetime owner, lifetime lease> {
   // Capture before retaining the exclusive source loan. Element mutation
   // cannot change this bound; reads remain checked against actual live slots.
   size_t final_position;
-  mut resource_prefix_owner<T, R>& slots;
+  mut resource_prefix_owner<T, R, lease>&<owner> slots;
   mut size_t position;
 public:
-  resource_vector_mut_iterator(mut resource_prefix_owner<T, R>& slots, size_t position = size_t(0))
+  resource_vector_mut_iterator(mut resource_prefix_owner<T, R, lease>&<owner> slots, size_t position = size_t(0))
       : final_position(slots.length()), slots(slots), position(position) {
     if (position > this.final_position) { gti_internal::index_bounds_check(position, this.final_position); }
   }
@@ -221,8 +222,8 @@ public:
 /// Moving the owner transfers that binding and does not move its elements.
 /// Growth preserves the old sequence on recoverable allocation failure.
 /// Assignment and implicit propagation between resources are not supported.
-export class resource_vector<std::resource_vector_element T, std::memory_resource R> {
-  mut detail::resource_prefix_owner<T, R> slots;
+export class resource_vector<std::resource_vector_element T, std::memory_resource R, lifetime lease> {
+  mut detail::resource_prefix_owner<T, R, lease> slots;
 
   expected<void, alloc_errc> try_grow_for_one() mut {
     if (this.size() < this.capacity()) { return; }
@@ -348,7 +349,7 @@ public:
     return detail::resource_vector_iterator<T, R>(this.slots, size_t(0));
   }
 
-  detail::resource_vector_mut_iterator<T, R> begin_mut() mut {
+  detail::resource_vector_mut_iterator<T, R, 0, _, lease> begin_mut() mut {
     return detail::resource_vector_mut_iterator<T, R>(this.slots);
   }
 
@@ -360,7 +361,7 @@ public:
     return detail::resource_vector_iterator<T, R>(this.slots, this.size());
   }
 
-  detail::resource_vector_mut_iterator<T, R> end_mut() mut {
+  detail::resource_vector_mut_iterator<T, R, 0, _, lease> end_mut() mut {
     size_t length = this.size();
     return detail::resource_vector_mut_iterator<T, R>(this.slots, length);
   }
@@ -371,10 +372,10 @@ public:
   detail::resource_vector_sentinel rend() { return detail::resource_vector_sentinel(size_t(0)); }
   const_reverse_iterator crbegin() { return this.rbegin(); }
   detail::resource_vector_sentinel crend() { return this.rend(); }
-  reverse_iterator rbegin_mut() mut {
+  detail::resource_vector_mut_iterator<T, R, 1, _, lease> rbegin_mut() mut {
     size_t length = this.size();
     return reverse_iterator(this.slots, length);
   }
-  reverse_iterator rend_mut() mut { return reverse_iterator(this.slots, size_t(0)); }
+  detail::resource_vector_mut_iterator<T, R, 1, _, lease> rend_mut() mut { return reverse_iterator(this.slots, size_t(0)); }
 };
 }

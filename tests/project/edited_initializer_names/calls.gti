@@ -1,0 +1,19 @@
+class View {
+public:
+  View() {}
+  int render() {
+    return 1;
+  }
+};
+
+// A parameter with the method's name does not hide a call through an object.
+class Shown {
+public:
+  Shown(View render) : height(render.render()) {}
+  int height;
+};
+
+int main() {
+  Shown shown = Shown(View());
+  return shown.height;
+}

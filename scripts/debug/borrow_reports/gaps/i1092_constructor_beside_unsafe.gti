@@ -1,0 +1,22 @@
+// #1092: A constructor stores text and then makes an unrelated unsafe call.
+import std.string;
+extern "C" { void free(void* p); }
+class Named {
+  mut std::string_view text = "";
+public:
+  Named(std::string_view text) {
+    this.text = text;
+    unsafe { free(nullptr); }
+  }
+  std::string_view label() { return this.text; }
+};
+mut std::string_view saved = "";
+void build() {
+  std::string owner{"text"};
+  Named named{owner.view()};
+  saved = named.label();
+}
+int main() {
+  build();
+  return saved == "text" ? 0 : 1;
+}

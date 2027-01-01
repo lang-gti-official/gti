@@ -1,0 +1,41 @@
+// A getter's text is used after its owner has gone, although the object was
+// made with a literal (#1531). Each function is wrong by itself.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.utility;
+
+int size(std::string_view& text) { return int(text.size()); }
+int end(std::string text) { return 0; }
+
+class Keep {
+public:
+  mut std::string_view text;
+  Keep(std::string_view text) : text(text) {}
+  std::string_view get() { return this.text; }
+  void set(std::string_view text) mut { this.text = text; }
+};
+int out_of_scope() {
+  mut Keep keep{"abcd"};
+  {
+    std::string owner{"abc"};
+    keep.set(owner.view());
+  }
+  return size(keep.get());  //~ ERROR GTI-S2017
+}
+int moved() {
+  std::string owner{"abc"};
+  mut Keep keep{"abcd"};
+  keep.set(owner.view());
+  int n = end(std::move(owner));  //~ ERROR GTI-S2017
+  return n + size(keep.get());
+}
+int on_one_path(bool first) {
+  mut Keep keep{"abcd"};
+  if (first) {
+    std::string owner{"abc"};
+    keep.set(owner.view());
+  }
+  return size(keep.get());  //~ ERROR GTI-S2017
+}
+int main() { return 0; }

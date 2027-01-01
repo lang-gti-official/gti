@@ -1,0 +1,94 @@
+// A callback that stores its argument may capture other things too, and may
+// fill the same container again.
+//@ run-pass
+//@ stdout: ccdd
+//@ stdout: 4
+//@ stdout: aa
+//@ stdout: bb
+//@ stdout: aabb
+//@ stdout: 1
+import std.io;
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+};
+
+void lines<F>(std::string_view text, mut F f) {
+  mut uint64_t at = 0u64;
+  while (at < text.size()) {
+    f(text.substr(at, 2u64));
+    at = at + 2u64;
+  }
+}
+void apply<F>(mut F f, std::string_view text) { f(text); }
+void apply_if<F>(mut F f, std::string_view text, std::string_view flag) {
+  if (flag.size() > 1u64) f(text);
+}
+void both<F, G>(mut F f, mut G g, std::string_view text) {
+  f(text);
+  g(text);
+}
+
+// The container holds text before a closure borrows it.
+void twice() {
+  std::string first{"aabb"};
+  std::string second{"ccdd"};
+  mut std::vector<std::string_view> texts{};
+  apply([mut &texts](std::string_view text) -> void { texts.push_back(text); }, first.view());
+  apply([mut &texts](std::string_view text) -> void { texts.push_back(text); }, second.view());
+  std::println(texts[1]);
+}
+
+// What it captures besides may die first.
+void counted() {
+  std::string text{"aabb"};
+  mut std::vector<std::string_view> texts{};
+  {
+    mut int count = 0;
+    uint64_t limit = 9u64;
+    std::string shortest{"a"};
+    lines(text.view(), [mut &texts, mut &count, &limit, &shortest](std::string_view line) -> void {
+      count = count + int(line.size());
+      if (texts.size() < limit && line.size() > shortest.size()) texts.push_back(line);
+    });
+    std::println(count);
+  }
+  std::println(texts[0]);
+}
+
+void two_containers() {
+  std::string text{"aabb"};
+  mut std::vector<std::string_view> left{};
+  mut std::vector<std::string_view> right{};
+  lines(text.view(), [mut &left, mut &right](std::string_view line) -> void {
+    if (line == "aa") { left.push_back(line); } else { right.push_back(line); }
+  });
+  std::println(right[0]);
+}
+
+// Neither the other callback nor text that is only read is stored.
+void two_callbacks() {
+  std::string text{"aabb"};
+  mut Slot slot{};
+  mut int calls = 0;
+  both([mut &calls](std::string_view value) -> void { calls = calls + 1; },
+       [mut &slot](std::string_view value) -> void { slot.label = value; }, text.view());
+  {
+    std::string flag{"flag"};
+    apply_if([mut &slot](std::string_view value) -> void { slot.label = value; }, text.view(), flag.view());
+  }
+  std::println(slot.label);
+  std::println(calls);
+}
+
+int main() {
+  twice();
+  counted();
+  two_containers();
+  two_callbacks();
+  return 0;
+}

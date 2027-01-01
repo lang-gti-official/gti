@@ -1,0 +1,7 @@
+// RULE: LC-7
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.vector;
+import std.string;
+void rec(mut std::vector<std::string_view>& l, std::string_view t, int n) { if (n > 0) { rec(l, t, n - 1); } else { l.push_back(t); } }
+int main() { std::string s = "ab"; mut std::vector<std::string_view> l{}; rec(l, s.view(), 3); return l[0u64].size() == 2u64 ? 0 : 1; }

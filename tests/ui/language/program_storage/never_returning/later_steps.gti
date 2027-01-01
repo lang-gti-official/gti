@@ -1,7 +1,6 @@
-// After a never-returning initializer, later initializers and main never run, and earlier completed globals are cleaned up.
+// After a never-returning initializer, later initializers and main never run, and earlier completed globals are not destroyed.
 //@ run-fail
 //@ exit-code: 70
-//@ stdout: 1
 //@ stdout: 1
 //@ stderr-contains: middle failed
 import std.format;
@@ -13,9 +12,9 @@ public:
   ~Marker() { std::println(value); }
 };
 [[noreturn]] int die() { std::panic("middle failed"); }
-Marker first{1};
+Marker first{1};  //~ WARN GTI-S2143 the destructor of 'Marker' never runs
 int G = die();
 int H = 3;
-Marker second{2};
+Marker second{2};  //~ WARN GTI-S2143 the destructor of 'Marker' never runs
 int K = G + H;
 int main() { std::println(K); return 0; }

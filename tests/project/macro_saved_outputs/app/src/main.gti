@@ -1,0 +1,22 @@
+import lib;
+import "local.gti";
+
+int before<T>(T value) {
+  constexpr int base = lib::value(4);
+  constexpr int own = lib::value(6);
+  return base + own + int(sizeof(T));
+}
+
+int late<T>(T value) {
+  constexpr int base = lib::value(4);
+  // No macro evaluated this one, so it is recorded in every build.
+  constexpr int own = lib::value(5);
+  return base + own + int(sizeof(T));
+}
+
+int main() {
+  int first = before<int>(1);
+  int early = local!({7}) + first;
+  return early + late<int>(1) + nested<int>(1) + lib::answer() + lib::again() +
+         same!({5}) - 120;
+}

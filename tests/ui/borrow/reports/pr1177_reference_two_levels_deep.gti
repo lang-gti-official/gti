@@ -1,0 +1,12 @@
+// PR #1177: A list changes while a reference to it is stored two objects deep.
+//@ check-fail
+import std.vector;
+struct Keep<lifetime a> { std::vector<int>&<a> v; Keep(std::vector<int>&<a> v) : v(v) {} };
+struct Pack<lifetime a> { Keep<a> inner; Pack(Keep<a> inner) : inner(inner) {} };
+int main() {
+  mut std::vector<int> data{};
+  data.push_back(0);
+  Pack<_> pack{Keep<_>(data)};
+  data.clear();  //~ ERROR GTI-S2017
+  return int(pack.inner.v.size()) - 1;
+}

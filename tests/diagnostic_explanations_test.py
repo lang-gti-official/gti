@@ -249,7 +249,7 @@ public:
   int read() { return this.value; }
 };
 Reading<a> pick<lifetime a, lifetime b>(int&<a> first, /* 😀 */ int&<b> second) {
-  mut std::vector<Reading<a>> values{};
+  mut std::vector<Reading<_>> values{};
   values.push_back(Reading<a>(first));
   values.push_back(Reading<b>(second));
   Reading<a> selected = values[0];

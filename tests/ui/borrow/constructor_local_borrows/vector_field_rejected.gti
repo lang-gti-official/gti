@@ -1,0 +1,37 @@
+// A constructor cannot add a view of its local to a list field.
+//@ check-fail
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Direct<lifetime a> {
+public:
+  mut std::vector<View<a>> items{};
+  Direct(int&<a> x) {
+    int t = 3;
+    this.items.push_back(View<a>(t));  //~ ERROR GTI-S2045
+  }
+};
+
+class Local<lifetime a> {
+public:
+  mut std::vector<View<a>> items{};
+  Local(int&<a> x) {
+    int t = 3;
+    View<a> v = View<a>(t);
+    this.items.push_back(v);  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  int x = 1;
+  Direct<_> direct{x};
+  Local<_> local{x};
+  return direct.items[0].get() + local.items[0].get();
+}

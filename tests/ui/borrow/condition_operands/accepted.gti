@@ -1,0 +1,153 @@
+// A borrow last used in the first operand of a condition is over before the other
+// operands run.
+//@ run-pass
+import std.string;
+import std.string_view;
+
+class Cache {
+  mut std::string text{"key!"};
+  mut int count = 1;
+
+public:
+  Cache() = default;
+  std::string_view get() mut {
+    this.count += 1;
+    return this.text.view();
+  }
+  int misses() { return this.count; }
+  int replace() mut {
+    this.count += 1;
+    this.text = std::string("another text that is long enough to allocate");
+    return this.count;
+  }
+};
+
+int read(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (second != "key!" || cache.misses() != 2) {
+    return 1;
+  }
+  return 0;
+}
+
+int chain(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (second != "key!" || second.size() != 4u64 || cache.misses() != 2 ||
+      cache.replace() != 3) {
+    return 1;
+  }
+  return cache.replace() - 4;
+}
+
+int nested(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (k && (second == "key!" && cache.replace() == 3) && k) {
+    return 0;
+  }
+  return 1;
+}
+
+int negated(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (!(second == "key!" && cache.replace() == 3)) {
+    return 1;
+  }
+  return 0;
+}
+
+int value(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  bool wrong = second != "key!" || cache.replace() != 3;
+  return wrong ? 1 : 0;
+}
+
+int conditional(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  int count = second == "key!" ? cache.replace() : 0;
+  return count - 3;
+}
+
+int else_if(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (!k) {
+    return 5;
+  } else if (second != "key!" || cache.replace() != 3) {
+    return 1;
+  }
+  return cache.replace() - 4;
+}
+
+int copied(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  std::string_view copy = second;
+  if (copy != "key!" || cache.replace() != 3) {
+    return 1;
+  }
+  return 0;
+}
+
+bool returned(mut Cache& cache) {
+  std::string_view second = cache.get();
+  return second == "key!" && cache.replace() == 3;
+}
+
+// Each iteration makes and ends its own borrow.
+int each_iteration(mut Cache& cache) {
+  mut int total = 0;
+  for (mut int i = 0; i < 3; ++i) {
+    std::string_view current = cache.get();
+    if (current.size() == 0u64 || cache.replace() == 0) {
+      continue;
+    }
+    total += cache.replace();
+  }
+  return total;
+}
+
+int main() {
+  {
+    mut Cache cache{};
+    if (read(cache, true) != 0)
+      return 1;
+  }
+  {
+    mut Cache cache{};
+    if (chain(cache, true) != 0)
+      return 2;
+  }
+  {
+    mut Cache cache{};
+    if (nested(cache, true) != 0)
+      return 3;
+  }
+  {
+    mut Cache cache{};
+    if (negated(cache, true) != 0)
+      return 4;
+  }
+  {
+    mut Cache cache{};
+    if (value(cache, true) != 0)
+      return 5;
+  }
+  {
+    mut Cache cache{};
+    if (conditional(cache, true) != 0)
+      return 6;
+  }
+  {
+    mut Cache cache{};
+    if (else_if(cache, true) != 0)
+      return 7;
+  }
+  {
+    mut Cache cache{};
+    if (copied(cache, true) != 0)
+      return 8;
+  }
+  mut Cache first{};
+  if (!returned(first))
+    return 20;
+  mut Cache second{};
+  return each_iteration(second) == 21 ? 0 : 21;
+}

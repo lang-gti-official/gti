@@ -1,0 +1,20 @@
+// #1086: The text is only read while its owner is alive.
+//@ check-pass
+import std.string;
+class Shape {
+public:
+  Shape() = default;
+  virtual std::string_view label() { return ""; }
+};
+class Named : public Shape {
+  mut std::string_view text = "";
+public:
+  Named(std::string_view text) { this.text = text; }
+  std::string_view label() override { return this.text; }
+};
+bool check(Shape& shape) { return shape.label() == "text"; }
+int main() {
+  std::string owner{"text"};
+  Named named{owner.view()};
+  return check(named) ? 0 : 1;
+}

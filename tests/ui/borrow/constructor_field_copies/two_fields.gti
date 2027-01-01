@@ -1,0 +1,20 @@
+// A constructor field copy retains both reference fields of a caller carrier.
+//@ run-pass
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+class C<lifetime a, lifetime b> {
+public:
+  mut Pair<a,b> item;
+  mut int seen=0;
+  C(Pair<a,b> pair) : item(pair) {
+    Pair<a,b> copy=this.item;
+    this.seen=copy.sum();
+    this.item=copy;
+  }
+};
+int main() { int x=3; int y=7; C<_,_> c{Pair<_,_>(x,y)}; return c.seen==10 ? 0 : 1; }

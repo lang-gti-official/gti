@@ -1,0 +1,10 @@
+// A build after an edit links a new function that nothing calls. The RFC 0021
+// check has judged it and says so.
+env GTI_REGION_CHECK=all
+$ gti build
+stderr: region-check body never
+!stderr: NOT JUDGED
+$ cp edited.txt main.gti
+$ gti build
+stderr: region-check body after
+!stderr: NOT JUDGED

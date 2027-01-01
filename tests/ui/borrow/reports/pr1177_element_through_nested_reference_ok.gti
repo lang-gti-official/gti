@@ -1,0 +1,12 @@
+// PR #1177: The list is unchanged while the element is used.
+import std.vector;
+struct Keep<lifetime a> { std::vector<int>&<a> v; Keep(std::vector<int>&<a> v) : v(v) {} };
+struct Pack<lifetime a> { Keep<a> inner; Pack(Keep<a> inner) : inner(inner) {} };
+int main() {
+  mut std::vector<int> data{};
+  data.push_back(0);
+  Pack<_> pack{Keep<_>(data)};
+  Keep<_> keep{pack.inner.v};
+  int& element = keep.v[0u64];
+  return element;
+}

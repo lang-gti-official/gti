@@ -1,0 +1,18 @@
+// PR #1119: The same with an array in an object.
+//@ check-fail
+import std.string;
+struct Box {
+  mut std::string_view a[2] = {"", ""};
+  Box() = default;
+};
+int main() {
+  mut std::string x{"text"};
+  std::string y{"other"};
+  mut Box box{};
+  box.a[0] = x.view();
+  box.a[1] = y.view();
+  std::string_view element = box.a[0];
+  std::string_view part = element.substr(0, 4);
+  x = std::string("a new text");  //~ ERROR GTI-S2017
+  return part == "text" ? 0 : 1;
+}

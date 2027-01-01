@@ -1,0 +1,28 @@
+// With the relation between the lifetimes declared, a mutable result may refer
+// to what the holder's reference refers to.
+//@ run-pass
+
+import std.utility;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+class Linked<lifetime a, lifetime b> {
+public:
+  mut View<a>&<b> item;
+  Linked(mut View<a>&<b> item) : item(item) {}
+};
+
+mut View<a>&<s> get<lifetime a, lifetime b, lifetime s>(
+    mut Linked<a, b>&<s> linked) requires outlives<b, s> {
+  return linked.item;
+}
+
+int main() {
+  int first = 1;
+  mut View<_> slot = View<_>(first);
+  mut Linked<_, _> linked{slot};
+  return get(linked).value - 1;
+}

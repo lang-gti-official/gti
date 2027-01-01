@@ -1,0 +1,11 @@
+// RULE: LC-1
+// EXPECT: accept
+// WHY: a unique owner of a concrete type shows its slots in its type, so it may hold a borrow whose owner is alive (LC-9 keeps the restriction only for erased types)
+import std.memory;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+int main() { int x = 7; std::unique_ptr<View<_>> p = std::make_unique<View<_>>(x); return p->get() - 7; }

@@ -1,0 +1,7 @@
+// #1190: A recursive call passes a reference with another lifetime.
+//@ check-fail
+int&<a> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y, int n) {
+  if (n == 0) { return x; }
+  return pick(y, x, n - 1);  //~ ERROR GTI-S2127
+}
+int main() { int o = 1; int q = 0; return pick(o, q, 1); }

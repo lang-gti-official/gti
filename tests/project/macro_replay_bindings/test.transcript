@@ -1,0 +1,2 @@
+// Replay reissues fresh bindings and resolves raw syntax in the current caller.
+$ python3 check.py "$GTI"

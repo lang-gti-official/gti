@@ -1,0 +1,78 @@
+// A reference into an element's own storage, returned through a reference
+// formal given an owned local, keeps that local borrowed: clearing, moving or
+// reassigning it while the reference is live is rejected, also when the
+// result names the formal's own region (`int&<b>` for `&<b> v`). Rust rejects
+// each (E0502, E0505, E0506).
+//@ check-fail
+import std.vector;
+import std.utility;
+
+struct Box2<lifetime a> {
+  int&<a> target;
+  mut int own = 9;
+  Box2(int&<a> t) : target(t) {}
+};
+
+int& pickown<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].own; }
+int&<b> pickown_in<lifetime a, lifetime b>(std::vector<Box2<a>>&<b> v) {
+  return v[0u64].own;
+}
+
+struct Held<lifetime a> {
+  int&<a> r;
+  mut std::vector<int> own;
+  Held(int&<a> r) : r(r) { this.own.push_back(9); }
+};
+
+int& first<lifetime a>(Held<a>& w) { return w.own[0u64]; }
+
+int cleared() {
+  int x = 1;
+  mut std::vector<Box2<_>> v{};
+  v.push_back(Box2<_>(x));
+  int& r = pickown(v);
+  v.clear();  //~ ERROR GTI-S2017
+  return r - 9;
+}
+
+int moved() {
+  int x = 1;
+  mut std::vector<std::vector<Box2<_>>> keep{};
+  mut std::vector<Box2<_>> v{};
+  v.push_back(Box2<_>(x));
+  int& r = pickown(v);
+  keep.push_back(std::move(v));  //~ ERROR GTI-S2017
+  return r - 9;
+}
+
+int cleared_named() {
+  int x = 1;
+  mut std::vector<Box2<_>> v{};
+  v.push_back(Box2<_>(x));
+  int& r = pickown_in(v);
+  v.clear();  //~ ERROR GTI-S2017
+  return r - 9;
+}
+
+int carrier_moved() {
+  int x = 1;
+  mut std::vector<Held<_>> keep{};
+  Held<_> w{x};
+  int& r = first(w);
+  keep.push_back(std::move(w));  //~ ERROR GTI-S2017
+  return r - 9;
+}
+
+int carrier_reassigned() {
+  int x = 1;
+  int y = 2;
+  mut Held<_> w{x};
+  int& r = first(w);
+  w = Held<_>(y);  //~ ERROR GTI-S2017
+  return r - 9;
+}
+
+int main() {
+  return cleared() + moved() + cleared_named() + carrier_moved() +
+         carrier_reassigned();
+}

@@ -1,0 +1,14 @@
+// #1187: An uncalled constructor stores a reference of another lifetime.
+//@ check-fail
+import std.vector;
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+};
+class Index<lifetime a> {
+public:
+  mut std::vector<Plain<a>> items{};
+  Index<lifetime b>(int&<b> x) { this.items.push_back(Plain<a>(x)); }  //~ ERROR GTI-S2127
+};
+int main() { return 0; }

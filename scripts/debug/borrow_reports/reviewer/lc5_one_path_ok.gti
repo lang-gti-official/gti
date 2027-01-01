@@ -1,0 +1,18 @@
+// RULE: LC-5
+// EXPECT: accept
+// WHY: RFC example 2
+import std.string;
+class Text {
+  mut std::string text;
+public:
+  Text() : text("ab") {}
+  std::string_view get(bool k) mut {
+    if (k) {
+      std::string_view hit = this.text.view();
+      if (hit.size() > 0u64) { return hit; }
+    }
+    this.text.append("x");
+    return this.text.view();
+  }
+};
+int main() { mut Text t = Text(); return t.get(true).size() == 2u64 ? 0 : 1; }

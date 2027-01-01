@@ -1,0 +1,16 @@
+// #909: The owner is declared first, so it outlives the reader.
+//@ check-pass
+import std.string;
+import std.vector;
+class Reader {
+public:
+  mut std::vector<std::string_view> list{};
+  Reader() = default;
+  ~Reader() { if (this.list.size() > 0u64) { std::println(this.list[0u64]); } }
+};
+int main() {
+  std::string owner{"a text that is long enough for the heap"};
+  mut Reader r{};
+  r.list.push_back(owner.view());
+  return 0;
+}

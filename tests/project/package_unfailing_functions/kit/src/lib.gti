@@ -1,0 +1,33 @@
+export module kit;
+import std.string;
+import std.utility;
+
+export namespace kit {
+    struct Slot {
+        mut int used = 1;
+        Slot() = default;
+    };
+    mut int closed = 0;
+    // Callers cannot know what its destructor writes, so it might keep text.
+    class Surface {
+        mut Slot* slot = nullptr;
+        mut std::string_view label = "none";
+    public:
+        mut int width = 0;
+        Surface() = default;
+        ~Surface() {
+            if (this.slot != nullptr) unsafe { *this.slot = Slot(); }
+            closed += 1;
+        }
+    };
+    int draw(Surface surface) {
+        return surface.width;
+    }
+    int total(int value) {
+        return closed + value;
+    }
+    // The package compiles std::swap<Surface>, which cannot fail.
+    void exchange(mut Surface& left, mut Surface& right) {
+        std::swap(left, right);
+    }
+}

@@ -1,0 +1,15 @@
+// PR #1324: The object refers to the caller's view, which ends before the list is read.
+import std.string;
+import std.vector;
+struct Slot {
+  std::string_view& view;
+  Slot(std::string_view& view) : view(view) {}
+};
+void keep(mut std::vector<Slot>& slots, std::string_view& text) {
+  slots.push_back(Slot(text));
+}
+int main() {
+  mut std::vector<Slot> slots{};
+  { std::string_view inner = "abc"; keep(slots, inner); }
+  return slots[0u64].view == "abc" ? 0 : 1;
+}

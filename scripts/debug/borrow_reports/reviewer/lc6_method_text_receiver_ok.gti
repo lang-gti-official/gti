@@ -1,0 +1,16 @@
+// RULE: LC-6
+// EXPECT: accept
+// WHY: the unwritten text result borrows the receiver only, so it outlives the argument
+import std.string;
+class Book {
+  mut std::string title;
+public:
+  Book() : title("ab") {}
+  std::string_view name(std::string_view hint) { return this.title.view(); }
+};
+int main() {
+  Book b{};
+  mut std::string_view v = "none";
+  { std::string s = "cd"; v = b.name(s.view()); }
+  return int(v.size()) - 2;
+}

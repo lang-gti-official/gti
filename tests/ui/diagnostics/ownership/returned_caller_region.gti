@@ -10,7 +10,7 @@ public:
   int read() { return this.value; }
 };
 Reading<a> pick<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
-  mut std::vector<Reading<a>> values{};
+  mut std::vector<Reading<_>> values{};
   values.push_back(Reading<a>(first)); values.push_back(Reading<b>(second));
   Reading<a> selected = values[0];
   values.reserve(32);
@@ -18,7 +18,7 @@ Reading<a> pick<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
 }
 Reading<a> pick_alias<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
   int& alias = second;
-  mut std::vector<Reading<a>> values{};
+  mut std::vector<Reading<_>> values{};
   values.push_back(Reading<a>(first)); values.push_back(Reading<b>(alias));
   Reading<a> selected = values[0];
   values.reserve(32);
@@ -26,14 +26,14 @@ Reading<a> pick_alias<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
 }
 Reading<a> pick_mixed<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
   int local = 99;
-  mut std::vector<Reading<a>> values{};
+  mut std::vector<Reading<_>> values{};
   values.push_back(Reading<a>(local)); values.push_back(Reading<b>(second));
   Reading<a> selected = values[0];
   values.reserve(32);
   return selected;  //~ ERROR GTI-S2017 A returned borrow does not outlive the function: it depends on storage the function owns.
 }
 std::vector<Reading<a>> pick_container<lifetime a, lifetime b>(int&<a> first, int&<b> second) {
-  mut std::vector<Reading<a>> values{};
+  mut std::vector<Reading<_>> values{};
   values.push_back(Reading<a>(first)); values.push_back(Reading<b>(second));
   return values; //~ ERROR GTI-S2017 A returned borrow is not covered by the result's lifetime contract.
 }

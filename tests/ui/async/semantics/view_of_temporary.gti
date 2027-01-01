@@ -1,0 +1,23 @@
+// A view of a temporary is used after an `await` in the same statement. The
+// temporary has no destructor and lives in the task, so other calls and tasks
+// in between don't overwrite it (#1434).
+//@ run-pass
+import std.async;
+import std.chrono;
+class Near<lifetime a> { int&<a> n; public: Near(int&<a> n) : n(n) {} int get() { return this.n; } };
+class Plain { public: int n; Plain(int n) : n(n) {} Near<_> near(int extra) { return Near<_>(this.n); } };
+int deep(int n) { mut int[64] a = {}; for (mut int i = 0; i < 64; ++i) { a[i] = n + i; } if (n == 0) { return a[3]; } return deep(n - 1) + a[n % 64]; }
+async int number() { [[discard]] deep(200); [[discard]] await std::async::sleep(std::chrono::milliseconds(5)); [[discard]] deep(200); return 1; }
+async int run(int n) { return Plain(n).near(await number()).get(); }
+async int choice(int n) {
+  return (n > 0 ? Plain(n) : Plain(5)).near(await number()).get();
+}
+async int both() {
+  mut int wrong = 0;
+  for (mut int i = 1; i < 5; ++i) { if (await run(i) != i || await choice(i) != i) { ++wrong; } }
+  auto first = run(7); auto second = run(8);
+  int b = await second; int a = await first;
+  if (a != 7 || b != 8) { ++wrong; }
+  return wrong;
+}
+async int main() { return await both(); }

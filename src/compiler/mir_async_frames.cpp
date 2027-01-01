@@ -89,10 +89,12 @@ void addPlaceValues(const MirBody &body, MirPlaceId id,
 void addLoanValues(const MirBody &body, MirLoanId id,
                    std::set<MirValueId> &values, std::set<MirLoanId> &visited) {
   const MirLoan *loan = body.findLoan(id);
-  if (loan == nullptr || !visited.insert(id).second)
+  if (!visited.insert(id).second)
     return;
-  for (const MirPlaceId place : mirLoanProtectedSources(body, id))
+  for (const MirPlaceId place : mirPossibleLoanSources(body, id))
     addPlaceValues(body, place, values);
+  if (!loan)
+    return;
   addPlaceValues(body, loan->source, values);
   for (const MirLoanDependency &dependency : loan->additionalDependencies) {
     addPlaceValues(body, dependency.source, values);
@@ -723,6 +725,7 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
   // Coverage: a class covers another when its storage must stay live for
   // the other's whole lifetime.
   std::vector<std::set<std::size_t>> coveredBy(classes);
+  bool unknownOwners = false;
   const auto protectedEntities = [&](MirLoanId id) {
     std::set<std::size_t> found;
     std::set<MirLoanId> visited;
@@ -736,9 +739,16 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
       const MirLoanId current = pending.back();
       pending.pop_back();
       const MirLoan *loan = body.findLoan(current);
-      if (loan == nullptr || !visited.insert(current).second)
+      if (!visited.insert(current).second)
         continue;
-      for (const MirPlaceId place : mirLoanProtectedSources(body, current))
+      const auto sources = mirLoanProtectedSources(body, current);
+      if (!loan || !sources) {
+        // All classes become resident and mutually interfering below.
+        // No need to materialize a quadratic set of covering edges.
+        unknownOwners = true;
+        break;
+      }
+      for (const MirPlaceId place : *sources)
         addPlace(place);
       addPlace(loan->source);
       for (const MirLoanDependency &dependency : loan->additionalDependencies) {
@@ -760,8 +770,10 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
   };
   std::vector<std::set<std::size_t>> protecting(loans + 1);
   for (const MirLoan &loan : body.loans) {
-    if (loan.id == 0 || loan.id > loans)
+    if (loan.id == 0 || loan.id > loans || body.findLoan(loan.id) != &loan) {
+      unknownOwners = true;
       continue;
+    }
     protecting[loan.id] = protectedEntities(loan.id);
     std::vector<std::size_t> covered{*result.loan(loan.id)};
     for (const HirBindingId binding : loan.carriers)
@@ -797,7 +809,7 @@ analyzeStorage(const std::vector<HirBindingId> &parameters, const MirBody &body,
     }
     std::sort(including[start].begin(), including[start].end());
   }
-  result.escaped.assign(classes, false);
+  result.escaped.assign(classes, unknownOwners);
   for (const std::size_t entity : escapedEntities)
     for (const std::size_t covering : including[result.classOf[entity]])
       result.escaped[covering] = true;

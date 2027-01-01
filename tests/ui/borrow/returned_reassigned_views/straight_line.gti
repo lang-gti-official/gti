@@ -1,0 +1,50 @@
+// A local view given a new borrow may be returned: the new borrow is what
+// leaves the function.
+//@ run-pass
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+View<a> latest<lifetime a>(int&<a> first, int&<a> second) {
+  mut View<_> view = View<_>(first);
+  view = View<_>(second);
+  return view;
+}
+
+View<a> twice<lifetime a>(int&<a> first, int&<a> second) {
+  mut View<_> view = View<_>(second);
+  view = View<_>(first);
+  view = View<_>(second);
+  return view;
+}
+
+// Only the first value borrowed the local.
+View<a> replaced_local<lifetime a>(int&<a> first) {
+  int local = 9;
+  mut View<_> view = View<_>(local);
+  view = View<_>(first);
+  return view;
+}
+
+View<a> reused_parameter<lifetime a>(int&<a> first, mut View<a> view) {
+  view = View<_>(first);
+  return view;
+}
+
+int main() {
+  int a = 1;
+  int b = 2;
+  if (latest(a, b).get() != 2)
+    return 1;
+  if (twice(a, b).get() != 2)
+    return 2;
+  if (replaced_local(a).get() != 1)
+    return 3;
+  View<_> other{b};
+  return reused_parameter(a, other).get() == 1 ? 0 : 4;
+}

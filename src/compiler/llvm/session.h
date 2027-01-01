@@ -1,7 +1,9 @@
 #pragma once
 
+#include "../procedural_lowering.h"
 #include "gti/llvm_admission.h"
 #include "optimized_units.h"
+#include <variant>
 
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/ADT/StringMap.h>
@@ -18,8 +20,6 @@
 #include <vector>
 
 namespace lang::native_llvm {
-
-void initializeHostTarget();
 
 class Layouts;
 class Abi;
@@ -84,6 +84,11 @@ bool specializeBoundedRecursion(llvm::Module &module);
 class Session final {
 public:
   explicit Session(VerifiedLoweredProgram program, LlvmBackendOptions options);
+  explicit Session(const ProceduralLowering &plan);
+  const ProceduralLowering *procedural() const {
+    return std::get_if<ProceduralLowering>(&input_);
+  }
+  const MirProgram &mir() const { return *mir_; }
   Session(const Session &) = delete;
   Session &operator=(const Session &) = delete;
   ~Session();
@@ -117,6 +122,13 @@ public:
   void recordBody(MirBodyAddress address, llvm::Function &function) {
     bodies_.emplace_back(address, &function);
   }
+  [[nodiscard]] std::optional<MirBodyAddress>
+  bodyOf(const llvm::Function &function) const {
+    const auto found =
+        std::ranges::find(bodies_, &function,
+                          &std::pair<MirBodyAddress, llvm::Function *>::second);
+    return found == bodies_.end() ? std::nullopt : std::optional(found->first);
+  }
   [[nodiscard]] bool hasSourceDefinition(HirFunctionInstanceId id,
                                          const llvm::Function &function) const;
   // One shared private constant per distinct text literal in this module.
@@ -128,10 +140,13 @@ public:
   [[nodiscard]] llvm::GlobalVariable *textLiteral(std::string_view text);
   // Rejects unresolved GTI definitions, then verifies before and after the
   // selected LLVM pipeline. Never returns partial object bytes on failure.
-  [[nodiscard]] BackendArtifact emitObject();
+  [[nodiscard]] BackendArtifact emitObject(std::string *inspection = nullptr);
 
 private:
-  VerifiedLoweredProgram input_;
+  void initialize(const TargetInfo &target);
+  BackendArtifact emitModule(std::string *inspection);
+  std::variant<VerifiedLoweredProgram, ProceduralLowering> input_;
+  const MirProgram *mir_;
   LlvmBackendOptions options_;
   std::vector<std::string> diagnostics_;
   std::vector<llvm::Function *> requiredDefinitions_;

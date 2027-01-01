@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Offline deterministic Gitea adapter and complete package CLI workflow."""
+import hashlib
 import http.server
+import struct
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -119,6 +121,37 @@ def package(root, name, version, source, dependencies="", native=False):
     subprocess.run(["git", "-C", str(root), "add", "gti.toml", "src", *(["native"] if native else [])], check=True, capture_output=True)
 
 
+def check_published_index(release, root):
+    """Read the wire index independently of the driver's encoder and decoder."""
+    blob = release["source.gtipkg"]
+    assert hashlib.sha256(blob).hexdigest().encode() in release["package.toml"]
+    header = struct.Struct("<8sIQQ")
+    record = struct.Struct("<IQQQB32s")
+    magic, count, index_size, data_size = header.unpack_from(blob)
+    assert magic == b"GTIPKG2\n" and count == 4
+    cursor = header.size
+    payload = cursor + index_size
+    assert payload + data_size == len(blob)
+    offset = 0
+    for expected in ["fixture.bin", "gti.toml", "native/account.c", "src/unit.gti"]:
+        length, start, stored, size, flags, digest = record.unpack_from(blob, cursor)
+        cursor += record.size
+        assert blob[cursor:cursor + length] == expected.encode()
+        cursor += length
+        raw = (root / expected).read_bytes()
+        assert start == offset and size == len(raw)
+        assert digest == hashlib.sha256(raw).digest()
+        assert flags in (0, 2)
+        if flags == 2:
+            assert 0 < stored < size
+        else:
+            assert blob[payload + start:payload + start + stored] == raw
+        if expected == "fixture.bin":
+            assert flags == 2 and stored < size // 4
+        offset += stored
+    assert cursor == payload and offset == data_size
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="gti-registry-cli-") as directory:
         root = pathlib.Path(directory)
@@ -145,7 +178,10 @@ def main():
             libc = root / "libc"
             package(libc, "libc", "0.2.0", 'import helper.unit;\nnamespace libc { extern "C" { int64_t fixture_uid(); } export int64_t id() { return fixture_uid() + helper::value(); } }\n',
                     'helper = "^1.0"\n', native=True)
+            (libc / "fixture.bin").write_bytes(bytes(range(256)) * 512)
+            subprocess.run(["git", "-C", str(libc), "add", "fixture.bin"], check=True)
             run(["publish", "--name", "libc"], libc, env)
+            check_published_index(server.files[("libc", "0.2.0")], libc)
             run(["publish", "--name", "libc"], libc, env, False, "GTI-B1719")
             sequence = [parts[-1] for method, parts in server.requests if method == "PUT"]
             assert sequence == ["source.gtipkg", "package.toml"] * 3, sequence

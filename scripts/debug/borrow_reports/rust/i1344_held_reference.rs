@@ -1,0 +1,14 @@
+#[derive(Clone, Copy)]
+struct View<'a> { value: &'a i32 }
+struct Pair<'a> { view: View<'a> }
+fn store<'a>(out: &mut View<'a>, pair: &Pair<'a>) {
+    *out = View { value: pair.view.value };
+}
+fn main() {
+    let x = 0;
+    let y = 1;
+    let pair = Pair { view: View { value: &x } };
+    let mut out = View { value: &y };
+    store(&mut out, &pair);
+    std::process::exit(*out.value);
+}

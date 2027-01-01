@@ -1,0 +1,46 @@
+// Storage of the object itself does not live for the lifetime it stores
+// (rustc: lifetime may not live long enough).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+// Refers to one integer, owns a list and holds a list of views.
+class Keeper<lifetime a> {
+public:
+  mut std::vector<int> own{};
+  mut std::vector<View<a>> views{};
+  int&<a> link;
+  Keeper(int&<a> link) : link(link) { this.own.push_back(41); }
+};
+
+int&<a> number<lifetime a>(Keeper<a>& k) {
+  return k.own[0u64];  //~ ERROR GTI-S2127
+}
+
+View<a>&<a> view<lifetime a>(Keeper<a>& k) {
+  return k.views[0u64];  //~ ERROR GTI-S2127
+}
+
+int&<a> through_local<lifetime a>(Keeper<a>& k) {
+  int& own = k.own[0u64];  //~ ERROR GTI-S2127
+  return own;
+}
+
+int& elided(Keeper& k) {
+  return k.own[0u64];
+}
+
+int&<a> through_call<lifetime a>(Keeper<a>& k) {
+  return elided(k);  //~ ERROR GTI-S2127
+}
+
+int main() {
+  return 0;
+}

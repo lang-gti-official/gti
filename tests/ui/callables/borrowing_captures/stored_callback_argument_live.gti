@@ -1,0 +1,41 @@
+// The same callbacks are accepted where the text lives long enough, or where
+// they keep none of it.
+//@ run-pass
+//@ stdout: text
+//@ stdout: text
+//@ stdout: 8
+import std.io;
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+};
+
+void apply<F>(mut F f, std::string_view text) { f(text); }
+void apply_lent<F>(mut F& f, std::string_view text) { f(text); }
+void apply_twice<F>(mut F f, std::string_view text) { apply(std::move(f), text); }
+
+int main() {
+  mut int size = 0;
+  mut std::vector<std::string> copies{};
+  std::string title{"text"};
+  {
+    mut Slot slot{};
+    apply([mut &slot](std::string_view text) -> void { slot.label = text; }, title.view());
+    std::println(slot.label);
+    mut std::vector<std::string_view> texts{};
+    apply_twice([mut &texts](std::string_view text) -> void { texts.push_back(text); }, title.view());
+    std::println(texts[0]);
+  }
+  {
+    std::string inner{"text"};
+    apply([mut &size](std::string_view text) -> void { size = size + int(text.size()); }, inner.view());
+    mut auto copy = [mut &copies](std::string_view text) -> void { copies.push_back(std::string(text)); };
+    apply_lent(copy, inner.view());
+  }
+  std::println(size + int(copies[0].size()));
+  return 0;
+}

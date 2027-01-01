@@ -19,7 +19,7 @@ namespace detail {
 // Owns one allocation and a remaining live interval, never a vector with holes.
 // A range loop takes this value into an exclusive hidden cursor before calling
 // the ordinary has_next/take_next protocol. No element borrows escape it.
-[[unsafe_drop_unobserved]]
+[[unsafe_drop_unobserved, releases_memory_only]]
 class vector_consuming_range<std::vector_element T> {
   mut prefix_owner<T> storage;
   mut size_t first = 0;

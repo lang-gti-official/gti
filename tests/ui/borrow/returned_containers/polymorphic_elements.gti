@@ -1,0 +1,65 @@
+// A vector can hold polymorphic objects that own views, and enums that hold
+// such objects. Growing, inserting, erasing, assigning and moving them relocate
+// the objects with their dispatch state.
+//@ run-pass
+
+import std.memory;
+import std.utility;
+import std.vector;
+
+interface Counts {
+  int count();
+};
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Row<lifetime a> : public Counts {
+public:
+  mut std::vector<View<a>> held;
+  std::unique_ptr<int> extra;
+  Row(std::vector<View<a>> held)
+      : held(std::move(held)), extra(std::make_unique<int>(0)) {}
+  int count() override { return this.held[0u64].value + *this.extra; }
+};
+enum class Slot<lifetime a> { none, some(Row<a> row) };
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> out{};
+  out.push_back(View<a>(value));
+  return out;
+}
+int call(Counts& counts) { return counts.count(); }
+int total(std::vector<Row<_>>& rows) {
+  mut int sum = 0;
+  for (mut uint64_t i = 0u64; i < rows.size(); ++i) sum += call(rows[i]);
+  return sum;
+}
+
+int changed() {
+  int one = 1;
+  int two = 2;
+  mut std::vector<Row<_>> rows{};
+  for (mut int i = 0; i < 9; ++i) rows.push_back(Row<_>(views(one)));
+  rows.insert(3u64, Row<_>(views(two)));  // 11
+  rows.erase(0u64);                       // 10
+  rows.pop_back();                        // 9
+  rows[0u64] = Row<_>(views(two));        // 10
+  mut std::vector<Row<_>> moved = std::move(rows);
+  Row<_> named{views(two)};
+  moved.push_back(std::move(named));  // 12
+  return total(moved);
+}
+
+int payloads() {
+  int one = 1;
+  mut std::vector<Slot<_>> slots{};
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(one));
+  slots.push_back(Slot::some(Row<_>(std::move(held))));
+  slots.push_back(Slot::none);
+  return int(slots.size());
+}
+
+int main() { return changed() == 12 && payloads() == 2 ? 0 : 1; }

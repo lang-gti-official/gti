@@ -1,0 +1,11 @@
+// A method cannot return its own text under a parameter's written lifetime.
+import std.string;
+class Book {
+  std::string title;
+public:
+  Book() : title("ab") {}
+  std::string_view<a> pick<lifetime a>(std::string&<a> other) {
+    return this.title.view();  //~ ERROR GTI-S2045
+  }
+};
+int main() { Book book{}; std::string text{"cd"}; return int(book.pick(text).size()) - 2; }

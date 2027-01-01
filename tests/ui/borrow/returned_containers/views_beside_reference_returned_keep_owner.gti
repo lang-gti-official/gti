@@ -1,0 +1,49 @@
+// A returned object holding views beside a reference field keeps the owners of both borrowed, in its function and in its caller.
+//@ check-fail
+import std.vector;
+import std.utility;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Mixed<lifetime a, lifetime b> {
+  int&<a> r;
+  mut std::vector<Plain<b>> v;
+  Mixed(int&<a> r, std::vector<Plain<b>> v) : r(r), v(std::move(v)) {}
+};
+
+Mixed<a, a> direct<lifetime a>(int&<a> x, int&<a> y) {
+  mut std::vector<Plain<a>> v{};
+  v.push_back(Plain<a>(y));
+  return Mixed<a, a>(x, std::move(v));
+}
+
+Mixed<a, a> write_owner<lifetime a>(int&<a> x, mut int&<a> y) {
+  mut std::vector<Plain<a>> v{};
+  v.push_back(Plain<a>(y));
+  Mixed<a, a> m = Mixed<a, a>(x, std::move(v));
+  y = 5; //~ ERROR GTI-S2017
+  return m;
+}
+
+int write_view_owner() {
+  int x = 1;
+  mut int y = 2;
+  Mixed<_, _> m = direct(x, y);
+  y = 5; //~ ERROR GTI-S2017
+  return m.r + m.v[0u64].get();
+}
+
+int write_reference_owner() {
+  mut int x = 1;
+  int y = 2;
+  Mixed<_, _> m = direct(x, y);
+  x = 5; //~ ERROR GTI-S2017
+  return m.r + m.v[0u64].get();
+}
+
+int main() { return write_view_owner() + write_reference_owner(); }

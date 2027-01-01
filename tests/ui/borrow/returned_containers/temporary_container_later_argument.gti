@@ -1,0 +1,36 @@
+// A later argument may not change the owner of an earlier temporary container's elements.
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+class Owner {
+  mut std::vector<int> values;
+public:
+  Owner() : values(std::vector<int>()) { this.values.push_back(41); }
+  int& first() { return this.values[0u64]; }
+  int wipe() mut {
+    this.values.clear();
+    this.values.shrink_to_fit();
+    return 0;
+  }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+
+int size_after(std::vector<Guard>& items, int written) {
+  return int(items.size()) + written;
+}
+
+int main() {
+  mut Owner owner{};
+  return size_after(guards(owner.first()), owner.wipe());  //~ ERROR GTI-S2017
+}

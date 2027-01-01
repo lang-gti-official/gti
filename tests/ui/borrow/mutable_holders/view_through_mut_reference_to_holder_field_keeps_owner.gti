@@ -1,0 +1,68 @@
+// Reject writes that free an element read through a local `mut` reference to a holder's field.
+//@ check-fail
+import std.string;
+import std.vector;
+
+struct Store {
+  mut std::vector<std::string> flat{};
+  Store() = default;
+};
+struct Keep<lifetime a> {
+  std::vector<std::string>&<a> v;
+  Keep(std::vector<std::string>&<a> v) : v(v) {}
+};
+struct Mut<lifetime a> {
+  mut Store&<a> r;
+  Mut(mut Store&<a> r) : r(r) {}
+  void drop_all() mut { this.r.flat.clear(); }
+};
+void wipe(mut Store& s) { s.flat.clear(); }
+
+int through_holder() {
+  mut Store l{};
+  l.flat.push_back(std::string("a heap allocated element name"));
+  mut Mut<_> c{l};
+  mut std::vector<std::string>& m = c.r.flat;
+  Keep b{m};
+  std::string& e = b.v[0u64];
+  c.r.flat.clear();  //~ ERROR GTI-S2017
+  return int(e.size());
+}
+
+int through_reference() {
+  mut Store l{};
+  l.flat.push_back(std::string("a heap allocated element name"));
+  mut Mut<_> c{l};
+  mut std::vector<std::string>& m = c.r.flat;
+  Keep b{m};
+  std::string& e = b.v[0u64];
+  m.clear();  //~ ERROR GTI-S2017
+  return int(e.size());
+}
+
+int through_method() {
+  mut Store l{};
+  l.flat.push_back(std::string("a heap allocated element name"));
+  mut Mut<_> c{l};
+  mut std::vector<std::string>& m = c.r.flat;
+  Keep b{m};
+  std::string& e = b.v[0u64];
+  c.drop_all();  //~ ERROR GTI-S2017
+  return int(e.size());
+}
+
+int through_function() {
+  mut Store l{};
+  l.flat.push_back(std::string("a heap allocated element name"));
+  mut Mut<_> c{l};
+  mut std::vector<std::string>& m = c.r.flat;
+  Keep b{m};
+  std::string& e = b.v[0u64];
+  wipe(c.r);  //~ ERROR GTI-S2017
+  return int(e.size());
+}
+
+int main() {
+  return through_holder() + through_reference() + through_method() +
+         through_function();
+}

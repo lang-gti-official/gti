@@ -656,6 +656,46 @@ void runChecks(const std::filesystem::path &self) {
               !std::filesystem::exists(representation),
           "ordinary native hit must remove the transient object");
 
+  // An installed toolchain may carry thousands of LLVM SDK headers under
+  // include/gti-llvm. A plain LLVM object/link never reads them.
+  const auto llvmSdkHeader = toolchain.runtimeInclude / "gti-llvm/sdk.h";
+  std::filesystem::create_directories(llvmSdkHeader.parent_path());
+  write(llvmSdkHeader, "#define GTI_SDK_VALUE 1\n");
+  const auto addedSdk = build();
+  checkBuild(addedSdk);
+  require(addedSdk.cache.status == BuildCacheStatus::Hit &&
+              addedSdk.cache.key == first.cache.key && !addedSdk.nativeProcess,
+          "adding an unobserved installed LLVM SDK tree must not relink a "
+          "pure LLVM build");
+  write(llvmSdkHeader, "#define GTI_SDK_VALUE 2\n");
+  const auto changedSdk = build();
+  checkBuild(changedSdk);
+  require(changedSdk.cache.status == BuildCacheStatus::Hit &&
+              changedSdk.cache.key == first.cache.key &&
+              !changedSdk.nativeProcess,
+          "editing unobserved installed LLVM SDK headers must not rehash or "
+          "relink a pure LLVM build");
+  const auto nativeSdkSource = project / "native-sdk.cpp";
+  write(nativeSdkSource,
+        "#include <gti-llvm/sdk.h>\n"
+        "extern \"C\" int native_sdk_probe() { return GTI_SDK_VALUE; }\n");
+  auto nativeSdkPolicy = Policy{};
+  nativeSdkPolicy.native.cppSources.push_back(nativeSdkSource);
+  const auto nativeSdk = build(nativeSdkPolicy);
+  checkBuild(nativeSdk);
+  require(nativeSdk.cache.status == BuildCacheStatus::Miss &&
+              nativeSdk.cache.key != first.cache.key &&
+              nativeSdk.cppCompilations.size() == 1,
+          "declared native sources must compile against the installed SDK");
+  write(llvmSdkHeader, "#define GTI_SDK_VALUE 3\n");
+  const auto nativeSdkChanged = build(nativeSdkPolicy);
+  checkBuild(nativeSdkChanged);
+  require(nativeSdkChanged.cache.status == BuildCacheStatus::Miss &&
+              nativeSdkChanged.cache.key != nativeSdk.cache.key &&
+              nativeSdkChanged.cppCompilations.size() == 1,
+          "a changed SDK header consumed by a native source must recompile "
+          "that source");
+
   const auto miss = [&](const Policy &policy, std::string_view label) {
     const auto result = build(policy);
     checkBuild(result);

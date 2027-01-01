@@ -1,0 +1,2 @@
+import "library.gti";
+int main() { return r_this_neg!({42}); }

@@ -1,0 +1,18 @@
+// A field copy retains both initializer and loop-backedge supplier groups.
+//@ run-pass
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class C<lifetime a> {
+public:
+  mut View<a> item;
+  mut int seen = 0;
+  C(int&<a> x) : item(View<a>(x)) {
+    mut int sum = 0; for (mut int i = 0; i < 2; ++i) { View<a> v = this.item; sum += v.get(); this.item = View<a>(x); } this.seen = sum;
+  }
+  int copied() { View<a> v = this.item; return v.get(); }
+};
+int main() { int x = 3; C<_> c{x}; return c.seen == 6 && c.item.get() == 3 ? 0 : 1; }

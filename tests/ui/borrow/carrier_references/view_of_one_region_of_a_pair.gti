@@ -1,0 +1,40 @@
+// A view of one field of an object holding references of two regions keeps only that field's owner borrowed.
+import std.vector;
+
+class Pair<lifetime a, lifetime b> {
+public:
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+};
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int first_kept() {
+  mut int x = 1;
+  mut int y = 2;
+  Pair<_, _> p{x, y};
+  Plain q{p.first};
+  y = 5;
+  int seen = q.get();
+  x = 5;  //~ ERROR GTI-S2017
+  return seen + q.get() - 2;
+}
+
+int second_kept() {
+  mut int x = 1;
+  mut int y = 2;
+  Pair<_, _> p{x, y};
+  Plain q{p.second};
+  x = 5;
+  int seen = q.get();
+  y = 5;  //~ ERROR GTI-S2017
+  return seen + q.get() - 4;
+}
+
+int main() { return first_kept() + second_kept(); }

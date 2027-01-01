@@ -1,0 +1,18 @@
+// PR #1160: A list changes through a mut reference field while an element from the
+// accessor is used.
+//@ check-fail
+import std.vector;
+struct Holder { mut std::vector<int> items{}; Holder() { this.items.push_back(0); } };
+struct View {
+  mut Holder& holder;
+  View(mut Holder& holder) : holder(holder) {}
+  mut Holder& get() mut { return this.holder; }
+};
+int main() {
+  mut Holder holder{};
+  mut View view{holder};
+  mut auto& h = view.get();
+  auto& first = h.items[0u64];
+  view.holder.items.push_back(2);  //~ ERROR GTI-S2017
+  return first;
+}

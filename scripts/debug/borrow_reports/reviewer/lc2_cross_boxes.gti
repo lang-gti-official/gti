@@ -1,0 +1,21 @@
+// RULE: LC-2
+// EXPECT: reject
+// PAIR: lc2_cross_boxes_ok
+// WHY: two receivers, T slots differ
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void mix<lifetime a, lifetime b>(mut Box<View<a>>& dst, mut Box<View<b>>& src) { dst.set(src.get()); }
+int main() { return 0; }

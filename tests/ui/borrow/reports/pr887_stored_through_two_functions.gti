@@ -1,0 +1,21 @@
+// PR #887: Text is stored in the caller's list through two functions and a span; the
+// owner then changes.
+//@ check-fail
+import std.span;
+import std.string;
+import std.vector;
+void add(mut std::vector<std::string_view>& list, std::span<std::string_view> texts) {
+  for (auto text : texts) list.push_back(text);
+}
+void forward(mut std::vector<std::string_view>& list, std::vector<std::string_view>& texts) {
+  add(list, texts.as_span());  //~ ERROR GTI-S2045
+}
+int main() {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  mut std::vector<std::string_view> texts{};
+  texts.push_back(owner.view());
+  forward(list, texts);
+  owner = std::string("a new text");  //~ ERROR GTI-S2017
+  return list[0u64] == "text" ? 0 : 1;
+}

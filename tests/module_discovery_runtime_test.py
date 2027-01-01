@@ -67,6 +67,32 @@ def main():
         duplicate.unlink()
         relocated_api.rename(api)
 
+        # A child manifest is a boundary even when its symlink is broken.
+        # Re-resolve after removing or replacing it: directory-boundary work
+        # must never survive into the next project resolution.
+        child = root / "src/nested-package"
+        child.mkdir()
+        child_module = child / "duplicate.gti"
+        child_module.write_text(api.read_text())
+        alias = root / "src/nested-alias.gti"
+        child_manifest = child / "gti.toml"
+        child_manifest.symlink_to("missing.toml")
+        run(command, cwd=root)
+        alias.symlink_to(child_module)
+        failed = reject(command, cwd=root)
+        assert "GTI-B1104" in failed.stderr, failed.stderr
+        child_manifest.unlink()
+        failed = reject(command, cwd=root)
+        assert "GTI-B1005" in failed.stderr, failed.stderr
+        child_manifest.write_text("invalid child manifest")
+        failed = reject(command, cwd=root)
+        assert "GTI-B1104" in failed.stderr, failed.stderr
+        alias.unlink()
+        run(command, cwd=root)
+        child_manifest.unlink()
+        child_module.unlink()
+        child.rmdir()
+
         named_sources = [api, moved, root / "src/implementation/answer.gti",
                          root / "src/main.gti"]
         saved_sources = [(path, path.read_text()) for path in named_sources]

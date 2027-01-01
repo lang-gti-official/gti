@@ -1,0 +1,103 @@
+// The text ends with the first of the parameters that name its lifetime.
+import std.string;
+std::string_view<a> one<lifetime a>(std::string&<a> x) { return x.view(); }
+std::string_view<a> two<lifetime a>(std::string&<a> x, std::string_view<a> y, bool first) {
+  if (first) { return x.view(); }
+  return y;
+}
+class Book {
+public:
+  Book() = default;
+  std::string_view<a> pick<lifetime a>(std::string&<a> x) { return x.view(); }
+  std::string_view<a> either<lifetime a>(std::string&<a> x, std::string_view<a> y, bool first) {
+    if (first) { return x.view(); }
+    return y;
+  }
+  static std::string_view<a> shared<lifetime a>(std::string&<a> x) { return x.view(); }
+  static std::string_view<a> choose<lifetime a>(std::string&<a> x, std::string_view<a> y, bool first) {
+    if (first) { return x.view(); }
+    return y;
+  }
+};
+uint64_t function_one() {
+  mut std::string_view kept = "";
+  {
+    std::string x{"ab"};
+    kept = one(x);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+uint64_t method_one() {
+  Book book{};
+  mut std::string_view kept = "";
+  {
+    std::string x{"ab"};
+    kept = book.pick(x);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+uint64_t static_one() {
+  mut std::string_view kept = "";
+  {
+    std::string x{"ab"};
+    kept = Book::shared(x);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+uint64_t function_two_x() {
+  std::string y{"ab"};
+  mut std::string_view kept = "";
+  {
+    std::string x{"cd"};
+    kept = two(x, y.view(), false);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+uint64_t function_two_y() {
+  std::string x{"ab"};
+  mut std::string_view kept = "";
+  {
+    std::string y{"cd"};
+    kept = two(x, y.view(), true);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+uint64_t method_two_x() {
+  Book book{};
+  std::string y{"ab"};
+  mut std::string_view kept = "";
+  {
+    std::string x{"cd"};
+    kept = book.either(x, y.view(), false);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+uint64_t method_two_y() {
+  Book book{};
+  std::string x{"ab"};
+  mut std::string_view kept = "";
+  {
+    std::string y{"cd"};
+    kept = book.either(x, y.view(), true);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+uint64_t static_two_x() {
+  std::string y{"ab"};
+  mut std::string_view kept = "";
+  {
+    std::string x{"cd"};
+    kept = Book::choose(x, y.view(), false);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+uint64_t static_two_y() {
+  std::string x{"ab"};
+  mut std::string_view kept = "";
+  {
+    std::string y{"cd"};
+    kept = Book::choose(x, y.view(), true);
+  }
+  return kept.size();  //~ ERROR GTI-S2017
+}
+int main() { return int(function_one() + method_one() + static_one() + function_two_x() + function_two_y() + method_two_x() + method_two_y() + static_two_x() + static_two_y()); }

@@ -52,6 +52,112 @@ The general repository `examples/` directory is not a content database for
 the reference. It remains broad executable language coverage. Reference
 examples instead belong to the exact page that teaches them.
 
+## Package documentation
+
+Run `gti doc` in a package or give it a project directory. It writes a static
+site to `build/doc` in the selected package, whatever the working directory is,
+and prints the path of its first page.
+
+```sh
+gti doc --no-deps --open
+gti doc ./workspace --package library
+gti doc ./library --format json --output api.json
+gti doc --include-private --output internal-docs
+```
+
+| Option | Effect |
+| --- | --- |
+| `--package NAME` | Select a workspace package, as for `gti check`. |
+| `--output DIR` | Write the site to another directory. |
+| `--format json` | Write the index to `build/doc/index.json`, the file given by `--output`, or stdout with `--output -`. |
+| `--no-deps` | Leave out dependency declarations. Links to them become plain names. |
+| `--include-private` | Add the selected package's private members, unexported declarations and internal modules. |
+| `--open` | Open the site in a browser (macOS and Linux). |
+
+Dependencies resolve exactly as for `gti check`: `gti.lock` must cover them, a
+missing Git checkout is fetched, and a registry package must already be
+fetched. Errors in the source are reported with their location. No build
+program, example or test runs.
+
+### What is public
+
+The index contains the exported declarations of every module a consumer can
+reach: the package's registered and discovered modules, and those they
+re-export with `export import`. An interface that `[module-discovery]` excludes
+is left out unless a public module re-exports it. Private
+and protected members are left out, together with everything inside a private
+nested type; the enclosing type records that it has hidden members. A
+conformance block that names an omitted type is omitted too.
+
+Each executable target is analyzed as a further root with its own target flags,
+and all declarations of its root file are included. A declaration reached from
+several roots appears once.
+
+### Writing documentation
+
+Attach `///` comments directly to declarations. Markdown headings, paragraphs,
+emphasis, lists, quotes, fenced code, inline code and links are supported, and
+raw HTML is escaped. Reference a declaration with `[Widget]` or its qualified
+name. A `///` block directly before `export module` documents the module.
+Members of a protocol concept can have their own comments. When a namespace is
+reopened, its comments are joined in source order.
+
+A link that names no declaration stays text. `gti doc` warns about it with the
+source line only when the author clearly meant a declaration: a path such as
+`[shapes::Circle]`, a code span such as ``[`Circle`]``, a call or macro form such
+as `[make()]`, a kind prefix such as `[struct@Circle]`, or an explicit target such
+as `[text](Circle)`. A bare `[word]` that matches nothing stays literal without
+a warning, because prose uses brackets too. `--no-deps` leaves dependencies out,
+so links into them cannot be checked, and a hint says so after any warnings.
+
+```gti
+/// Helpers that produce numbers.
+export module example;
+
+/// A helper used by [answer].
+export int defaultNumber() { return 42; }
+
+/// Return the **default** value.
+export int answer() { return defaultNumber(); }
+```
+
+### Package index
+
+A package index shares the declaration schema below and adds `packageName`,
+`packageVersion`, `packages`, `modules` and `conformances`. Each declaration
+gains a `package` object (`DocumentationPackageFacts`) with its module, owner,
+access, bases, constant value, concept members, and a presentation text. These
+fields never appear in the standard-library index.
+
+The presentation is the declaration as a reader would write it: short name,
+`constexpr`, `virtual` and `override`, initializers, default arguments and bases.
+`SignaturePrinter` produces it from semantic facts through an optional
+`SignaturePresentation`; without one its canonical signatures are unchanged.
+References inside the text are byte ranges with the key of the declaration that
+semantic analysis selected. They are never derived from spelling. An empty key
+marks a type outside the index.
+
+`packageIndex` projects one analyzed root. `combinePackageIndexes` joins the
+roots of a package, keeps equal keys once and merges reopened namespaces.
+The projection holds source text of the selected package for the site's source
+pages; the JSON does not contain it.
+
+Documentation needs declarations, not checked bodies. The driver therefore sets
+`FrontendOptions::declarationsOnly`: semantic analysis defers every function
+body and completes only those a declaration demands, such as a constexpr helper
+used by a constant. An error inside another body does not stop documentation.
+No other caller sets this option.
+
+### Site output
+
+`writeDocumentationSite` stages all pages before it replaces any, then moves
+each file into place atomically. `.gti-doc-manifest` lists the generated files.
+A later run removes only files listed there, so other files in the directory
+survive. A non-empty directory without a manifest is refused, except that the
+default location accepts the single `index.html` or `index.json` of earlier
+versions. Manifest entries are untrusted: absolute paths, `..` and paths that
+cross a symbolic link are ignored.
+
 ## Compiler Projection
 
 `DocumentationQueries::standardLibraryIndex`, declared in

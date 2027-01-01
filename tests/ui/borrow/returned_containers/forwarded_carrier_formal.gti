@@ -1,0 +1,64 @@
+// A by-value carrier parameter, pack lane or generic input forwarded to a container-returning call supplies the result.
+//@ run-pass
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> inner<lifetime a>(Plain<a> p) {
+  mut std::vector<Plain<a>> items{};
+  items.push_back(p);
+  return items;
+}
+
+std::vector<Plain<a>> outer<lifetime a>(Plain<a> p) { return inner(p); }
+
+std::vector<Plain> inner_elided(Plain p) {
+  mut std::vector<Plain> items{};
+  items.push_back(p);
+  return items;
+}
+
+std::vector<Plain> outer_elided(Plain p) { return inner_elided(p); }
+
+std::vector<Plain<a>> outer_via_local<lifetime a>(Plain<a> p) {
+  std::vector<Plain<a>> items = inner(p);
+  return items;
+}
+
+std::vector<Plain> emplaced<Args...>(Args... args) {
+  mut std::vector<Plain> items{};
+  items.emplace_back(args...);
+  return items;
+}
+
+std::vector<Plain> forwarded<Args...>(Args... args) { return emplaced(args...); }
+
+std::vector<Plain> emplaced_after<Args...>(int& x, Args... args) {
+  mut std::vector<Plain> items{};
+  items.emplace_back(args...);
+  return items;
+}
+
+std::vector<Plain> generic<T>(int& x, T t) { return emplaced_after(x, t); }
+
+std::vector<Plain> generic_explicit<T>(int& x, T t) {
+  return emplaced_after<T>(x, t);
+}
+
+int main() {
+  int n = 41;
+  int m = 1;
+  auto direct = outer(Plain(n));
+  auto elided = outer_elided(Plain(n));
+  auto local = outer_via_local(Plain(n));
+  auto packed = forwarded(Plain(n));
+  auto deduced = generic(m, Plain(n));
+  auto named = generic_explicit(m, Plain(n));
+  return direct[0u64].get() + elided[0u64].get() + local[0u64].get() +
+         packed[0u64].get() + deduced[0u64].get() + named[0u64].get() - 246;
+}

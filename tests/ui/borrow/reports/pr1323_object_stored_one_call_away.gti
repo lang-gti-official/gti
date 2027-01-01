@@ -1,0 +1,20 @@
+// PR #1323: A function between the caller and the raw store takes the object by
+// reference.
+//@ check-fail
+import std.string;
+struct Slot { mut std::string_view label; Slot(std::string_view label) : label(label) {} };
+struct Surface {
+  mut Slot* slot = nullptr;
+  std::string_view label;
+  Surface(mut Slot* target, std::string_view text) : slot(target), label(text) {}
+};
+void keep(Surface surface) { unsafe { *surface.slot = Slot(surface.label); } }
+void show(mut Slot& slot, std::string_view title) { keep(Surface(&slot, title)); }
+int main() {
+  mut Slot slot{"none"};
+  {
+    std::string owner{"text"};
+    show(slot, owner.view());  //~ ERROR GTI-S2017
+  }
+  return slot.label == "text" ? 0 : 1;
+}

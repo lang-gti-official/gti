@@ -16,6 +16,7 @@ import std.async.process;
 import std.async.tcp;
 import std.environment;
 import std.experimental.optional;
+import std.package.archive;
 import std.process;
 import std.tcp;
 import std.testing.resources;

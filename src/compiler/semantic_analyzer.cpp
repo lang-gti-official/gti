@@ -28,9 +28,13 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->cancellation = cancellation;
   fresh->memberCompletionQuery = memberCompletionQuery;
   fresh->reuseConstantEvaluations = reuseConstantEvaluations;
+  fresh->recordsLambdaSchemes = recordsLambdaSchemes;
+  fresh->recordsProjectedStores = recordsProjectedStores;
+  fresh->constantInstances = constantInstances;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
+  fresh->declarationsOnly = declarationsOnly;
   fresh->requiredFunctionBodies = requiredFunctionBodies;
   return fresh;
 }
@@ -40,6 +44,7 @@ void SemanticVisitor::Impl::finishLimitedAnalysis() {
     diagnostics.insert(diagnostics.end(), std::make_move_iterator(held.begin()),
                        std::make_move_iterator(held.end()));
   heldDiagnostics.clear();
+  settleOmittedRefusals();
   enforceErrorLimit = false;
 }
 
@@ -102,14 +107,43 @@ void SemanticVisitor::setApplicationBodies(ApplicationBodyRequest *request) {
   impl->applicationBodies = request;
 }
 
+void SemanticVisitor::setLambdaSchemeRecording(bool record) {
+  impl->recordsLambdaSchemes = record;
+}
+
+void SemanticVisitor::setProjectedStoreRecording(bool record) {
+  impl->setProjectedStoreRecording(record);
+}
+
 void SemanticVisitor::setConstantEvaluationReuse(bool reuse) {
   impl->reuseConstantEvaluations = reuse;
+}
+
+void SemanticVisitor::setConstantInstanceRecording(bool record) {
+  impl->constantInstances =
+      record ? std::make_shared<HirConstantInstances>() : nullptr;
+}
+
+const HirConstantInstances *SemanticVisitor::constantInstances() const {
+  return impl->constantInstances.get();
+}
+
+std::vector<GenericBody> SemanticVisitor::genericBodies() const {
+  return impl->genericBodies();
+}
+
+void SemanticVisitor::setMacroUnitObserver(MacroUnitObserver observer) {
+  impl->onMacroUnit = std::move(observer);
 }
 
 void SemanticVisitor::setProceduralVerificationCache(
     std::shared_ptr<MirVerificationCache> cache, unsigned bodyJobs) {
   impl->proceduralBodyJobs = bodyJobs;
   impl->proceduralVerificationCache = std::move(cache);
+}
+
+void SemanticVisitor::setDeclarationsOnly(bool enabled) {
+  impl->declarationsOnly = enabled;
 }
 
 void SemanticVisitor::setConstexprBodyDeferral(bool defer) {
@@ -150,6 +184,8 @@ bool SemanticVisitor::applyProgramRequest(const Program &program,
 bool SemanticVisitor::hadError() const { return impl->hadError(); }
 
 const std::vector<SemanticDiagnostic> &SemanticVisitor::errors() const {
+  // Whatever path reported last, no omitted refusal leaves the analysis.
+  impl->settleOmittedRefusals();
   return impl->errors();
 }
 
@@ -158,6 +194,58 @@ SemanticType SemanticVisitor::expressionType() const {
 }
 
 const SemanticModel &SemanticVisitor::model() const { return impl->model(); }
+
+const RegionScheme &SemanticVisitor::regionScheme(const SchemeOwner &owner) {
+  return impl->regionScheme(owner);
+}
+
+PersistentInstanceIdentities
+SemanticVisitor::instanceIdentities(const HirProgram &program) const {
+  return persistentInstanceIdentities(model(), program);
+}
+
+RegionTypes SemanticVisitor::substituteRegionTypes(
+    const std::vector<RegionType> &types,
+    const RegionSubstitution &substitution,
+    const std::unordered_set<SchemeRegion> &repeated,
+    const RegionSource &fresh) {
+  return impl->substituteRegionTypes(types, substitution, repeated, fresh);
+}
+
+RegionTypes SemanticVisitor::freshRegionType(const SemanticType &type,
+                                             const RegionSource &fresh) {
+  return impl->freshRegionType(type, fresh);
+}
+
+const RegionScheme &SemanticVisitor::lambdaScheme(const SemanticType &type) {
+  return impl->lambdaScheme(type);
+}
+
+RegionTypes SemanticVisitor::writtenLocalType(const SchemeOwner &body,
+                                              const VariableDecl &local,
+                                              const RegionSource &fresh) {
+  return impl->writtenLocalType(body, local, fresh);
+}
+
+WrittenRegions SemanticVisitor::writtenRegions(const SchemeOwner &body,
+                                               const Expr &expression,
+                                               const RegionSource &fresh) {
+  return impl->writtenRegions(body, expression, fresh);
+}
+
+std::vector<SchemeOwner>
+SemanticVisitor::intrinsicDeclarations(IntrinsicKind kind) {
+  return impl->intrinsicDeclarations(kind);
+}
+
+std::vector<const Stmt *> SemanticVisitor::declarations() {
+  return impl->regionDeclarations();
+}
+
+std::vector<SchemeOwner>
+SemanticVisitor::regionSchemeOwners(SourceUnitId unit) {
+  return impl->regionSchemeOwners(unit);
+}
 
 SemanticModel SemanticVisitor::takeModel() { return impl->takeModel(); }
 
@@ -287,6 +375,7 @@ SemanticVisitor::Impl::diagnoseEditedBody(
   auto worker = unevaluatedExpressionWorker(&input.model);
   worker->sourceGraph = &input.graph;
   worker->sources = &input.sources;
+  configureEditedBodyProofs(*worker);
   worker->suggestEnumSwitchCases = suggestEnumSwitchCases && !lookup;
   worker->analyzedProgram = &input.program;
   worker->cancellation = cancellation;

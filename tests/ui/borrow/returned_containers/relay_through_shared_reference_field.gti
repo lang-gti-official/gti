@@ -1,0 +1,35 @@
+// A method may return a container that keeps the region of the object's shared reference field, and the container may outlive the object.
+//@ run-pass
+import std.vector;
+
+class IRef<lifetime a> {
+  int&<a> value;
+public:
+  IRef(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  std::vector<int>&<a> items;
+  Holder(std::vector<int>&<a> items) : items(items) {}
+  std::vector<IRef<a>> views() mut {
+    mut std::vector<IRef<a>> v{};
+    v.push_back(IRef<a>(this.items[0u64]));
+    return v;
+  }
+};
+
+std::vector<IRef<a>> outlive<lifetime a>(std::vector<int>&<a> items) {
+  mut Holder<a> holder{items};
+  return holder.views();
+}
+
+int main() {
+  mut std::vector<int> items{};
+  items.push_back(41);
+  std::vector<IRef<_>> kept = outlive(items);
+  mut Holder<_> holder{items};
+  std::vector<IRef<_>> more = holder.views();
+  return kept[0u64].get() + more[0u64].get() - 82;
+}

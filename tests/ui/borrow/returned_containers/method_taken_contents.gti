@@ -1,0 +1,54 @@
+// A method that takes a container out of a nested field relays what the receiver held, so the receiver may change while the result lives.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<std::vector<View<a>>> items;
+  Holder() = default;
+  std::vector<View<a>> take() mut {
+    return std::exchange(this.items[0u64], std::vector<View<a>>());
+  }
+};
+
+int read() {
+  int x = 41;
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(x));
+  mut Holder<_> h{};
+  h.items.push_back(std::move(t));
+  auto r = h.take();
+  return r[0u64].get() - 41;
+}
+
+int cleared_receiver() {
+  int x = 41;
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(x));
+  mut Holder<_> h{};
+  h.items.push_back(std::move(t));
+  auto r = h.take();
+  h.items.clear();
+  return r[0u64].get() - 41;
+}
+
+int stored() {
+  int x = 41;
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(x));
+  mut Holder<_> h{};
+  h.items.push_back(std::move(t));
+  mut std::vector<std::vector<View<_>>> w{};
+  w.push_back(h.take());
+  return w[0u64][0u64].get() - 41;
+}
+
+int main() { return read() + cleared_receiver() + stored(); }

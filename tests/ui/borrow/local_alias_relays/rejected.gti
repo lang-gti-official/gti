@@ -17,7 +17,7 @@ int&<a> pass<lifetime a>(Box&<a> box) { return box.value; }
 int&<a> local_owner<lifetime a>(Box&<a> box) {
   Box mine{1};
   Box& local = mine;
-  return pass(local);  //~ ERROR GTI-S2127 is not declared to outlive the result's region 'a'
+  return pass(local);  //~ ERROR GTI-S2017 storage owned by this function
 }
 int&<a> other_region<lifetime a, lifetime b>(Box&<a> first, Box&<b> second) {
   Box& local = second;
@@ -28,7 +28,7 @@ int&<a> shadowed_local<lifetime a>(Box&<a> box) {
   {
     Box mine{2};
     Box& local = mine;
-    return pass(local);  //~ ERROR GTI-S2127 is not declared to outlive the result's region 'a'
+    return pass(local);  //~ ERROR GTI-S2017 storage owned by this function
   }
 }
 // `holder.owned` lives for the reference's elided region, not for `a`.

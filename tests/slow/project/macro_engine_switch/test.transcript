@@ -1,0 +1,3 @@
+// A build that selects the other macro engine runs it for every macro, also in packages and build scripts, and reuses only what its own engine made.
+slow
+$ python3 check.py "$GTI" switched

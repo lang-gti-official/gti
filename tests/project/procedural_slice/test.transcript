@@ -1,0 +1,2 @@
+// A checked substring derived from input may supply new syntax, preserving bulk costs and bounds errors.
+$ python3 slice.py "$GTI"

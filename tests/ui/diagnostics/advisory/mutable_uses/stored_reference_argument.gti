@@ -1,0 +1,46 @@
+// Passing a stored mut reference on as mut needs mut on its holder.
+//@ run-pass
+struct Counter {
+  mut int count = 0;
+  Counter() = default;
+  void bump() mut { this.count += 1; }
+  int get() { return this.count; }
+  mut int& slot() mut { return this.count; }
+  void operator()(int step) mut { this.count += step; }
+};
+struct Holder<lifetime a> {
+  mut Counter&<a> counter;
+  Holder(mut Counter&<a> counter) : counter(counter) {}
+};
+struct Number<lifetime a> {
+  mut int&<a> value;
+  Number(mut int&<a> value) : value(value) {}
+};
+void add(mut int& value) { value += 1; }
+void add_many<Args...>(mut int& value, Args... args) { value += 1; }
+void argument(mut int& value) {
+  mut Number number{value};
+  add(number.value);
+}
+void pack_argument(mut int& value) {
+  mut Number number{value};
+  add_many(number.value, 1, 2);
+}
+void constructor_argument(mut int& value) {
+  mut Number number{value};
+  mut Number second{number.value};
+  second.value += 1;
+}
+void result(mut Counter& counter) {
+  mut Holder holder{counter};
+  holder.counter.slot() += 1;
+}
+int main() {
+  mut int value = 0;
+  mut Counter counter{};
+  argument(value);
+  pack_argument(value);
+  constructor_argument(value);
+  result(counter);
+  return value + counter.count - 4;
+}

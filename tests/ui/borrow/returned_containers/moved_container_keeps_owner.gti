@@ -1,0 +1,31 @@
+// A container moved into another keeps its elements' owner borrowed there.
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int first(std::vector<std::vector<View>>& outer) {
+  for (auto& inner : outer) {
+    for (auto& view : inner) {
+      return view.get();
+    }
+  }
+  return 0;
+}
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<std::vector<View>> outer{};
+  mut std::vector<View> inner{};
+  inner.push_back(View(owner[0]));
+  outer.push_back(std::move(inner));
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return first(outer) - 41;
+}

@@ -5,6 +5,7 @@
 #include "gti/failure_metadata.h"
 #include "gti/frontend.h"
 #include "gti/llvm_backend.h"
+#include "program_data.h"
 #include "source_changes.h"
 
 #include <filesystem>
@@ -59,8 +60,17 @@ public:
   warnings(std::vector<Diagnostic> found) const;
   [[nodiscard]] static bool recordable(const std::vector<Diagnostic> &);
 
+  // Whether the edited program has the recorded one's storage, which it links
+  // to instead of defining. Ask after `replacement`.
+  [[nodiscard]] bool keepsStorage(const std::vector<LlvmStorage> &);
+  [[nodiscard]] const ProgramData &data() const { return data_; }
+  [[nodiscard]] FunctionAt functionAt();
+
   // Notes why the build compiles everything. False.
   bool miss(std::string_view reason);
+  // Summarizes a rejected provisional analysis for the verbose build outcome.
+  // Its diagnostics must not be published as diagnostics of the final build.
+  bool missForDiagnostics(const FrontendResult &);
   [[nodiscard]] const std::string &outcome() const { return outcome_; }
   [[nodiscard]] const std::vector<MacroHostInput> &macroInputs() const {
     return macroInputs_;
@@ -117,6 +127,9 @@ private:
   checkDiagnosticPointers(const FrontendResult &,
                           const std::set<BodyName> &compiled,
                           const std::set<BodyName> &reverifiedFormers);
+  [[nodiscard]] bool matchStorage(const FrontendResult &,
+                                  const PersistentInstanceIdentities &,
+                                  std::map<SymbolId, SymbolId> &symbols);
   [[nodiscard]] bool read();
   [[nodiscard]] const SourceText *read(const std::string &path);
   [[nodiscard]] bool findEdits(const Unit &, const std::string &text);
@@ -136,7 +149,11 @@ private:
   std::vector<Unit> units_;
   std::map<std::string, Function> functions_;
   std::map<BodyName, Defined> bodies_;
-  std::map<std::string, SymbolId> storage_;
+  ProgramData data_;
+  // The edited program's, and the rows of both that are one datum.
+  ProgramData currentData_;
+  std::vector<std::pair<std::size_t, std::size_t>> storageMatches_;
+  PersistentInstanceIdentities currentIds_;
   // Polymorphic classes, and whether the program allocates objects of each.
   std::map<std::string, bool> polymorphic_;
   std::optional<ApplicationInventory> inventory_;
@@ -145,6 +162,7 @@ private:
   bool diagnosticSuffixPresent_ = false;
   // Stable trace from the complete producer; read alone grants no reuse.
   std::optional<ApplicationDemandGraph> demandGraph_;
+  bool demandGraphTooLarge_ = false;
   // Nothing if the last complete build could not name them.
   std::optional<IndirectTargets> indirect_;
   std::optional<DiagnosticPointerReceipt> diagnosticPointers_;

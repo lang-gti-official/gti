@@ -1,0 +1,4 @@
+// Part 6 of 13 of procedural_ordinary_parity (the other cases; run.py says how
+// they are shared).
+slow
+$ python3 run.py "$GTI" 6/13

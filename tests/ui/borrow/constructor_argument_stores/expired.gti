@@ -1,0 +1,123 @@
+// A constructor that stores text in another argument keeps the text borrowed
+// in that argument, as a function does.
+import std.string;
+import std.vector;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+  Slot(std::string_view text) : label(text) {}
+};
+
+struct Keeper {
+  mut int count = 0;
+  Keeper(mut Slot& slot, std::string_view text) { slot.label = text; }
+};
+
+struct Copier {
+  mut int count = 0;
+  Copier(mut Slot& slot, Slot& from) { slot.label = from.label; }
+};
+
+struct Pusher {
+  mut int count = 0;
+  Pusher(mut std::vector<std::string_view>& texts, std::string_view text) {
+    texts.push_back(text);
+  }
+};
+
+// The text passes through a field of the new object.
+struct Relay {
+  std::string_view own;
+  Relay(mut Slot& slot, std::string_view text) : own(text) {
+    slot.label = this.own;
+  }
+};
+
+struct Holder {
+  Keeper keeper;
+  Holder(mut Slot& slot, std::string_view text) : keeper(Keeper(slot, text)) {}
+};
+
+int direct() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    Keeper keeper{slot, title.view()};
+  }
+  return int(slot.label.size());  //~ ERROR GTI-S2017
+}
+
+int temporary() {
+  mut Slot slot{};
+  mut int count = 0;
+  {
+    std::string title{"text"};
+    count = Keeper(slot, title.view()).count;
+  }
+  return count + int(slot.label.size());  //~ ERROR GTI-S2017
+}
+
+int copied() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    Slot from{title.view()};
+    Copier copier{slot, from};
+  }
+  return int(slot.label.size());  //~ ERROR GTI-S2017
+}
+
+int pushed() {
+  mut std::vector<std::string_view> texts{};
+  {
+    std::string title{"text"};
+    Pusher pusher{texts, title.view()};
+  }
+  return int(texts[0].size());  //~ ERROR GTI-S2017
+}
+
+int relayed() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    Relay relay{slot, title.view()};
+  }
+  return int(slot.label.size());  //~ ERROR GTI-S2017
+}
+
+int nested() {
+  mut Slot slot{};
+  {
+    std::string title{"text"};
+    Holder holder{slot, title.view()};
+  }
+  return int(slot.label.size());  //~ ERROR GTI-S2017
+}
+
+// The caller may itself be a constructor or a lambda.
+struct Caller {
+  mut int size = 0;
+  Caller() {
+    mut Slot slot{};
+    {
+      std::string title{"text"};
+      Keeper keeper{slot, title.view()};
+    }
+    this.size = int(slot.label.size());  //~ ERROR GTI-S2017
+  }
+};
+
+int main() {
+  auto called = []() -> int {
+    mut Slot slot{};
+    {
+      std::string title{"text"};
+      Keeper keeper{slot, title.view()};
+    }
+    return int(slot.label.size());  //~ ERROR GTI-S2017
+  };
+  Caller caller{};
+  return direct() + temporary() + copied() + pushed() + relayed() + nested() +
+         caller.size + called();
+}

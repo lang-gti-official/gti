@@ -1,0 +1,10 @@
+manifest-version = 1
+[package]
+name = "unknown_effects"
+version = "1.0.0"
+[dependencies]
+kit = { path = "kit" }
+[profiles.dev]
+execution-profile = "concurrent"
+[profiles.release]
+execution-profile = "concurrent"

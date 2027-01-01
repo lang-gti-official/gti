@@ -1,0 +1,2 @@
+// gti_lsp runs macros natively, reports what it cannot run, and leaves nothing behind.
+$ python3 check.py "$GTI"

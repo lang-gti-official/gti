@@ -1,0 +1,80 @@
+// A `mut` reference or a lambda that takes an object conflicts with a view still in use that was made through it.
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int count = 0;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  int& near() { return this.items[0u64]; }
+  int size() { return this.count; }
+  void drop_all() mut {
+    this.items.clear();
+    this.items.shrink_to_fit();
+  }
+};
+
+void call<F>(mut F action) { action(); }
+
+int reference_to_the_storage() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  View<_> view = View<_>(holder.near());
+  mut std::vector<int>& items = holder.items;  //~ ERROR GTI-S2017
+  items.clear();
+  return view.get() - 41;
+}
+
+int loop_over_the_storage() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  View<_> view = View<_>(holder.near());
+  for (mut int& item : holder.items) {  //~ ERROR GTI-S2017
+    item = 1;
+  }
+  return view.get() - 41;
+}
+
+int reference_to_the_object() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  View<_> view = View<_>(holder.items[0u64]);
+  mut Holder<_>& alias = holder;  //~ ERROR GTI-S2017
+  alias.drop_all();
+  return view.get() - 41;
+}
+
+int captured_by_a_lambda() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  auto& first = holder.items[0u64];
+  mut auto drop = [mut &holder]() -> void { holder.drop_all(); };  //~ ERROR GTI-S2017
+  drop();
+  return first - 41;
+}
+
+int captured_by_a_lambda_argument() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  View<_> view{holder.items[0u64]};
+  call([mut &holder]() -> void { holder.drop_all(); });  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int main() {
+  mut int wrong = reference_to_the_storage() + loop_over_the_storage();
+  wrong += reference_to_the_object() + captured_by_a_lambda();
+  return wrong + captured_by_a_lambda_argument();
+}

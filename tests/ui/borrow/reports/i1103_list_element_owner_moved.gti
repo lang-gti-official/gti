@@ -1,0 +1,16 @@
+// #1103: The same with a list instead of an array.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+int main() {
+  std::string x{"abcdef"};
+  std::string y{"uvwxyz"};
+  mut std::vector<std::string_view> a{};
+  a.push_back(x.view());
+  a.push_back(y.view());
+  std::string_view e = a[0u64];
+  std::string_view r = e.substr(0, 3);
+  std::string taken = std::move(x);  //~ ERROR GTI-S2017
+  return r == "abc" ? 0 : 1;
+}

@@ -36,7 +36,8 @@ public:
       } else if (const auto *constructor =
                      stmtAs<ConstructorDecl>(item.get())) {
         if (constructor->body())
-          add({.method = true,
+          add({.initializerUses = initializerUses(*constructor),
+               .method = true,
                .constructor = true,
                .generic = generic || !constructor->genericParameters().empty(),
                .constant = constructor->isConstexpr()},
@@ -58,6 +59,45 @@ public:
   }
 
 private:
+  std::set<std::string, std::less<>>
+  initializerUses(const ConstructorDecl &constructor) const {
+    std::set<std::string, std::less<>> uses;
+    const auto &initializers = constructor.initializers();
+    if (initializers.empty() || !constructor.body()->extent())
+      return uses;
+    std::set<std::string_view> parameters;
+    for (const auto &parameter : constructor.parameters())
+      parameters.insert(parameter.name.lexeme);
+    std::set<std::size_t> targets;
+    for (const auto &initializer : initializers)
+      for (const auto &segment : initializer.target.name.segments)
+        targets.insert(segment.position);
+    const auto &tokens = source.tokens;
+    const auto first = std::ranges::lower_bound(tokens, *targets.begin(), {},
+                                                &Token::position);
+    const auto last = std::ranges::lower_bound(
+        tokens, constructor.body()->extent()->start, {}, &Token::position);
+    // What a macro makes of its input is not known here.
+    const bool expands = std::any_of(first, last, [](const Token &token) {
+      return token.kind == TokenKind::BANG;
+    });
+    for (auto token = first; token != last; ++token) {
+      if (token->kind != TokenKind::IDENTIFIER)
+        continue;
+      if (!expands) {
+        if (targets.contains(token->position))
+          continue;
+        const auto before =
+            token == first ? TokenKind::COLON : std::prev(token)->kind;
+        if (parameters.contains(token->lexeme) && before != TokenKind::DOT &&
+            before != TokenKind::ARROW && before != TokenKind::SCOPE)
+          continue;
+      }
+      uses.insert(token->lexeme);
+    }
+    return uses;
+  }
+
   void add(SourceFunction function, const Token &name, const BlockStmt &body,
            const std::string &scope) {
     if (!body.extent())

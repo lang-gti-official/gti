@@ -1,0 +1,21 @@
+// A reference into a returned temporary vector cannot outlive its full expression.
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain> plains(int& x) {
+  mut std::vector<Plain> items{};
+  items.push_back(Plain(x));
+  return items;
+}
+
+int main() {
+  int n = 41;
+  Plain& element = plains(n)[0u64];  //~ ERROR GTI-S2045
+  return element.get() - 41;
+}

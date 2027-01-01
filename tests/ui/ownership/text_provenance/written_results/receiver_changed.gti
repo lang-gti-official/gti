@@ -1,0 +1,17 @@
+// The receiver may change while text from a parameter with a written lifetime is used.
+//@ run-pass
+import std.string;
+class Book {
+  mut std::string title;
+public:
+  Book() : title("ab") {}
+  std::string_view<a> pick<lifetime a>(std::string&<a> other) { return other.view(); }
+  void rename() mut { this.title.append("x"); }
+};
+int main() {
+  mut Book book{};
+  std::string text{"cd"};
+  std::string_view kept = book.pick(text);
+  book.rename();
+  return int(kept.size()) - 2;
+}

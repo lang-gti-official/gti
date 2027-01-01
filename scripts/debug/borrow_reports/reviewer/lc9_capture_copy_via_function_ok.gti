@@ -1,0 +1,13 @@
+// RULE: LC-7/LC-9
+// EXPECT: accept
+// WHY: the lambda stores a copy, so its parameter need not outlive the capture
+import std.vector;
+import std.string;
+import std.functional;
+int main() {
+  mut std::vector<std::string> list{};
+  mut auto push = [mut &list](std::string_view t) { list.push_back(std::string(t)); };
+  mut std::function_ref<void(std::string_view) mut> g{push};
+  { std::string s = "ab"; g(s.view()); }
+  return list[0u64].size() == 2u64 ? 0 : 1;
+}

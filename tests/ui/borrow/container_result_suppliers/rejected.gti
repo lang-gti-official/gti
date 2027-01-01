@@ -1,0 +1,101 @@
+// A list made from a moved list and a view passed by reference borrows every
+// owner that either refers to, so none of them may change while the list is
+// used (rustc: E0506).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+std::vector<View<a>> with<lifetime a>(mut std::vector<View<a>> views,
+                                      View<a>& extra) {
+  views.push_back(extra);
+  return views;
+}
+
+std::vector<View<a>> withValue<lifetime a>(mut std::vector<View<a>> views,
+                                           View<a> extra) {
+  views.push_back(extra);
+  return views;
+}
+
+std::vector<View<a>> only<lifetime a>(View<a> view) {
+  mut std::vector<View<a>> views{};
+  views.push_back(view);
+  return views;
+}
+
+int changesMovedOwner() {
+  mut int first = 1;
+  mut int second = 2;  //~ WARN GTI-S2096
+  View<_> hint = View<_>(second);
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(first));
+  std::vector<View<_>> result = with(std::move(views), hint);
+  first = 5;  //~ ERROR GTI-S2017
+  return result[0u64].value;
+}
+
+int changesExtraOwner() {
+  mut int first = 1;  //~ WARN GTI-S2096
+  mut int second = 2;
+  View<_> hint = View<_>(second);
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(first));
+  std::vector<View<_>> result = with(std::move(views), hint);
+  second = 5;  //~ ERROR GTI-S2017
+  return result[1u64].value;
+}
+
+int changesReplacedOwner() {
+  mut int first = 1;
+  mut int second = 2;  //~ WARN GTI-S2096
+  mut View<_> hint = View<_>(first);
+  std::vector<View<_>> result = only(hint);
+  hint = View<_>(second);
+  first = 5;  //~ ERROR GTI-S2017
+  return result[0u64].value;
+}
+
+int changesMovedOwnerBesideValue() {
+  mut int first = 1;
+  mut int second = 2;  //~ WARN GTI-S2096
+  View<_> hint = View<_>(second);
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(first));
+  std::vector<View<_>> result = withValue(std::move(views), hint);
+  first = 5;  //~ ERROR GTI-S2017
+  return result[0u64].value;
+}
+
+int outlivesExtraOwner() {
+  mut int first = 1;  //~ WARN GTI-S2096
+  mut std::vector<View<_>> result{};
+  {
+    mut int second = 2;  //~ WARN GTI-S2096
+    View<_> hint = View<_>(second);
+    mut std::vector<View<_>> views{};
+    views.push_back(View<_>(first));
+    result = with(std::move(views), hint);
+  }
+  return result[1u64].value;  //~ ERROR GTI-S2017
+}
+
+int outlivesReplacedOwner() {
+  mut int first = 1;  //~ WARN GTI-S2096
+  mut View<_> hint = View<_>(first);
+  mut std::vector<View<_>> result{};
+  {
+    mut int second = 2;  //~ WARN GTI-S2096
+    hint = View<_>(second);
+    result = only(hint);
+    hint = View<_>(first);
+  }
+  return result[0u64].value;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

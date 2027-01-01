@@ -1,0 +1,13 @@
+// RULE: LC-9
+// EXPECT: reject
+// PAIR: lc9_override_result_ok
+// WHY: the interface's unwritten result borrows the receiver, so an override may not return the parameter; a caller through the interface lets the argument end first
+interface Source { int& pick(int& hint); };
+class Echo : public Source {
+public:
+  Echo() = default;
+  int& pick(int& hint) override { return hint; }
+};
+int&<s> ask<lifetime s>(Source&<s> src, int& hint) { return src.pick(hint); }
+int use(Source& src) { int h = 9; int& r = ask(src, h); return r; }
+int main() { Echo e{}; return use(e) - 9; }

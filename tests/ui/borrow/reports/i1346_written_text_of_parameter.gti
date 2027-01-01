@@ -1,0 +1,13 @@
+// #1346: The written lifetimes say that the text outlives the parameter.
+//@ check-pass
+import std.string;
+import std.vector;
+struct Text<lifetime a> { std::string_view<a> text; Text(std::string_view<a> text) : text(text) {} };
+struct Entry<lifetime a> { std::string_view<a> name; Entry(std::string_view<a> name) : name(name) {} };
+std::string_view<a> text_of<lifetime a>(Text<a>& text) { return text.text; }
+void keep<lifetime a>(mut std::vector<Entry<a>>& out, Text<a> text) { out.push_back(Entry<_>(text_of(text))); }
+int main() {
+  mut std::vector<Entry<_>> out{};
+  keep(out, Text<_>("abc"));
+  return out[0u64].name.size() == 3u64 ? 0 : 1;
+}

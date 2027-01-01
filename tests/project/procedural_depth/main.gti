@@ -1,0 +1,2 @@
+import "deep.gti";
+int main(){return count!({42});}

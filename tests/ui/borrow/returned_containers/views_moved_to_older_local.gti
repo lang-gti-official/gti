@@ -1,0 +1,58 @@
+// Views moved from one local into an older one stay valid until the older one is destroyed.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+int nested(int& value) {
+  mut std::vector<std::vector<Guard>> outer{};
+  mut std::vector<Guard> inner{};
+  inner.push_back(Guard(value));
+  outer.push_back(std::move(inner));
+  return int(outer.size());
+}
+std::vector<std::vector<Guard>> returned(int& value) {
+  mut std::vector<std::vector<Guard>> outer{};
+  mut std::vector<Guard> inner{};
+  inner.push_back(Guard(value));
+  outer.push_back(std::move(inner));
+  return outer;
+}
+int from_a_block(int& value) {
+  mut std::vector<Guard> items{};
+  {
+    Guard guard{value};
+    items.push_back(std::move(guard));
+  }
+  return items[0u64].get();
+}
+int replaced(int& value) {
+  mut std::vector<Guard> items{};
+  mut std::vector<Guard> next{};
+  next.push_back(Guard(value));
+  items = std::move(next);
+  return items[0u64].get();
+}
+
+int main() {
+  mut int value = 2;
+  int read = nested(value) + int(returned(value).size()) + from_a_block(value) +
+             replaced(value);
+  value = 9;
+  return read == 6 && observed == 8 ? 0 : 1;
+}

@@ -1,0 +1,9 @@
+import scale;
+import std.string_view;
+
+int two() { return scale::select!({3}); }
+int one() { return scale::select!({two()}); }
+int main() {
+  std::string_view label = "Prism";
+  return scale::twice(int(label.size())) + one();
+}

@@ -1,0 +1,38 @@
+// With unwritten lifetimes in the local row the function itself is accepted.
+// Its callers keep both parameters borrowed, whichever field holds them.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+struct Two<lifetime a, lifetime b> {
+  int&<a> left;
+  int&<b> right;
+  Two(int&<a> left, int&<b> right) : left(left), right(right) {}
+};
+
+void swapped_untold<lifetime a, lifetime b>(
+    mut std::vector<std::vector<Two<a, b>>>& out, int&<a> x, int&<b> y) {
+  mut std::vector<Two<_, _>> row{};
+  row.push_back(Two<_, _>(y, x));
+  out.push_back(std::move(row));
+}
+
+int swapped_right_changed() {
+  mut int x = 1;
+  mut int y = 2;  //~ WARN GTI-S2096
+  mut std::vector<std::vector<Two<_, _>>> out{};
+  swapped_untold(out, x, y);
+  x = 5;  //~ ERROR GTI-S2017
+  return out[0u64][0u64].right;
+}
+
+int swapped_left_changed() {
+  mut int x = 1;  //~ WARN GTI-S2096
+  mut int y = 2;
+  mut std::vector<std::vector<Two<_, _>>> out{};
+  swapped_untold(out, x, y);
+  y = 5;  //~ ERROR GTI-S2017
+  return out[0u64][0u64].left;
+}
+
+int main() { return 0; }

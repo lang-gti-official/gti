@@ -1,0 +1,53 @@
+// A view made from another view's reference field keeps the object exclusively borrowed that lent the first one.
+import std.ref_cell;
+import std.vector;
+
+std::vector<int> filled(int value) {
+  mut std::vector<int> values{};
+  values.push_back(value);
+  return values;
+}
+class View<lifetime a> {
+public:
+  std::vector<int>&<a> value;
+  View(std::vector<int>&<a> value) : value(value) {}
+  int get() { return this.value[0u64]; }
+};
+class Store {
+  mut std::ref_cell<std::vector<int>> cell;
+
+public:
+  Store() : cell(std::ref_cell<std::vector<int>>(filled(41))) {}
+  std::vector<int>& all() mut { return this.cell.get_mut(); }
+  void reset() { std::vector<int> old = this.cell.replace(filled(0)); }
+};
+class Holder<lifetime a> {
+public:
+  mut Store&<a> store;
+  Holder(mut Store&<a> store) : store(store) {}
+  std::vector<int>& all() mut { return this.store.all(); }
+  void reset() { this.store.reset(); }
+};
+View<a> wrap<lifetime a>(std::vector<int>&<a> value) { return View<a>(value); }
+
+int through_a_field() {
+  mut Store store{};
+  std::vector<int> other = filled(0);
+  mut View<_> view = View<_>(other);
+  View<_> first = wrap(store.all());
+  view = wrap(first.value);
+  store.reset();  //~ ERROR GTI-S2017
+  return view.get();
+}
+int through_a_field_of_a_held_object() {
+  mut Store store{};
+  std::vector<int> other = filled(0);
+  mut Holder<_> holder{store};
+  mut View<_> view = View<_>(other);
+  View<_> first = wrap(holder.all());
+  view = wrap(first.value);
+  holder.reset();  //~ ERROR GTI-S2017
+  return view.get();
+}
+
+int main() { return 0; }

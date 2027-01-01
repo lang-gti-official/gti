@@ -1,0 +1,46 @@
+// A returned carrier's reference in one of its regions must outlive the region the result type gives it, as a returned reference must (accepted before).
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  int& own() { return this.count; }
+  int&<this> own_t() { return this.count; }
+};
+class Outer<lifetime a> {
+public:
+  mut Pair<a> inner;
+  Outer(int&<a> r) : inner(Pair<a>(r)) {}
+};
+// The result borrows the argument's referent itself, in the reference's
+// own region: elided, or written as `b`.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.count; }
+// The result is what the argument's referent stores in region `a`.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
+int& relay(int& r) { return r; }
+
+View<a> field<lifetime a>(Pair<a>& p) { return View<a>(p.count); }  //~ ERROR GTI-S2127
+View<a> call<lifetime a>(Pair<a>& p) { return View<a>(own_of(p)); }  //~ ERROR GTI-S2127
+View<a> method<lifetime a>(Pair<a>& p) { return View<a>(p.own()); }  //~ ERROR GTI-S2127
+View<a> inferred<lifetime a>(Pair<a>& p) { return View(own_of(p)); }  //~ ERROR GTI-S2127
+Pair<a> constructor_argument<lifetime a>(Pair<a>& p) { return Pair<a>(own_of(p)); }  //~ ERROR GTI-S2127
+View<a> local_carrier<lifetime a>(Pair<a>& p) {
+  View<a> w = View<a>(own_of(p));  //~ ERROR GTI-S2127
+  return w;
+}
+View<a> nested<lifetime a>(Outer<a>& o) { return View<a>(o.inner.count); }  //~ ERROR GTI-S2127
+View<a> other_region<lifetime a, lifetime b>(Pair<a>&<b> p) { return View<a>(own_in(p)); }  //~ ERROR GTI-S2127
+class Holder<lifetime a> {
+public:
+  View<a> view(Pair<a>& p) { return View<a>(own_of(p)); }  //~ ERROR GTI-S2127
+};
+int main() { return 0; }

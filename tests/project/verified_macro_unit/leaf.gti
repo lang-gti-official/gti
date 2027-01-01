@@ -1,0 +1,7 @@
+export module leaf;
+#ifdef ENLARGE
+export constexpr int bias = 3;
+#else
+export constexpr int bias = 2;
+#endif
+export constexpr int leaf_value() { return bias; }

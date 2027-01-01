@@ -1,0 +1,35 @@
+// A fresh borrowing factory result drops once on success and on a later argument failure.
+//@ run-pass
+//@ revisions: ok overflow
+//@[overflow] run-fail
+//@[overflow] args: overflow
+//@[overflow] exit-code: 70
+//@[overflow] stderr-contains: runtime error[GTI-R0001]: integer_overflow in multiplication
+//@ stdout: 0
+import std.utility;
+import std.string;
+import std.vector;
+mut int live = 0;
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) { live += 1; }
+  Pair(Pair& other) = delete;
+  Pair(Pair&& other) = default;
+  ~Pair() { live -= 1; std::println(live); }
+  int sum() { return this.first + this.second; }
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value, int marker) };
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return Pair<a, b>(x, y); }
+int run(int scale) {
+  int first = 40; int second = 2;
+  auto value = Choice<_, _>::some(make(first, second), scale * 1000000);
+  switch (value) {
+    case Choice::none: return 1;
+    case Choice::some(auto& pair, marker): return pair.sum() == 42 && live == 1 ? 0 : 2;
+  }
+}
+int main(int argc, std::vector<std::string> argv) {
+  return run(argc > 1 ? 5000 : 2);
+}

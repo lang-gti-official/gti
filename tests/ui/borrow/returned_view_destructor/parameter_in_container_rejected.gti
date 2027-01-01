@@ -1,0 +1,72 @@
+// A by-value parameter whose destructor may write the owner ends as the function
+// returns. What a returned object holds must not refer to that owner, whichever
+// part of the object holds it (rustc: E0713).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+
+class Bag<lifetime a> {
+public:
+  mut std::vector<View<a>> views{};
+  Bag() = default;
+};
+
+class Deep<lifetime a> {
+public:
+  mut Bag<a> bag{};
+  Deep() = default;
+};
+
+enum class Slot<lifetime a> { none, some(std::vector<View<a>> views) };
+
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Growing(mut std::vector<int>&<a> owner) : owner(owner) {}
+  ~Growing() { this.owner.reserve(4096u64); }
+};
+
+std::vector<View<a>> listOf<lifetime a>(int&<a> at) {
+  mut std::vector<View<a>> views{};
+  views.push_back(View<a>(at));
+  return views;
+}
+
+std::vector<View<a>> list<lifetime a>(Growing<a> growing) {
+  mut std::vector<View<a>> views{};
+  views.push_back(View<a>(growing.owner[0u64]));
+  return views;  //~ ERROR GTI-S2017
+}
+
+std::vector<View<a>> fromCall<lifetime a>(Growing<a> growing) {
+  return listOf(growing.owner[0u64]);  //~ ERROR GTI-S2017
+}
+
+Bag<a> member<lifetime a>(Growing<a> growing) {
+  mut Bag<a> bag{};
+  bag.views.push_back(View<a>(growing.owner[0u64]));
+  return bag;  //~ ERROR GTI-S2017
+}
+
+Deep<a> nested<lifetime a>(Growing<a> growing) {
+  mut Deep<a> deep{};
+  deep.bag.views.push_back(View<a>(growing.owner[0u64]));
+  return deep;  //~ ERROR GTI-S2017
+}
+
+Slot<a> payload<lifetime a>(Growing<a> growing) {
+  return Slot<a>::some(listOf(growing.owner[0u64]));  //~ ERROR GTI-S2017
+}
+
+void into<lifetime a>(Growing<a> growing, mut std::vector<View<a>>& views) {
+  views.push_back(View<a>(growing.owner[0u64]));  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

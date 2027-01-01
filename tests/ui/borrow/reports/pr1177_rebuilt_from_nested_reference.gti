@@ -1,0 +1,13 @@
+// PR #1177: An object is rebuilt from the nested reference; the list then changes.
+//@ check-fail
+import std.vector;
+struct Keep<lifetime a> { std::vector<int>&<a> v; Keep(std::vector<int>&<a> v) : v(v) {} };
+struct Pack<lifetime a> { Keep<a> inner; Pack(Keep<a> inner) : inner(inner) {} };
+int main() {
+  mut std::vector<int> data{};
+  data.push_back(0);
+  Pack<_> pack{Keep<_>(data)};
+  Keep<_> keep{pack.inner.v};
+  data.clear();  //~ ERROR GTI-S2017
+  return int(keep.v.size()) - 1;
+}

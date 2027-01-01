@@ -15,6 +15,10 @@ FrontendSnapshotState::FrontendSnapshotState(
       sharedIncludeDiscoveryCache(std::make_shared<IncludeDiscoveryCache>()) {
   sharedMirVerificationCache->setStagedMacroStore(
       std::make_shared<EditorMacroStore>());
+  // A separate, bounded table. Only semantic staging may populate it. The
+  // value is an immutable, self-contained proof, never an overlay or AST.
+  sharedMirVerificationCache->editorProducers =
+      std::make_shared<EditorMacroStore>(128U * 1024U * 1024U);
 }
 
 std::uint64_t

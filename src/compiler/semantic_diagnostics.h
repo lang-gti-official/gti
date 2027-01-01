@@ -169,12 +169,23 @@ struct ProceduralFailureText {
   std::string hint;
 };
 
+// The native macro engine did not run a macro. Neither is an outcome of the
+// macro, and nothing else runs it instead.
+enum class NativeMacroFailure {
+  None,
+  // Its lowering has no form for something the macro uses.
+  Unsupported,
+  // This host could not compile, link, load or finish the macro.
+  Unavailable,
+};
+
 // The message for a procedural macro whose execution failed without
 // publishing its own diagnostic. The message names the macro and is never
 // empty, whatever detail the evaluator supplied.
 [[nodiscard]] ProceduralFailureText
 proceduralFailureText(std::string_view macro, ConstantEvaluationFailure failure,
-                      const std::string &detail);
+                      const std::string &detail,
+                      NativeMacroFailure native = NativeMacroFailure::None);
 
 class SemanticDiagnosticReporter {
 public:

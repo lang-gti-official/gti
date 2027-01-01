@@ -1,0 +1,15 @@
+// Disagreement between constructor candidates keeps mutable access and ambiguity.
+//@ check-fail
+struct Shelf {
+  mut int value = 3;
+  Shelf() = default;
+  int& get() { return this.value; }
+  mut int& get() mut { return this.value; }
+};
+struct Choice {
+  Choice(int& e) {}
+  Choice(mut int& e) {}
+};
+void unsettled(mut Shelf& shelf) {
+  Choice choice{shelf.get()}; //~ ERROR GTI-S2013
+}

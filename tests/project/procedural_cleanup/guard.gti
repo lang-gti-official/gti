@@ -1,0 +1,13 @@
+export module guard;
+import std.syntax;
+struct Guard {
+  int n;
+  constexpr Guard(int n) : n(n) {}
+  ~Guard() { if (this.n < 0) { int zero = 0; int failure = 22 / zero; } }
+};
+export #macro(proc) std::syntax::expr inspect(std::syntax::tokens t) {
+  Guard guard{3};
+  if (std::syntax::size(t) > 3u64)
+    return std::syntax::fail(std::syntax::location(t,1u64,2u64), "bad execution");
+  return std::syntax::parse(std::syntax::slice(t,1u64,2u64));
+}

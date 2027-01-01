@@ -1,0 +1,22 @@
+// A vector of borrowing elements may be returned when its signature names the element supplier.
+//@ run-pass
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> plains<lifetime a>(int&<a> x) {
+  mut std::vector<Plain<a>> items{};
+  items.push_back(Plain<a>(x));
+  return items;
+}
+
+int main() {
+  int n = 41;
+  std::vector<Plain<_>> items = plains(n);
+  return items[0u64].get() - 41;
+}

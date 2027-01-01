@@ -1,0 +1,13 @@
+// #1315: The same with a class.
+//@ check-fail
+import std.vector;
+struct V {
+  int& value;
+  V(int& value) : value(value) {}
+};
+void bad(mut std::vector<V>& list) { int local = 0; list.push_back(V(local)); }  //~ ERROR GTI-S2045
+int main() {
+  mut std::vector<V> list{};
+  bad(list);
+  return list[0u64].value;
+}

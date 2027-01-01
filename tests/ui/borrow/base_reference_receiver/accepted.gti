@@ -1,0 +1,129 @@
+// Members can be called through a local reference into an object whose base class holds
+// a reference.
+//@ run-pass
+import std.string;
+import std.utility;
+import std.vector;
+
+class Base<lifetime a> {
+public:
+  mut int m = 3;
+  int&<a> at;
+  Base(int&<a> at) : at(at) {}
+};
+class Named<lifetime a> : public Base<a> {
+public:
+  mut std::string text = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
+  mut std::vector<int> list{};
+  Named(int&<a> at) : Base<a>(at) { this.list.push_back(1); }
+};
+class Named2<lifetime a, lifetime b> : public Base<a> {
+public:
+  mut std::string text = std::string("abcdefghijklmnopqrstuvwxyz0123456789");
+  mut std::vector<int> list{};
+  int&<b> second;
+  Named2(int&<a> at, int&<b> second) : Base<a>(at), second(second) { this.list.push_back(1); }
+};
+
+std::string& named_text(Named<_>& own) { return own.text; }
+int named_text_read() {
+  mut int a = 5;
+  mut Named<_> own{a};
+  std::string& r = named_text(own);
+  int seen = r[0u64] == 'a' ? 1 : 7;
+  own.text.push_back('x');
+  a = 9;
+  return seen - 1;
+}
+mut std::string& named_text_writable(mut Named<_>& own) { return own.text; }
+int named_text_writable_read() {
+  mut int a = 5;
+  mut Named<_> own{a};
+  mut std::string& r = named_text_writable(own);
+  r[0u64] = 'a';
+  int seen = r[0u64] == 'a' ? 1 : 7;
+  own.text.push_back('x');
+  a = 9;
+  return seen - 1;
+}
+std::vector<int>& named_list(Named<_>& own) { return own.list; }
+int named_list_read() {
+  mut int a = 5;
+  mut Named<_> own{a};
+  std::vector<int>& r = named_list(own);
+  int seen = r[0u64];
+  own.list.push_back(4);
+  a = 9;
+  return seen - 1;
+}
+mut std::vector<int>& named_list_writable(mut Named<_>& own) { return own.list; }
+int named_list_writable_read() {
+  mut int a = 5;
+  mut Named<_> own{a};
+  mut std::vector<int>& r = named_list_writable(own);
+  r[0u64] = 1;
+  int seen = r[0u64];
+  own.list.push_back(4);
+  a = 9;
+  return seen - 1;
+}
+std::string& named2_text(Named2<_, _>& own) { return own.text; }
+int named2_text_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Named2<_, _> own{a, b};
+  std::string& r = named2_text(own);
+  int seen = r[0u64] == 'a' ? 1 : 7;
+  own.text.push_back('x');
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+mut std::string& named2_text_writable(mut Named2<_, _>& own) { return own.text; }
+int named2_text_writable_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Named2<_, _> own{a, b};
+  mut std::string& r = named2_text_writable(own);
+  r[0u64] = 'a';
+  int seen = r[0u64] == 'a' ? 1 : 7;
+  own.text.push_back('x');
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+std::vector<int>& named2_list(Named2<_, _>& own) { return own.list; }
+int named2_list_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Named2<_, _> own{a, b};
+  std::vector<int>& r = named2_list(own);
+  int seen = r[0u64];
+  own.list.push_back(4);
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+mut std::vector<int>& named2_list_writable(mut Named2<_, _>& own) { return own.list; }
+int named2_list_writable_read() {
+  mut int a = 5;
+  mut int b = 6;
+  mut Named2<_, _> own{a, b};
+  mut std::vector<int>& r = named2_list_writable(own);
+  r[0u64] = 1;
+  int seen = r[0u64];
+  own.list.push_back(4);
+  a = 9;
+  b = 9;
+  return seen - 1;
+}
+int main() {
+  return named_text_read() +
+         named_text_writable_read() +
+         named_list_read() +
+         named_list_writable_read() +
+         named2_text_read() +
+         named2_text_writable_read() +
+         named2_list_read() +
+         named2_list_writable_read();
+}

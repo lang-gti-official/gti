@@ -1,0 +1,8 @@
+// #1343: A function returns a reference to a view field of its parameter.
+import std.string;
+struct Text { mut std::string_view text; Text(std::string_view text) : text(text) {} };
+std::string_view& text_of(Text& p) { return p.text; }
+int main() {
+  Text x{"abc"};
+  return text_of(x).size() == 3u64 ? 0 : 1;
+}

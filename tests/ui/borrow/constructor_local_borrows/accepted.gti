@@ -1,0 +1,147 @@
+// A constructor can store what its parameters refer to, and can use locals
+// that it does not store.
+//@ run-pass
+import std.utility;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut View<a> item;
+  Holder(View<a> item) : item(item) {}
+  int get() { return this.item.get(); }
+};
+
+class FromParameter<lifetime a> {
+public:
+  mut View<a> item;
+  FromParameter(int&<a> x) : item(View<a>(x)) { this.item = View<a>(x); }
+};
+
+class ThroughLocal<lifetime a> {
+public:
+  mut View<a> item;
+  ThroughLocal(int&<a> x) : item(View<a>(x)) {
+    View<a> v = View<a>(x);
+    int&<a> r = x;
+    this.item = v;
+    this.item = View<a>(r);
+  }
+};
+
+class Nested<lifetime a> {
+public:
+  mut Holder<a> inner;
+  Nested(int&<a> x) : inner(Holder<a>(View<a>(x))) {
+    this.inner.item = View<a>(x);
+    Holder<a> n = Holder<a>(View<a>(x));
+    this.inner = n;
+  }
+};
+
+// A view parameter's reference, read without changing the parameter.
+class FromCarrier<lifetime a> {
+public:
+  mut View<a> item;
+  FromCarrier(View<a> first) : item(first) {
+    View<a> copy = first;
+    this.item = copy;
+    this.item = View<a>(first.value);
+    this.item = View<a>(copy.value);
+  }
+};
+
+// A view parameter passed by value into an object built in a local.
+class CarrierHolder<lifetime a> {
+public:
+  mut Holder<a> inner;
+  CarrierHolder(View<a> first) : inner(Holder<a>(first)) {
+    Holder<a> n = Holder<a>(first);
+    this.inner = n;
+  }
+};
+
+class FromMutCarrier<lifetime a> {
+public:
+  mut View<a> item;
+  FromMutCarrier(mut View<a> first) : item(first) {
+    this.item = View<a>(first.value);
+  }
+};
+
+// A local used only while the constructor runs.
+class Transient<lifetime a> {
+public:
+  mut View<a> item;
+  mut int seen = 0;
+  Transient(int&<a> x) : item(View<a>(x)) {
+    int t = 4;
+    View<_> v = View<_>(t);
+    Holder<_> n = Holder<_>(View<_>(t));
+    this.seen = v.get() + n.get();
+  }
+};
+
+// An exclusive carrier moved from a by-value parameter.
+class Pool {
+  mut int live;
+
+public:
+  Pool(int live) : live(live) {}
+  int count() { return this.live; }
+  void add(int amount) mut { this.live += amount; }
+};
+
+class Cursor {
+  mut Pool& pool;
+
+public:
+  Cursor(mut Pool& pool) : pool(pool) {}
+  Cursor(Cursor&& other) = default;
+  void bump(int amount) mut { this.pool.add(amount); }
+};
+
+class Writer {
+  mut Cursor cursor;
+
+public:
+  Writer(Cursor cursor) : cursor(std::move(cursor)) {}
+  void bump(int amount) mut { this.cursor.bump(amount); }
+};
+
+class Journal {
+  mut Writer writer;
+
+public:
+  Journal(Cursor cursor) : writer(Writer(std::move(cursor))) {}
+  void bump(int amount) mut { this.writer.bump(amount); }
+};
+
+int main() {
+  int x = 3;
+  FromParameter<_> parameter{x};
+  ThroughLocal<_> local{x};
+  Nested<_> nested{x};
+  FromCarrier<_> carrier{View<_>(x)};
+  CarrierHolder<_> carrierHolder{View<_>(x)};
+  FromMutCarrier<_> mutCarrier{View<_>(x)};
+  Transient<_> transient{x};
+  if (parameter.item.get() != 3 || local.item.get() != 3 ||
+      nested.inner.get() != 3 || carrier.item.get() != 3 ||
+      carrierHolder.inner.get() != 3 ||
+      mutCarrier.item.get() != 3 || transient.item.get() != 3 ||
+      transient.seen != 8) {
+    return 1;
+  }
+  mut Pool counter{1};
+  {
+    mut Journal journal{Cursor(counter)};
+    journal.bump(4);
+  }
+  return counter.count() == 5 ? 0 : 2;
+}

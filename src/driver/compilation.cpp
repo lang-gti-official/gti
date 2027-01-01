@@ -21,12 +21,15 @@
 #include "gti/mir_backend.h"
 #include "gti/mir_printer.h"
 #include "gti/native_header.h"
+#include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "gti/support.h"
+#include "procedural_worker.h"
 #include "verified_units.h"
 
 #include <algorithm>
 #include <exception>
+#include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -80,8 +83,11 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   struct ExpansionScope {
     MirVerificationCache *cache = nullptr;
     void clear() {
-      if (cache)
+      if (cache) {
         cache->packageExpansions.clear();
+        cache->packageRecords.clear();
+        compiled_module::PackageStagedPrograms::unbindProducers(*cache);
+      }
       cache = nullptr;
     }
     ~ExpansionScope() { clear(); }
@@ -101,6 +107,12 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     auto &cache = *options.mirVerificationCache;
     expansions.cache = &cache;
     cache.packageExpansions = std::move(inputs.packageExpansions);
+    cache.packageRecords = std::move(inputs.packageRecords);
+    if (!cache.packageRecords.empty() ||
+        std::ranges::any_of(
+            inputs.sourceGraph.sourceUnits(),
+            [](const auto &u) { return !u.checkedPackageRecords.empty(); }))
+      compiled_module::PackageStagedPrograms::bindProducers(cache, false);
     for (const auto &rows : inputs.packageFunctionReceipts)
       cache.importVerifiedFunctionSnapshot(rows);
     auto programs = std::make_shared<compiled_module::PackageStagedPrograms>(
@@ -118,19 +130,57 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     // report the same advice without one.
     FrontendOptions suggestionOptions = options;
     suggestionOptions.preambleCache.reset();
+    suggestionOptions.inspectMir = {};
+    suggestionOptions.inspectionOnly = true;
     addIncludeSuggestions(result, suggestionOptions, request.entry(),
                           {request.standardLibrary().prelude}, {},
                           {request.standardLibrary().root},
                           request.packageSources());
     result.hadSuppressedDiagnostics =
-        std::erase_if(result.diagnostics, [&](const Diagnostic &diagnostic) {
-          return request.warnings().suppresses(diagnostic) ||
-                 request.packageWarnings().suppresses(diagnostic,
-                                                      result.sourceGraph);
-        }) != 0;
+        std::erase_if(result.diagnostics,
+                      [&](const Diagnostic &diagnostic) {
+                        return request.warnings().suppresses(diagnostic) ||
+                               request.packageWarnings().suppresses(
+                                   diagnostic, result.sourceGraph);
+                      }) != 0 ||
+        result.hadSuppressedDiagnostics;
     detail::restoreInstalledDiagnosticSources(result);
     return result;
   };
+  // A body that a package or an earlier build defines is not lowered here, and
+  // the check does not apply the relations that their records could hold yet.
+  // Those programs, and a plain check, get an analysis of their own.
+  const bool wholeSource =
+      artifact && !application &&
+      options.rawPointerAudit == RawPointerAuditMode::Off &&
+      std::ranges::none_of(
+          inputs.sourceGraph.sourceUnits(), [](const SourceUnit &unit) {
+            return unit.recordedBodies || unit.verifiedPackageBodies ||
+                   !unit.packageEntries.empty();
+          });
+  BuildRegionCheck buildCheck;
+  const bool judgesBuild = wholeSource && buildCheck.attach(options);
+  std::optional<std::set<std::string>> judged;
+  if (!judgesBuild)
+    judged = printRegionCheck(options, [&](const FrontendOptions &checked) {
+      // What this analysis asks of a macro leaves no record for later builds.
+      struct Unsaved {
+        bool before = worker::allowSaving(false);
+        ~Unsaved() { worker::allowSaving(before); }
+      } unsaved;
+      // A package's compiled bodies must not stand in for its sources, which
+      // `records` would let them do.
+      auto graph = inputs.sourceGraph;
+      graph.clearVerifiedPackageBodies();
+      return Frontend(checked).analyzeLoaded(request.entry(), std::move(graph),
+                                             inputs.sources, inputs.diagnostics,
+                                             inputs.sourceValid);
+    });
+  // What a package or an earlier build defines is judged above, with everything
+  // else. Here its rows stand in for it.
+  const bool recordsPart = artifact && !judgesBuild &&
+                           regionRecordMode() != RegionRecordMode::Disabled &&
+                           buildCheck.attach(options);
   std::optional<std::vector<Diagnostic>> auditDiagnostics;
   if (artifact && options.rawPointerAudit != RawPointerAuditMode::Off) {
     // Auditing retains complete trusted-body coverage, including concrete
@@ -207,9 +257,18 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
     if (!clean() || result.cancelled)
       queries.sourceOutline.clear();
   }
+  if (judgesBuild)
+    judged = buildCheck.print(result);
   if (auditDiagnostics && result.canGenerateCode())
     result.diagnostics = std::move(*auditDiagnostics);
-  return finish(std::move(result));
+  // Admission must see the diagnostics of the final build, including warnings
+  // suppressed by the package or project after MIR inspection.
+  result = finish(std::move(result));
+  if (judgesBuild || recordsPart)
+    buildCheck.record(result, recordsPart);
+  if (judged && artifact && result.canGenerateCode())
+    std::cerr << formatLinkedBodies(result, *judged);
+  return result;
 }
 
 LoweredProgramBuild sealBackendInput(const CompilationRequest &request,
@@ -765,6 +824,7 @@ compileToSelectedBackend(const CompilationRequest &request,
     options.unitCache = unitCache;
     options.packageCode = packageCode.get();
     options.baseDefinitions = &definitions;
+    options.storage = &definitions.storage;
     LlvmBackend backend(options);
     FrontendResult built;
     auto result = detail::generateArtifact(compile, std::move(frontend),
@@ -803,8 +863,7 @@ detail::compileEdited(const CompilationRequest &request,
     frontend = analyzeForArtifact(request, inputs, progress, application);
     if (!frontend.canGenerateCode() ||
         !ApplicationRecords::recordable(frontend.diagnostics))
-      return records.miss("an edited function has errors or other warnings"),
-             std::nullopt;
+      return records.missForDiagnostics(frontend), std::nullopt;
     const PhaseTimeScope timeScope("gti-match-records");
     replacement = records.replacement(frontend, round + 1 == preciseRounds);
     if (!replacement && !records.widened())
@@ -814,16 +873,21 @@ detail::compileEdited(const CompilationRequest &request,
   options.codegen = {};
   options.packageCode = packageCode.get();
   options.replacement = &*replacement;
+  std::vector<LlvmStorage> storage;
+  options.storage = &storage;
   LlvmBackend backend(options);
   auto result =
       generateArtifact(request, std::move(frontend), backend, progress);
   if (!result.succeeded() || result.artifact->objects.size() != 1)
     return records.miss("an edited function needs more than its own code"),
            std::nullopt;
+  if (!records.keepsStorage(storage))
+    return std::nullopt;
   result.diagnostics = records.warnings(std::move(result.diagnostics));
   if (detail::compareEdits())
-    detail::compareAcceptedEdit(request, inputs, std::move(application),
-                                *replacement, result.diagnostics, progress);
+    detail::compareAcceptedEdit(
+        request, inputs, std::move(application), *replacement, records.data(),
+        records.functionAt(), result.diagnostics, progress);
   result.artifact->objects =
       records.link(std::move(result.artifact->objects.front()));
   return result;

@@ -1,0 +1,78 @@
+// A borrow read through a local reference to an object keeps its own owner
+// borrowed, whichever of the object's owners it came from.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int &<a> value;
+  View(int &<a> value) : value(value) {}
+};
+class Writes<lifetime a> {
+public:
+  mut std::vector<int> &<a> out;
+  mut std::vector<View<a>> held;
+  Writes(mut std::vector<int> &<a> out, std::vector<View<a>> held)
+      : out(out), held(std::move(held)) {}
+  int count() { return int(this.held.size()); }
+};
+std::vector<int> one() {
+  mut std::vector<int> values{};
+  values.push_back(41);
+  return values;
+}
+
+int owner_changed_while_aliased() {
+  mut std::vector<int> x = one();
+  mut std::vector<int> out{};
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  mut Writes<_> object{out, std::move(held)};  //~ WARN GTI-S2096
+  Writes<_> &alias = object;
+  x.clear();  //~ ERROR GTI-S2017
+  return alias.held[0u64].value;
+}
+int other_owner_changed_while_aliased() {
+  mut std::vector<int> x = one();  //~ WARN GTI-S2096
+  mut std::vector<int> out{};
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x[0u64]));
+  mut Writes<_> object{out, std::move(held)};  //~ WARN GTI-S2096
+  Writes<_> &alias = object;
+  out.clear();  //~ ERROR GTI-S2017
+  return alias.count();
+}
+int copied_view_outlives_owner() {  //~ ERROR GTI-S2017
+  int first = 1;
+  mut View<_> kept{first};
+  {
+    mut std::vector<int> x = one();  //~ WARN GTI-S2096
+    mut std::vector<int> out{};
+    mut std::vector<View<_>> held{};
+    held.push_back(View<_>(x[0u64]));
+    mut Writes<_> object{out, std::move(held)};  //~ WARN GTI-S2096
+    Writes<_> &alias = object;
+    kept = View<_>(alias.held[0u64].value);
+  }
+  return kept.value;
+}
+int element_outlives_object() {  //~ ERROR GTI-S2017
+  mut std::vector<int> x = one();
+  mut std::vector<View<_>> kept{};
+  {
+    mut std::vector<int> out{};
+    mut std::vector<View<_>> held{};
+    held.push_back(View<_>(x[0u64]));
+    mut Writes<_> object{out, std::move(held)};  //~ WARN GTI-S2096
+    Writes<_> &alias = object;
+    kept.push_back(View<_>(alias.held[0u64].value));
+  }
+  x.clear();
+  return kept[0u64].value;
+}
+
+int main() {
+  return owner_changed_while_aliased() + other_owner_changed_while_aliased() +
+         copied_view_outlives_owner() + element_outlives_object();
+}

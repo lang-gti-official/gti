@@ -848,8 +848,7 @@ public:
     moduleRuntimeMayRaise = cppMirModuleMayRaiseDefinedFailure(mir);
     const CppMirInitializerScheduleText schedule =
         generalMirInitializerSchedule(moduleAddress);
-    if (!moduleRuntimeMayRaise && schedule.supported &&
-        !hasNativeProgramRetirement()) {
+    if (!moduleRuntimeMayRaise && schedule.supported) {
       moduleGeneralSupported = true;
       for (const CppMirFieldInitializerSpelling &field : schedule.fields) {
         moduleGeneralInitializers.emplace(field.field, field.spelling);
@@ -7920,7 +7919,6 @@ public:
             [&] { emitNativeCallbackAdapterDefinitions(); });
     capture(plan, CppProgramTextRole::InitializerAndModuleAdapter, [&] {
       emitThreadLocalDefinitions();
-      emitNativeProgramRetirementDefinition();
       emitRuntimeModuleInitializer();
       if (!moduleRuntimeEmission) {
         writeIndent();
@@ -9192,61 +9190,8 @@ public:
            "&::gti_internal::backend::__gti_failure_artifact_descriptor_v1);\n";
   }
 
-  bool hasNativeProgramRetirement() const {
-    return std::any_of(
-        mir.programInitializationPlan().steps.begin(),
-        mir.programInitializationPlan().steps.end(),
-        [](const auto &step) { return step.nativeRetirement.has_value(); });
-  }
-
-  void emitNativeProgramRetirementDefinition() {
-    if (!hasNativeProgramRetirement())
-      return;
-    output << "void __gti_program_retire_native() noexcept {\n";
-    ++indentation;
-    output << "if (!::gti_rt_thread_program_storage_retirement_ready_v1()) "
-              "return;\n";
-    output << "::gti_failure_record_v2 failure{};\n";
-    for (auto step = mir.programInitializationPlan().steps.rbegin();
-         step != mir.programInitializationPlan().steps.rend(); ++step) {
-      if (!step->nativeRetirement)
-        continue;
-      const auto row = std::find_if(
-          generalEmissionMap->symbols().begin(),
-          generalEmissionMap->symbols().end(), [&](const auto &symbol) {
-            return symbol.kind == CppMirSymbolRepresentationKind::Storage &&
-                   symbol.symbol == step->symbol &&
-                   symbol.owner == step->ownerClass && symbol.ordinal == 0 &&
-                   symbol.runtimeLifetimeSlot;
-          });
-      if (row == generalEmissionMap->symbols().end() ||
-          !mirDropIsNativeRetirement(mir, *step->nativeRetirement))
-        throw std::logic_error(
-            "C++ native retirement lost exact program storage");
-      writeIndent();
-      output << "if (!" << row->spelling
-             << ".destroy_cleanup_with_failure(&failure, true, false, "
-                "[](auto &value, ::gti_failure_record_v2 *record, bool "
-                "unwinding) { return "
-             << cppMirCleanupValueExpression(mir, *step->nativeRetirement,
-                                             "value", "record", "unwinding")
-             << "; })) std::terminate();\n";
-    }
-    --indentation;
-    output << "}\n";
-  }
-
-  void emitHostedFailureTermination(bool retireNative = false) {
+  void emitHostedFailureTermination() {
     emitIncomingCleanupFailureCheck("&__gti_failure_record");
-    if (retireNative && hasNativeProgramRetirement()) {
-      writeIndent();
-      output << "::gti_runtime_detail::drain_thread_local_cleanup("
-                "&__gti_failure_record, &::gti_internal::backend::"
-                "__gti_failure_artifact_descriptor_v1);\n";
-      emitHostedCThreadBoundary(false);
-      writeIndent();
-      output << "::__gti_program::__gti_program_retire_native();\n";
-    }
     writeIndent();
     output << "::gti_rt_failure_terminate_v2(\n";
     ++indentation;
@@ -9294,10 +9239,6 @@ public:
     writeIndent();
     output << "static const bool __gti_program_initialize_once = [] {\n";
     ++indentation;
-    if (hasNativeProgramRetirement()) {
-      writeIndent();
-      output << "[[maybe_unused]] bool __gti_cthread_started = false;\n";
-    }
     if (moduleRuntimeMayRaise) {
       writeIndent();
       output << "::gti_failure_record_v2 __gti_failure_record{};\n";
@@ -9307,7 +9248,7 @@ public:
       writeIndent();
       output << "if (!__gti_program_initialize(&__gti_failure_record)) {\n";
       ++indentation;
-      emitHostedFailureTermination(true);
+      emitHostedFailureTermination();
       --indentation;
       writeIndent();
       output << "}\n";
@@ -9332,10 +9273,6 @@ public:
   }
 
   void emitHostedThreadLocalAttachment() {
-    if (hasNativeProgramRetirement()) {
-      writeIndent();
-      output << "[[maybe_unused]] bool __gti_cthread_started = false;\n";
-    }
     if (mir.threadLocalStorage().empty())
       return;
     writeIndent();
@@ -9351,7 +9288,7 @@ public:
       output << "if (!::__gti_program::__gti_program_initialize("
                 "&__gti_failure_record)) {\n";
       ++indentation;
-      emitHostedFailureTermination(true);
+      emitHostedFailureTermination();
       --indentation;
       writeIndent();
       output << "}\n";
@@ -9391,25 +9328,9 @@ public:
     if (!declaration || !row)
       throw std::logic_error(
           "hosted C-thread boundary lost its declaration identity");
-    const bool guardedEnd = hasNativeProgramRetirement() && !begin;
-    if (guardedEnd) {
-      writeIndent();
-      output << "if (__gti_cthread_started) {\n";
-      ++indentation;
-    }
     writeIndent();
     emitLoweredQualifiedFunctionName(*row, *declaration);
     output << "();\n";
-    if (hasNativeProgramRetirement()) {
-      writeIndent();
-      output << "__gti_cthread_started = " << (begin ? "true" : "false")
-             << ";\n";
-    }
-    if (guardedEnd) {
-      --indentation;
-      writeIndent();
-      output << "}\n";
-    }
   }
 
   void emitLoweredProgramEntryAdapter() {
@@ -9437,10 +9358,6 @@ public:
     // only after the verified entry call and invocation cleanup. Never let a
     // host's truncation turn a nonzero GTI result into a successful exit.
     const auto emitEntryStatus = [&]() {
-      if (hasNativeProgramRetirement()) {
-        writeIndent();
-        output << "::__gti_program::__gti_program_retire_native();\n";
-      }
       writeIndent();
       output << "return (__gti_result >= 0 && __gti_result <= 255) "
                 "? __gti_result : 1;\n";
@@ -9497,7 +9414,7 @@ public:
         --indentation;
         writeIndent();
         output << "}\n";
-        emitHostedFailureTermination(true);
+        emitHostedFailureTermination();
         --indentation;
         output << "}\n";
         return;
@@ -9700,7 +9617,7 @@ public:
       writeIndent();
       output << "if (!__gti_arguments_success) {\n";
       ++indentation;
-      emitHostedFailureTermination(true);
+      emitHostedFailureTermination();
       --indentation;
       writeIndent();
       output << "}\n";
@@ -9727,7 +9644,7 @@ public:
       ++indentation;
       emitArgumentFailureCleanup(
           MirHostedStartupOperationKind::ConstructArgumentString);
-      emitHostedFailureTermination(true);
+      emitHostedFailureTermination();
       --indentation;
       writeIndent();
       output << "}\n";
@@ -9737,7 +9654,7 @@ public:
              << "(std::move(__gti_argument), &__gti_failure_record)) {\n";
       ++indentation;
       emitArgumentFailureCleanup(MirHostedStartupOperationKind::CallAppend);
-      emitHostedFailureTermination(true);
+      emitHostedFailureTermination();
       --indentation;
       writeIndent();
       output << "}\n";
@@ -9766,7 +9683,7 @@ public:
       --indentation;
       writeIndent();
       output << "}\n";
-      emitHostedFailureTermination(true);
+      emitHostedFailureTermination();
       --indentation;
       writeIndent();
       output << "} catch (...) {\n";

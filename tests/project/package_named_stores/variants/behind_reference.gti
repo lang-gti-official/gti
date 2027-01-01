@@ -1,0 +1,14 @@
+import kit;
+import std.vector;
+
+int main() {
+  mut std::vector<int> numbers{};
+  numbers.push_back(5);
+  mut std::vector<View<_>> views{};
+  {
+    mut Sink<_, _> sink{views};
+    add_view(sink, View<_>(numbers[0u64]));
+  }
+  numbers.clear();
+  return views[0u64].value;
+}

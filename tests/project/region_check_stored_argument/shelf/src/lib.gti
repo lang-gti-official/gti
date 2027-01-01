@@ -1,0 +1,9 @@
+export module shelf;
+export class Reading { int& value; public: Reading(int& value) : value(value) {} int read() { return this.value; } };
+export class Shelf {
+  mut Reading item;
+public:
+  Shelf(int& first) : item(Reading(first)) {}
+  void add(int& value) mut { this.item = Reading(value); }
+  int first() { return this.item.read(); }
+};

@@ -1,0 +1,33 @@
+// GTI_REGION_CHECK turns the RFC 0021 check on only with a value that it knows.
+env GTI_REGION_CHECK=1
+$ gti main.gti --emit-mir -o out.mir
+stderr: region-check total:
+!stderr: region-check body main
+env GTI_REGION_CHECK=all
+$ gti main.gti --emit-mir -o out.mir
+stderr: region-check body main
+env GTI_REGION_CHECK=all,past-refusals
+$ gti main.gti --emit-mir -o out.mir
+stderr: region-check body main
+env GTI_REGION_CHECK=all,past-refusals,beside-errors
+$ gti main.gti --emit-mir -o out.mir
+stderr: region-check body main
+env GTI_REGION_CHECK=
+$ gti main.gti --emit-mir -o out.mir
+!stderr: region-check
+env GTI_REGION_CHECK=0
+$ gti main.gti --emit-mir -o out.mir
+!stderr: region-check
+env GTI_REGION_CHECK=off
+$ gti main.gti --emit-mir -o out.mir
+!stderr: region-check
+env GTI_REGION_CHECK=no
+$ gti main.gti --emit-mir -o out.mir
+? 64
+stderr: gti: unknown value 'no' of GTI_REGION_CHECK; use 1, or any of all, beside-errors, past-refusals, records and second with commas between them, or 0 or off for no check
+!stderr: region-check
+env GTI_REGION_CHECK=all,
+$ gti main.gti --emit-mir -o out.mir
+? 64
+stderr: gti: unknown value 'all,' of GTI_REGION_CHECK
+!stderr: region-check

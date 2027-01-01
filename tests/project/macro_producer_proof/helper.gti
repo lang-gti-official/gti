@@ -1,0 +1,6 @@
+export module helper;
+#if defined(ALTERNATE)
+export constexpr int value(int x) { return 0; }
+#else
+export constexpr int value(int x) { return 3; }
+#endif

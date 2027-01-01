@@ -661,6 +661,36 @@ public:
     captureLayout = true;
     return collect(Kind::Class, hir.classInstances().size());
   }
+  std::vector<std::string> payloadEnumShapes() {
+    captureLayout = true;
+    std::vector<std::string> shapes(hir.enumDeclarations().size());
+    for (std::size_t i = 0; i < shapes.size(); ++i) {
+      const auto &row = hir.enumDeclarations()[i];
+      if (!row.payload)
+        continue;
+      try {
+        Recipe r;
+        r.add("gti-payload-enum-1");
+        type(r, row.type);
+        type(r, row.underlyingType);
+        r.number(row.requiresActiveCleanup);
+        r.number(row.enumerators.size());
+        for (const auto &enumerator : row.enumerators) {
+          r.number(enumerator.variantIndex);
+          types(r, enumerator.payloadTypes);
+          for (const auto &flags : {enumerator.payloadRequiresActiveCleanup,
+                                    enumerator.payloadStaticText}) {
+            r.number(flags.size());
+            for (const bool flag : flags)
+              r.number(flag);
+          }
+        }
+        shapes[i] = r.finish();
+      } catch (const Unavailable &) {
+      }
+    }
+    return shapes;
+  }
   PersistentInstanceIdentities build() {
     return {collect(Kind::Class, hir.classInstances().size()),
             collect(Kind::Function, hir.functionInstances().size()),
@@ -678,6 +708,10 @@ persistentInstanceIdentities(const SemanticModel &m, const HirProgram &h) {
 std::vector<std::string> applicationClassShapes(const SemanticModel &m,
                                                 const HirProgram &h) {
   return Identities(m, h).classShapes();
+}
+std::vector<std::string> applicationEnumShapes(const SemanticModel &m,
+                                               const HirProgram &h) {
+  return Identities(m, h).payloadEnumShapes();
 }
 std::string packageBorrowContract(const FunctionInfo &f) {
   // At declaration time there is no instance environment in which to

@@ -1,0 +1,55 @@
+export module kit;
+import std.span;
+import std.string_view;
+import std.vector;
+
+// Each store here is one the package's record names.
+export void add(mut std::vector<std::string_view>& list, std::span<std::string_view>& texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+export void add_all(mut std::vector<std::string_view>& list, std::vector<std::string_view>& texts) {
+  for (auto& text : texts) list.push_back(text);
+}
+export std::vector<std::string_view> one(std::string_view text) {
+  mut std::vector<std::string_view> made{};
+  made.push_back(text);
+  return made;
+}
+export class Names {
+public:
+  mut std::vector<std::string_view> list{};
+  Names() = default;
+  void add(std::span<std::string_view>& texts) mut {
+    for (auto& text : texts) this.list.push_back(text);
+  }
+};
+
+export struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+};
+// The record cannot name the store through the pointer.
+export void add_hidden(mut std::vector<std::string_view>& list, mut Slot& slot, std::span<std::string_view>& texts) {
+  Slot* place = &slot;
+  for (auto& text : texts) {
+    list.push_back(text);
+    unsafe { place->label = text; }
+  }
+}
+
+export class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+export class Sink<lifetime a, lifetime b> {
+public:
+  mut std::vector<View<b>>&<a> out;
+  mut std::vector<View<b>> own{};
+  Sink(mut std::vector<View<b>>&<a> out) : out(out) {}
+};
+// One store is in the sink, the other behind a reference that it holds.
+export void add_view<lifetime a, lifetime b, lifetime c>(mut Sink<a, b>&<c> sink, View<b>& view) {
+  sink.own.push_back(view);
+  sink.out.push_back(view);
+}

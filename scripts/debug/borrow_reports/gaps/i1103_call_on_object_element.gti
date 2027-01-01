@@ -1,0 +1,14 @@
+// #1103: A method that returns a reference is called on the element directly.
+import std.string;
+class Holder {
+public:
+  std::string& r;
+  Holder(std::string& r) : r(r) {}
+  std::string& get() { return this.r; }
+};
+int main() {
+  std::string x{"ab"};
+  std::string y{"cd"};
+  Holder[2] a = {Holder(x), Holder(y)};
+  return int(a[0].get().size()) - 2;
+}

@@ -1,0 +1,14 @@
+// #587: A temporary passes a reference to a local out of the function.
+//@ check-fail
+class Two<lifetime o> {
+  int&<o> x;
+  int&<o> y;
+public:
+  Two(int&<o> x, int&<o> y) : x(x), y(y) {}
+  int&<o> pick(bool first) && { if (first) { return this.x; } return this.y; }
+};
+int&<a> launder<lifetime a>(int&<a> keep) {
+  int local = 42;
+  return Two(keep, local).pick(false);  //~ ERROR GTI-S2017
+}
+int main() { int b = 9; int& r = launder(b); return r; }

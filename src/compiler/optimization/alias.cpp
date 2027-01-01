@@ -165,7 +165,7 @@ void addReason(std::vector<MirPlaceEscapeFact> &facts, MirPlaceId place,
 void addLoanOrigins(const MirBody &body, const MirOperand &operand,
                     std::set<MirPlaceId> &origins) {
   const auto retain = [&](MirLoanId id) {
-    const auto sources = mirLoanProtectedSources(body, id);
+    const auto sources = mirPossibleLoanSources(body, id);
     origins.insert(sources.begin(), sources.end());
   };
   if (operand.loan != 0)
@@ -207,6 +207,12 @@ void addOrigins(const MirBody &body, std::vector<MirPlaceEscapeFact> &facts,
 }
 
 } // namespace
+
+bool MirPlaceAliasEscapeAnalysis::fieldPathsOverlap(
+    std::span<const SymbolId> left, std::span<const SymbolId> right) const {
+  const auto [lhs, rhs] = std::ranges::mismatch(left, right);
+  return lhs == left.end() || rhs == right.end() || unionMembers.contains(*lhs);
+}
 
 MirAliasRelation MirPlaceAliasEscapeAnalysis::relation(MirPlaceId left,
                                                        MirPlaceId right) const {
@@ -251,7 +257,17 @@ MirAliasRelation mirPlaceRelation(const MirProgram &program,
     return projectionRelation(program, left, right);
   }
   if (left.key && right.key) {
-    const PlaceRelationResult relation = placeRelation(*left.key, *right.key);
+    const PlaceRelationResult relation =
+        placeRelation(*left.key, *right.key, [&](SymbolId field) {
+          return std::ranges::any_of(
+              program.classInstances(), [&](const MirClassInstance &owner) {
+                return owner.kind == ClassKind::Union &&
+                       std::ranges::any_of(owner.declaredFields,
+                                           [&](const auto &member) {
+                                             return member.symbol == field;
+                                           });
+              });
+        });
     if (!relation.compatibleDomain) {
       return MirAliasRelation::MayAlias;
     }
@@ -278,6 +294,7 @@ analyzeMirPlaceAliasEscape(const MirProgram &program, MirBodyAddress address) {
     return result;
   }
   result.placeCount = body->places.size();
+  result.unionMembers = mirUnionMembers(program);
   result.relations.resize(result.placeCount * result.placeCount,
                           MirAliasRelation::MayAlias);
   result.escapes.resize(result.placeCount);
@@ -340,7 +357,7 @@ analyzeMirPlaceAliasEscape(const MirProgram &program, MirBodyAddress address) {
 
   for (const MirLoan &loan : body->loans) {
     if (loan.escapes) {
-      for (const MirPlaceId source : mirLoanProtectedSources(*body, loan.id)) {
+      for (const MirPlaceId source : mirPossibleLoanSources(*body, loan.id)) {
         addReason(result.escapes, source, MirPlaceEscapeReason::RetainedBorrow);
       }
     }
@@ -447,7 +464,7 @@ analyzeMirPlaceAliasEscape(const MirProgram &program, MirBodyAddress address) {
       reference(place.id);
   for (const MirLoan &loan : body->loans) {
     reference(loan.source);
-    for (const MirPlaceId source : mirLoanProtectedSources(*body, loan.id))
+    for (const MirPlaceId source : mirPossibleLoanSources(*body, loan.id))
       reference(source);
   }
   for (const MirBlock &block : body->blocks)
@@ -617,7 +634,7 @@ public:
     loanKeys.reserve(body.loans.size());
     for (const MirLoan &loan : body.loans) {
       KeySet sources = empty();
-      for (const MirPlaceId source : mirLoanProtectedSources(body, loan.id))
+      for (const MirPlaceId source : mirPossibleLoanSources(body, loan.id))
         if (const MirPlace *place = body.findPlace(source))
           if (const auto key = captureKey(*place))
             sources.insert(keyIndex.at(*key));

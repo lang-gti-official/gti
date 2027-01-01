@@ -1,0 +1,3 @@
+// A macro stores the owning result of `?:` in a local.
+$ gti main.gti -o choice
+$ ./choice

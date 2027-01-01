@@ -1,0 +1,18 @@
+// #1303: An object with swapped lifetimes goes into the caller's list.
+//@ check-fail
+import std.vector;
+struct Two<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Two(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+void keep<lifetime a, lifetime b>(mut std::vector<Two<a, b>>& twos, int&<a> left, int&<b> right) {
+  twos.push_back(Two<_, _>(right, left));  //~ ERROR GTI-S2127
+}
+int main() {
+  int x = 0;
+  int y = 0;
+  mut std::vector<Two<_, _>> twos{};
+  keep(twos, x, y);
+  return int(twos.size()) - 1;
+}

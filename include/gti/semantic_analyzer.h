@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/compile_limits.h"
+#include "gti/region_scheme.h"
 #include "gti/semantic_model.h"
 
 #include <atomic>
@@ -12,9 +13,12 @@ namespace lang {
 
 class InstanceAnalysisCache;
 class MirVerificationCache;
+class VerifiedMacroUnit;
 class SemanticPreamble;
 class SourceManager;
 class SemanticInstanceProvider;
+class HirConstantInstances;
+class HirProgram;
 
 struct EditedFunctionBody {
   const Program &program;
@@ -89,9 +93,15 @@ public:
   [[nodiscard]] virtual bool analyzeDemandedPrimaryBody(const FunctionDecl &) {
     return false;
   }
+
+  // What the analysis has evaluated constants from so far, if it keeps that.
+  [[nodiscard]] virtual const HirConstantInstances *constantInstances() const {
+    return nullptr;
+  }
 };
 
-class SemanticVisitor final : public SemanticInstanceProvider {
+class SemanticVisitor final : public SemanticInstanceProvider,
+                              public RegionSchemeProvider {
 public:
   explicit SemanticVisitor(
       TargetInfo target = TargetInfo::host(),
@@ -125,14 +135,30 @@ public:
   void setCancellation(const std::atomic<bool> *cancellation);
   // Offer review-only scaffolds for ordinary enums in the edited source.
   void setEnumSwitchCaseSuggestions(bool enabled);
+  // Keep what lambdaScheme needs from checked generic lambdas. Set before
+  // check(); without it those schemes are incomplete.
+  void setLambdaSchemeRecording(bool record);
+  // Comparison-only, nonpersistent projected-store observations. Resets any
+  // prior observations; set before check(). No acceptance consumer exists.
+  void setProjectedStoreRecording(bool record);
   // FrontendOptions::reuseConstantEvaluations. Set before check().
   void setConstantEvaluationReuse(bool reuse);
+  // Keep what constants are evaluated from, for an inspection. No result that
+  // an earlier build saved is then used in place of an evaluation. Set before
+  // check().
+  void setConstantInstanceRecording(bool record);
+  [[nodiscard]] const HirConstantInstances *constantInstances() const override;
+  [[nodiscard]] std::vector<GenericBody> genericBodies() const override;
+  using MacroUnitObserver =
+      std::function<void(std::shared_ptr<const VerifiedMacroUnit>)>;
+  void setMacroUnitObserver(MacroUnitObserver observer);
   void
   setProceduralVerificationCache(std::shared_ptr<MirVerificationCache> cache,
                                  unsigned bodyJobs = 1);
   // FrontendOptions::deferConstexprBodies (test-only). Set before check() or
   // buildPreamble().
   void setConstexprBodyDeferral(bool defer);
+  void setDeclarationsOnly(bool enabled);
   [[nodiscard]] bool cancelled() const;
   // Trusted prefix preamble (see SemanticPreambleCache). buildPreamble
   // analyses `prefix`, a program made of a larger program's leading
@@ -222,6 +248,35 @@ public:
   // Deferred bodies a compile-time path needed where they could not be made
   // available; a Reachable request repeats with them required (#398).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemands() const;
+
+  // RFC 0021 lifetime schemes, built when asked for. Valid after check()
+  // succeeded and until takeModel().
+  [[nodiscard]] const RegionScheme &
+  regionScheme(const SchemeOwner &owner) override;
+  [[nodiscard]] PersistentInstanceIdentities
+  instanceIdentities(const HirProgram &program) const override;
+  [[nodiscard]] RegionTypes
+  substituteRegionTypes(const std::vector<RegionType> &types,
+                        const RegionSubstitution &substitution,
+                        const std::unordered_set<SchemeRegion> &repeated,
+                        const RegionSource &fresh) override;
+  [[nodiscard]] RegionTypes freshRegionType(const SemanticType &type,
+                                            const RegionSource &fresh) override;
+  [[nodiscard]] const RegionScheme &
+  lambdaScheme(const SemanticType &type) override;
+  [[nodiscard]] RegionTypes
+  writtenLocalType(const SchemeOwner &body, const VariableDecl &local,
+                   const RegionSource &fresh) override;
+  [[nodiscard]] WrittenRegions
+  writtenRegions(const SchemeOwner &body, const Expr &expression,
+                 const RegionSource &fresh) override;
+  [[nodiscard]] std::vector<SchemeOwner>
+  intrinsicDeclarations(IntrinsicKind kind) override;
+  [[nodiscard]] std::vector<const Stmt *> declarations() override;
+  // Every declaration that has a scheme, in declaration order, or those of
+  // one source unit.
+  [[nodiscard]] std::vector<SchemeOwner>
+  regionSchemeOwners(SourceUnitId unit = 0);
 
 private:
   friend class Frontend;

@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 namespace lang {
@@ -94,15 +95,33 @@ bool exact(const Path &path) {
   return std::none_of(path.steps.begin(), path.steps.end(), wildcard);
 }
 
-// Whether two storage paths can designate overlapping storage.
-bool overlaps(const Path &left, const Path &right) {
-  if (left.root != right.root || left.id != right.id)
-    return false;
-  const auto common = std::min(left.steps.size(), right.steps.size());
+enum class StepsRelation {
+  Disjoint,
+  // One names the other, or a part of it.
+  Nested,
+  // The paths part at two members of one union, which are the same memory.
+  UnionMembers,
+};
+
+StepsRelation relate(const Steps &left, const Steps &right,
+                     const std::unordered_set<SymbolId> &unionMembers) {
+  const auto common = std::min(left.size(), right.size());
   for (std::size_t index = 0; index < common; ++index)
-    if (!stepsCompatible(left.steps[index], right.steps[index]))
-      return false;
-  return true;
+    if (!stepsCompatible(left[index], right[index]))
+      return left[index].kind == StepKind::Field &&
+                     right[index].kind == StepKind::Field &&
+                     unionMembers.contains(left[index].id)
+                 ? StepsRelation::UnionMembers
+                 : StepsRelation::Disjoint;
+  return StepsRelation::Nested;
+}
+
+// Whether two storage paths can designate overlapping storage.
+bool overlaps(const Path &left, const Path &right,
+              const std::unordered_set<SymbolId> &unionMembers) {
+  return left.root == right.root && left.id == right.id &&
+         relate(left.steps, right.steps, unionMembers) !=
+             StepsRelation::Disjoint;
 }
 
 void unite(OriginSet &into, const OriginSet &from, bool &changed) {
@@ -114,7 +133,8 @@ class BodyAudit {
 public:
   BodyAudit(const MirProgram &program, const MirBody &body,
             MirBodyAddress address, const RawSummaries &summaries)
-      : program(program), body(body), address(address), summaries(summaries) {
+      : program(program), body(body), address(address), summaries(summaries),
+        unionMembers(mirUnionMembers(program)) {
     for (const auto &loan : body.loans)
       for (const auto carrier : loan.carriers)
         if (!loan.entry && loan.kind != MirLoanKind::Stored &&
@@ -209,6 +229,7 @@ private:
   const MirBody &body;
   MirBodyAddress address;
   const RawSummaries &summaries;
+  std::unordered_set<SymbolId> unionMembers;
   std::map<HirBindingId, MirLoanId> carriedLoan;
   std::vector<StorageState> entryStates;
   std::vector<std::vector<char>> entryLoans;
@@ -235,32 +256,34 @@ private:
     return found == values.end() ? nullptr : &found->second;
   }
 
-  static OriginSet lookupRelative(const ValueOrigins &origins,
-                                  const Steps &relative) {
+  OriginSet lookupRelative(const ValueOrigins &origins,
+                           const Steps &relative) const {
     OriginSet result;
     for (const auto &[steps, set] : origins) {
-      if (steps.size() != relative.size())
-        continue;
-      bool match = true;
-      for (std::size_t index = 0; match && index < steps.size(); ++index)
-        match = stepsCompatible(steps[index], relative[index]);
-      if (match)
+      const auto relation = relate(steps, relative, unionMembers);
+      if (relation == StepsRelation::UnionMembers ||
+          (relation == StepsRelation::Nested &&
+           steps.size() == relative.size()))
         result.insert(set.begin(), set.end());
     }
     return result;
   }
 
   // Every raw target stored at or below `slot`, keyed relative to it.
-  static void collect(const StorageState &state, const Path &slot,
-                      ValueOrigins &into) {
+  void collect(const StorageState &state, const Path &slot,
+               ValueOrigins &into) const {
     for (const auto &[stored, set] : state) {
-      if (stored.root != slot.root || stored.id != slot.id ||
-          stored.steps.size() < slot.steps.size())
+      if (stored.root != slot.root || stored.id != slot.id)
         continue;
-      bool match = true;
-      for (std::size_t index = 0; match && index < slot.steps.size(); ++index)
-        match = stepsCompatible(stored.steps[index], slot.steps[index]);
-      if (!match)
+      const auto relation = relate(stored.steps, slot.steps, unionMembers);
+      if (relation == StepsRelation::UnionMembers) {
+        // The slot can hold this pointer itself or in one of its parts.
+        into[{}].insert(set.begin(), set.end());
+        into[{{StepKind::Any, 0}}].insert(set.begin(), set.end());
+        continue;
+      }
+      if (relation == StepsRelation::Disjoint ||
+          stored.steps.size() < slot.steps.size())
         continue;
       Steps relative(stored.steps.begin() +
                          static_cast<std::ptrdiff_t>(slot.steps.size()),
@@ -415,12 +438,20 @@ private:
     const auto resolved = resolve(destination, &state);
     if (resolved.paths.size() == 1 && exact(resolved.paths.front().target)) {
       const Path &slot = resolved.paths.front().target;
+      // A pointer stored in a union member replaces a pointer in another one.
+      const bool pointerMember =
+          !slot.steps.empty() && slot.steps.back().kind == StepKind::Field &&
+          unionMembers.contains(slot.steps.back().id) &&
+          body.findPlace(destination)->type.kind == SemanticType::RawPointer;
       std::erase_if(state, [&](const auto &entry) {
         const Path &stored = entry.first;
-        return stored.root == slot.root && stored.id == slot.id &&
-               stored.steps.size() >= slot.steps.size() &&
-               std::equal(slot.steps.begin(), slot.steps.end(),
-                          stored.steps.begin());
+        if (stored.root != slot.root || stored.id != slot.id ||
+            stored.steps.size() < slot.steps.size())
+          return false;
+        const auto parted = std::ranges::mismatch(slot.steps, stored.steps).in1;
+        return parted == slot.steps.end() ||
+               (pointerMember && parted == slot.steps.end() - 1 &&
+                stored.steps.size() == slot.steps.size());
       });
     }
     for (const auto &slot : resolved.paths)
@@ -492,7 +523,8 @@ private:
           return !protectedPlace.raw &&
                  std::any_of(protectedPlace.paths.begin(),
                              protectedPlace.paths.end(), [&](const auto &p) {
-                               return overlaps(p.target, origin.target);
+                               return overlaps(p.target, origin.target,
+                                               unionMembers);
                              });
         };
         bool conflict = conflictsWith(loan.source, loan.access);

@@ -1,11 +1,14 @@
 // Repeated source paths must leave room for programs and expansion results.
 #include "../../src/compiler/staged_dependency_results.h"
+#include "gti/build_inputs.h"
+#include "gti/source_owner.h"
 #include "gti/staged_dependency_cache.h"
 #include "unit_test.h"
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 
 GTI_UNIT_TEST(staged_expansion_source_table) {
   using namespace lang;
@@ -52,23 +55,29 @@ GTI_UNIT_TEST(staged_expansion_source_table) {
              : 1;
 }
 
-GTI_UNIT_TEST(staged_macro_observation_rollback) {
-  using namespace lang;
-  namespace fs = std::filesystem;
-  const auto root =
-      fs::temp_directory_path() /
+namespace {
+struct ObservationDirectory {
+  std::filesystem::path root =
+      std::filesystem::temp_directory_path() /
       ("gti-macro-observation-" +
        std::to_string(
            std::chrono::steady_clock::now().time_since_epoch().count()));
-  if (!fs::create_directory(root))
+  bool created = std::filesystem::create_directory(root);
+
+  ~ObservationDirectory() {
+    std::error_code error;
+    if (created)
+      std::filesystem::remove_all(root, error);
+  }
+};
+} // namespace
+
+GTI_UNIT_TEST(staged_macro_observation_rollback) {
+  using namespace lang;
+  ObservationDirectory directory;
+  if (!directory.created)
     return 1;
-  struct Directory {
-    fs::path root;
-    ~Directory() {
-      std::error_code error;
-      fs::remove_all(root, error);
-    }
-  } directory{root};
+  const auto &root = directory.root;
   std::ofstream(root / "theme.css") << "first";
   MacroInputSnapshot producing(nullptr, 0);
   const auto producer = producing.packageFor(root / "main.gti");
@@ -117,6 +126,185 @@ GTI_UNIT_TEST(staged_macro_observation_rollback) {
     return 1;
   return snapshot.hostInputs() ==
                  std::vector<MacroHostInput>{*absent, *newInput}
+             ? 0
+             : 1;
+}
+
+GTI_UNIT_TEST(staged_macro_producer_inputs) {
+  using namespace lang;
+  using Kind = MacroObservation::Kind;
+  ObservationDirectory directory;
+  if (!directory.created)
+    return 1;
+  const auto &root = directory.root;
+  std::ofstream(root / "theme") << "first";
+  std::ofstream(root / "other") << "other";
+
+  MacroInputSnapshot source(nullptr, 0);
+  const auto owner = source.packageFor(root / "main.gti");
+  const auto first = source.read(*owner, "theme");
+  const auto other = source.read(*owner, "other");
+  (void)source.read(*owner, "optional");
+  const MacroObservation found{owner->identity, "theme", Kind::File,
+                               first.digest, first.contentSha256};
+  const MacroObservation second{owner->identity, "other", Kind::File,
+                                other.digest, other.contentSha256};
+  const MacroObservation absent{owner->identity, "optional", Kind::Absent};
+
+  // A direct identity written in a proof is not permission to look up a path.
+  MacroInputSnapshot current(nullptr, MacroInputSnapshot::compilationLimit - 5);
+  if (current.matches({found}) || current.replay({found}))
+    return 1;
+  const auto target = current.packageFor(root / "main.gti");
+  auto checkpoint = current.checkpoint();
+  const auto discarded = current.packageFor(root / "speculative/entry.gti");
+  current.restore(std::move(checkpoint));
+  if (current.package(discarded->identity) ||
+      !current.package(target->identity))
+    return 1;
+  BuildInputs::record();
+  const BuildInputs::Apart apart;
+  // Even successful execution-only checks do not reserve any bytes. A
+  // preparation replay must fit, and a failure cannot keep the first read.
+  if (!current.matches({found, second, absent}) ||
+      current.replay({found, second}) || !current.hostInputs().empty() ||
+      !BuildInputs::describe().empty())
+    return 1;
+  auto bad = found;
+  bad.contentSha256[0] ^= 1;
+  if (current.matches({bad}) || current.replay({absent, bad}))
+    return 1;
+  bad = found;
+  bad.path = "../theme";
+  if (current.matches({bad}) || current.replay({bad}))
+    return 1;
+  bad = absent;
+  bad.contentSha256 = first.contentSha256;
+  if (current.matches({bad}) || !BuildInputs::describe().empty())
+    return 1;
+
+  // Execution-only probes did not pin these bytes or the negative lookup.
+  // The snapshot that actually read the inputs still sees its first values.
+  std::ofstream(root / "theme") << "later";
+  std::ofstream(root / "optional") << "new";
+  if (current.matches({found}) || current.matches({absent}) ||
+      !source.matches({found, absent}) || !current.hostInputs().empty() ||
+      !BuildInputs::describe().empty())
+    return 1;
+  if (!current.replay({second}) || current.hostInputs().size() != 1 ||
+      BuildInputs::describe().empty() ||
+      current.read(*target, "theme").status != MacroFileRead::Status::Rejected)
+    return 1;
+  return 0;
+}
+
+GTI_UNIT_TEST(staged_macro_preparation_capture) {
+  using namespace lang;
+  using Kind = MacroObservation::Kind;
+  using Observations = std::vector<MacroObservation>;
+  ObservationDirectory directory;
+  if (!directory.created)
+    return 1;
+  const auto &root = directory.root;
+  std::ofstream(root / "shared") << "first";
+  MacroInputSnapshot snapshot(nullptr,
+                              MacroInputSnapshot::compilationLimit - 5);
+  const auto owner = snapshot.packageFor(root / "main.gti");
+  const auto read = snapshot.read(*owner, "shared");
+  const MacroObservation file{owner->identity, "shared", Kind::File,
+                              read.digest, read.contentSha256};
+  const MacroObservation absent{owner->identity, "optional", Kind::Absent};
+
+  // The first observation belongs to an earlier expansion. Both the
+  // outer and inner preparation must retain it even with no bytes left.
+  auto outer = snapshot.capture();
+  snapshot.record({file}, "constant.gti");
+  if (snapshot.declarationInputs("constant.gti") != Observations{file} ||
+      snapshot.declarationInputs("other.gti") != Observations{})
+    return 1;
+  auto checkpoint = snapshot.checkpoint();
+  {
+    auto inner = snapshot.capture();
+    if (!snapshot.replay({absent, file}))
+      return 1;
+    snapshot.record({file, absent}, "constant.gti");
+    if (snapshot.declarationInputs("constant.gti") !=
+        Observations{file, absent})
+      return 1;
+    if (inner.observations() != Observations{absent, file} ||
+        outer.observations() != Observations{file, absent})
+      return 1;
+    snapshot.restore(std::move(checkpoint));
+    if (snapshot.declarationInputs("constant.gti") != Observations{file} ||
+        inner.observations() || outer.observations() != Observations{file} ||
+        snapshot.hostInputs().size() != 1)
+      return 1;
+  }
+  // A concurrent request shares snapshot bytes without contaminating this
+  // producer's observations. An uncommitted worker cannot supply evidence.
+  std::set<MacroHostInput> pending;
+  (void)snapshot.read(*owner, "optional", &pending);
+  std::thread worker([&] {
+    snapshot.commit(std::move(pending));
+    snapshot.record({absent});
+  });
+  worker.join();
+  if (outer.observations() != Observations{file})
+    return 1;
+  (void)snapshot.read(*owner, "cancelled", &pending);
+  snapshot.record({{owner->identity, "cancelled", Kind::Absent}});
+  return outer.observations() ? 1 : 0;
+}
+
+GTI_UNIT_TEST(staged_macro_package_identity) {
+  using namespace lang;
+  ObservationDirectory directory;
+  if (!directory.created)
+    return 1;
+  const auto &root = directory.root;
+  std::filesystem::create_directory(root / "library");
+  std::ofstream(root / "style") << "owner";
+  std::ofstream(root / "library/style") << "other";
+  std::vector<SourceOwnerDescriptor> owners{
+      {.identity = "app",
+       .name = "app",
+       .packageRoot = root,
+       .dependencies = {{"skin", "lib"}}},
+      {.identity = "lib", .name = "theme", .packageRoot = root / "library"},
+      {.identity = "other", .name = "other", .packageRoot = root}};
+  const auto registry = [&] {
+    return std::make_shared<const SourceOwnerRegistry>(owners);
+  };
+  MacroInputSnapshot snapshot(registry(), 0);
+  const auto library = snapshot.package("lib");
+  const auto read = snapshot.read(*library, "style");
+  const MacroObservation style{"lib", "style", MacroObservation::Kind::File,
+                               read.digest, read.contentSha256};
+  auto other = style;
+  other.package = "app";
+  if (!snapshot.matches({style}) || snapshot.matches({other}))
+    return 1;
+  const auto identity = [&] {
+    return MacroInputSnapshot(registry(), 0).packageIdentity("app");
+  };
+  const auto before = identity();
+  if (before.empty() || !snapshot.packageIdentity("unknown").empty())
+    return 1;
+  owners[2].name = "unrelated";
+  if (identity() != before)
+    return 1;
+  // A queried alias absent on a transitively reachable handle now exists.
+  owners[1].dependencies.push_back({"extra", "other"});
+  if (identity() == before)
+    return 1;
+  owners[1].dependencies.clear();
+  owners[0].dependencies[0].targetIdentity = "other";
+  if (identity() == before)
+    return 1;
+  owners[0].dependencies[0].targetIdentity = "lib";
+  owners.push_back(owners[1]);
+  return identity().empty() &&
+                 !MacroInputSnapshot(registry(), 0).matches({style})
              ? 0
              : 1;
 }

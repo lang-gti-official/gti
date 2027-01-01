@@ -1,0 +1,30 @@
+export module library;
+import std.syntax;
+import std.memory;
+
+class Inspection {
+  std::erased_object& saved;
+public:
+  constexpr Inspection(int& value) : saved(std::erase_ref(value)) {}
+  constexpr int read() {
+    unsafe { return std::restore_ref<int>(this.saved); }
+  }
+};
+
+constexpr std::erased_object& forward(std::erased_object& value) {
+  return value;
+}
+constexpr int inspect() {
+  int slots[3] = {3, 21, 7};
+  mut int index = 1;
+  Inspection selected{slots[index]};
+  Inspection copy = selected;
+  std::erased_object& hidden = forward(std::erase_ref(slots[index]));
+  index = 2;
+  unsafe { return copy.read() + std::restore_ref<int>(hidden); }
+}
+export #macro(proc) std::syntax::expr read(std::syntax::tokens input) {
+  if (inspect() == 42)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}

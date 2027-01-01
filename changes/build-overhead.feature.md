@@ -1,0 +1,1 @@
+Plain LLVM project builds skip redundant SDK header scans and module discovery checks each package boundary once per resolution. Use `gti build --time-trace profile.json` with a new file to inspect phase timings and peak process memory.

@@ -1,0 +1,12 @@
+// RULE: LC-1
+// EXPECT: reject
+// PAIR: lc1_unique_holder_ok
+// WHY: a unique owner has the slots of what it owns; the owner of the borrow ends first
+import std.memory;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+int main() { mut std::unique_ptr<View<_>> p = nullptr; { int x = 7; p = std::make_unique<View<_>>(x); } return p->get(); }

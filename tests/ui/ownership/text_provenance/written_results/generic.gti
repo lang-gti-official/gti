@@ -1,0 +1,17 @@
+// The rule is the same in generic code, where the supplier's type is written.
+import std.string;
+std::string_view<a> named<lifetime a, T>(std::string&<a> text, T count) { return text.view(); }
+std::string_view<a> other<lifetime a, T>(std::string&<a> text, std::string& kept, T count) {
+  return kept.view();  //~ ERROR GTI-S2045
+}
+class Box<T> {
+  T value;
+public:
+  Box(T value) : value(value) {}
+  std::string_view<a> named<lifetime a>(std::string&<a> text) { return text.view(); }
+};
+int main() {
+  std::string text{"ab"};
+  Box<int> box{1};
+  return int(named(text, 1).size() + box.named(text).size()) - 4;
+}

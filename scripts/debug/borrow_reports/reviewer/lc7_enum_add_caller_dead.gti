@@ -1,0 +1,8 @@
+// RULE: LC-7
+// EXPECT: reject
+// PAIR: lc7_enum_add_ok
+// WHY: gti#1315
+import std.vector;
+enum class V { none, r(int& f) };
+void add(mut std::vector<V>& list, int& x) { list.push_back(V::r(x)); }
+int main() { mut std::vector<V> l{}; { int x = 7; add(l, x); } switch (l[0u64]) { case V::r(auto& f): return f; default: return 0; } }

@@ -1,0 +1,13 @@
+// #46: The owner is unchanged while the object is used.
+import std.string;
+class Named {
+  std::string_view name;
+public:
+  Named(std::string& owner) : name(owner.view()) {}
+  uint64_t size() { return this.name.size(); }
+};
+int main() {
+  std::string text{"abc"};
+  Named named{text};
+  return named.size() == 3u64 ? 0 : 1;
+}

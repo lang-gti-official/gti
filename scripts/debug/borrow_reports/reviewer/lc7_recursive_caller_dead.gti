@@ -1,0 +1,8 @@
+// RULE: LC-7
+// EXPECT: reject
+// PAIR: lc7_recursive_ok
+// WHY: least fixed point through recursion
+import std.vector;
+import std.string;
+void rec(mut std::vector<std::string_view>& l, std::string_view t, int n) { if (n > 0) { rec(l, t, n - 1); } else { l.push_back(t); } }
+int main() { mut std::vector<std::string_view> l{}; { std::string s = "ab"; rec(l, s.view(), 3); } return l[0u64].size() == 2u64 ? 0 : 1; }

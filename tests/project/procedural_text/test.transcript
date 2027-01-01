@@ -1,0 +1,2 @@
+// Materialize the tracked path and the generated literal from live character slots.
+$ python3 text.py "$GTI"

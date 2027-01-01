@@ -1,0 +1,17 @@
+export module deep;
+import std.syntax;
+
+constexpr int odd(int n);
+constexpr int even(int n) {
+  if (n == 0) return 1;
+  return odd(n - 1);
+}
+constexpr int odd(int n) {
+  if (n == 0) return 0;
+  return even(n - 1);
+}
+export #macro(proc) std::syntax::expr count(std::syntax::tokens t) {
+  if (even(80) == 0)
+    return std::syntax::fail(std::syntax::location(t, 1u64, 2u64), "not even");
+  return std::syntax::parse(std::syntax::slice(t, 1u64, 2u64));
+}

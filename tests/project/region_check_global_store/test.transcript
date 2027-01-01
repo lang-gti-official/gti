@@ -1,0 +1,13 @@
+// A library function that keeps its argument in a global needs static text of its callers in another package (RFC 0021 LC-7).
+env GTI_REGION_CHECK=all
+$ cd app
+$ gti build
+? 65
+stderr: src/main.gti:3:
+stderr: GTI-S2045
+stderr: region-check body dead
+stderr: conflicts with a borrow made
+stderr: region-check body fine
+stderr: function=dead
+!stderr: function=fine
+!stderr: function=store

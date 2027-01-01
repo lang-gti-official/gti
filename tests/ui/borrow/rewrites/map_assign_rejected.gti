@@ -1,0 +1,52 @@
+// A hash map entry is made empty and gets a filled list by assignment.
+// Changing or clearing the owner first is refused.
+import std.unordered_map;
+import std.utility;
+import std.vector;
+
+class Cell {
+public:
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+int local_owner() {
+  mut int owner = 4;
+  mut std::unordered_map<int, std::vector<View<_>>> out{};
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(owner));
+  out.get_or_insert(1) = std::move(views);
+  owner = 9;  //~ ERROR GTI-S2017
+  return out.at(1)[0u64].value - 4;
+}
+
+int list_element() {
+  mut std::vector<int> owner{};
+  owner.push_back(4);
+  mut std::unordered_map<int, std::vector<View<_>>> out{};
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(owner[0u64]));
+  out.get_or_insert(1) = std::move(views);
+  owner.clear();  //~ ERROR GTI-S2017
+  return out.at(1)[0u64].value - 4;
+}
+
+int field_owner() {
+  mut Cell owner{4};
+  mut std::unordered_map<int, std::vector<View<_>>> out{};
+  mut std::vector<View<_>> views{};
+  views.push_back(View<_>(owner.value));
+  out.get_or_insert(1) = std::move(views);
+  owner.value = 9;  //~ ERROR GTI-S2017
+  return out.at(1)[0u64].value - 4;
+}
+
+int main() {
+  return local_owner() + list_element() + field_owner();
+}

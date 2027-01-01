@@ -44,6 +44,13 @@ private:
   llvm::IRBuilder<> &ir;
   Guard guard;
   const std::map<SymbolId, llvm::GlobalVariable *> &globals;
+
+public:
+  // A native macro image holds zero where a constant holds an address: the
+  // request fills the address in (ProceduralWork::fillAddresses).
+  bool zeroAddresses = false;
+
+private:
   [[nodiscard]] llvm::Constant *
   constantAddress(const ConstantStorageAddress &address,
                   const SemanticType &type);

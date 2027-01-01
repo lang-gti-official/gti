@@ -1,0 +1,24 @@
+export module library;
+import std.syntax;
+
+struct Source {
+  int code;
+  constexpr Source(int input) : code(input) {}
+};
+struct Carrier {
+  Source source;
+  constexpr Carrier(int input) : source(Source(input)) {}
+};
+struct Reader {
+  Source& source;
+  int offset;
+  constexpr Reader(Source& input) : source(input), offset(2) {}
+  constexpr int total() { return this.source.code + this.offset; }
+};
+export #macro(proc) std::syntax::expr read(std::syntax::tokens input) {
+  Carrier base{40};
+  Reader reader{base.source};
+  if (reader.total() == 42)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}

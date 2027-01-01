@@ -1,0 +1,129 @@
+export module library;
+import std.syntax;
+import std.memory;
+
+export class S {
+public:
+  mut int b = 2;
+  mut int[3] v = {4, 5, 6};
+  constexpr S() {}
+};
+// Each case points p at a local whose block has ended, in a live frame.
+constexpr int moved() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S[3] d = {S(), S(), S()}; p = &d[1]; }
+    p = p + 1;
+    p = p - 2;
+    return 1;
+  }
+}
+constexpr int past() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S[3] d = {S(), S(), S()}; p = &d[1]; }
+    mut int j = 3;
+    p = p + j;
+    return 1;
+  }
+}
+constexpr int used() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S[3] d = {S(), S(), S()}; p = &d[1]; }
+    p = p + 1;
+    return p->b;
+  }
+}
+constexpr int negative() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S d{}; p = &d; }
+    mut int i = -1;
+    return p->v[i];
+  }
+}
+constexpr int indexed() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S d{}; p = &d; }
+    mut int j = 0;
+    mut int i = -1;
+    return p[j].v[i];
+  }
+}
+constexpr int stepped() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S[3] d = {S(), S(), S()}; p = &d[1]; }
+    p++;
+    p--;
+    p += 1;
+    p -= 2;
+    return 1;
+  }
+}
+constexpr int stepped_past() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S[3] d = {S(), S(), S()}; p = &d[1]; }
+    p++;
+    p += 2;
+    return 1;
+  }
+}
+constexpr int released() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut std::unique_ptr<S> u = std::make_unique<S>(); p = &*u; }
+    p->v[1] = 9;
+    return 1;
+  }
+}
+export #macro(proc) std::syntax::expr m_released(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, released() == 1 ? 2u64 : 1u64));
+}
+constexpr int written_below() {
+  unsafe {
+    mut S k{};
+    mut S* p = &k;
+    if (k.b == 2) { mut S d{}; p = &d; }
+    mut int i = -5;
+    p->v[i] = 9;
+    return 1;
+  }
+}
+export #macro(proc) std::syntax::expr m_written_below(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, written_below() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_stepped(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, stepped() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_stepped_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, stepped_past() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_moved(std::syntax::tokens input) {
+  if (moved() == 1)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}
+export #macro(proc) std::syntax::expr m_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, past() == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_used(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, used() == 2 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_negative(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, negative() == 4 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_indexed(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, indexed() == 4 ? 2u64 : 1u64));
+}

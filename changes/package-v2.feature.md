@@ -1,0 +1,1 @@
+Package and inspect GTI projects offline with `gti package`, `gti package inspect` and `gti package verify`. New packages use indexed v2 archives with per-file compression and checksums. Existing v1 archives remain readable.

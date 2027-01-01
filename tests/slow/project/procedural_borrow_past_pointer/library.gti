@@ -1,0 +1,236 @@
+export module library;
+import std.syntax;
+import std.memory;
+
+export class S { public: mut int a = 1; mut int[3] v = {4, 5, 6}; constexpr S() {} };
+export class W { public: mut int k = 7; mut S s{}; constexpr W() {} };
+
+constexpr int rd(int& x) { return x; }
+
+// A reference to an element through a pointer to a local reads the element
+// before it forms the reference: an index past the array fails there, after
+// that read's charge.
+constexpr int ref_past(int n) {
+  mut S s{};
+  mut int i = n;
+  unsafe { mut S* p = &s; mut int& r = p->v[i]; return r; }
+}
+// A read-only reference, a member below the pointer, and an argument passed
+// by reference do the same.
+constexpr int ref_past_read(int n) {
+  mut S s{};
+  mut int i = n;
+  unsafe { mut S* p = &s; int& r = p->v[i]; return r; }
+}
+constexpr int member_past(int n) {
+  mut W w{};
+  mut int i = n;
+  unsafe { mut W* p = &w; mut int& r = p->s.v[i]; r = 9; return w.s.v[2]; }
+}
+// Through a pointer index into an array of records, whose referent has a
+// path of its own: the borrow's designation never runs, so the failed read
+// charges that path too.
+constexpr int index_past(int n) {
+  mut S[2] a = {S(), S()};
+  mut int i = n;
+  unsafe { mut S* p = &a[0]; mut int& r = p[1].v[i]; return r; }
+}
+// Through a reference to a local and a mutable reference parameter: the
+// borrow is formed from the reference's provenance without a range check,
+// and the read of the element through it, at the next instruction, fails.
+constexpr int through_ref(int n) {
+  mut S s{};
+  mut int i = n;
+  mut S& q = s;
+  mut int& r = q.v[i];
+  r = 9;
+  return s.v[2];
+}
+// The reference bound, passed on, addressed and compared: every use comes
+// after the read that fails.
+constexpr void wr(mut int& x) { x = 9; }
+constexpr int through_ref_uses(int n) {
+  mut S s{};
+  mut int i = n;
+  mut S& q = s;
+  mut int& r = q.v[i];
+  wr(r);
+  int* t = &r;
+  int* u = &r;
+  return t == u ? rd(r) : 2;
+}
+constexpr int param(mut S& q, int i) { mut int& r = q.v[i]; r = 9; return q.v[i]; }
+constexpr int through_param(int n) { mut S s{}; return param(s, n); }
+constexpr int call_past(int n) {
+  mut S s{};
+  mut int i = n;
+  unsafe { mut S* p = &s; return rd(p->v[i]); }
+}
+
+export #macro(proc) std::syntax::expr m_ref_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, ref_past(3) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_ref_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, ref_past(2) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_ref_past_read(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, ref_past_read(4) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_member_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, member_past(3) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_member_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, member_past(2) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_index_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, index_past(4) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_index_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, index_past(2) == 6 ? 2u64 : 1u64));
+}
+// A reborrow of a reborrow: each is formed from the one before without a
+// range check, and the first read through the last one fails.
+constexpr int through_reborrow(int n) {
+  mut S s{};
+  mut int i = n;
+  mut S& q = s;
+  mut int& r = q.v[i];
+  mut int& t = r;
+  mut int& u = t;
+  u = 9;
+  return rd(u);
+}
+// The address of a reference to an element below a pointer, here into the
+// middle of an object: the address is that element, and its array is
+// rooted at the object.
+constexpr int through_middle(int n) {
+  mut W w{};
+  mut int i = n;
+  unsafe {
+    mut S* p = &w.s;
+    mut int& r = p->v[i];
+    mut int* a = &r;
+    int* b = &w.s.v[i];
+    *a = 9;
+    return a == b ? *a : 2;
+  }
+}
+export #macro(proc) std::syntax::expr m_ref_local_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_ref(3) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_ref_local_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_ref(2) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_ref_uses_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_ref_uses(3) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_ref_uses_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_ref_uses(2) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_param_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_param(4) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_call_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, call_past(3) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_reborrow_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_reborrow(3) == 1 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_reborrow_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_reborrow(2) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr m_middle_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, through_middle(2) == 9 ? 2u64 : 1u64));
+}
+
+// The procedural index invariant (src/compiler/llvm/places.h): a reference
+// to an element through a reference root is formed with a range test; out
+// of range the loan holds a marker and its first use fails, at the macro's
+// invocation as the evaluator does. A reference through a reference, an
+// owner member, a reference member (also through this), a heap object and a
+// parameter, with an index inside the array, past it, negative and far past.
+export class O { public: mut std::unique_ptr<S> o = std::make_unique<S>(); constexpr O() {} };
+export class M { public: mut S& q; constexpr M(mut S& x) : q(x) {}
+  constexpr int at(int i) { int& r = this.q.v[i]; return r; }
+};
+constexpr int root_alias(int i) { mut S s{}; mut S& q = s; S& t = q; int& r = t.v[i]; return r; }
+constexpr int root_owner(int i) {
+  mut O x{};
+  mut O& y = x;
+  mut int& r = (*y.o).v[i];
+  r = 3;
+  return r;
+}
+constexpr int root_member(int i) { mut S s{}; M h{s}; int& r = h.q.v[i]; return r; }
+constexpr int root_this(int i) { mut S s{}; M h{s}; return h.at(i); }
+constexpr int root_heap(int i) {
+  mut std::unique_ptr<S> o = std::make_unique<S>();
+  mut S& q = *o;
+  mut int& r = q.v[i];
+  wr(r);
+  return rd(r);
+}
+constexpr int root_param(int i) { mut S s{}; return param(s, i); }
+export #macro(proc) std::syntax::expr r_alias_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_alias(2) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_alias_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_alias(3) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_alias_neg(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_alias(-1) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_owner_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_owner(2) == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_owner_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_owner(3) == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_owner_neg(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_owner(-1) == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_owner_far(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_owner(100000) == 3 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_member_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_member(2) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_member_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_member(3) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_member_neg(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_member(-1) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_member_far(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_member(100000) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_this_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_this(2) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_this_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_this(3) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_this_neg(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_this(-1) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_this_far(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_this(100000) == 6 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_heap_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_heap(2) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_heap_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_heap(3) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_heap_neg(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_heap(-1) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_param_last(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_param(2) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_param_past(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_param(3) == 9 ? 2u64 : 1u64));
+}
+export #macro(proc) std::syntax::expr r_param_neg(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, root_param(-1) == 9 ? 2u64 : 1u64));
+}

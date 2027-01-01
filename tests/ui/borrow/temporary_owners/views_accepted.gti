@@ -1,0 +1,70 @@
+// A method of a temporary makes a view of it, and the same statement uses the
+// view. The temporary lives until the statement ends, with or without a
+// destructor, also if it comes from `?:`, `&&` or `?` (#1434).
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  std::vector<int>&<a> values;
+public:
+  View(std::vector<int>&<a> values) : values(values) {}
+  int first() { return this.values[0u64]; }
+};
+class Near<lifetime a> {
+  int&<a> number;
+public:
+  Near(int&<a> number) : number(number) {}
+  int read() { return this.number; }
+  Near<a> again() { return Near<a>(this.number); }
+};
+enum Seen<lifetime a> { Some(Near<a> near), Nothing };
+
+// Neither class has a destructor. `List` owns storage on the heap.
+class Plain {
+public:
+  int number = 4;
+  Plain() = default;
+  Near<_> near() { return Near<_>(this.number); }
+  Seen<_> seen() { return Seen<_>::Some(Near<_>(this.number)); }
+  Near<_> operator[](int index) { return Near<_>(this.number); }
+};
+class List {
+  mut std::vector<int> items{};
+public:
+  List(int item) { this.items.push_back(item); }
+  View<_> view() { return View<_>(this.items); }
+};
+Near<a> same<lifetime a>(Near<a> near) { return near; }
+int look(Near<_>& near) { return near.read(); }
+int open(Seen<_>& seen) {
+  switch (seen) {
+  case Seen::Some(near): return near.read();
+  case Seen::Nothing: return 0;
+  }
+}
+expected<Plain, int> plain() { return Plain(); }
+
+int chosen(bool first) {
+  mut int sum = (first ? Plain() : Plain()).near().read();
+  sum += (first ? List(1) : List(2)).view().first();
+  sum += first ? Plain().near().read() : List(3).view().first();
+  return first && Plain().near().read() == 4 ? sum : -sum;
+}
+expected<int, int> tried() { return (?plain()).near().read(); }
+int looped() {
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; ++i) { sum += List(i).view().first(); }
+  while (List(sum).view().first() < 5) { ++sum; }
+  return sum;
+}
+
+int main() {
+  if (Plain().near().read() != 4 || Plain().near().again().read() != 4) { return 1; }
+  if (same(Plain().near()).read() != 4 || look(Plain().near()) != 4) { return 2; }
+  if (Plain()[0].read() != 4 || open(Plain().seen()) != 4) { return 3; }
+  if (List(1).view().first() + List(2).view().first() != 3) { return 4; }
+  if (chosen(true) != 9 || chosen(false) != -9) { return 5; }
+  if (tried().value() != 4 || looped() != 5) { return 6; }
+  return 0;
+}

@@ -1,0 +1,15 @@
+export module path;
+import std.macro;
+import std.syntax;
+import std.string;
+
+export #macro(proc) std::syntax::expr from_file(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 1u64, 2u64);
+  auto literal = std::syntax::read_string_literal(input, 1u64);
+  std::string path{std::syntax::string_value(literal)};
+  auto found = std::macro::caller().read(path.view());
+  if (!found)
+    return std::syntax::parse(std::syntax::string_literal("absent", at));
+  std::string data{found->contents()};
+  return std::syntax::parse(std::syntax::string_literal(data.view(), at));
+}

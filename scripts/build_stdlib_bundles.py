@@ -65,7 +65,8 @@ def build(stage, source):
         package = Path(directory)
         shutil.copyfile(source / "cmake/stdlib-bundles/gti.toml", package / "gti.toml")
         shutil.copytree(data / "stdlib", package / "stdlib")
-        env = dict(os.environ, GTI_STDLIB_PATH=str(package / "stdlib"),
+        # A build of the toolchain leaves no saved macros in the account.
+        env = dict(os.environ, GTI_MACRO_DISABLE_CACHE="1", GTI_STDLIB_PATH=str(package / "stdlib"),
                    GTI_RUNTIME_LIBRARY=str(stage / "lib/libgti_runtime.a"),
                    GTI_RUNTIME_INCLUDE=str(stage / "include"))
         # Each manifest target has its own output. Let the project builder

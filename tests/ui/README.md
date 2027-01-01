@@ -263,6 +263,20 @@ Not built: symbol probes of built programs (the old `nm` checks inspect
 sanitizer-instrumented objects and package archives, which a per-test
 directive on a normal program cannot honestly stand for).
 
+### Procedural macros and their saved records
+
+Macros run on the compiler's default engine, native on macOS and Linux. A test
+about the interpreter sets `GTI_MACRO_ENGINE=interpreter` and says why. A unit
+case that installs an engine, or needs none installed, is declared with
+`GTI_UNIT_TEST_OWN_ENGINE`.
+
+The native engine saves records in the account's home, whatever `HOME` is. A
+test never writes the account's own (`default`) namespace: `ctest`, `gti-test`
+and `gti_unit_tests` each set a private `GTI_MACRO_CACHE_NAMESPACE` for all they
+start and remove it at the end, unless the caller set one. A script that runs
+the compiler calls `scripts/macro_store_namespace.py`'s `isolate()`. Before
+running a Python test directly, set the variable to 64 lowercase hex digits.
+
 ### Registered source gates
 
 `gti_test_ui` checks the runner itself and tidies the shared inventory.

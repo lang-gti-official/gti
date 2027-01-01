@@ -1,0 +1,15 @@
+// RULE: LC-9
+// EXPECT: accept
+// WHY: the interface's signature says the argument lives as long as what the object holds, and the override keeps it
+import std.vector;
+class View<lifetime a> { int&<a> value; public: View(int&<a> value) : value(value) {} int get() { return this.value; } };
+interface Sink<lifetime a> { void put(int&<a> x) mut; int first(); };
+class Keeper<lifetime a> : public Sink<a> {
+public:
+  mut std::vector<View<a>> items{};
+  Keeper() = default;
+  void put(int&<a> x) mut override { this.items.push_back(View<a>(x)); }
+  int first() override { return this.items[0u64].get(); }
+};
+void send<lifetime a>(mut Sink<a>& s, int&<a> x) { s.put(x); }
+int main() { int n = 4; mut Keeper<_> k{}; send(k, n); return k.first() - 4; }

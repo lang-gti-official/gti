@@ -1,0 +1,16 @@
+// PR #930: A called function pointer changes a global while text of it is used.
+//@ check-fail
+import std.functional;
+import std.string;
+class Box { public: mut std::string name; Box() : name("text") {} };
+mut Box global{};
+void clobber() { global.name = std::string("a new text that needs another buffer on the heap"); }
+bool read(Box& box, std::function_ptr<void()> fn) {
+  std::string_view view = box.name.view();
+  fn();
+  return view == "text";
+}
+int main() {
+  std::function_ptr<void()> fn{clobber};
+  return read(global, fn) ? 0 : 1;  //~ ERROR GTI-S2045
+}

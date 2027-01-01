@@ -1245,6 +1245,91 @@ void testLedger() {
 #undef LLVM_COVERAGE_END
 }
 
+void testRawReferenceProjections() {
+  using namespace lang;
+  constexpr auto source = R"(
+class View<lifetime a> {
+public:
+  int8_t tag;
+  mut int&<a> value;
+  View(mut int&<a> x):tag(int8_t(3)),value(x){}
+};
+int read(const View<_>* p){unsafe{return (*p).value;}}
+int main(){mut int x=42;View<_> v{x};return read(&v)-42;}
+)";
+  const auto plan = planLlvmAdmission(lower(source));
+  expect(plan.admitted(),
+         "raw reference field admission: " + plan.limitation());
+  bool witnessed = false;
+  for (const auto &use : plan.requirements())
+    if (use.required && use.entry->family == "Shape" &&
+        use.entry->name == "RawMemory") {
+      witnessed = true;
+      expect(use.implementedShape &&
+                 use.implementedShape->name == "NativeClassRawAccess",
+             "reference field keeps its typed raw access witness");
+    }
+  expect(witnessed, "reference projection lost its raw memory obligation");
+  const auto frontend = Frontend().analyze("raw-reference.gti", source);
+  expect(frontend.canGenerateCode(), "raw reference fixture is well formed");
+  for (unsigned mutation = 0; mutation != 7; ++mutation) {
+    auto mir = frontend.mir;
+    bool changed = false;
+    SymbolId referenceField = 0;
+    for (auto &function : const_cast<std::vector<MirFunctionInstance> &>(
+             mir.functionInstances()))
+      for (auto &place : function.body.places) {
+        if (changed || place.projections.size() != 3 ||
+            place.projections[0].kind != MirProjectionKind::RawDereference ||
+            place.projections[1].kind != MirProjectionKind::Field ||
+            place.projections[2].kind != MirProjectionKind::Dereference)
+          continue;
+        referenceField = place.projections[1].field;
+        if (mutation == 0)
+          place.access = AccessMode::Mutable;
+        if (mutation == 1)
+          place.type = SemanticType::Int64;
+        if (mutation == 2)
+          place.projections[2].kind = MirProjectionKind::RawDereference;
+        changed = true;
+      }
+    if (mutation >= 3)
+      for (auto &owner :
+           const_cast<std::vector<MirClassInstance> &>(mir.classInstances()))
+        for (auto &field : owner.declaredFields)
+          if (field.symbol == referenceField) {
+            if (mutation == 3)
+              field.type = SemanticType::Int32;
+            if (mutation == 4)
+              field.type.arguments.clear();
+            if (mutation == 5)
+              field.type.arguments.push_back(SemanticType::Int32);
+            if (mutation == 6)
+              field.type.kind = SemanticType::RawPointer;
+          }
+    if (mutation == 0) {
+      // MIR's raw-field check proves the projected type. The backend must
+      // independently reject an access upgrade along that well-typed path.
+      auto built = LoweredProgramBuilder().build(
+          frontend.program, frontend.semantics, frontend.hir, mir, mir, {},
+          TargetInfo::host());
+      std::vector<LoweredProgramIssue> issues;
+      auto verified =
+          built.program
+              ? verifiedLoweredProgram(std::move(*built.program), issues)
+              : std::nullopt;
+      expect(changed && verified.has_value(),
+             "access control did not reach LLVM admission");
+      expect(verified && !planLlvmAdmission(*verified).admitted(),
+             "read-only raw receiver gained mutable reference admission");
+    } else {
+      expect(changed && !verifyMirProgram(mir).valid(),
+             "malformed raw reference projection passed MIR verification: " +
+                 std::to_string(mutation));
+    }
+  }
+}
+
 void testRawFieldWitnesses() {
   const auto borrowedField = lang::planLlvmAdmission(lower(R"(
 struct Cell { mut int value = 7; Cell() = default; };
@@ -1567,6 +1652,7 @@ GTI_UNIT_TEST(llvm_admission_ledger) {
 }
 
 GTI_UNIT_TEST(llvm_admission_raw_field_witnesses) {
+  testRawReferenceProjections();
   testRawFieldWitnesses();
   return failures == 0 ? 0 : 1;
 }

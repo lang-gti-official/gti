@@ -53,7 +53,7 @@ The following boundaries are mandatory:
   LLVM-specific types, data structures, calling-convention objects, or target
   machines never become cross-phase authority.
 - `gti_llvm_backend` is a distinct compiled and installed library depending on
-  `gti_compiler`. It privately owns LLVM `Core`, `nativecodegen`, `Passes` and `OrcJIT`
+  `gti_compiler`. It privately owns LLVM `Core`, `nativecodegen` and `Passes`
   component roots. The compiler core retains ADR 006's support-only link surface.
 - System builds resolve those component roots from the selected LLVM package.
   Bundled builds build only the host target and install the exact static target
@@ -62,9 +62,10 @@ The following boundaries are mandatory:
 - Native target and assembly-printer initialization is shared inside the
   backend and idempotent. Application code generation requires the lowered
   contract and host-target checks. The separate
-  [procedural profile](../architecture/mir.md#native-procedural-execution)
-  added on 2026-12-15 uses OrcJIT for verified staged MIR and always runs
-  on the build host. It is not frontend or driver global state.
+  [procedural profile](../architecture/backend.md#procedural-host-libraries)
+  emits verified staged MIR for the build host as an object, which the driver
+  links and runs in a worker process. The backend holds no JIT. The OrcJIT
+  engine added on 2026-12-15 was removed on 2026-12-23.
 - `BackendArtifactKind::Object` hands off an ordered list of relocatable
   objects. The driver owns atomic publication, caches, runtime and native
   inputs, and passes the list to `NativeLinkRequest` in order. Compiled-scalar

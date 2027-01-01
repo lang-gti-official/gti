@@ -1,0 +1,41 @@
+// Literal text stored under a condition inside loops keeps the payload valid.
+//@ run-pass
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe keep(int& value, bool flag) {
+  mut auto held = Hold(value, "static");
+  for (mut int i = 0; i < 2; ++i) {
+    if (i == 1) {
+      held.text = "for";
+    }
+  }
+  mut int i = 0;
+  while (i < 2) {
+    if (i == 1) {
+      held.text = "while";
+    }
+    i = i + 1;
+  }
+  while (true) {
+    if (flag) {
+      held.text = "last";
+    }
+    break;
+  }
+  return Maybe::some(std::move(held));
+}
+int main() {
+  int owner = 2;
+  auto result = keep(owner, true);
+  switch (result) {
+    case Maybe::none: return 1;
+    case Maybe::some(auto& held): return held.text == "last" ? held.value - 2 : 3;
+  }
+}

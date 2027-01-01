@@ -72,6 +72,9 @@ enum class MirBorrowRejectionKind {
   // A borrow is read through a container element that a constructor filled
   // with borrowed referents; MIR cannot tell which referent it names.
   ConstructorStoreElementBorrow,
+  // An enum payload is an object whose owners it cannot name completely, such
+  // as a reference and text assigned later; a payload records one group.
+  PayloadUnresolvedBorrows,
 };
 
 struct MirBorrowRejection {
@@ -83,6 +86,11 @@ struct MirBorrowRejection {
   // Conflict: that loan is read-only but was produced through exclusive
   // access, so it excludes reads as well (MirLoan::exclusiveSource).
   bool exclusiveLoan = false;
+  // Conflict: the access is a destructor's, which may write what an exclusive
+  // reference in its object reaches.
+  bool cleanupWrite = false;
+  // The function returns a value that depends on the loan.
+  bool returned = false;
   MirLoanId loan = 0;
   // Conflict: the rejected instruction's kind (a Borrow creates a loan).
   MirInstructionKind instruction = MirInstructionKind::Compute;

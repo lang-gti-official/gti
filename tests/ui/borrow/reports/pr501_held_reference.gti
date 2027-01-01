@@ -1,0 +1,15 @@
+// PR #501: The held reference is returned.
+//@ check-pass
+struct View<lifetime a> {
+  int&<a> held;
+  int own = 0;
+  View(int&<a> held) : held(held) {}
+  int& mine() { return this.own; }
+};
+int&<a> get<lifetime a>(View<a>& view) { return view.held; }
+int main() {
+  int owner = 0;
+  View<_> view{owner};
+  int& r = get(view);
+  return r;
+}

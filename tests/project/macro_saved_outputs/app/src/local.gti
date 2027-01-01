@@ -1,0 +1,21 @@
+export module local;
+import std.syntax;
+import lib;
+
+export constexpr int limit(int n) {
+  int unchanged = n;
+  return unchanged * 2;
+}
+
+// Staging a macro evaluates its constant before an ordinary body does.
+export constexpr int nested<T>(T value) {
+  constexpr int base = lib::value(4);
+  return base + int(sizeof(T));
+}
+
+export #macro(proc) std::syntax::expr local(std::syntax::tokens input) {
+  if (nested<int>(1) != 11 || limit(4) != 8)
+    return std::syntax::fail(std::syntax::location(input, 0u64, 1u64), "wrong");
+  return std::syntax::parse(
+      std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}

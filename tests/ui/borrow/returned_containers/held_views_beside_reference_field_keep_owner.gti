@@ -1,0 +1,69 @@
+// An object holding views beside a reference field keeps their owner borrowed, as does what it stores through that field.
+//@ check-fail
+import std.vector;
+import std.utility;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Open<lifetime a> {
+public:
+  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>> held;
+  Open(mut std::vector<View<a>>&<a> out, std::vector<View<a>> held)
+      : out(out), held(std::move(held)) {}
+};
+
+int push<lifetime a>(mut Open<a>& o) {
+  o.out.push_back(o.held[0u64]);
+  return 0;
+}
+
+int pushCopy<lifetime a>(mut Open<a>& o) {
+  View<a> v = o.held[0u64];
+  o.out.push_back(v);
+  return 0;
+}
+
+int ownerWrittenWhileHeld() {
+  mut std::vector<View<_>> out{};
+  mut int x = 41;
+  mut std::vector<View<_>> held{};
+  held.push_back(View<_>(x));
+  Open<_> o{out, std::move(held)};
+  x = 5; //~ ERROR GTI-S2017
+  return o.held[0u64].get();
+}
+
+int ownerDiesAfterPush() {
+  mut std::vector<View<_>> out{};
+  {
+    int x = 41;
+    mut std::vector<View<_>> held{};
+    held.push_back(View<_>(x));
+    mut Open<_> o{out, std::move(held)};
+    int d = push(o);
+  }
+  return out[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int ownerDiesAfterCopiedPush() {
+  mut std::vector<View<_>> out{};
+  {
+    int x = 41;
+    mut std::vector<View<_>> held{};
+    held.push_back(View<_>(x));
+    mut Open<_> o{out, std::move(held)};
+    int d = pushCopy(o);
+  }
+  return out[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int main() {
+  return ownerWrittenWhileHeld() + ownerDiesAfterPush() +
+         ownerDiesAfterCopiedPush();
+}

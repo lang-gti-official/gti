@@ -1,0 +1,23 @@
+// A factory payload keeps its second external owner unavailable to movement.
+import std.utility;
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+enum Choice<lifetime a, lifetime b> { none, some(Pair<a, b> value) };
+Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) { return Pair<a, b>(x, y); }
+Choice<a, b> named<lifetime a, lifetime b>(int&<a> x, int&<b> y) {
+  return Choice<a, b>::some(make(x, y));
+}
+int main() {
+  int first = 40; int second = 2;
+  auto value = named(first, second);
+  int moved = std::move(second); //~ ERROR GTI-S2017
+  switch (value) {
+    case Choice::none: return 1;
+    case Choice::some(auto& pair): return pair.sum() - 42;
+  }
+}

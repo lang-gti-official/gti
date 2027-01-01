@@ -1,0 +1,22 @@
+// A conditionally replaced reference keeps each possible owner borrowed.
+struct One {
+  int& value;
+  One(int& value) : value(value) {}
+};
+One keep(int& value, bool flag) {
+  mut int local = 1;
+  mut auto other = One(value);
+  if (flag) {
+    other = One(local);
+  }
+  local = 5; //~ ERROR GTI-S2017
+  if (other.value == 5) {
+    return One(value);
+  }
+  return One(value);
+}
+int main() {
+  int owner = 2;
+  auto one = keep(owner, true);
+  return one.value - 2;
+}

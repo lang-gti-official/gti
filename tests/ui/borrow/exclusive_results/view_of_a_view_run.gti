@@ -1,0 +1,83 @@
+// An object that lent a `mut` method's result can be read again once no view made from it is in use.
+//@ run-pass
+import std.ref_cell;
+import std.vector;
+
+std::vector<int> filled(int value) {
+  mut std::vector<int> values{};
+  values.push_back(value);
+  return values;
+}
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+  int& ref() { return this.value; }
+};
+class Store {
+  mut std::ref_cell<std::vector<int>> cell;
+
+public:
+  Store() : cell(std::ref_cell<std::vector<int>>(filled(41))) {}
+  int& first() mut { return this.cell.get_mut()[0u64]; }
+  void reset() { std::vector<int> old = this.cell.replace(filled(1)); }
+};
+class Holder<lifetime a> {
+public:
+  mut Store&<a> store;
+  Holder(mut Store&<a> store) : store(store) {}
+  int& first() mut { return this.store.first(); }
+  void reset() { this.store.reset(); }
+};
+View<a> wrap<lifetime a>(int&<a> value) { return View<a>(value); }
+
+int view_of_a_view() {
+  mut Store store{};
+  int other = 0;
+  mut View<_> view = View<_>(other);
+  View<_> first = wrap(store.first());
+  view = wrap(first.ref());
+  int seen = view.get();
+  store.reset();
+  return seen + store.first() - 42;
+}
+int holder_of_the_receiver() {
+  mut Store store{};
+  int other = 0;
+  mut Holder<_> holder{store};
+  int start = holder.first();
+  mut View<_> view = View<_>(other);
+  view = wrap(holder.store.first());
+  int seen = view.get();
+  holder.reset();
+  return start + seen + holder.first() - 83;
+}
+int another_object() {
+  mut Store store{};
+  mut Store spare{};
+  int other = 0;
+  mut Holder<_> holder{store};
+  int start = holder.first();
+  Holder<_> second{spare};
+  mut View<_> view = View<_>(other);
+  view = wrap(holder.store.first());
+  second.reset();
+  return start - view.get();
+}
+int assigned_an_unrelated_view() {
+  mut Store store{};
+  int other = 41;
+  mut Holder<_> holder{store};
+  int start = holder.first();
+  mut View<_> view = View<_>(other);
+  view = wrap(holder.store.first());
+  int seen = view.get();
+  view = wrap(other);
+  holder.reset();
+  return start + seen - view.get() - 41;
+}
+
+int main() {
+  return view_of_a_view() + holder_of_the_receiver() + another_object() + assigned_an_unrelated_view();
+}

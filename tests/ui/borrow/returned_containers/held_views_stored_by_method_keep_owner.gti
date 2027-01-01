@@ -1,0 +1,85 @@
+// A method or override storing the views its object holds through the object's reference field keeps their owner borrowed.
+//@ check-fail
+import std.vector;
+import std.utility;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> r{};
+  r.push_back(View<a>(value));
+  return r;
+}
+
+interface Sink {
+  int poll() mut;
+};
+
+class Holder<lifetime a> : public Sink {
+  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>> held;
+public:
+  Holder(mut std::vector<View<a>>&<a> out, std::vector<View<a>> held)
+      : out(out), held(std::move(held)) {}
+  int poll() mut override {
+    this.out.push_back(this.held[0u64]);
+    return 0;
+  }
+};
+
+int run(mut Sink& s) { return s.poll(); }
+
+int ownerDiesAfterDirectCall() {
+  mut std::vector<View<_>> out{};
+  {
+    int x = 41;
+    mut std::vector<View<_>> held{};
+    held.push_back(View<_>(x));
+    mut Holder<_> h{out, std::move(held)};
+    int d = h.poll();
+  }
+  return out[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int ownerDiesAfterDispatchedCall() {
+  mut std::vector<View<_>> out{};
+  {
+    int x = 41;
+    mut Holder<_> h{out, views(x)};
+    mut Sink& s = h;
+    int d = s.poll();
+  }
+  return out[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int ownerWrittenAfterDispatchedCall() {
+  mut std::vector<View<_>> out{};
+  mut int x = 41;
+  {
+    mut Holder<_> h{out, views(x)};
+    mut Sink& s = h;
+    int d = s.poll();
+  }
+  x = 5;
+  return out[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int ownerDiesAfterHelper() {
+  mut std::vector<View<_>> out{};
+  {
+    int x = 41;
+    mut Holder<_> h{out, views(x)};
+    int d = run(h);
+  }
+  return out[0u64].get(); //~ ERROR GTI-S2017
+}
+
+int main() {
+  return ownerDiesAfterDirectCall() + ownerDiesAfterDispatchedCall() +
+         ownerWrittenAfterDispatchedCall() + ownerDiesAfterHelper();
+}

@@ -1,0 +1,3 @@
+import middle;
+import other;
+int main() { return middle::one() - other::one(); }

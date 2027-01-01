@@ -1,0 +1,2 @@
+// Native vectors must charge typed allocation, growth, nested writes and cleanup.
+$ python3 storage.py "$GTI"

@@ -1,0 +1,33 @@
+constexpr int[3] table = {40, 41, 42};
+constexpr const int* at(int i) { return &table[i]; }
+
+struct Slot<T> {
+  const T* place = nullptr;
+  constexpr Slot(const T* from) : place(from) {}
+  constexpr const T* where() { return this.place; }
+};
+
+int run<T>(T value) {
+  auto inner = [](int add) -> int {
+    constexpr const int* first = at(0);
+    unsafe { return *first + add; }
+  };
+  return inner(1);
+}
+
+int global = []() -> int {
+  constexpr const int* last = at(2);
+  unsafe { return *last; }
+}();
+
+int main() {
+  int outer = 3;
+  auto captures = [outer]() -> int {
+    auto nested = []() -> int {
+      constexpr Slot<int> slot{&table[1]};
+      unsafe { return *slot.where(); }
+    };
+    return nested() + outer;
+  };
+  return captures() + run<bool>(true) + global - 127;
+}

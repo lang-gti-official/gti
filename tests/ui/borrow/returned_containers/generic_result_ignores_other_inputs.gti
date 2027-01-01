@@ -1,0 +1,71 @@
+// A generic result holds what its type argument holds, not a borrow of unrelated inputs or the receiver.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+std::vector<T> none<T>(int& count) requires std::vector_element<T> {
+  int read = count;
+  return std::vector<T>();
+}
+std::vector<T> counted<T>(mut int& count) requires std::vector_element<T> {
+  count += 1;
+  return std::vector<T>();
+}
+std::vector<T> passed<T>(std::vector<T> items, int& count)
+    requires std::vector_element<T> {
+  int read = count;
+  return items;
+}
+std::vector<T> first<T, U>(std::vector<T> items, U other)
+    requires std::vector_element<T> {
+  return items;
+}
+
+class Maker {
+  mut int made = 1;
+public:
+  Maker() = default;
+  std::vector<T> make<T>() requires std::vector_element<T> {
+    int read = this.made;
+    return std::vector<T>();
+  }
+};
+
+int main() {
+  int kept = 4;
+  mut int count = 1;
+  std::vector<Guard> empty = none<Guard>(count);
+  count = 2;
+  std::vector<Guard> other = counted<Guard>(count);
+  count = 5;
+  std::vector<Guard> items = passed(guards(kept), count);
+  count = 6;
+  std::vector<Guard> alone = first(guards(kept), Guard(count));
+  count = 7;
+  mut std::vector<Guard> made{};
+  {
+    Maker maker{};
+    made = maker.make<Guard>();
+  }
+  return items[0u64].get() == 4 && alone[0u64].get() == 4 &&
+                 empty.size() + other.size() + made.size() == uint64_t(0) &&
+                 count == 7
+             ? 0
+             : 1;
+}

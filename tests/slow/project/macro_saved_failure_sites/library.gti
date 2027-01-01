@@ -1,0 +1,19 @@
+export module library;
+import std.syntax;
+
+constexpr int spin(int n) {
+  mut int t = 0;
+  mut int i = 0;
+  while (i < n) { t = t + i; i = i + 1; }
+  return t;
+}
+constexpr int helper() {
+  mut int r = 0;
+  for (mut int k = 0; k < 4; k++) { r = r + spin(k); }
+  return r;
+}
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (helper() == 10)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}

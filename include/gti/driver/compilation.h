@@ -261,6 +261,9 @@ struct CompilationInputs {
   std::map<std::string, std::string> packageStagedPrograms;
   std::map<SourceUnitId, std::shared_ptr<StagedDependencyCache>>
       packageExpansions;
+  // Fallback for rows with no identified source owner. The ordinary
+  // case is attached to each supplying source in sourceGraph.
+  std::string packageRecords;
   std::shared_ptr<LlvmPackageCode> packageCode;
   // Invocation-local state owned by the incremental project build.
   detail::VerifiedUnitQueries *unitQueries = nullptr;

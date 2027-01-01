@@ -1,0 +1,9 @@
+manifest-version = 1
+[package]
+name = "package-docs"
+version = "1.2.3"
+[modules]
+docs = "src/api.gti"
+[targets.docs]
+kind = "gti-library"
+root = "src/api.gti"

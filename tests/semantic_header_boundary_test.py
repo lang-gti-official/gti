@@ -63,6 +63,9 @@ def main() -> None:
         "tests/unit/language_queries_tests.cpp",
         "tests/unit/mir_contract_forgery_tests.cpp",
         "tests/unit/semantic_request_reuse_tests.cpp",
+        # Copies the semantic model and rechecks a second program on one
+        # visitor. Frontend creates independent snapshots for each request.
+        "tests/unit/projected_store_slots.cpp",
         # Rechecks parsed syntax without a SourceManager to verify source-text
         # queries reject missing owning buffers; Frontend always supplies one.
         "tests/unit/expression_text_api_tests.cpp",
@@ -81,6 +84,10 @@ def main() -> None:
         # Injects an unresolved requirement into a concrete instance provider;
         # Frontend cannot expose or substitute that semantic-to-HIR boundary.
         "tests/unit/provisional_call_boundary.cpp",
+        # Drops an error or repeats an attempt inside one analysis to check
+        # that a native refusal it explained returns or goes with it; Frontend
+        # exposes neither attempts nor diagnostics before the analysis ends.
+        "tests/unit/procedural_omitted_refusal.cpp",
         # Compares direct HIR demand phases for one semantic model; the
         # Frontend facade does not expose the raw demand trace.
         "tests/unit/hir_demand_trace.cpp",
@@ -91,6 +98,12 @@ def main() -> None:
         # Calls buildPreamble directly to prove cancellation returns no partial
         # state; the Frontend facade can cancel before entering that builder.
         "tests/module_preamble_tests.cpp",
+        # Lifetime schemes are built on demand by the live analyzer, so an
+        # ordinary build does no work; a finished Frontend result cannot be
+        # asked for them.
+        "tests/runner/execute.cpp",
+        "tests/unit/region_intrinsic_flow_tests.cpp",
+        "tests/unit/region_scheme_tests.cpp",
     }
     actual: set[str] = set()
     for directory in ("include", "src", "tests"):

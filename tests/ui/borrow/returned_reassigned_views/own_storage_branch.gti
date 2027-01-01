@@ -1,0 +1,35 @@
+// A formal that holds borrows does not supply its own storage for the region of
+// what it holds, on any path.
+//@ check-fail
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+struct Wrap<lifetime a> {
+  int&<a> r;
+  int count;
+  Wrap(int&<a> r, int count) : r(r), count(count) {}
+};
+
+View<a> assigned<lifetime a>(int&<a> x, Wrap<a>& wrap) {
+  mut View<_> view = View<_>(x);
+  if (x == 1) {
+    view = View<_>(wrap.count);  //~ ERROR GTI-S2127
+  }
+  return view;
+}
+
+int main() {
+  int a = 1;
+  mut View<_> view = View<_>(a);
+  {
+    Wrap<_> wrap{a, 7};
+    view = assigned(a, wrap);
+  }
+  return view.get();
+}

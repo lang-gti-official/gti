@@ -1,0 +1,27 @@
+// An object replaced under a condition inside a loop has no single set of owners.
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe broken(int& value) {
+  std::string owner = std::string("abc");
+  mut auto held = Hold(value, "static");
+  for (mut int i = 0; i < 2; ++i) {
+    if (i == 1) {
+      mut auto other = Hold(value, "static");
+      other.text = owner.view();
+      held = other;
+    }
+  }
+  return Maybe::some(std::move(held)); //~ ERROR GTI-S2045 cannot follow all of its borrows
+}
+int main() {
+  int owner = 2;
+  auto result = broken(owner);
+  return 0;
+}

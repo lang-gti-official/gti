@@ -1,0 +1,80 @@
+// An object holding views beside a reference field may not be returned after an
+// assignment gave either part a borrow of a local on some path.
+//@ check-fail
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> made{};
+  made.push_back(View<a>(value));
+  return made;
+}
+
+class Held<lifetime a, lifetime b> {
+public:
+  int&<a> own;
+  mut std::vector<View<b>> held;
+  Held(int&<a> own, std::vector<View<b>> held)
+      : own(own), held(std::move(held)) {}
+  int sum() { return this.own * 10 + this.held[0u64].get(); }
+};
+
+Held<a, a> reference_part<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut Held<_, _> held = Held<_, _>(x, views(y));
+  if (k) {
+    held = Held<_, _>(local, views(y));
+  }
+  return held;  //~ ERROR GTI-S2017
+}
+
+Held<a, a> views_part<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut Held<_, _> held = Held<_, _>(x, views(y));
+  if (k) {
+    held = Held<_, _>(x, views(local));
+  }
+  return held;  //~ ERROR GTI-S2017
+}
+
+Held<a, a> in_loop<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut Held<_, _> held = Held<_, _>(x, views(y));
+  for (mut int i = 0; i < 1; ++i) {
+    held = Held<_, _>(x, views(local));
+  }
+  return held;  //~ ERROR GTI-S2017
+}
+
+Held<a, a> first_value<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut Held<_, _> held = Held<_, _>(local, views(local));
+  if (k) {
+    held = Held<_, _>(x, views(y));
+  }
+  return held;  //~ ERROR GTI-S2017
+}
+
+Held<a, a> field<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut Held<_, _> held = Held<_, _>(x, views(y));
+  held.held = views(local);
+  return held;  //~ ERROR GTI-S2017
+}
+
+Held<a, a> pushed<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut Held<_, _> held = Held<_, _>(x, views(y));
+  held.held.push_back(View<_>(local));
+  return held;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

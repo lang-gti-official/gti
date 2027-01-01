@@ -1,4 +1,5 @@
 #include "gti/driver/project.h"
+#include "../compiler/verified_macro_unit.h"
 #include "gti/backend.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/compilation.h"
@@ -915,6 +916,8 @@ ProjectBuildPlan makeBuildPlan(
       resolveCompileLimits(workspace.selectedPackage().manifest.limits().values,
                            overrides.compileLimits);
   modelIdentity += "\ncompile-limits:" + compileLimitsIdentity(compileLimits);
+  // One engine's expansions never stand in for the other's.
+  modelIdentity += "\nmacro-engine:" + std::string(proceduralEngine());
   if (debugInfo)
     modelIdentity += "\ndebug-info:true";
   modelIdentity += "\ntarget:" + targetTriple(resolvedTarget);

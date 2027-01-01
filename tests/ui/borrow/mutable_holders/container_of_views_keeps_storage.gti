@@ -1,0 +1,72 @@
+// A container of views made through an object keeps exclusive hold of the storage that object refers to.
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int count = 0;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  int& near() { return this.items[0u64]; }
+  int size() { return this.count; }
+  void drop_all() mut {
+    this.items.clear();
+    this.items.shrink_to_fit();
+  }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> made{};
+  made.push_back(View<a>(value));
+  return made;
+}
+
+int made_from_an_accessor() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  std::vector<View<_>> kept = views(holder.near());
+  holder.items.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int made_from_a_field(mut Holder<_>& holder) {
+  std::vector<View<_>> kept = views(holder.items[0u64]);
+  holder.drop_all();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int assigned_from_an_accessor() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut std::vector<View<_>> kept = views(other);
+  kept = views(holder.near());
+  holder.items.clear();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int assigned_from_a_field(mut Holder<_>& holder, bool replace) {
+  int other = 1;
+  mut std::vector<View<_>> kept = views(other);
+  if (replace) {
+    kept = views(holder.items[0u64]);
+  }
+  holder.drop_all();  //~ ERROR GTI-S2017
+  return kept[0u64].get() - 41;
+}
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  int wrong = made_from_an_accessor() + assigned_from_an_accessor();
+  return wrong + made_from_a_field(holder) + assigned_from_a_field(holder, true);
+}

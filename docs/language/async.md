@@ -44,7 +44,10 @@ destructors, operators, conversions and repeated or
 `constexpr`-combined `async` are syntax errors. The result may be a reference,
 text (`std::string_view` or `c_string`) or a class that holds a borrow (section
 11, "Results that borrow"), but it cannot be or hold a task, and an async
-lambda's result cannot borrow yet (`GTI-S2133`).
+lambda's result cannot borrow yet (`GTI-S2133`). Nor can an async function or
+lambda return a value that holds borrows only in its elements, such as
+`std::vector<Guard>` whose `Guard` holds a reference (`GTI-S2133`). Awaiting
+the task would not yet keep what those elements borrow.
 
 Calling an async function starts a task. A namespace-scope one that is not
 generic can also be used as a value, like other functions, such as a pool's

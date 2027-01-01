@@ -1,0 +1,10 @@
+// Ordering grants no mixed numeric comparisons or character arithmetic.
+bool mixed(char c, uint8_t b) {
+  if (c < b) return false;  //~ ERROR GTI-S2004
+  if (b >= c) return false;  //~ ERROR GTI-S2004
+  if (c <= 97) return false;  //~ ERROR GTI-S2004
+  return 97 > c;  //~ ERROR GTI-S2004
+}
+int arithmetic(char a, char b) {
+  return a - b;  //~ ERROR GTI-S2004
+}

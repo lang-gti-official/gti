@@ -1,0 +1,18 @@
+// An unsuccessful subview producer never publishes its temporary descriptor.
+//@ run-fail
+//@ exit-code: 70
+//@ stdout: cleanup
+//@ stderr-contains: GTI-R0007
+import std.string;
+struct Owner {
+  std::string text;
+  Owner() : text("hello") {}
+  ~Owner() { std::println("cleanup"); }
+};
+mut std::size_t position = 99;
+int inspect(std::string_view& value) { return int(value.size()); }
+int main() {
+  Owner owner{};
+  bool choose = position > 0;
+  return inspect((choose ? "world" : owner.text.view()).substr(position, 2));
+}

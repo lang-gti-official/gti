@@ -1,0 +1,28 @@
+// A returned vector of borrowing elements keeps its supplier borrowed while it is live.
+import std.vector;
+
+class Owner {
+public:
+  mut int n = 41;
+  Owner() = default;
+};
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain> plains(int& x) {
+  mut std::vector<Plain> items{};
+  items.push_back(Plain(x));
+  return items;
+}
+
+int main() {
+  mut Owner owner{};
+  auto items = plains(owner.n);
+  owner.n = 2;  //~ ERROR GTI-S2017
+  return items[0u64].get();
+}

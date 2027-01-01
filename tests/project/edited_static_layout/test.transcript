@@ -1,0 +1,69 @@
+// A change of a static's type, extent, lifetime or presence needs a whole
+// build too.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 0
+stdout: meter 41 node 8 plain 2
+// The code around thread-local storage may change.
+$ python3 edit.py "calls += 1;" "calls += 2;"
+$ gti run --verbose
+? 0
+stdout: local 72
+stderr: compiled only 2 edited functions
+stderr: gti edit compare:
+// A larger array would overwrite its neighbours.
+$ python3 edit.py "cells[2] = {1, 2};@@  mut int sum = 0;@@  for (mut int i = 0; i < 2;" "cells[8] = {1, 2, 0, 0, 0, 0, 0, 0};@@  mut int sum = 0;@@  for (mut int i = 0; i < 8;"
+$ gti run --verbose
+? 0
+stdout: grown 11 after 100200
+stderr: compiled every function, because the type or contents of static storage changed
+// Another type.
+$ python3 edit.py "static mut int reads = 40;@@    reads += 1;@@    return reads;" "static mut int64_t reads = 5000000000;@@    reads += 1;@@    return int(reads / int64_t(1000000000));"
+$ gti run --verbose
+? 0
+stdout: meter 5 node
+stderr: compiled every function, because the type or contents of static storage changed
+// A method.
+$ python3 edit.py "static mut int64_t reads = 5000000000;@@    reads += 1;@@    return int(reads / int64_t(1000000000));" "static mut int reads = 60;@@    reads += 1;@@    return reads;"
+$ gti run --verbose
+? 0
+stdout: meter 61
+stderr: compiled every function, because the type or contents of static storage changed
+// Thread-local storage.
+$ python3 edit.py "calls = 70;" "calls = 80;"
+$ gti run --verbose
+? 0
+stdout: local 82
+stderr: compiled every function, because the type or contents of static storage changed
+// Code that initializes storage before main.
+$ python3 edit.py "return value * 2; }" "return value * 3; }"
+$ gti run --verbose
+? 0
+stdout: node 12
+stderr: compiled every function, because a declaration uses an edited function
+// A static of another function must not share the one of the same name.
+$ python3 edit.py "return value + 1; }" "static mut int count = 10; count += value; return count; }"
+$ gti run --verbose
+? 0
+stdout: counter 11
+stdout: plain 11
+stderr: compiled every function, because static storage was added or removed
+// A static goes.
+$ python3 edit.py "static mut int count = 10;@@  count += 1;@@  return count;" "return 3;"
+$ gti run --verbose
+? 0
+stdout: counter 3
+stderr: compiled every function, because static storage was added or removed
+// It comes back with another value.
+$ python3 edit.py "int counter() {@@  return 3;" "int counter() {@@  static mut int count = 90;@@  count += 1;@@  return count;"
+$ gti run --verbose
+? 0
+stdout: counter 91
+stderr: compiled every function, because static storage was added or removed
+// The last of them is recorded like any other.
+$ python3 edit.py "count += 1;" "count += 3;"
+$ gti run --verbose
+? 0
+stdout: counter 93
+stderr: compiled only 2 edited functions
+stderr: gti edit compare:

@@ -1,0 +1,21 @@
+// Both suppliers stay borrowed until the mixed enum's last use.
+enum Pair<lifetime a> { pair(int&<a> first, mut int&<a> second) };
+Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
+  return Pair<a>::pair(first, second);
+}
+void observe(Pair<_>& pair) {}
+void shared_owner() {
+  mut int first = 17;
+  mut int second = 25;
+  auto pair = make(first, second);
+  first = 9; //~ ERROR GTI-S2017
+  observe(pair);
+}
+void mutable_owner() {
+  int first = 17;
+  mut int second = 25;
+  auto pair = make(first, second);
+  second = 9; //~ ERROR GTI-S2017
+  observe(pair);
+}
+int main() { shared_owner(); mutable_owner(); return 0; }

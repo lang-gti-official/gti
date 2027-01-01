@@ -1,0 +1,13 @@
+// RULE: LC-3
+// EXPECT: reject
+// PAIR: lc3_array_param_ok
+// WHY: an array element is a flow like a field
+import std.array;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+void bad<lifetime a>(mut std::array<View<a>, 1>& slots) { int local = 3; slots[0] = View<_>(local); }
+int main() { int x = 1; mut std::array<View<_>, 1> slots{View<_>(x)}; bad(slots); return slots[0].get(); }

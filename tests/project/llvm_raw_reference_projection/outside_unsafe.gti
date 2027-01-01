@@ -1,0 +1,4 @@
+// Raw native object reference projection: outside_unsafe.
+class View<lifetime a>{public:int&<a> value;View(int&<a> x):value(x){}};
+int read(const View<_>* p){return (*p).value;}
+int main(){return 0;}

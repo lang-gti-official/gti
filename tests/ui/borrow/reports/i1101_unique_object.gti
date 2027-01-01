@@ -1,0 +1,21 @@
+// #1101: The same without the interface.
+//@ check-fail
+import std.memory;
+import std.string;
+enum class Pay { none, text(std::string_view value) };
+bool good(Pay& pay) { switch (pay) { case Pay::text(auto& value): return value == "text"; default: return false; } }
+interface Shape { bool check(); };
+class Label : public Shape {
+  Pay pay;
+public:
+  Label(Pay pay) : pay(pay) {}
+  bool check() override { return good(this.pay); }
+};
+std::unique_ptr<Label> make() {  //~ ERROR GTI-S2017
+  std::string owner{"text"};
+  return std::make_unique<Label>(Pay::text(owner.view()));
+}
+int main() {
+  auto shape = make();
+  return shape->check() ? 0 : 1;
+}

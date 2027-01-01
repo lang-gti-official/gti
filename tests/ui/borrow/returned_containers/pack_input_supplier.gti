@@ -1,0 +1,23 @@
+// A container result of a function with a pack parameter keeps its borrowed input borrowed.
+import std.vector;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() {}
+  int get() { return this.value; }
+};
+
+std::vector<Guard> from_pack<Args...>(int& x, Args... args) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+
+int main() {
+  mut int n = 41;
+  auto items = from_pack(n, 1, 2);
+  n = 2;  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}

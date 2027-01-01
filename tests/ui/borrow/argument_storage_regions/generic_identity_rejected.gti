@@ -1,0 +1,40 @@
+// A generic result `T` holds what the callee receives as `T` or `T&`: passing a carrier of an argument's own storage through an identity, or naming its region inside an explicit type argument, still meets the argument type's region (accepted before).
+//@ check-fail
+import std.vector;
+import std.memory;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class VPair<lifetime a> {
+public:
+  mut View<a> v;
+  mut std::vector<int> vals;
+  mut std::unique_ptr<int> box;
+  VPair(int&<a> r) : v(View<a>(r)), box(std::make_unique<int>(77)) {}
+};
+int& vown<lifetime a>(VPair<a>& p) { return p.vals[0u64]; }
+View<a> mk<lifetime a>(int&<a> r) { return View<a>(r); }
+T gid<T>(T t) { return t; }
+T gsecond<T>(T first, T second) { return second; }
+T& gref<T>(T& t) { return t; }
+
+View<a> identity<lifetime a>(VPair<a>& p) { return gid(View(vown(p))); }  //~ ERROR GTI-S2127
+View<a> identity_helper<lifetime a>(VPair<a>& p) { return gid(mk(vown(p))); }  //~ ERROR GTI-S2127
+View<a> identity_local<lifetime a>(VPair<a>& p) {
+  View<a> w = gid(View(vown(p)));  //~ ERROR GTI-S2127
+  return w;
+}
+View<a> identity_deref<lifetime a>(VPair<a>& p) { return gid(View(*p.box)); }  //~ ERROR GTI-S2127
+View<a> explicit_type<lifetime a>(VPair<a>& p) { return gid<View<a>>(View(vown(p))); }  //~ ERROR GTI-S2127
+View<a> explicit_type_local<lifetime a>(VPair<a>& p) {
+  View<a> w = gid<View<a>>(View(*p.box));  //~ ERROR GTI-S2127
+  return w;
+}
+View<a> either<lifetime a>(VPair<a>& p) { return gsecond(View<a>(p.v.value), View(*p.box)); }  //~ ERROR GTI-S2127
+View<a> copied<lifetime a>(VPair<a>& p) {
+  View w = View(*p.box);  //~ ERROR GTI-S2127
+  return gref(w);
+}

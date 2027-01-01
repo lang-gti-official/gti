@@ -1,0 +1,16 @@
+// A later replacement must not change the group that supplies an earlier borrow.
+struct Part<lifetime a> {
+  int&<a> item;
+  mut int own = 4;
+  Part(int&<a> item) : item(item) {}
+};
+int& get(Part& k) { return k.own; }
+
+int main() {
+  int p = 1;
+  int q = 2;
+  mut Part<_> k = Part<_>(p);
+  int n = get(k);
+  k = Part<_>(q);
+  return n + get(k) - 8;
+}

@@ -1,0 +1,17 @@
+// PR #930: The called function changes something else.
+//@ check-pass
+import std.functional;
+import std.string;
+class Box { public: mut std::string name; Box() : name("text") {} };
+mut Box global{};
+mut int count = 0;
+void clobber() { count = 1; }
+bool read(Box& box, std::function_ptr<void()> fn) {
+  std::string_view view = box.name.view();
+  fn();
+  return view == "text";
+}
+int main() {
+  std::function_ptr<void()> fn{clobber};
+  return read(global, fn) ? 0 : 1;
+}

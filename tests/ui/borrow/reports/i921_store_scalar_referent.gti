@@ -1,0 +1,12 @@
+// #921: A callee keeps a borrow of one argument in another; the owner then changes.
+//@ check-fail
+class Holder { public: int& p; Holder(int& p) : p(p) {} };
+void put(mut Holder& h, int& s) { h = Holder(s); }  //~ ERROR GTI-S2045
+int main() {
+  mut int owner = 0;
+  int other = 1;
+  mut Holder v{other};
+  put(v, owner);
+  owner = 2;
+  return v.p;
+}

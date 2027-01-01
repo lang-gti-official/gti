@@ -1,0 +1,45 @@
+// A lambda whose written result names its enclosing function's region is checked as a function's result is: its parameter's own storage or an owning member's object cannot meet that region (accepted before).
+//@ check-fail
+import std.vector;
+import std.memory;
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class VPair<lifetime a> {
+public:
+  mut View<a> v;
+  mut std::vector<int> vals;
+  mut std::unique_ptr<int> box;
+  VPair(int&<a> r) : v(View<a>(r)), box(std::make_unique<int>(77)) {}
+};
+int& vown<lifetime a>(VPair<a>& p) { return p.vals[0u64]; }
+
+int&<a> invoked<lifetime a>(VPair<a>& p) {
+  return [](VPair<a>& q) -> int&<a> { return *q.box; }(p);  //~ ERROR GTI-S2127
+}
+int&<a> local<lifetime a>(VPair<a>& p) {
+  auto f = [](VPair<a>& q) -> int&<a> { return *q.box; };  //~ ERROR GTI-S2127
+  return f(p);
+}
+int&<a> relayed<lifetime a>(VPair<a>& p) {
+  auto f = [](VPair<a>& q) -> int&<a> { return vown(q); };  //~ ERROR GTI-S2127
+  return f(p);
+}
+int&<a> through_local<lifetime a>(VPair<a>& p) {
+  auto f = [](VPair<a>& q) -> int&<a> {
+    int& t = *q.box;  //~ ERROR GTI-S2127
+    return t;
+  };
+  return f(p);
+}
+int&<a> nested<lifetime a>(VPair<a>& p) {
+  auto f = [](VPair<a>& q) -> int&<a> {
+    return [](VPair<a>& r) -> int&<a> { return *r.box; }(q);  //~ ERROR GTI-S2127
+  };
+  return f(p);
+}
+
+int main() { return 0; }

@@ -1,0 +1,11 @@
+// PR #371: A lambda returns the text it captured; the owner then changes.
+//@ check-fail
+import std.string;
+int main() {
+  mut std::string owner{"text"};
+  std::string_view view = owner.view();
+  auto captured = [view]() -> std::string_view { return view; };
+  std::string_view held = captured();
+  owner = std::string("a new text");  //~ ERROR GTI-S2017
+  return held == "text" ? 0 : 1;
+}

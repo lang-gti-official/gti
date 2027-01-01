@@ -6,7 +6,7 @@ public:
 };
 
 Plain<a> pick<lifetime a, lifetime b>(int&<a> kept, int&<b> other) {
-  return Plain<a>(other); //~ ERROR GTI-S2127 borrows region 'b'
+  return Plain<a>(other); //~ ERROR GTI-S2127 region 'b' is not declared to outlive the region 'a'
 }
 
 int main() {

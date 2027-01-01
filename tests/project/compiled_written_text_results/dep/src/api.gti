@@ -1,0 +1,27 @@
+export module words;
+import std.string;
+
+export namespace words {
+std::string_view<a> of<lifetime a>(std::string&<a> text) { return text.view(); }
+// Both parameters stay borrowed, although only one is ever returned.
+std::string_view<a> first<lifetime a>(std::string&<a> text, std::string&<a> other) {
+  return text.view();
+}
+class Book {
+  mut std::string title;
+public:
+  Book() : title("title") {}
+  std::string_view<a> pick<lifetime a>(std::string&<a> text) { return text.view(); }
+  void rename() mut { this.title.append("!"); }
+};
+interface Picks {
+  std::string_view<a> choose<lifetime a, lifetime b>(std::string&<a> text, std::string&<b> other);
+};
+class Left : public Picks {
+public:
+  Left() = default;
+  std::string_view<a> choose<lifetime a, lifetime b>(std::string&<a> text, std::string&<b> other) override {
+    return text.view();
+  }
+};
+}

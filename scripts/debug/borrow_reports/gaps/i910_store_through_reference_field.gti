@@ -1,0 +1,23 @@
+// #910: A local object with a mut reference to the caller's list stores a borrow of a
+// local in it.
+import std.vector;
+class View<lifetime x> {
+public:
+  int&<x> value;
+  View(int&<x> v) : value(v) {}
+};
+class Target<lifetime x> {
+public:
+  mut std::vector<View<x>>& list;
+  Target(mut std::vector<View<x>>& list) : list(list) {}
+};
+void fill(mut std::vector<View>& items, int value) {
+  int owner = value;
+  mut Target target{items};
+  target.list.push_back(View(owner));
+}
+int main() {
+  mut std::vector<View> items{};
+  fill(items, 0);
+  return items[0u64].value;
+}

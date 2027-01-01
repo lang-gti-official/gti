@@ -1,2 +1,2 @@
-// Forced LLVM and the interpreter agree on expansion, failure location and work.
+// The native worker and the interpreter agree on expansion, failure location and work.
 $ python3 compare.py "$GTI"

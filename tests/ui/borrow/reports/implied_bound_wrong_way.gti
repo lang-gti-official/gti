@@ -1,0 +1,9 @@
+// RFC 0021: The same type does not imply that b outlives a.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int&<a> f<lifetime a, lifetime b>(View<a>&<b> v, int&<b> y) { return y; }  //~ ERROR GTI-S2127
+int main() { int x = 0; View<_> v{x}; return f(v, x); }

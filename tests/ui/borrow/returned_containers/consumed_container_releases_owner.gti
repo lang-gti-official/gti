@@ -1,0 +1,37 @@
+// A callee that takes a container by value and keeps nothing frees its elements' owners.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+int take(std::vector<Guard> items) { return int(items.size()); }
+int set(mut int& value, int next) {
+  value = next;
+  return 0;
+}
+
+int main() {
+  mut int n = 41;
+  int sum = take(guards(n)) + set(n, 1);
+  bool both = take(guards(n)) == 1 && set(n, 2) == 0;
+  int chosen = take(guards(n)) == 1 ? set(n, 3) : 1;
+  std::vector<Guard> named = guards(n);
+  int moved = take(std::move(named)) + set(n, 4);
+  return sum == 1 && both && chosen == 0 && moved == 1 && n == 4 &&
+                 observed == 41 + 1 + 2 + 3
+             ? 0
+             : 1;
+}

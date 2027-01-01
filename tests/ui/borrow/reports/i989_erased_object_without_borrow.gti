@@ -1,0 +1,21 @@
+// #989: The object holds no borrow.
+//@ check-pass
+import std.polymorphic;
+import std.utility;
+interface Sized { int size(); };
+class Item : public Sized {
+  int data;
+public:
+  Item(int value) : data(value) {}
+  int size() override { return this.data; }
+};
+using Slot = std::inline_polymorphic<Sized, 32, 8>;
+Slot make() {
+  mut Slot slot{};
+  slot.replace(Item(4));
+  return std::move(slot);
+}
+int main() {
+  auto slot = make();
+  return slot.get().size() - 4;
+}

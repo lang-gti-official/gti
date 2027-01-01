@@ -1,0 +1,17 @@
+export module library;
+import std.syntax;
+constexpr int stale<T>(T seed, int go) {
+  if (go == 0)
+    return 1;
+  mut const int* pointer = nullptr;
+  {
+    int local = 5;
+    pointer = &local;
+  }
+  unsafe { return *pointer; }
+}
+export #macro(proc) std::syntax::expr one(std::syntax::tokens input) {
+  if (stale<int>(2, 0) == 2)
+    return std::syntax::fail(std::syntax::location(input, 0u64, 1u64), "no");
+  return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}

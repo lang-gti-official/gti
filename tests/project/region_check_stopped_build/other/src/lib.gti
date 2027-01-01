@@ -1,0 +1,2 @@
+export module other;
+export namespace other { int one() { return 1; } }

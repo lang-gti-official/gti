@@ -1,0 +1,21 @@
+export module held;
+
+export class V<lifetime a> {
+public:
+  int&<a> n;
+  V(int&<a> n) : n(n) {}
+};
+export using Always = V<static>;
+export concept observed<T> {
+  typename element;
+  int id(T source);
+};
+export class H {
+public:
+  H() {}
+};
+for concept observed<H> {
+  using element = V<static>;
+  int id(H source) { return 1; }
+};
+export void put<T, U = V<static>>(T x, U y) {}

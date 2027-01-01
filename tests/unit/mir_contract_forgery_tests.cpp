@@ -3253,6 +3253,28 @@ int main() { Cell x{1}; Cell y{2}; return relay(x,y); }
     if (!info || !info->declaration ||
         info->declaration->name().lexeme != "get")
       continue;
+    expect(function.completeReturnBorrow.has_value(),
+           "nested receiver has a complete signature contract");
+    if (!function.completeReturnBorrow)
+      continue;
+    std::set<std::vector<std::string>> paths;
+    for (const auto &dependency : function.completeReturnBorrow->dependencies) {
+      expect(dependency.origin == lang::BorrowOriginKind::Receiver &&
+                 dependency.sourceConditions.empty(),
+             "nested getter has unconditional receiver suppliers");
+      std::vector<std::string> names;
+      for (const auto id : dependency.sourceFields) {
+        const auto *field = frontend.semantics.database().findSymbol(id);
+        expect(field != nullptr, "every nested supplier field has an identity");
+        names.push_back(field ? field->name : "<missing>");
+      }
+      paths.insert(std::move(names));
+    }
+    expect(function.completeReturnBorrow->dependencies.size() == 2 &&
+               paths ==
+                   std::set<std::vector<std::string>>{{"pair", "first"},
+                                                      {"swapped", "second"}},
+           "nested receiver suppliers preserve each substituted region");
     for (const auto &block : function.body.blocks) {
       if (!block.terminator.returnLoan)
         continue;
@@ -3285,6 +3307,103 @@ int main() { Cell x{1}; Cell y{2}; return relay(x,y); }
                  !lang::verifyMirProgram(forged).valid(),
              "a different executed referent cannot inherit the selected "
              "field's owner proof");
+    }
+  }
+  expect(exercised, "forgery selects another typed projected referent");
+  return ::failures == 0 ? 0 : 1;
+}
+
+GTI_UNIT_TEST(receiver_return_supplier_omission) {
+  const auto frontend = analyzeEmissionFixture(R"(
+struct Cell { int value; Cell(int v) : value(v) {} };
+class Carrier<lifetime a, lifetime b> {
+  Cell&<a> first;
+  Cell&<b> second;
+public:
+  Carrier(Cell&<a> x, Cell&<b> y) : first(x), second(y) {}
+  int&<a> get(int&<a> fallback) && {
+    auto& unused = this.second.value;
+    return fallback;
+  }
+};
+int main() { Cell x{1}; Cell y{2}; return Carrier(x,y).get(x.value) - 1; }
+)");
+  if (!frontend.canGenerateCode())
+    return 1;
+  bool exercised = false;
+  for (const auto &function : frontend.mir.functionInstances()) {
+    const auto *info = frontend.semantics.findFunction(function.declaration);
+    if (!info || !info->declaration ||
+        info->declaration->name().lexeme != "get")
+      continue;
+    for (const auto &block : function.body.blocks) {
+      if (!block.terminator.returnLoan)
+        continue;
+      auto forged = frontend.mir;
+      auto *changed = const_cast<lang::MirFunctionInstance *>(
+          forged.findFunctionInstance(function.id));
+      const auto omitted = [&](const auto &row) {
+        return row.origin == lang::BorrowOriginKind::Receiver;
+      };
+      expect(changed && changed->completeReturnBorrow,
+             "receiver union has a complete contract");
+      if (!changed || !changed->completeReturnBorrow)
+        continue;
+      std::erase_if(changed->completeReturnBorrow->dependencies, omitted);
+      expect(changed->completeReturnBorrow->dependencies.size() == 1 &&
+                 changed->completeReturnBorrow->dependencies.front().origin ==
+                     lang::BorrowOriginKind::Argument,
+             "removing receiver suppliers leaves its argument supplier");
+      expect(lang::verifyMirProgram(forged).valid(),
+             "the untouched return independently proves the narrowed argument "
+             "contract");
+      auto *body =
+          lang::findMirBody(forged, {lang::MirBodyKind::Function, function.id});
+      for (auto &candidateBlock : body->blocks)
+        for (auto &instruction : candidateBlock.instructions) {
+          if (instruction.kind != lang::MirInstructionKind::Borrow ||
+              instruction.loan != block.terminator.returnLoan ||
+              instruction.operands.size() != 1)
+            continue;
+          auto &operand = instruction.operands.front();
+          const auto *original = body->findPlace(operand.place);
+          if (!original)
+            continue;
+          for (const auto &other : body->places) {
+            if (other.id == original->id ||
+                other.root != lang::MirPlaceRootKind::This ||
+                other.type != original->type ||
+                other.projections == original->projections)
+              continue;
+            std::vector<std::string> fields;
+            for (const auto &projection : other.projections)
+              if (projection.kind == lang::MirProjectionKind::Field) {
+                const auto *field =
+                    frontend.semantics.database().findSymbol(projection.field);
+                fields.push_back(field ? field->name : "<missing>");
+              }
+            if (fields != std::vector<std::string>{"second", "value"})
+              continue;
+            operand.place = other.id;
+            exercised = true;
+            break;
+          }
+        }
+      expect(lang::rebuildMirValueUses(*body),
+             "forged operands preserve SSA use records");
+      const auto checked = lang::verifyMirProgram(forged);
+      expect(
+          !checked.valid() &&
+              std::any_of(
+                  checked.errors.begin(), checked.errors.end(),
+                  [&](const auto &error) {
+                    return error.bodyKind == lang::MirBodyKind::Function &&
+                           error.owner == function.id &&
+                           error.borrow.kind ==
+                               lang::MirBorrowRejectionKind::UnprovedResultPath;
+                  }),
+          "a different executed referent cannot inherit the selected "
+          "field's owner proof");
     }
   }
   expect(exercised, "forgery selects another typed projected referent");
@@ -3431,6 +3550,16 @@ void verifiedSuspendForm() {
     if (forged) {
       expect(lang::firstMirLiveTaskDrop(kept, *body, address).has_value(),
              "the task audit finds the still-owned task parameter");
+      // The answers kept for one body serve the next: a repeated audit with
+      // the same table finds the same task, whatever was asked before.
+      lang::MirTaskOwners owners(kept);
+      expect(!owners(lang::SemanticType::Int32) &&
+                 !owners(lang::SemanticType::Int32),
+             "a plain value owns no task");
+      for (int repeat = 0; repeat < 2; ++repeat)
+        expect(lang::firstMirLiveTaskDrop(kept, *body, address, owners)
+                   .has_value(),
+               "kept task ownership answers find the same task");
       break;
     }
   }

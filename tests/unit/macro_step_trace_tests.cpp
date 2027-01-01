@@ -546,7 +546,8 @@ Report readReport(const fs::path &path) {
 
 int runChildProcess(const char *self, bool traced, const fs::path &output,
                     const std::vector<std::size_t> &budgets) {
-  std::string command;
+  // The trace records the interpreter's charges; native code has none.
+  std::string command = "GTI_MACRO_ENGINE=interpreter ";
   command += traced ? "GTI_TRACE_MACRO_STEPS=1 " : "GTI_TRACE_MACRO_STEPS=0 ";
   // A re-executed runner reaches this case again with these arguments.
   command += "'" + std::string(self) + "' child '" + output.string() + "'";

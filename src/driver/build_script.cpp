@@ -1,10 +1,13 @@
 #include "gti/driver/build_script.h"
+#include "../compiler/verified_macro_unit.h"
 #include "gti/build_inputs.h"
 
 #include "build_source_identity.h"
 #include "gti/driver/artifact.h"
 #include "gti/driver/build.h"
 #include "gti/driver/process.h"
+#include "gti/driver/project_records.h"
+#include "gti/region_check.h"
 #include "gti/target.h"
 
 #define TOML_EXCEPTIONS 0
@@ -84,6 +87,7 @@ scriptIdentity(const ProjectBuildPlan &project, const BuildScriptPlan &plan,
   identity.add("cxx", options.cppCompiler);
   if (plan.source) {
     identity.add("gti-compiler", options.compilerIdentity);
+    identity.add("macro-engine", proceduralEngine());
     identity.add("host-cxx", options.hostCppCompiler);
     if (project.backend() != BackendKind::Cpp)
       identity.add("host-backend", backendKindName(project.backend()));
@@ -614,7 +618,8 @@ std::optional<std::vector<std::string>> buildScriptCommand(
     const BuildInputs::Unnoted unnoted;
     return readFile(inputsFile);
   }();
-  if (last && last->size() > inputsHeader.size() &&
+  // A program from an earlier build was not judged in this one.
+  if (!regionCheckRequested() && last && last->size() > inputsHeader.size() &&
       last->starts_with(inputsHeader) &&
       BuildInputs::unchanged(
           std::string_view(*last).substr(inputsHeader.size()))) {
@@ -629,6 +634,7 @@ std::optional<std::vector<std::string>> buildScriptCommand(
         .projectModelIdentity =
             "gti-build-script-host-v1:" + script.packageIdentity,
     };
+    ProjectRecords::open(hostCache->root);
     for (const PackageSourceRoot &root : script.programSources)
       for (const PackageSourceDependency &edge : root.dependencies)
         hostCache->projectModelIdentity += "\nimport:" + root.identity + ":" +
@@ -731,7 +737,8 @@ struct PreparedScript {
 // together with the exact executable that produced it.
 bool reusableState(const ProjectBuildPlan &plan,
                    const BuildScriptPlan &script) {
-  return !script.source || plan.backend() == BackendKind::Cpp;
+  return !script.source ||
+         (plan.backend() == BackendKind::Cpp && !regionCheckRequested());
 }
 
 // Nothing if a script cannot be prepared, as `result` then explains.

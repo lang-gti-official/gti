@@ -1,0 +1,21 @@
+// A returned vector cannot hold an element that borrows a local of the function.
+import std.vector;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() {}
+};
+
+std::vector<Guard> dangling() {
+  int local = 7;
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(local));
+  return items;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  std::vector<Guard> items = dangling();
+  return int(items.size()) - 1;
+}

@@ -1,0 +1,1 @@
+Sign in to Shelf with `gti login`, publish a private or public version with `gti publish --publisher`, and install publisher-qualified dependencies through `gti add owner/package`. Public downloads work anonymously and locked packages remain usable offline.

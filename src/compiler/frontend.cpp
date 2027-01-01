@@ -28,6 +28,8 @@
 #include "mir_text_contracts.h"
 #include "mir_verification_session.h"
 #include "mir_verification_support.h"
+#include "verified_macro_unit.h"
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +57,17 @@
 
 namespace lang {
 namespace {
+// What an analysis found, from its `first` diagnostic on.
+std::vector<Diagnostic> notOverlooked(const std::vector<Diagnostic> &found,
+                                      std::size_t first,
+                                      const FrontendOptions &options) {
+  std::vector<Diagnostic> kept;
+  for (std::size_t index = first; index < found.size(); ++index)
+    if (!options.overlook || !options.overlook(found[index]))
+      kept.push_back(found[index]);
+  return kept;
+}
+
 std::optional<DiagnosticPointerReceipt>
 captureDiagnosticPointers(const SourceGraph &graph, const SemanticModel &model,
                           const HirProgram &hir, const MirProgram &mir,
@@ -756,6 +769,12 @@ void locateRetentionDiagnostics(
   };
   std::map<RetentionBody, std::vector<Request>> incoming;
   std::map<RetentionBody, std::vector<RetentionBody>> outgoing;
+  // A virtual call does not name the override it runs. What asked for one is
+  // what made the object, such as the callable built from a callback.
+  std::map<HirClassInstanceId, std::vector<std::size_t>> overrides;
+  for (const auto &function : hir.functionInstances())
+    if (function.owner && function.overrideMethod)
+      overrides[*function.owner].push_back(function.id);
   const auto recordBody = [&](RetentionBody caller, SourceUnitId unit,
                               const HirBody &body) {
     for (const HirValue &value : body.values) {
@@ -774,6 +793,13 @@ void locateRetentionDiagnostics(
         incoming[{kind, *target}].push_back(
             {{caller, value.id}, graph.isCompilerTrusted(unit), expression});
       };
+      if (value.constructorTarget)
+        if (const auto *constructor =
+                hir.findConstructorInstance(*value.constructorTarget))
+          if (const auto found = overrides.find(constructor->owner);
+              found != overrides.end())
+            for (const auto id : found->second)
+              record(MirBodyKind::Function, id);
       if (value.dispatch == CallDispatch::Static)
         record(MirBodyKind::Function, value.functionTarget);
       record(MirBodyKind::Constructor, value.constructorTarget);
@@ -1197,7 +1223,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.body.kind != MirBodyKind::Function ||
         (!staticResult(error.body.kind, error.body.owner) &&
          !implicitStaticResult(error.body.kind, error.body.owner) &&
-         escapingLoan(error) == nullptr))
+         escapingLoan(error) == nullptr && !error.borrow.returned))
       return false;
     for (const auto &candidate : hir.functionInstances())
       if (candidate.id == error.body.owner && candidate.source != nullptr) {
@@ -1233,6 +1259,21 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       return find(program.destructorInstances(), hir.destructorInstances());
     case MirBodyKind::Lambda:
       return find(program.lambdaInstances(), hir.lambdaInstances());
+    case MirBodyKind::FieldInitializers:
+    case MirBodyKind::StaticFieldInitializers: {
+      const auto *lowered = program.findClassInstance(owner);
+      const auto &classes = hir.classInstances();
+      const auto source =
+          std::find_if(classes.begin(), classes.end(),
+                       [&](const auto &item) { return item.id == owner; });
+      if (!lowered || source == classes.end())
+        return {nullptr, nullptr};
+      return kind == MirBodyKind::FieldInitializers
+                 ? std::pair{&lowered->fieldInitializers,
+                             &source->fieldInitializers}
+                 : std::pair{&lowered->staticFieldInitializers,
+                             &source->staticFieldInitializers};
+    }
     default:
       return {nullptr, nullptr};
     }
@@ -1390,20 +1431,33 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           }
         }
       }
-      if (place == nullptr || place->root != MirPlaceRootKind::Binding ||
-          !place->projections.empty() ||
-          std::find(explained.begin(), explained.end(), place->binding) !=
-              explained.end())
+      // Follow reborrows of an owned subobject back to its local. A
+      // dereference can instead reach storage supplied by the caller.
+      const bool localSubobject =
+          !origin.ambiguous && origin.root == MirPlaceRootKind::Binding &&
+          !origin.projections.empty() &&
+          std::all_of(origin.projections.begin(), origin.projections.end(),
+                      [](const auto &projection) {
+                        return projection.kind == MirProjectionKind::Field ||
+                               projection.kind == MirProjectionKind::Base;
+                      });
+      if (!localSubobject &&
+          (!place || place->root != MirPlaceRootKind::Binding ||
+           !place->projections.empty()))
+        continue;
+      const auto localId = localSubobject ? origin.binding : place->binding;
+      if (std::find(explained.begin(), explained.end(), localId) !=
+          explained.end())
         continue;
       for (const HirBinding &binding : source->bindings) {
-        if (binding.id != place->binding || binding.variable == nullptr ||
+        if (binding.id != localId || binding.variable == nullptr ||
             binding.info.staticStorage || binding.info.threadLocal)
           continue;
         const auto root =
             std::find_if(lowered->places.begin(), lowered->places.end(),
                          [&](const MirPlace &candidate) {
                            return candidate.root == MirPlaceRootKind::Binding &&
-                                  candidate.binding == place->binding &&
+                                  candidate.binding == localId &&
                                   candidate.projections.empty();
                          });
         if (root == lowered->places.end() ||
@@ -1475,6 +1529,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       check.diagnostics.back().hints.emplace_back(
           "Store a copy instead, such as a std::string.");
   };
+  const std::string expiredBorrow =
+      "Cannot use a borrowed value after its owner or retained dependency has "
+      "become unavailable.";
   // A body's user rejection explains why its construction stopped; any
   // structural failure it caused in the same body is a consequence of that
   // rejection, not an internal error.
@@ -1505,6 +1562,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
             MirBorrowRejectionKind::ContainedConstructorStore ||
         error.borrow.kind ==
             MirBorrowRejectionKind::ConstructorStoreElementBorrow ||
+        error.borrow.kind == MirBorrowRejectionKind::PayloadUnresolvedBorrows ||
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
@@ -1591,6 +1649,20 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         continue;
       }
       if (span && error.borrow.kind ==
+                      MirBorrowRejectionKind::PayloadUnresolvedBorrows) {
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "An enum payload cannot hold this object, because the borrow "
+            "checker cannot follow all of its borrows into the enum.",
+            "GTI-S2045");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "This happens when an object that stores a reference is later "
+              "given a text view or another borrow. Store owned text, such as "
+              "a std::string, or keep the object outside the enum.");
+        continue;
+      }
+      if (span && error.borrow.kind ==
                       MirBorrowRejectionKind::ContainedConstructorStore) {
         const std::size_t before = check.diagnostics.size();
         add(*span,
@@ -1607,7 +1679,14 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
       if (span) {
         const bool locateAtRequest =
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
-            error.borrow.kind == MirBorrowRejectionKind::UnrepresentedRetention;
+            error.borrow.kind ==
+                MirBorrowRejectionKind::UnrepresentedRetention ||
+            // A library's callable wrapper overrides its own interface: the
+            // callback given to it is what keeps the input.
+            error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention;
+        const bool callback =
+            error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
+            trustedLibraryDiagnosticSpan(graph, *span);
         const std::size_t before = check.diagnostics.size();
         add(*span,
             error.borrow.kind == MirBorrowRejectionKind::ErasedRetention
@@ -1619,6 +1698,9 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                   "argument here, but nothing keeps that argument's owner "
                   "unchanged. Pass a local variable kept in another local, or "
                   "a reference parameter with a matching lifetime."
+            : callback
+                ? "This callback may keep text or references it is passed, "
+                  "but its callable type cannot tell callers that it does."
             : error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention
                 ? "An override cannot keep text or references it was passed, "
                   "because a call through the base type cannot tell that it "
@@ -1660,8 +1742,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         if (error.borrow.kind == MirBorrowRejectionKind::DispatchedRetention &&
             check.diagnostics.size() > before)
           check.diagnostics.back().hints.emplace_back(
-              "Store a copy instead, such as a std::string, or give the base "
-              "method and the override lifetimes that allow the store.");
+              callback
+                  ? "Store a copy instead, such as a std::string."
+                  : "Store a copy instead, such as a std::string, or give the "
+                    "base method and the override lifetimes that allow the "
+                    "store.");
         if (check.diagnostics.size() > before && locateAtRequest)
           retentionDiagnostics.push_back({error, before});
         continue;
@@ -1687,6 +1772,23 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                              error.borrow);
         continue;
       }
+    // So does its report of an element whose borrow ended: name the read.
+    if (error.borrow.kind == MirBorrowRejectionKind::ExpiredDependency &&
+        !error.source) {
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const auto *block = lowered ? lowered->findBlock(error.block) : nullptr;
+      const HirValue *read = nullptr;
+      if (block && source)
+        for (const MirInstruction &instruction : block->instructions)
+          if (instruction.id == error.instruction && instruction.hirValue)
+            read = source->findValue(instruction.hirValue);
+      if (read && read->source) {
+        add(tokenSpan(expressionAnchorToken(*read->source)), expiredBorrow,
+            "GTI-S2017");
+        continue;
+      }
+    }
     if (error.borrow.kind == MirBorrowRejectionKind::None || !error.source) {
       check.internal = true;
       continue;
@@ -1738,10 +1840,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         addGuarded(tokenSpan(expressionAnchorToken(*stored->source)));
         continue;
       }
-      add(*error.source,
-          "Cannot use a borrowed value after its owner or retained dependency "
-          "has become unavailable.",
-          "GTI-S2017", &error);
+      add(*error.source, expiredBorrow, "GTI-S2017", &error);
     } else if (error.borrow.kind == MirBorrowRejectionKind::Escape)
       addExplainedEscape(*error.source, error.body.kind, error.body.owner,
                          error.borrow);
@@ -1770,11 +1869,13 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
           bodiesOf(error.body.kind, error.body.owner);
       (void)exitSource;
       const bool cleanupBoundResult =
-          exclusive != nullptr && exclusive->access == AccessMode::Mutable &&
-          exitBody != nullptr &&
-          exitBody->returnType.kind == SemanticType::Reference &&
-          std::any_of(exitBody->loans.begin(), exitBody->loans.end(),
-                      [](const MirLoan &loan) { return loan.lifecycleBound; });
+          error.borrow.cleanupWrite ||
+          (exclusive != nullptr && exclusive->access == AccessMode::Mutable &&
+           exitBody != nullptr &&
+           exitBody->returnType.kind == SemanticType::Reference &&
+           std::any_of(
+               exitBody->loans.begin(), exitBody->loans.end(),
+               [](const MirLoan &loan) { return loan.lifecycleBound; }));
       const auto shell =
           staticResult(error.body.kind, error.body.owner) || cleanupBoundResult
               ? std::nullopt
@@ -1837,7 +1938,11 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
                                      dropped->binding) != loan.carriers.end();
                         });
         const std::size_t before = check.diagnostics.size();
-        if (cleanupBound)
+        if (error.borrow.cleanupWrite)
+          add(span,
+              "Cannot return a borrow of storage that a destructor may still "
+              "change as the function returns.");
+        else if (cleanupBound)
           add(span,
               "An exclusive borrow retained by a cleanup-bound carrier cannot "
               "escape through a reference return.");
@@ -1850,16 +1955,49 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
               {tokenSpan(*name),
                "'" + name->lexeme +
                    "' is destroyed when the function returns." +
-                   (cleanupBound ? " Its cleanup still uses the borrow."
-                                 : "")});
+                   (error.borrow.cleanupWrite
+                        ? " Its destructor can write through the 'mut' "
+                          "reference it holds."
+                    : cleanupBound ? " Its cleanup still uses the borrow."
+                                   : "")});
           diagnostic.hints.emplace_back(
-              cleanupBound
+              cleanupBound || error.borrow.cleanupWrite
                   ? "Keep the borrow within the carrier's lifetime, or return "
                     "an owned value."
                   : "Return an owned value, or return a borrow of storage the "
                     "caller provides.");
         }
       }
+    } else if (error.borrow.cleanupWrite) {
+      const std::size_t before = check.diagnostics.size();
+      add(*error.source,
+          "Cannot store a borrow that outlives the function: a destructor may "
+          "still change what it refers to when the function returns.");
+      if (check.diagnostics.size() > before)
+        check.diagnostics.back().hints.emplace_back(
+            "Store an owned value, or make the borrow from its owner "
+            "directly.");
+      const auto [lowered, source] =
+          bodiesOf(error.body.kind, error.body.owner);
+      const MirLoan *loan =
+          lowered ? lowered->findLoan(error.borrow.loan) : nullptr;
+      const MirPlace *object =
+          loan ? lowered->findPlace(loan->source) : nullptr;
+      if (check.diagnostics.size() > before && object && source &&
+          object->root == MirPlaceRootKind::Binding)
+        for (const HirBinding &binding : source->bindings)
+          if (binding.id == object->binding)
+            if (const Token *name = binding.variable ? &binding.variable->name()
+                                    : binding.parameter
+                                        ? &binding.parameter->name
+                                        : nullptr;
+                name != nullptr && !name->lexeme.empty())
+              check.diagnostics.back().related.push_back(
+                  {tokenSpan(*name),
+                   "'" + name->lexeme +
+                       "' is destroyed when the function returns. Its "
+                       "destructor can write through the 'mut' reference it "
+                       "holds."});
     } else if (error.temporaryDestroyed) {
       add(*error.source,
           "Borrowed value is derived from temporary storage that is destroyed "
@@ -2314,6 +2452,7 @@ struct SemanticPreambleBuild::State {
   SourceDebugProfile sourceDebugProfile = SourceDebugProfile::None;
   CompileLimits limits;
   bool reuseConstantEvaluations = true;
+  bool recordsLambdaSchemes = false;
   bool deferConstexprBodies = true;
   std::shared_ptr<SemanticPreambleCache> cache;
   // A deferred build first looks for a preamble another build stored since
@@ -2346,6 +2485,9 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
   if (state->ran)
     return nullptr;
   state->ran = true;
+  // Background preambles can run outside the requesting frontend.
+  const WorkContextScope workContext(
+      {.request = workMetrics ? &workMetrics->programWork : nullptr});
   const auto buildStart = std::chrono::steady_clock::now();
   const auto build = [&](Program prefix) {
     SemanticVisitor builder(state->target, &state->sourceGraph,
@@ -2354,6 +2496,7 @@ SemanticPreambleBuild::run(const std::atomic<bool> *cancellation,
                             TrustedBodyAnalysis::Complete,
                             state->sourceDebugProfile, state->limits);
     builder.setConstantEvaluationReuse(state->reuseConstantEvaluations);
+    builder.setLambdaSchemeRecording(state->recordsLambdaSchemes);
     builder.setConstexprBodyDeferral(state->deferConstexprBodies);
     builder.setCancellation(cancellation);
     auto preamble = builder.buildPreamble(std::move(prefix));
@@ -2608,6 +2751,8 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                    });
           }))
     macroStore = nullptr;
+  const bool proofInputs =
+      macroProofAccess() && options.reuseConstantEvaluations;
   const auto parseStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-parse");
@@ -2630,7 +2775,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       if (!source)
         return;
       auto &row = kept[index];
-      if (macroStore)
+      if (macroStore || proofInputs)
         row.sourceKey = mir_detail::stagedSourceKey(*unit, *source);
       if (!options.cache && options.bodyStore && !unit->compiledTemplate &&
           unit->embeddedFiles.empty() && unit->tokens &&
@@ -2642,7 +2787,7 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
             row.parsed = readParsedBodies(*bytes, *unit, *source);
       }
     };
-    if (macroStore || (options.bodyStore && !options.cache))
+    if (macroStore || proofInputs || (options.bodyStore && !options.cache))
       MirBodyWorkers::run(
           std::min<unsigned>(
               {static_cast<unsigned>(std::max<std::size_t>(order.size(), 1)),
@@ -2674,8 +2819,16 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
               : std::nullopt;
       std::string bodyKey;
       const auto *bodySource = result.sources.find(unit->path.string());
-      if (macroStore && bodySource)
+      if ((macroStore || proofInputs) && bodySource)
         unit->stagedMacroSourceKey = std::move(kept[at].sourceKey);
+      const auto definitionTokens =
+          (macroStore || proofInputs) && bodySource && unit->tokens &&
+                  unit->hashDirectiveFree && !unit->compiledTemplate &&
+                  unit->stagedMacroCallsKnownAbsent &&
+                  std::ranges::count(*unit->tokens, TokenKind::HASH_MACRO,
+                                     &Token::kind) > 1
+              ? unit->tokens
+              : nullptr;
       if (!cached) {
         bodyKey = std::move(kept[at].bodyKey);
         if ((cached = std::move(kept[at].parsed))) {
@@ -2799,6 +2952,9 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                .lifetimeNames = unit->lifetimeNames});
         }
       }
+      if (definitionTokens && unit->stagedMacroCallsKnownAbsent)
+        mir_detail::stagedMacroDefinitions(*unit, *bodySource,
+                                           *definitionTokens, unitDeclarations);
       unit->declarationCount = unitDeclarations.size();
       unit->exportedDeclarations.clear();
       unit->exportedNamespaces.clear();
@@ -2878,6 +3034,9 @@ FrontendResult
 Frontend::checkParsed(const std::filesystem::path &entryPath,
                       FrontendResult result,
                       const DiagnosticCheckpoint &observer) const {
+  const WorkContextScope workContext(
+      {.request =
+           options.workMetrics ? &options.workMetrics->programWork : nullptr});
   if (!result.syntaxValid && !options.analyzeRecoveredProgram)
     return result;
   if (options.cancellation &&
@@ -2976,8 +3135,14 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   std::string frontendCacheContext =
       semanticCacheContext(options) +
       "\nlimits:" + compileLimitsIdentity(options.limits) +
+      "\nmacro-engine:" + proceduralEngine() +
       (options.reuseConstantEvaluations ? "" : "\nconstant-reuse:off") +
+      (options.inspectSemantics ||
+               (options.inspectMir && options.inspectionOnly)
+           ? "\nlambda-schemes"
+           : "") +
       (options.deferConstexprBodies ? "" : "\nconstexpr-bodies:eager") +
+      (options.declarationsOnly ? "\nbodies:declarations" : "") +
       "\nsource-owners:" +
       (result.sourceGraph.sourceOwners()
            ? result.sourceGraph.sourceOwners()->resolutionIdentity()
@@ -3010,8 +3175,11 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
   for (const auto &unit : result.sourceGraph.sourceUnits())
     if (unit.compiledScalarInterface) {
       frontendCacheContext += "\ncompiled-scalar:" + std::to_string(unit.id);
-      for (const auto offset : unit.noAmbientStorageDeclarations)
+      for (const auto offset : unit.compiledDeclarations.noAmbientStorage)
         frontendCacheContext += ":" + std::to_string(offset);
+      for (const auto &[offset, positions] :
+           unit.compiledDeclarations.relationPositions)
+        frontendCacheContext += ":" + std::to_string(offset) + "=" + positions;
     }
   const std::size_t preSemanticDiagnostics = result.diagnostics.size();
   // Trusted prefix preamble: the leading compiler-trusted units of the
@@ -3028,7 +3196,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     SemanticPreambleKey key;
     key.context = frontendCacheContext + "\npreamble:" +
                   (options.toolingOccurrences ? "tooling" : "plain") +
-                  (requireDefinitions ? ":definitions" : ":fragments");
+                  (requireDefinitions ? ":definitions" : ":fragments") +
+                  (options.inspectMir ? "\nlambda-schemes" : "");
     std::size_t trustedPrefixSize = 0;
     bool trustedPrefix = true;
     reuseImports = options.lowerEntryUnitOnly &&
@@ -3092,6 +3261,8 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
                     .limits = options.limits,
                     .reuseConstantEvaluations =
                         options.reuseConstantEvaluations,
+                    .recordsLambdaSchemes =
+                        options.inspectSemantics || options.inspectMir,
                     .deferConstexprBodies = options.deferConstexprBodies,
                     .cache = options.preambleCache,
                     .deferred = options.deferPreambleBuild}));
@@ -3224,9 +3395,16 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     semantic.setMemberCompletionQuery(options.memberCompletionQuery &&
                                       options.completionOffset.has_value());
     semantic.setConstantEvaluationReuse(options.reuseConstantEvaluations);
+    semantic.setProjectedStoreRecording(options.recordProjectedStores);
+    semantic.setLambdaSchemeRecording(options.inspectSemantics ||
+                                      options.inspectMir);
     semantic.setProceduralVerificationCache(options.mirVerificationCache,
                                             options.mirLoweringJobs);
+    semantic.setConstantInstanceRecording(
+        static_cast<bool>(options.inspectMir));
+    semantic.setMacroUnitObserver(options.onMacroUnit);
     semantic.setConstexprBodyDeferral(options.deferConstexprBodies);
+    semantic.setDeclarationsOnly(options.declarationsOnly);
     if (preamble != nullptr) {
       semantic.adoptPreamble(preamble,
                              semanticPreambleDeclarationCount(*preamble));
@@ -3378,7 +3556,10 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         }
       }
     }
-    append(result.diagnostics, semantic.errors());
+    append(result.diagnostics, notOverlooked(semantic.errors(), 0, options));
+    if (options.overlook && result.sourceValid && result.syntaxValid &&
+        !hasErrorDiagnostics(result.diagnostics))
+      result.semanticValid = true;
     if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
       if (confirmFailedSelectedPackages())
         continue;
@@ -3445,6 +3626,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         options.stopAfter == FrontendPhase::Semantics) {
       result.stoppedAtPrimaryCheck = attempt == 0 && !options.completionOffset;
       semantic.setApplicationBodies(nullptr);
+      if (options.inspectSemantics && result.sourceValid &&
+          result.semanticValid)
+        options.inspectSemantics(semantic, result);
       result.semantics = semantic.takeModel();
       applyAuditPolicy();
       if (options.retainBodyQueryContext && result.stoppedAtPrimaryCheck &&
@@ -3473,6 +3657,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
     bool retryingPackageSources = !packageSources.empty();
     bool restartWithSelectedBodies = false;
     const auto resetLowering = [&] {
+      result.inspectionGap.clear();
       result.semanticValid = true;
       result.mirBorrowRejected = false;
       result.hirValid = result.failureMetadataValid = result.mirValid = false;
@@ -3502,9 +3687,14 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
       }
       // Late demand may report diagnostics in the bodies it analysed.
       const auto &semanticErrors = semantic.errors();
-      for (std::size_t index = semanticDiagnosticCount;
-           index < semanticErrors.size(); ++index)
-        result.diagnostics.push_back(semanticErrors[index]);
+      for (Diagnostic &found : notOverlooked(
+               std::vector<Diagnostic>(
+                   semanticErrors.begin(),
+                   semanticErrors.begin() +
+                       static_cast<std::ptrdiff_t>(
+                           hir.ownDiagnostics.value_or(semanticErrors.size()))),
+               semanticDiagnosticCount, options))
+        result.diagnostics.push_back(std::move(found));
       semanticDiagnosticCount = semanticErrors.size();
       if (errorLimitReached(hir.diagnostics, options.limits.errorLimit) ||
           errorLimitReached(result.diagnostics, options.limits.errorLimit)) {
@@ -3561,8 +3751,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         primaryDiagnostics = result.diagnostics;
       const bool cleanSemantics = result.diagnostics.empty();
       std::unordered_set<const FunctionDecl *> candidates;
-      verifyLowering(entryPath, result, hir, semantic.model(), reuse,
-                     candidates);
+      verifyLowering(entryPath, result, hir, semantic, reuse, candidates);
       applyAuditPolicy();
       if (canConfirm &&
           result.needsLibraryBodyConfirmation(hir.omittedInstanceBodies) &&
@@ -3634,6 +3823,9 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
             options.cancellation->load(std::memory_order_relaxed)))
         application->publish();
       semantic.setApplicationBodies(nullptr);
+      if (options.inspectSemantics && result.sourceValid &&
+          result.semanticValid)
+        options.inspectSemantics(semantic, result);
       result.semantics = semantic.takeModel();
       if (reuse && result.canGenerateCode() && !result.cancelled &&
           !result.hadSuppressedDiagnostics && result.diagnostics.empty() &&
@@ -3688,6 +3880,9 @@ HirLoweringResult Frontend::lowerHir(
       options.workMetrics == nullptr
           ? 0
           : options.workMetrics->semanticLateDemandMicroseconds;
+  std::optional<std::size_t> ownDiagnostics;
+  std::optional<std::chrono::steady_clock::time_point> hirEnd;
+  std::optional<FrontendWorkMetrics> ownWork;
   auto hir = [&] {
     const PhaseTimeScope timeScope("gti-hir-lowering");
     const ProgressScope progress(options.progress, ProgressPhase::HirLowering);
@@ -3737,10 +3932,21 @@ HirLoweringResult Frontend::lowerHir(
           scope.trustedUnits.push_back(unit.id);
     }
     if (options.lowerReachableOnly && includeLibraryBodies &&
-        !options.lowerEntryUnitOnly && bindPackages)
+        !options.lowerEntryUnitOnly && bindPackages &&
+        !(options.inspectMir && options.inspectionOnly))
       scope.packageGraph = &result.sourceGraph;
     scope.packageSources = &packageSources;
     scope.packageConstructors = options.retainApplicationBodies;
+    // The RFC 0021 check judges what nothing calls (gti#1187) and what only
+    // constants run.
+    scope.inspectsApart = static_cast<bool>(options.inspectMir);
+    scope.beforeInspected = [&] {
+      ownDiagnostics = semantic.errors().size();
+      hirEnd = std::chrono::steady_clock::now();
+      if (options.workMetrics)
+        ownWork = *options.workMetrics;
+    };
+    scope.overlook = options.overlook;
     scope.recordWrittenUses = options.recordWrittenUses;
     scope.recordDemands =
         options.recordWrittenUses ||
@@ -3751,10 +3957,33 @@ HirLoweringResult Frontend::lowerHir(
                                     return entry && entry->application;
                                   });
                             });
+    // Tests lower the limit to reach it with a small program.
+    if (const char *limit = std::getenv("GTI_DEMAND_ROW_LIMIT")) {
+      const std::string_view text(limit);
+      std::size_t value = 0;
+      const auto parsed =
+          std::from_chars(text.data(), text.data() + text.size(), value);
+      if (parsed.ec == std::errc() && parsed.ptr == text.data() + text.size())
+        scope.demandRowLimit = value;
+    }
     scope.executableRootsOnly = options.lowerExecutableRootsOnly;
     return HirLowerer(options.target, scope)
         .lower(result.program, semantic.model(), semantic);
   }();
+  if (ownWork)
+    *options.workMetrics = std::move(*ownWork);
+  if ((hir.ownDiagnostics = ownDiagnostics)) {
+    const auto &reported = semantic.errors();
+    const auto error = std::find_if(
+        reported.begin() + static_cast<std::ptrdiff_t>(*ownDiagnostics),
+        reported.end(), [](const auto &found) {
+          return found.severity == DiagnosticSeverity::Error;
+        });
+    if (error != reported.end()) {
+      hir.inspected.reset();
+      hir.inspectionGap = error->message;
+    }
+  }
   // An edited application omits the bodies of its previous build. Code among
   // them may create implementations of a dynamic view that this program has
   // no instance of; analysis assumes each with its recorded borrow fact.
@@ -3846,7 +4075,7 @@ HirLoweringResult Frontend::lowerHir(
         options.workMetrics->semanticLateDemandMicroseconds - lateDemandStart;
     const auto elapsed = static_cast<std::size_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now() - hirStart)
+            hirEnd.value_or(std::chrono::steady_clock::now()) - hirStart)
             .count());
     options.workMetrics->semanticMicroseconds += lateDemand;
     options.workMetrics->hirMicroseconds +=
@@ -3860,22 +4089,25 @@ HirLoweringResult Frontend::lowerHir(
 
 void Frontend::verifyLowering(
     const std::filesystem::path &entryPath, FrontendResult &result,
-    HirLoweringResult &hir, const SemanticModel &model, LoweringReuse *reuse,
+    HirLoweringResult &hir, SemanticVisitor &semantics, LoweringReuse *reuse,
     std::unordered_set<const FunctionDecl *> &retrySources) const {
+  const SemanticModel &model = semantics.model();
   result.hirValid = hir.valid();
   if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
       trace && std::string_view(trace) == "1") {
     if (hir.demands)
       std::fprintf(stderr,
-                   "gti hir demands: roots=%zu edges=%zu unresolved=%zu "
-                   "closed=%d complete=%d\n",
+                   "gti hir demands: roots=%zu edges=%zu "
+                   "unresolved=%zu closed=%d complete=%d\n",
                    hir.demands->roots.size(), hir.demands->edges.size(),
                    hir.demands->unresolvedOwners.size(), hir.demands->closed,
                    hir.demands->complete);
     else
-      std::fprintf(stderr, "gti hir demands: unavailable\n");
+      std::fprintf(stderr, "gti hir demands: unavailable%s\n",
+                   hir.demandsTooLarge ? " (too large)" : "");
   }
   result.applicationDemands.reset();
+  result.applicationDemandsTooLarge = hir.demandsTooLarge;
   result.diagnosticInventory.reset();
   result.reusedDiagnosticInventory = false;
   result.diagnosticDemandProofMissing = false;
@@ -3926,7 +4158,12 @@ void Frontend::verifyLowering(
         previous->diagnosticInventoryKnown, previous->diagnosticSuffixPresent,
         previous->edited.size(), hir.reachable.has_value(),
         matchedDiagnosticProof);
+  // Without a diagnostic suffix, one program serves the diagnostic and the
+  // executable check. Keep the executable assumptions for the latter.
+  std::optional<HirProgram::HiddenImplementations> executableHidden;
   if (matchedDiagnosticProof) {
+    if (!hir.reachable)
+      executableHidden = hir.program.hiddenImplementations();
     const auto shapes = applicationClassShapes(model, hir.program);
     const auto assumeDiagnostic = [&](HirProgram &checked) {
       const std::size_t count = checked.classInstances().size();
@@ -3956,7 +4193,7 @@ void Frontend::verifyLowering(
     result.reusedDiagnosticInventory = true;
   }
   result.hir = std::move(hir.program);
-  append(result.diagnostics, hir.diagnostics);
+  append(result.diagnostics, notOverlooked(hir.diagnostics, 0, options));
   if (applyErrorLimit(result.diagnostics, options.limits.errorLimit)) {
     result.semanticValid = false;
     return;
@@ -4082,6 +4319,7 @@ void Frontend::verifyLowering(
   verification.bodyJobs = options.mirLoweringJobs;
   verification.producesPackage = options.retainApplicationBodies;
   lowerer.functionJobs = options.mirLoweringJobs;
+  lowerer.recordScopeEnds = static_cast<bool>(options.inspectMir);
   if (options.workMetrics)
     lowerer.peakFunctionWorkers = &options.workMetrics->mirLoweringWorkers;
   std::optional<MirProgram> checkedApplication;
@@ -4128,6 +4366,29 @@ void Frontend::verifyLowering(
   PointerSet diagnosticPointers;
   result.omittedPointerFormations = false;
   result.diagnosticPointers.reset();
+  bool inspected = false;
+  result.inspectionGap = std::move(hir.inspectionGap);
+  if (options.inspectMir && hir.inspected) {
+    const PhaseTimeScope timeScope("region-check-extra-mir");
+    const UncountedWork uncounted;
+    // Apart from the lowerer of the build, whose proofs and caches must not
+    // know these bodies.
+    FailureMetadataBuildResult metadata = FailureMetadataBuilder().build(
+        result.sourceGraph, result.sources, *hir.inspected, entryPath);
+    MirLowerer apart;
+    apart.functionJobs = options.mirLoweringJobs;
+    apart.recordScopeEnds = true;
+    if (metadata.valid()) {
+      // As for the MIR below, the check also judges what another check refuses.
+      const MirLoweringResult made =
+          apart.lowerForDiagnostics(*hir.inspected, metadata.metadata);
+      options.inspectMir(semantics, *hir.inspected, made.program);
+      inspected = true;
+    } else {
+      result.inspectionGap = "their failure metadata is not valid";
+    }
+    hir.inspected.reset();
+  }
   if (checksDiagnosticPrefix) {
     const PhaseTimeScope applicationMirTimeScope(
         "gti-mir-application-diagnostics");
@@ -4142,6 +4403,10 @@ void Frontend::verifyLowering(
                                              completeMetadata.metadata);
       MirLoweringResult complete =
           lowerer.lowerForDiagnostics(checked, completeMetadata.metadata);
+      if (options.inspectMir && !inspected) {
+        options.inspectMir(semantics, checked, complete.program);
+        inspected = true;
+      }
       if (rawAudit) {
         for (Diagnostic &diagnostic : mirRawAuditDiagnostics(
                  complete.program, checked, entryPath.string()))
@@ -4185,7 +4450,10 @@ void Frontend::verifyLowering(
         if (options.recordWrittenUses || result.reusedDiagnosticInventory) {
           const auto ids = persistentInstanceIdentities(model, checked);
           result.diagnosticInventory = applicationInventory(
-              model, result.sourceGraph, checked, complete.program, ids);
+              model, result.sourceGraph, checked, complete.program, ids,
+              result.reusedDiagnosticInventory
+                  ? InventoryProof::MatchedDemandClosure
+                  : InventoryProof::Unverified);
         }
         if (capturePointers) {
           diagnosticPointers = pointers(complete.program);
@@ -4250,6 +4518,8 @@ void Frontend::verifyLowering(
     return lowerer.lower(result.hir, result.failureMetadata);
   }();
   mirProgress.finish();
+  if (options.inspectMir && !inspected)
+    options.inspectMir(semantics, result.hir, mir.program);
   if (rawAudit && !rawAudited)
     for (Diagnostic &diagnostic :
          mirRawAuditDiagnostics(mir.program, result.hir, entryPath.string()))
@@ -4347,6 +4617,18 @@ void Frontend::verifyLowering(
     result.diagnosticPointers = captureDiagnosticPointers(
         result.sourceGraph, model, result.hir, result.mir,
         !partialApplication && result.mir.assumedPointerTargets().empty());
+  if (executableHidden) {
+    // MIR checked every borrow under the diagnostic implementations. The
+    // inventory that proves them comes from that same program, as it does
+    // when a suffix is checked separately. What the driver then compares with
+    // the executable record must assume only executable implementations.
+    result.diagnosticInventory =
+        applicationInventory(model, result.sourceGraph, result.hir, result.mir,
+                             persistentInstanceIdentities(model, result.hir),
+                             InventoryProof::MatchedDemandClosure);
+    result.mir.setHiddenImplementations(*executableHidden);
+    result.hir.setHiddenImplementations(*std::move(executableHidden));
+  }
 }
 
 void Frontend::appendParserDiagnostics(

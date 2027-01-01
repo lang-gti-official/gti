@@ -1,5 +1,7 @@
 #include "gti/semantic_model.h"
 
+#include "gti/region_scheme.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -316,7 +318,7 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
          .entry = unit.entry,
          .prelude = unit.prelude,
          .compiledScalarInterface = unit.compiledScalarInterface,
-         .noAmbientStorageDeclarations = unit.noAmbientStorageDeclarations,
+         .compiledDeclarations = unit.compiledDeclarations,
          .moduleName = module ? module->name : std::string{}});
   }
   result.sourceGraph.dependencies.reserve(
@@ -1085,6 +1087,8 @@ SemanticModel::findArrayExtent(const ArrayExtentExpr &extent) const {
 
 [[nodiscard]] const std::vector<SemanticFullExpression> &
 SemanticModel::fullExpressionsFor(const Stmt &statement) const {
+  if (lentFunction != nullptr && lentFunction->statement == &statement)
+    return lentFunction->fullExpressions;
   const auto found = statementFullExpressions.find(&statement);
   if (found != statementFullExpressions.end()) {
     return found->second;
@@ -1113,6 +1117,13 @@ SemanticModel::fullExpressionsFor(
 [[nodiscard]] const std::vector<SemanticFullExpression> &
 SemanticModel::fullExpressions() const {
   return fullExpressionOrder;
+}
+
+const VariableDecl *SemanticModel::variableDeclaration(SymbolId id) const {
+  for (const auto &[declaration, binding] : variableBindings)
+    if (id && binding.symbol == id)
+      return declaration;
+  return base ? base->variableDeclaration(id) : nullptr;
 }
 
 [[nodiscard]] const BindingInfo *
@@ -1336,6 +1347,41 @@ const Token *SemanticModel::findMacroDefault(const Expr &expression) const {
   return base == nullptr ? nullptr : base->findMacroDefault(expression);
 }
 
+std::vector<std::shared_ptr<const void>> SemanticModel::madeSyntax() const {
+  std::vector<std::shared_ptr<const void>> all;
+  const auto add = [&](const auto &shared) {
+    if (shared)
+      all.push_back(shared);
+  };
+  for (const auto &[syntax, made] : constexprForExpansions)
+    if (made)
+      for (const ConstexprForIteration &iteration : made->iterations)
+        add(iteration.block);
+  // HIR keeps a reflected body itself when it lowers one. Most are never
+  // lowered, and all of them together are large.
+  for (const auto &[syntax, made] : macroExpansions)
+    add(made);
+  for (const auto &[syntax, made] : macroValueExpansions)
+    add(made);
+  for (const auto &[syntax, made] : expressionAliases)
+    add(made.expression);
+  for (const auto &[syntax, made] : lambdas)
+    add(made.specialization);
+  for (const auto &[id, made] : lambdaTypeDiscoveries)
+    add(made.specialization);
+  for (const auto &[syntax, made] : implicitFieldInitializers)
+    add(made);
+  for (const auto &[field, made] : frozenBaseAnchors)
+    add(made);
+  for (const auto &made : designatedConstructors)
+    add(made);
+  for (const auto &made : expansionArena)
+    add(made);
+  for (const auto &made : expressionArena)
+    add(made);
+  return all;
+}
+
 std::shared_ptr<const Stmt>
 SemanticModel::shareMacroExpansion(const Call &call) const {
   if (const auto found = macroValueExpansions.find(&call);
@@ -1495,15 +1541,28 @@ const FunctionDecl &SemanticModel::canonicalFunctionDeclaration(
 
 [[nodiscard]] const FunctionInfo *
 SemanticModel::findFunction(const FunctionDecl &declaration) const {
+  return lookupFunction(declaration, true);
+}
+
+const FunctionInfo *
+SemanticModel::lookupFunction(const FunctionDecl &declaration,
+                              bool demand) const {
   const auto &canonical = canonicalFunctionDeclaration(declaration);
-  const auto found = functions.find(&canonical);
-  if (found != functions.end()) {
-    if (functionDemandSink != nullptr) {
-      functionDemandSink->insert(found->second.id);
-    }
-    return &found->second;
+  const FunctionInfo *info = nullptr;
+  if (lentFunction != nullptr && lentFunction->info.declaration == &canonical) {
+    info = &lentFunction->info;
+  } else if (const auto found = functions.find(&canonical);
+             found != functions.end()) {
+    info = &found->second;
   }
-  return base == nullptr ? nullptr : base->findFunction(canonical);
+  if (info != nullptr) {
+    if (demand && functionDemandSink != nullptr)
+      functionDemandSink->insert(info->id);
+    return info;
+  }
+  return base == nullptr
+             ? nullptr
+             : base->lookupFunction(canonical, demand && !baseDemandSilenced);
 }
 
 SemanticModel::RegisteredSignatures
@@ -1520,13 +1579,66 @@ SemanticModel::registeredSignatures(SourceUnitId unit) const {
   return result;
 }
 
+void SemanticModel::collectGenericBodies(
+    SourceUnitId unit, std::vector<GenericBody> &found) const {
+  // A class inside a generic one shares its parameters.
+  const auto isGeneric = [&](const ClassTypeInfo *owner) {
+    for (; owner; owner = owner->enclosingClass == 0
+                              ? nullptr
+                              : findClassType(owner->enclosingClass))
+      if (!owner->genericParameters.empty())
+        return true;
+    return false;
+  };
+  for (const auto &[_, info] : functions) {
+    const FunctionDecl *const written = info.bodyDeclaration();
+    if (info.sourceUnit != unit || !written || !written->body())
+      continue;
+    if (!info.genericParameters.empty() ||
+        isGeneric(info.ownerClass == 0 ? nullptr
+                                       : findClassType(info.ownerClass)))
+      found.push_back({info.qualifiedName,
+                       &written->name(),
+                       {info.declaration, info.definition}});
+  }
+  for (const auto &[declaration, info] : classTypes) {
+    if (info.sourceUnit != unit)
+      continue;
+    const bool generic = isGeneric(&info);
+    for (const StmtPtr &member : declaration->members())
+      if (const auto *constructor = stmtAs<ConstructorDecl>(member.get())) {
+        const ConstructorInfo *const known = findConstructor(*constructor);
+        if (constructor->body() &&
+            (generic || (known && !known->genericParameters.empty())))
+          found.push_back({info.qualifiedName + "::constructor",
+                           &constructor->name(),
+                           {constructor}});
+      } else if (const auto *destructor =
+                     stmtAs<DestructorDecl>(member.get())) {
+        if (generic && destructor->body())
+          found.push_back({info.qualifiedName + "::destructor",
+                           &destructor->name(),
+                           {destructor}});
+      }
+  }
+}
+
 [[nodiscard]] const FunctionInfo *
 SemanticModel::findFunction(FunctionId id) const {
+  return lookupFunction(id, true);
+}
+
+const FunctionInfo *SemanticModel::lookupFunction(FunctionId id,
+                                                  bool demand) const {
+  if (lentFunction != nullptr && lentFunction->info.id == id)
+    return lookupFunction(*lentFunction->info.declaration, demand);
   const auto found = functionsById.find(id);
   if (found != functionsById.end() && found->second != nullptr) {
-    return findFunction(*found->second);
+    return lookupFunction(*found->second, demand);
   }
-  return base == nullptr ? nullptr : base->findFunction(id);
+  return base == nullptr
+             ? nullptr
+             : base->lookupFunction(id, demand && !baseDemandSilenced);
 }
 
 [[nodiscard]] const LambdaInfo *
@@ -1708,6 +1820,20 @@ SemanticModel::resolveExactClassSpecialization(SemanticType type) const {
   };
   const ClassId specialization = find(find, this);
   return specialization == 0 ? type : SemanticType::classType(specialization);
+}
+
+std::vector<const Stmt *> SemanticModel::declarations() const {
+  std::vector<const Stmt *> all =
+      base == nullptr ? std::vector<const Stmt *>{} : base->declarations();
+  const auto add = [&](const auto &records) {
+    for (const auto &[declaration, info] : records)
+      all.push_back(declaration);
+  };
+  add(typeAliases);
+  add(classTypes);
+  add(enumTypes);
+  add(functions);
+  return all;
 }
 
 [[nodiscard]] const TypeAliasInfo *
@@ -2306,6 +2432,7 @@ void SemanticModel::clear() {
   foreignStorage_.clear();
   analyzedFunctionBodies.clear();
   preambleRecoveryLocals.clear();
+  projectedStores_.rows.clear();
   expressions.clear();
   statementFullExpressions.clear();
   constructorFullExpressions.clear();
@@ -2402,6 +2529,8 @@ void SemanticModel::clear() {
   placeSnapshot_ = 0;
   speculativeDelta = false;
   base = nullptr;
+  baseDemandSilenced = false;
+  lentFunction = nullptr;
   reuseJournal.reset();
   frozenBaseLambdas.clear();
   frozenBaseAnchors.clear();
@@ -2858,7 +2987,8 @@ SemanticModel::materializeFunction(const FunctionDecl &declaration) {
   if (local != functions.end() || base == nullptr) {
     return local;
   }
-  const FunctionInfo *inherited = base->findFunction(canonical);
+  const FunctionInfo *inherited =
+      base->lookupFunction(canonical, !baseDemandSilenced);
   if (inherited == nullptr) {
     return functions.end();
   }
@@ -3869,8 +3999,9 @@ void SemanticModel::finalizeCallableForwardings() {
   return result;
 }
 
-[[nodiscard]] PlaceRelationResult placeRelation(const PlaceKey &left,
-                                                const PlaceKey &right) {
+[[nodiscard]] PlaceRelationResult
+placeRelation(const PlaceKey &left, const PlaceKey &right,
+              const UnionMemberQuery &unionMember) {
   if (left.domain != right.domain) {
     return {.compatibleDomain = false};
   }
@@ -3893,7 +4024,9 @@ void SemanticModel::finalizeCallableForwardings() {
     if (lhs.kind == PlaceProjectionKind::Field &&
         rhs.kind == PlaceProjectionKind::Field && lhs.field != 0 &&
         rhs.field != 0 && lhs.field != rhs.field) {
-      return {.relation = PlaceRelation::Disjoint};
+      return {.relation = unionMember && unionMember(lhs.field)
+                              ? PlaceRelation::MayAlias
+                              : PlaceRelation::Disjoint};
     }
     if (lhs.kind == PlaceProjectionKind::ConstantIndex &&
         rhs.kind == PlaceProjectionKind::ConstantIndex &&
@@ -3915,9 +4048,9 @@ void SemanticModel::finalizeCallableForwardings() {
                           : PlaceRelation::RightStrictPrefix};
 }
 
-[[nodiscard]] bool placesMayOverlap(const PlaceKey &left,
-                                    const PlaceKey &right) {
-  const PlaceRelationResult relation = placeRelation(left, right);
+[[nodiscard]] bool placesMayOverlap(const PlaceKey &left, const PlaceKey &right,
+                                    const UnionMemberQuery &unionMember) {
+  const PlaceRelationResult relation = placeRelation(left, right, unionMember);
   return !relation.compatibleDomain ||
          relation.relation != PlaceRelation::Disjoint;
 }

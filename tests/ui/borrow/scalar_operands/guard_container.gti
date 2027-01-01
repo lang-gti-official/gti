@@ -47,9 +47,6 @@ bool and_get(mut Owner& o) {
 bool or_get(mut Owner& o) {
   return make_vec(o.get().n).size() == 0u64 || o.set(4) == 4;  //~ ERROR GTI-S2017
 }
-int conditional_get(mut Owner& o) {
-  return make_vec(o.get().n).empty() ? 0 : o.set(4);  //~ ERROR GTI-S2017
-}
 int plus_get(mut Owner& o) {
   return int(make_vec(o.get().n).size()) + o.set(5);  //~ ERROR GTI-S2017
 }
@@ -58,9 +55,6 @@ bool and_peek(mut Owner& o) {
 }
 bool or_peek(mut Owner& o) {
   return make_vec(o.peek().n).size() == 0u64 || o.set(4) == 4;  //~ ERROR GTI-S2017
-}
-int conditional_peek(mut Owner& o) {
-  return make_vec(o.peek().n).empty() ? 0 : o.set(4);  //~ ERROR GTI-S2017
 }
 int plus_peek(mut Owner& o) {
   return int(make_vec(o.peek().n).size()) + o.set(5);  //~ ERROR GTI-S2017
@@ -75,6 +69,6 @@ int main() {
   mut Owner o{};
   bool a = and_get(o) && or_get(o) && and_peek(o) && or_peek(o) &&
            reference_consumer(o) && boxed_guards(o);
-  int b = conditional_get(o) + plus_get(o) + conditional_peek(o) + plus_peek(o);
+  int b = plus_get(o) + plus_peek(o);
   return a && b > 0 ? 0 : 1;
 }

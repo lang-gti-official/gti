@@ -1,7 +1,7 @@
 // An application binds a package's constructors and destructors. A fact about one that its callers see gives the same result as the package's source.
 $ cp lib/src/lib.gti library.gti
 $ gti run --verbose
-stderr: imported 6 checked package instances before body lowering
+stderr: imported 5 checked package instances before body lowering
 
 // Neither touches storage, keeps a borrow or keeps text.
 $ cp uses/storage.gti src/main.gti

@@ -1,0 +1,26 @@
+// A reference a local view holds still refers to the constructor's own
+// storage when the constructor stores a copy of it.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class ThroughView<lifetime a> {
+public:
+  mut View<a> item;
+  ThroughView(int&<a> x) : item(View<a>(x)) {
+    int t = 3;
+    View<a> v = View<a>(t);
+    View<a> w = v;
+    this.item = View<a>(w.value);  //~ ERROR GTI-S2045 This stores a reference in something that outlives this function
+  }
+};
+
+int main() {
+  int x = 1;
+  ThroughView<_> throughView{x};
+  return throughView.item.get();
+}

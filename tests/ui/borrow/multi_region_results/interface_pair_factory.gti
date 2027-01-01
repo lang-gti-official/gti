@@ -1,0 +1,66 @@
+// An interface method may return a result naming several regions. It has no
+// body to check: each override's body is checked against its contract, and
+// a call through the interface keeps each region's supplier borrowed, as
+// with Rust's `fn make<'a, 'b>(&self, x: &'a i32, y: &'b i32) -> Pair<'a, 'b>`
+// in a trait.
+//@ run-pass
+//@ stdout: guard reads 2
+//@ exit-code: 0
+import std.format;
+import std.vector;
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int sum() { return this.first + this.second; }
+};
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  ~Guard() { std::println("guard reads {}", this.value); }
+  int get() { return this.value; }
+};
+struct Both<lifetime a, lifetime b> {
+  mut std::vector<Plain<a>> plain;
+  mut std::vector<Guard<b>> guards;
+  Both() = default;
+};
+interface Factory {
+  Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y);
+  Both<a, b> both<lifetime a, lifetime b>(int&<a> x, int&<b> y);
+};
+class Direct : public Factory {
+public:
+  Direct() = default;
+  Pair<a, b> make<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {
+    return Pair<a, b>(x, y);
+  }
+  Both<a, b> both<lifetime a, lifetime b>(int&<a> x, int&<b> y) override {
+    mut Both<a, b> m{};
+    m.plain.push_back(Plain<a>(x));
+    m.guards.push_back(Guard<b>(y));
+    return m;
+  }
+};
+int main() {
+  int x = 1;
+  mut int y = 2;
+  Direct direct{};
+  Factory& factory = direct;
+  mut int total = 0;
+  {
+    Pair<_, _> pair = factory.make(x, y);
+    Both<_, _> both = factory.both(x, y);
+    total = pair.sum() + both.plain[0].get() + both.guards[0].get();
+  }
+  y = 4;
+  return total == 6 && y == 4 ? 0 : 1;
+}

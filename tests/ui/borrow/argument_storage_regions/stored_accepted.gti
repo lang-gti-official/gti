@@ -1,0 +1,59 @@
+// A carrier a method or constructor stores in its receiver may borrow what an argument's referent stores in the field's region, or the argument's own storage when its region is declared to outlive that one.
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  int& own() { return this.count; }
+  int&<this> own_t() { return this.count; }
+};
+class Outer<lifetime a> {
+public:
+  mut Pair<a> inner;
+  Outer(int&<a> r) : inner(Pair<a>(r)) {}
+};
+// The result borrows the argument's referent itself, in the reference's
+// own region: elided, or written as `b`.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.count; }
+// The result is what the argument's referent stores in region `a`.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
+int& relay(int& r) { return r; }
+
+class Holder<lifetime a> {
+public:
+  mut View<a> held;
+  mut Pair<a> pair;
+  Holder(int&<a> r) : held(View<a>(r)), pair(Pair<a>(r)) {}
+  void set(Pair<a>& p) mut { this.held = View<a>(pick(p)); }
+  void set_pair(Pair<a>& p) mut { this.pair = Pair<a>(p.ref()); }
+  void set_declared<lifetime b>(Pair<a>&<b> p) mut requires outlives<b, a> { this.held = View<a>(own_in(p)); }
+  View<a> view(Pair<a>& p) { return View<a>(pick(p)); }
+};
+class InitializedView<lifetime a> {
+public:
+  View<a> held;
+  InitializedView(Pair<a>& p) : held(View<a>(pick(p))) {}
+  InitializedView<lifetime b>(Pair<a>&<b> p, bool) requires outlives<b, a> : held(View<a>(own_in(p))) {}
+};
+class InitializedRef<lifetime a> {
+public:
+  int&<a> ref;
+  InitializedRef(Pair<a>& p) : ref(pick(p)) {}
+  InitializedRef(int&<a> x, bool) : ref(relay(x)) {}
+};
+class InitializedPair<lifetime a> {
+public:
+  Pair<a> pair;
+  InitializedPair(Pair<a>& p) : pair(Pair<a>(pick(p))) {}
+  InitializedPair<lifetime b>(Pair<a>&<b> p, bool) requires outlives<b, a> : pair(Pair<a>(own_of(p))) {}
+};
+int main() { return 0; }

@@ -1,0 +1,24 @@
+export module library;
+import std.syntax;
+import std.memory;
+
+// A construction with no selected constructor (here an owner built from a
+// moved owner) is outside the constant profile: it fails where it is
+// reached, after the moved value's own steps, and only then.
+constexpr int moved(bool go) {
+  mut std::unique_ptr<int> h = std::make_unique<int>(3);
+  if (go) {
+    std::unique_ptr<int> g = std::unique_ptr<int>(std::move(h));
+  }
+  return 4;
+}
+export #macro(proc) std::syntax::expr unreached(std::syntax::tokens input) {
+  if (moved(false) == 4)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}
+export #macro(proc) std::syntax::expr reached(std::syntax::tokens input) {
+  if (moved(true) == 4)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}

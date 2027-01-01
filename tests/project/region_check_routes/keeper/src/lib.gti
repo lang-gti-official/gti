@@ -1,0 +1,5 @@
+export module keeper;
+import std.vector;
+export struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+export void keep(mut std::vector<View<_>>& out, View<_> value) { out.push_back(value); }
+export int half(int value) { return value / 2; }

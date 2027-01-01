@@ -1,0 +1,44 @@
+// An element read from the temporary result of a dispatched call that borrows its object.
+//@ run-pass
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> r{};
+  r.push_back(View<a>(value));
+  return r;
+}
+
+interface Named {
+  std::vector<View<this>> all();
+};
+class Own : public Named {
+public:
+  mut int n = 41;
+  Own() = default;
+  std::vector<View<this>> all() override { return views(this.n); }
+  int set(int v) mut {
+    this.n = v;
+    return v;
+  }
+};
+
+int named(Named& source) { return source.all()[0u64].get(); }
+int own(Own& source) { return source.all()[0u64].get(); }
+
+int thenWrite(mut Own& o) {
+  Named& s = o;
+  int read = s.all()[0u64].get();
+  return read + o.set(1);
+}
+
+int main() {
+  mut Own object{};
+  return named(object) + own(object) + thenWrite(object) - 124;
+}

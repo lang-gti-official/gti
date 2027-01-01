@@ -1,0 +1,12 @@
+// `this` and a function's own lifetime are names, too.
+#macro T doubled<T>(T value) { return value + value; }
+class Bag {
+public:
+  int kept = 1;
+  Bag() {}
+  int sum() { return doubled<int, this>!(this.kept); }  //~ ERROR GTI-P0001 A macro takes no lifetime
+};
+int sum<lifetime a>(int&<a> value) {
+  return doubled<int, a>!(value);  //~ ERROR GTI-P0001 A macro takes no lifetime
+}
+int main() { return 0; }

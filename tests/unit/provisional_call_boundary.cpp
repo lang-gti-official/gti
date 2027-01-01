@@ -2,17 +2,9 @@
 // provider.
 #include "gti/frontend.h"
 #include "gti/semantic_analyzer.h"
+#include "semantic_model_test_access.h"
 #include "unit_test.h"
 #include <iostream>
-
-namespace lang {
-struct SemanticModelTestAccess {
-  static void record(SemanticModel &model, const Call &call,
-                     ResolvedCallInfo info) {
-    model.record(call, std::move(info));
-  }
-};
-} // namespace lang
 
 GTI_UNIT_TEST(provisional_call_boundary) {
   using namespace lang;

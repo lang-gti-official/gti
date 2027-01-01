@@ -2,6 +2,7 @@
 
 #include "gti/compiled_interface_names.h"
 #include "gti/macro_inputs.h"
+#include "gti/region_relations.h"
 #include "gti/source_owner.h"
 
 #include "gti/diagnostic.h"
@@ -142,6 +143,7 @@ struct CheckedPackageEntries {
   std::set<std::string> symbols;
   PackageStorageEffects storage;
   PackageRetentions retentions;
+  PackageRelations relations;
   // The compiler's own installation supplied this object, so any target may
   // bind it, including one that checks every package body from source.
   bool toolchain = false;
@@ -150,6 +152,10 @@ struct CheckedPackageEntries {
   // and name position) are compiled again.
   bool application = false;
   std::map<std::string, std::string> definitions;
+  // Its functions that cannot fail. The code that is kept calls them that way,
+  // so a package's copy, whose callers must check for a failure, cannot stand
+  // in for one.
+  std::set<std::string> unfailing;
   // For an application's previous build: each dynamic view's implementations
   // by persistent class shape, true when the implementation cannot carry a
   // checked borrow (see ApplicationInventory). An edited program that omits
@@ -198,6 +204,10 @@ struct SourceUnit {
   // analysis. Retain its exact roles so tooling does not need to reconstruct
   // directive grammar from neighbouring lexical tokens.
   std::vector<ConfigurationToken> configurationTokens;
+  // Proven from the complete lexical stream before directive processing.
+  // Missing lexical evidence keeps the entire unit in a producer proof.
+  // A #macro declaration is ordinary syntax, not a configuration directive.
+  bool hashDirectiveFree = false;
   // Half-open byte ranges of prose, excluding all GTI interpolation groups.
   // Survives transfer of the unit tokens to the parser.
   std::vector<std::pair<std::size_t, std::size_t>> proceduralText;
@@ -238,6 +248,10 @@ struct SourceUnit {
   // The driver matched this unit's full closure to a local, warning-free
   // package verification. This only affects scheduling unreachable bodies.
   bool verifiedPackageBodies = false;
+  // Content identities of the validated archives supplying this unit's
+  // checked declarations, receipts and staged programs, in resolution order.
+  // A dependency whose bodies are only scheduled elsewhere supplies no rows.
+  std::vector<std::string> checkedPackageRecords;
   // A previous build of this application verified every body in this unit,
   // except the functions edited since.
   bool recordedBodies = false;
@@ -245,12 +259,23 @@ struct SourceUnit {
   std::shared_ptr<const CheckedPackageFunctions> checkedFunctions;
   std::shared_ptr<const CheckedPackageTypes> checkedTypes;
   // Sorted function-name byte offsets in the admitted, generated facade.
-  std::vector<std::size_t> noAmbientStorageDeclarations;
+  CompiledDeclarationFacts compiledDeclarations;
   std::vector<EmbeddedFile> embeddedFiles;
   std::shared_ptr<const CompiledTemplateModule> compiledTemplate;
   // Strong identity of this unit's admitted syntax before its tokens are
   // consumed. Set only for a build that can restore staged macro programs.
   std::string stagedMacroSourceKey;
+  // Optional parser-owned fingerprints for disjoint procedural definitions.
+  // Always keep the whole source key above for all other consumers.
+  struct MacroDefinition {
+    std::string key;
+    // Byte position in the outline with all procedural interiors omitted.
+    std::size_t name = 0;
+    std::size_t begin = 0, end = 0;
+    int lines = 0;
+  };
+  using MacroDefinitions = std::map<std::size_t, MacroDefinition>;
+  std::shared_ptr<const MacroDefinitions> stagedMacroDefinitions;
 };
 
 // Loading provenance, not a dependency or visibility edge. An interface may
@@ -288,6 +313,10 @@ public:
   [[nodiscard]] const std::vector<SourceImplementation> &
   moduleImplementations() const;
   [[nodiscard]] const std::vector<SourceUnitId> &preludeRoots() const;
+  // Complete definition-site domain, including private imports of helpers
+  // and implementation partners in either direction.
+  [[nodiscard]] std::unordered_set<SourceUnitId>
+  proceduralDependencies(SourceUnitId definition) const;
   [[nodiscard]] const SourceUnit *findUnit(SourceUnitId id) const;
   [[nodiscard]] SourceUnitId sourceUnitForPath(std::string_view path) const;
   [[nodiscard]] bool isCompilerTrusted(SourceUnitId id) const;
@@ -309,13 +338,13 @@ public:
                                 std::size_t nameOffset) const;
   [[nodiscard]] std::vector<SourceUnitId> compilationOrder() const;
 
-  void
-  markCompiledScalarInterface(SourceUnitId id,
-                              std::vector<std::size_t> noAmbientStorage = {});
+  void markCompiledScalarInterface(SourceUnitId id,
+                                   CompiledDeclarationFacts = {});
   void
   markVerifiedPackageBodies(SourceUnitId,
                             std::shared_ptr<const CheckedPackageFunctions>,
-                            std::shared_ptr<const CheckedPackageTypes> types);
+                            std::shared_ptr<const CheckedPackageTypes> types,
+                            std::string_view record = {});
   void attachPackageEntries(SourceUnitId,
                             std::shared_ptr<const CheckedPackageEntries>);
   // Binds every unit's unedited functions to the previous build's.

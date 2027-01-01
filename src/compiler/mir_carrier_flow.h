@@ -1,8 +1,10 @@
 #pragma once
 
 #include "gti/mir.h"
-#include "gti/mir_lowering.h"
+#include "gti/mir_effects.h"
+#include "gti/mir_verifier.h"
 
+#include <algorithm>
 #include <compare>
 #include <cstdint>
 #include <functional>
@@ -23,8 +25,17 @@ mirCleanupObservesContents(const MirProgram *program, const MirBody &body,
 // A value's stored borrow of storage that no other loan stands for.
 [[nodiscard]] bool mirPlainStoredDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
+// A plain stored borrow that only reads what it borrows, whether or not
+// exclusive access produced it.
+[[nodiscard]] bool mirPlainReadOnlyDependency(const MirLoan *loan,
+                                              bool allowLifecycleBound = false);
 [[nodiscard]] bool mirPlainSharedDependency(const MirLoan *loan,
                                             bool allowLifecycleBound = false);
+// RFC 0003 M6: a shared stored borrow of an owner named directly, such as
+// `Plain(x)` with `int& x = owner[0]`, whose parent only reborrows. An
+// independent shared loan of the same owner protects all it protects.
+[[nodiscard]] bool mirReborrowedOwnerDependency(const MirBody &body,
+                                                const MirLoan *loan);
 
 // Unlike a carrier from a single call, a joined text temporary need not
 // have a unique stored loan. A read-only argument aliases this exact slot,
@@ -45,6 +56,34 @@ mirJoinedView(const MirPlace &place,
          load->operands.front().place == place.id;
 }
 
+// A text temporary without a stored loan of its own: a joined view, or text
+// that belongs to the caller.
+[[nodiscard]] bool
+mirUnloanedView(const MirBody &body, const MirPlace &place,
+                const MirTemporaryMaterialization &materialization);
+
+// A passive class value copied from an owned constructor field. This shape
+// alone grants no authority: the completed CFG must prove what the read holds.
+[[nodiscard]] inline bool mirConstructorFieldCopy(const MirBody &body,
+                                                  const MirInstruction &load) {
+  if (body.kind != MirBodyKind::Constructor || load.tombstone ||
+      load.kind != MirInstructionKind::Load || !load.result ||
+      load.operands.size() != 1 ||
+      load.operands.front().kind != MirOperandKind::Copy ||
+      load.info.type.kind != SemanticType::Class ||
+      !load.info.traits.copyable || !load.info.traits.containsBorrowedState)
+    return false;
+  const auto *place = body.findPlace(load.operands.front().place);
+  return place && place->root == MirPlaceRootKind::This &&
+         !place->projections.empty() && place->type == load.info.type &&
+         load.operands.front().type == place->type &&
+         std::all_of(place->projections.begin(), place->projections.end(),
+                     [](const auto &projection) {
+                       return projection.kind == MirProjectionKind::Field ||
+                              projection.kind == MirProjectionKind::Base;
+                     });
+}
+
 // The owner that one reference field of a group's carrier refers to, when the
 // group records it exactly, with the access it has. A carrier with a sole
 // stored reference may leave the field out.
@@ -58,6 +97,12 @@ mirHeldFieldReferent(const MirLoan &group, const std::vector<SymbolId> &fields,
 // protects all of that storage an access could reach.
 [[nodiscard]] bool mirRootedGroup(const MirBody &body, const MirLoan &group,
                                   MirLoanId reference);
+
+// Whether `reference`, one of the loans a value holds, is a shared reference
+// that a group the value holds too stands for: both borrow the same place.
+[[nodiscard]] bool mirCoveredReference(const MirBody &body,
+                                       const std::vector<MirLoanId> &held,
+                                       MirLoanId reference);
 
 // Text copied through a reference mapped to a stored receiver field keeps
 // the owning storage loan as well as the independently tracked text owners.
@@ -76,12 +121,25 @@ mappedTextStorageLoan(const MirBody &body, const MirLoan &access,
 // Text, or a container or array whose type arguments are only text and
 // scalars: storage the ownerless-text rules still cover (L-OWN-02 phase 4).
 [[nodiscard]] bool mirTextOnlyType(const SemanticType &type);
+// Whether a value of this type carries text and no other borrow: text or an
+// aggregate of text and passive values with no reference, pointer or capture.
+[[nodiscard]] bool mirOwnerlessTextOnlyType(const MirProgram &program,
+                                            const SemanticType &type);
 [[nodiscard]] bool mirTypeMayHoldBorrow(const MirProgram &program,
                                         const SemanticType &type);
 // A concrete polymorphic payload is checked by its stored fields and bases,
 // rather than by type arguments used only in its callable signature.
 [[nodiscard]] bool mirConcretePayloadHasNoBorrow(const MirProgram &program,
                                                  const MirClassInstance &model);
+
+// The instruction that makes the closure whose captures `loan` borrows, if it
+// is a closure's own loan.
+[[nodiscard]] const MirInstruction *mirClosureOf(const MirBody &body,
+                                                 const MirLoan &loan);
+// Whether every borrow that a value of this type can hold is text, so that it
+// holds no reference and no closure. False if some part is unknown.
+[[nodiscard]] bool mirHoldsOnlyText(const MirProgram &program,
+                                    const SemanticType *type);
 
 // A known empty set is ownerless; unknown must never be treated as empty.
 // These are MIR loan groups, not runtime state or lifetime parameter names.
@@ -127,8 +185,6 @@ struct MirCarrierFlow {
   // Receiver-only reads preserve the distinction from other call arguments
   // for direct operator calls without a separate CallInput instruction.
   std::map<MirInstructionId, MirCarriedLoans> receiverReads;
-  // What a call's arguments read, without its receiver's contents.
-  std::map<MirInstructionId, MirCarriedLoans> argumentReads;
   std::map<MirInstructionId, MirCarriedLoans> unavailableReceiverReads;
   // Contents of each local that a staged read through a reference field passes
   // through: the carrier, and the locals its references reach.
@@ -189,6 +245,17 @@ struct MirCarrierFlow {
   // Operations whose retaining effects could not be reconstructed. Structural
   // control-flow failures can also make effects incomplete without an entry.
   std::vector<MirInstructionId> incompleteEffectInstructions;
+  // What each operand, then the receiver, of such an instruction supplies.
+  // `held` is what the value holds, or for a reference what its referent
+  // holds; `access` also includes the loans that reach it. `storage` is where
+  // a reference may point, if known. A receiver is lent like a reference.
+  struct UnresolvedInput {
+    MirCarriedLoans held;
+    MirCarriedLoans access;
+    std::optional<std::vector<MirCarrierRoot>> storage;
+    bool reference = false;
+  };
+  std::map<MirInstructionId, std::vector<UnresolvedInput>> unresolvedInputs;
 };
 
 struct MirRetainingStoreEffect {
@@ -205,6 +272,11 @@ struct MirRetainingStoreEffects {
   // Known formal/receiver contents forwarded by normal returns. Nullopt is
   // unknown, while an empty vector proves an independent returned value.
   std::optional<std::vector<MirCarrierRoot>> returnedOrigins;
+  // RFC 0003 M6: the returned origins of a summary incomplete only for calls
+  // of overrides on caller storage, when every origin is a by-value formal.
+  // Those calls cannot reach a by-value formal's storage, so the result holds
+  // what those formals held whatever the overrides do.
+  std::optional<std::vector<MirCarrierRoot>> returnedOriginsBesideOverrides;
   // Body-local origins for each retaining instruction, before flattening the
   // callable's summary. Only usable when complete is true. This distinguishes
   // a modeled store from another use of the same input (which may still need
@@ -219,7 +291,7 @@ struct MirRetainingStoreEffects {
 // the receiver; others are one more than a parameter's index. Empty if the
 // effects are complete and there are none. Nullopt if an input has no index.
 [[nodiscard]] std::optional<std::string>
-packageRetention(const MirFunctionInstance &function,
+packageRetention(const MirProgram &program, const MirFunctionInstance &function,
                  const MirRetainingStoreEffects &effects);
 
 struct MirConservativeRetention {
@@ -274,6 +346,16 @@ mirReferentFormalPlace(const MirBody &body, MirPlaceId place);
 [[nodiscard]] MirCarrierFlow
 deriveMirCarrierFlow(const MirBody &body, const MirProgram *program = nullptr,
                      bool includeBlockEntries = false);
+
+// What a normal return may carry: loans of the body, and whether it may also
+// carry what a formal or the receiver held on entry, which the caller keeps
+// alive. Nullopt for a return whose contents are unknown.
+struct MirReturnedContents {
+  std::vector<MirLoanId> loans;
+  bool callerContents = false;
+};
+[[nodiscard]] std::map<MirBlockId, std::optional<MirReturnedContents>>
+deriveMirReturnedContents(const MirBody &body, const MirProgram &program);
 
 enum class MirClassTypeMatch { First, Unique };
 
@@ -331,6 +413,16 @@ noBorrowAnswers(const MirProgram &program,
 contextCleanupTypes(const MirProgram &program,
                     const std::vector<SemanticType> &types);
 } // namespace mir_detail
+namespace mir_detail {
+struct MirOpaqueBorrowMemo;
+}
+// RFC 0003 M6: `compute`'s answer for whether a by-value result of `type`
+// holds opaque borrows, remembered by the analysis that holds `program`
+// immutable on this thread, if any. `compute` walks with the answers kept
+// for the nominal types it reaches: the analysis's, or its own.
+bool mirRememberedOpaqueResult(
+    const MirProgram &program, const SemanticType &type,
+    const std::function<bool(mir_detail::MirOpaqueBorrowMemo &)> &compute);
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
@@ -342,6 +434,10 @@ public:
                                     bool includeBlockEntries = false);
   [[nodiscard]] MirRetainingStoreEffects
   retainingStores(HirFunctionInstanceId function);
+  // What a constructor stores in the new object, its other arguments and
+  // static storage. An incomplete summary only adds obligations.
+  [[nodiscard]] MirRetainingStoreEffects
+  constructorStores(HirConstructorInstanceId constructor);
   // The constructor's parameters whose contents the new object keeps. Those
   // of an incomplete summary only add obligations.
   [[nodiscard]] std::vector<std::size_t>
@@ -350,8 +446,22 @@ public:
   // mirCallerReach. Nullopt if some store is unknown.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   functionTargets(HirFunctionInstanceId function);
+  // The parameters and caller reach a constructor may leave a borrow in, as
+  // functionTargets gives a function's. Nullopt if some store is unknown.
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  constructorTargets(HirConstructorInstanceId constructor);
+  // A lambda's targets may name its captures, as symbol roots: storage its
+  // closure reaches.
   [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
   lambdaTargets(HirLambdaId lambda);
+  // The parameters whose contents a function is known to store nowhere outside
+  // itself.
+  [[nodiscard]] std::vector<std::size_t>
+  unkeptParameters(HirFunctionInstanceId function);
+  // Every destructor that cleanup of `recipe` may run, or nullopt if that is
+  // unknown.
+  [[nodiscard]] std::optional<std::vector<HirDestructorInstanceId>>
+  cleanupDestructors(const MirDropType &recipe);
   // Whether a call of this lambda returns at most what its closure and
   // arguments hold: true if a result may hold some of it, false if none does.
   // Nullopt when that is unknown.
@@ -381,6 +491,9 @@ private:
                                                     const SemanticType &,
                                                     MirClassTypeMatch);
   friend std::uint64_t activeMirCarrierSession(const MirProgram &program);
+  friend bool mirRememberedOpaqueResult(
+      const MirProgram &program, const SemanticType &type,
+      const std::function<bool(mir_detail::MirOpaqueBorrowMemo &)> &compute);
   friend MirCarrierFlow deriveMirCarrierFlow(const MirBody &body,
                                              const MirProgram *program,
                                              bool includeBlockEntries);
@@ -388,6 +501,8 @@ private:
   deriveMirPrefixCarrierFlow(MirBody &prefix, MirBlockId target,
                              const MirProgram *program,
                              MirCarrierAnalysis *analysis);
+  friend std::map<MirBlockId, std::optional<MirReturnedContents>>
+  deriveMirReturnedContents(const MirBody &body, const MirProgram &program);
   struct Impl;
   std::unique_ptr<Impl> implementation;
 };
@@ -396,7 +511,7 @@ private:
 // exclusively borrows the parent analysis until the last worker has joined.
 class MirBodyWorkers {
 public:
-  enum class Input { Detached, Program };
+  enum class Input { Detached, WholeProgram };
   static unsigned count(std::size_t functions, unsigned jobs);
   static void
   run(unsigned workers, std::size_t bodies, MirCarrierAnalysis *parent,

@@ -1,0 +1,15 @@
+// #1101: The owner outlives the list.
+import std.string;
+import std.utility;
+import std.vector;
+enum class Opt<T> { none, some(T value) };
+using Pay = Opt<std::string_view>;
+bool good(Pay& pay) { switch (pay) { case Pay::some(auto& value): return value == "text"; default: return false; } }
+int main() {
+  std::string owner{"text"};
+  mut std::vector<Pay> items{};
+  {
+    items.push_back(Pay::some(owner.view()));
+  }
+  return good(items[0u64]) ? 0 : 1;
+}

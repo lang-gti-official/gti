@@ -1,0 +1,10 @@
+manifest-version = 1
+[package]
+name = "middle"
+version = "1.0.0"
+[targets.middle]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"
+[dependencies]
+shelf = { path = "../shelf" }

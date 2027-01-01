@@ -1,0 +1,58 @@
+// A container a method takes out of a nested field keeps the owners of its elements borrowed.
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<std::vector<View<a>>> items;
+  Holder() = default;
+  std::vector<View<a>> take() mut {
+    return std::exchange(this.items[0u64], std::vector<View<a>>());
+  }
+};
+
+int written() {
+  mut int x = 41;
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(x));
+  mut Holder<_> h{};
+  h.items.push_back(std::move(t));
+  auto r = h.take();
+  x = 2;  //~ ERROR GTI-S2017
+  return r[0u64].get() - 41;
+}
+
+int cleared() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View<_>> t{};
+  t.push_back(View<_>(owner[0u64]));
+  mut Holder<_> h{};
+  h.items.push_back(std::move(t));
+  auto r = h.take();
+  owner.clear();  //~ ERROR GTI-S2017
+  owner.shrink_to_fit();
+  return r[0u64].get() - 41;
+}
+
+int scoped() {
+  mut std::vector<View<_>> r{};
+  {
+    int x = 41;
+    mut std::vector<View<_>> t{};
+    t.push_back(View<_>(x));
+    mut Holder<_> h{};
+    h.items.push_back(std::move(t));
+    r = h.take();
+  }
+  return r[0u64].get() - 41;  //~ ERROR GTI-S2017
+}
+
+int main() { return written() + cleared() + scoped(); }

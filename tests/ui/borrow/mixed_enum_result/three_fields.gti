@@ -1,0 +1,17 @@
+// Every shared field retains every supplier allowed by its region.
+//@ run-pass
+enum Triple<lifetime a> {
+  triple(int&<a> first, mut int&<a> second, int&<a> third)
+};
+Triple<a> make<lifetime a>(int&<a> first, mut int&<a> second, int&<a> third) {
+  return Triple<a>::triple(first, second, third);
+}
+int main() {
+  int first = 11;
+  mut int second = 13;
+  int third = 17;
+  { auto triple = make(first, second, third); }
+  { auto alias = make(first, second, first); }
+  second = 9;
+  return second - 9;
+}

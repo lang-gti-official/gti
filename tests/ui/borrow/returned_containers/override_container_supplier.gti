@@ -1,0 +1,36 @@
+// An override must state the same suppliers for a returned container as its base does.
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+
+interface Source {
+  std::vector<Guard<a>> all<lifetime a>(int&<a> value);
+};
+class Other : public Source {
+  mut int own = 2;
+public:
+  Other() = default;
+  std::vector<Guard<this>> all<lifetime a>(int&<a> value) override {  //~ ERROR GTI-S2042
+    return guards(this.own);
+  }
+};
+
+int main() {
+  Other other{};
+  return int(other.all(1).size()) - 1;
+}

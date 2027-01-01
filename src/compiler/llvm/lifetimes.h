@@ -57,8 +57,32 @@ public:
   // cleanup. Callers must already possess MIR authority for relocation to fresh
   // storage.
   [[nodiscard]] llvm::Function *generatedRelocation(const SemanticType &type);
+  // Application and constant cleanup share object activation, selection,
+  // ABI and retirement. The caller supplies its channel and failure policy.
+  // Both profiles select the live payload fields and visit fixed arrays
+  // in reverse order. The caller owns the child call and failure policy.
+  using ChildCleanup = std::function<void(const MirDropType &, llvm::Value *)>;
+  // keepTag: a constant cleanup of an object an assignment then replaces
+  // leaves its tag, as the evaluator leaves the replaced value in place
+  // until the write measures it.
+  void aggregateCleanup(llvm::IRBuilder<> &, const MirDropType &, llvm::Value *,
+                        const ChildCleanup &, bool keepTag = false);
+  using DestructorCall = std::function<llvm::CallBase *(
+      llvm::Function *, std::vector<llvm::Value *> &, bool)>;
+  void sourceDestructor(llvm::IRBuilder<> &, const MirDropType &,
+                        const SemanticType &, llvm::Value *address,
+                        llvm::Value *channel, const DestructorCall &,
+                        const std::function<void(llvm::Value *)> &observe);
+  llvm::Value *childAddress(llvm::IRBuilder<> &, const MirDropType &,
+                            const MirDropType &, llvm::Value *);
   void active(llvm::IRBuilder<> &ir, llvm::Value *address,
               const SemanticType &type, bool value);
+  [[nodiscard]] bool needsMoveState(const SemanticType &type) const;
+  // Whether an object still holds anything a cleanup would end: an owner, a
+  // selected payload variant, or an armed destructor, in any part. moved()
+  // clears all of them, so a whole object that was moved out holds nothing.
+  llvm::Value *holdsCleanup(llvm::IRBuilder<> &ir, llvm::Value *address,
+                            const SemanticType &type);
   void moved(llvm::IRBuilder<> &ir, llvm::Value *address,
              const SemanticType &type);
   // Native identity cannot be transported by an aggregate byte copy.
@@ -66,14 +90,6 @@ public:
                                      llvm::Value *destination,
                                      llvm::Value *source,
                                      const SemanticType &type);
-  void prepareProgramStorage(
-      const std::map<SymbolId, llvm::GlobalVariable *> &globals);
-  void publishProgramStorage(llvm::IRBuilder<> &ir,
-                             MirInstructionId instruction);
-  void retireProgramStorage(llvm::IRBuilder<> &ir);
-  [[nodiscard]] llvm::Value *cleanupProgramStorage(llvm::IRBuilder<> &ir,
-                                                   llvm::Value *failure,
-                                                   bool unwinding);
   void generatedEmpty(llvm::IRBuilder<> &ir, llvm::Value *address,
                       const MirBody &body, const MirInstruction &instruction,
                       const MirConstructorInstance *constructor = nullptr);
@@ -99,22 +115,11 @@ private:
   llvm::Function *inertCleanup = nullptr;
   std::map<llvm::Type *, llvm::Function *> moves;
   std::map<llvm::Type *, llvm::Function *> mutexTransfers;
-  struct ProgramStorage {
-    MirInstructionId initialization = 0;
-    llvm::GlobalVariable *storage = nullptr;
-    llvm::GlobalVariable *live = nullptr;
-    MirDropType recipe;
-  };
-  std::vector<ProgramStorage> programStorage;
-  llvm::Function *programRetirement = nullptr;
-  std::vector<ProgramStorage> sourceProgramStorage;
-  llvm::Function *programCleanup = nullptr;
   [[nodiscard]] bool containsMutex(const SemanticType &type) const;
   [[nodiscard]] llvm::Function *mutexTransfer(const SemanticType &type);
   std::vector<std::pair<SemanticType, llvm::Function *>> relocations;
   std::vector<std::pair<MirDropType, llvm::Function *>> observations;
   [[nodiscard]] llvm::Function *cleanupObservation(const MirDropType &recipe);
-  [[nodiscard]] bool needsMoveState(const SemanticType &type) const;
   [[nodiscard]] llvm::Function *moveHelper(const SemanticType &type);
 };
 

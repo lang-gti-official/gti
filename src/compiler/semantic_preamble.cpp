@@ -134,6 +134,7 @@ auto SemanticVisitor::Impl::adoptPreambleState() -> void {
           declaration->isConstexpr() || declaration->isProceduralMacro());
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
+  requestSession.stagedConstants->instances = constantInstances;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
@@ -341,6 +342,7 @@ auto SemanticVisitor::Impl::checkResumed(const Program &program) -> bool {
   // As in check(): no worker copied mid-analysis serves concrete requests.
   stagedWorker = {};
   lateDemandReady = trustedBodies == TrustedBodyAnalysis::Reachable;
+  settleOmittedRefusals();
   return !hadError();
 }
 
@@ -382,6 +384,7 @@ auto SemanticVisitor::Impl::reachPreambleBodies(
     return false;
   const std::unordered_set<const FunctionDecl *> newly(reached.begin(),
                                                        reached.end());
+  const bool alreadyFailed = hadError();
   bool errors = false;
   for (const FunctionDecl *declaration : requestSession.preambleBodyOrder) {
     if (!newly.contains(declaration))
@@ -391,6 +394,12 @@ auto SemanticVisitor::Impl::reachPreambleBodies(
       errors = errors || diagnostic.severity == DiagnosticSeverity::Error;
       diagnostics.push_back(diagnostic);
     }
+  }
+  // An analysis settles its omitted refusals at its end; what is reached
+  // after that end is settled here.
+  if (lateDemandReady) {
+    settleOmittedRefusals();
+    errors = errors || (!alreadyFailed && hadError());
   }
   if (workMetrics != nullptr && countsPreambleReach)
     workMetrics->semanticPreambleReachedBodies += reached.size();

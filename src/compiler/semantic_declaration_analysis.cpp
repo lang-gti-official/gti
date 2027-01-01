@@ -1294,6 +1294,25 @@ auto SemanticVisitor::Impl::resolveConcepts() -> void {
   }
 }
 
+const Token *SemanticVisitor::Impl::surplusConceptLifetime(
+    const ConceptApplication &application,
+    const RegisteredConcept &conceptInfo) {
+  const auto &written = application.lifetimeArguments;
+  if (written.empty())
+    return nullptr;
+  for (std::size_t index = conceptInfo.declaration->lifetimeParameters().size();
+       index < written.size(); ++index)
+    if (written[index].name.last().lexeme != "_")
+      return &written[index].name.last();
+  return nullptr;
+}
+
+std::string SemanticVisitor::Impl::surplusConceptLifetimeMessage(
+    const Token &lifetime, const RegisteredConcept &conceptInfo) {
+  return "Concept '" + conceptInfo.qualifiedName +
+         "' has no lifetime parameter for '" + lifetime.lexeme + "'.";
+}
+
 auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
     -> GenericConstraintSet {
   if (id == 0 || id > concepts.size()) {
@@ -1602,6 +1621,13 @@ auto SemanticVisitor::Impl::resolveConcept(ConceptId id, const Token *use)
                 (required.declaration->typeParameters().size() == 1 ? "."
                                                                     : "s."),
             "GTI-S2049");
+        valid = false;
+        continue;
+      }
+      if (const Token *lifetime =
+              surplusConceptLifetime(requirement, required)) {
+        report(*lifetime, surplusConceptLifetimeMessage(*lifetime, required),
+               "GTI-S2049");
         valid = false;
         continue;
       }
@@ -2618,8 +2644,10 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                     "incomplete native handle uses [[c_opaque]]. A struct "
                     "declared [[attribute]] annotates other declarations, "
                     "[[reflect_private]] opens private fields to reflected "
-                    "access, and [[not_across_await]] keeps values from "
-                    "being held across an 'await'.");
+                    "access, [[not_across_await]] keeps values from "
+                    "being held across an 'await', and "
+                    "[[releases_memory_only]] says that the destructor "
+                    "has no other effect.");
     diagnostics.emplace_back(std::move(diagnostic));
   };
   const auto setPolicy = [&](const Token &attribute, bool transfer,
@@ -2780,6 +2808,22 @@ auto SemanticVisitor::Impl::registerClassAttributes(
                       "not to interfaces.");
       } else {
         result.notAcrossAwaitSource = attribute;
+      }
+    } else if (attribute.lexeme == "releases_memory_only") {
+      if (result.releasesMemoryOnlySource) {
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2059", DiagnosticPhase::Semantics, attribute,
+            "[[releases_memory_only]] is declared more than once.");
+        diagnostic.related.push_back(
+            {tokenSpan(*result.releasesMemoryOnlySource),
+             "The first attribute is here."});
+        diagnostics.emplace_back(std::move(diagnostic));
+      } else if (interface) {
+        reportInvalid(attribute,
+                      "[[releases_memory_only]] applies to classes and "
+                      "structs, not to interfaces.");
+      } else {
+        result.releasesMemoryOnlySource = attribute;
       }
     } else if (attribute.lexeme == "attribute" ||
                attribute.lexeme == "reflect_private") {
@@ -3433,6 +3477,8 @@ auto SemanticVisitor::Impl::registerClasses(const StmtList &statements,
           .shareCondition = capabilityPolicies.shareCondition,
           .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
           .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
+          .releasesMemoryOnly =
+              capabilityPolicies.releasesMemoryOnlySource.has_value(),
           .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
           .unobservedDrop = capabilityPolicies.unobservedDropSource.has_value(),
           .compilerPrivate =
@@ -5123,6 +5169,8 @@ auto SemanticVisitor::Impl::registerClassSpecializations(
         .sharePolicySource = capabilityPolicies.shareSource,
         .unsafeOwned = capabilityPolicies.unsafeOwnedSource.has_value(),
         .notAcrossAwait = capabilityPolicies.notAcrossAwaitSource.has_value(),
+        .releasesMemoryOnly =
+            capabilityPolicies.releasesMemoryOnlySource.has_value(),
         .unsafeDisjoint = capabilityPolicies.unsafeDisjointSource.has_value(),
         .unobservedDrop = capabilityPolicies.unobservedDropSource.has_value()});
     classInfo(*primaryId).hasExactSpecializations = true;
@@ -6374,25 +6422,100 @@ auto SemanticVisitor::Impl::mergeDeclaredMember(ClassInfo &owner,
                    (base.returnBorrowOrigin != BorrowOriginKind::Argument ||
                     supplier != base.returnBorrowParameter);
           });
-      if ((candidate.returnType.kind == SemanticType::Reference ||
-           (isAsyncTaskType(candidate.returnType) &&
-            (hasExplicitBorrowContract(*candidate.declaration) ||
-             hasExplicitBorrowContract(*base.declaration)))) &&
+      const bool opaqueResult = !containsBorrowedState(candidate.returnType) &&
+                                holdsOpaqueBorrows(candidate.returnType);
+      // A text result that writes no lifetime, or `static`, has no contract
+      // here. Calls read the root's, and the checks of the bodies hold every
+      // override to it (validateWrittenTextOverride where it writes `this`),
+      // so only an override and a base with two different contracts disagree.
+      const auto textOwner = [](const CallableCandidate &method) {
+        return (method.returnType.kind == SemanticType::StringView ||
+                method.returnType.kind == SemanticType::CString) &&
+               (method.returnBorrowOrigin == BorrowOriginKind::None ||
+                method.returnBorrowOrigin == BorrowOriginKind::Receiver);
+      };
+      const bool sameTextOwner = textOwner(base) && textOwner(candidate);
+      if (!sameTextOwner &&
+          (candidate.returnType.kind == SemanticType::Reference ||
+           opaqueResult || hasExplicitBorrowContract(*candidate.declaration) ||
+           hasExplicitBorrowContract(*base.declaration)) &&
           (candidate.returnBorrowOrigin != base.returnBorrowOrigin ||
            candidate.returnBorrowAccess != base.returnBorrowAccess ||
            (candidate.returnBorrowOrigin == BorrowOriginKind::Argument &&
             candidate.returnBorrowParameter != base.returnBorrowParameter) ||
            widensSuppliers)) {
-        Diagnostic diagnostic =
-            makeDiagnostic("GTI-S2042", DiagnosticPhase::Semantics,
-                           candidate.declaration->name(),
-                           "Override reference lifetime must use the same "
-                           "borrow origin as the base declaration.");
+        Diagnostic diagnostic = makeDiagnostic(
+            "GTI-S2042", DiagnosticPhase::Semantics,
+            candidate.declaration->name(),
+            opaqueResult ? "Override result must borrow from the same "
+                           "inputs as the base declaration's result."
+                         : "Override reference lifetime must use the "
+                           "same borrow origin as the base "
+                           "declaration.");
         diagnostic.related.push_back(
             {tokenSpan(base.declaration->name()),
              "Base borrow-origin contract is declared here."});
         diagnostics.emplace_back(std::move(diagnostic));
         validOverride = false;
+      } else if (!sameTextOwner && candidate.declaration != nullptr &&
+                 base.declaration != nullptr) {
+        // A call through the base relies on which parameters supply each
+        // region the result writes, as `first` from `x` in `Pair<a, b>
+        // make(int&<a> x, int&<b> y)`. An override that writes them in other
+        // parts (`Pair<b, a>`) or takes one from another parameter would
+        // return borrows the caller does not keep (Rust: E0308). A part may
+        // take fewer of its base suppliers (`Pair<b, a>` over `int&<a> x,
+        // int&<b> y` for `Pair<a, a>` over `int&<a> x, int&<a> y`), but
+        // dispatch keeps the base's suppliers, so together the parts must
+        // still borrow every one of them.
+        const auto layout = resultRegionLayout(
+            *candidate.declaration, candidate.parameterTypes,
+            candidate.staticMember ? 0 : candidate.ownerClass);
+        const auto baseLayout =
+            resultRegionLayout(*base.declaration, base.parameterTypes,
+                               base.staticMember ? 0 : base.ownerClass);
+        const auto suppliers = [](const auto &parts) {
+          std::set<std::size_t> all;
+          for (const auto &part : parts)
+            all.insert(part.parameters.begin(), part.parameters.end());
+          return all;
+        };
+        const auto same = [&] {
+          return layout->size() == baseLayout->size() &&
+                 std::equal(layout->begin(), layout->end(), baseLayout->begin(),
+                            [](const auto &supplier, const auto &allowed) {
+                              return supplier.fixed == allowed.fixed &&
+                                     std::includes(allowed.parameters.begin(),
+                                                   allowed.parameters.end(),
+                                                   supplier.parameters.begin(),
+                                                   supplier.parameters.end());
+                            }) &&
+                 suppliers(*layout) == suppliers(*baseLayout);
+        };
+        // A virtual method's elided result borrows its receiver, so an
+        // elided result matches one that writes `this` in every part
+        // (`std::vector<View>` for `std::vector<View<this>>`), either way.
+        const auto elidedThis = [](const auto &elided, const auto &written) {
+          return elided.empty() && !written.empty() &&
+                 std::all_of(
+                     written.begin(), written.end(), [](const auto &part) {
+                       return part.fixed == "this" && part.parameters.empty();
+                     });
+        };
+        if (layout && baseLayout && !same() &&
+            !elidedThis(*layout, *baseLayout) &&
+            !elidedThis(*baseLayout, *layout)) {
+          Diagnostic diagnostic = makeDiagnostic(
+              "GTI-S2042", DiagnosticPhase::Semantics,
+              candidate.declaration->returnType().name.last(),
+              "Override result must take each region from the same "
+              "parameters, in the same parts, as the base declaration's.");
+          diagnostic.related.push_back(
+              {tokenSpan(base.declaration->returnType().name.last()),
+               "Base result regions are declared here."});
+          diagnostics.emplace_back(std::move(diagnostic));
+          validOverride = false;
+        }
       }
       roots.insert(roots.end(), base.virtualRoots.begin(),
                    base.virtualRoots.end());
@@ -6689,7 +6812,15 @@ auto SemanticVisitor::Impl::analyzeBaseConstructorInitializer(
   analyzingConstructorInitializer = true;
   std::vector<SemanticType> argumentTypes;
   argumentTypes.reserve(initializer.arguments.size());
-  for (const ExprPtr &argument : initializer.arguments) {
+  const auto argumentUses =
+      constructorArgumentResultUses(baseType, initializer.arguments.size());
+  for (std::size_t index = 0; index < initializer.arguments.size(); ++index) {
+    const ExprPtr &argument = initializer.arguments[index];
+    std::optional<ResultUseScope> argumentUse;
+    if (index < argumentUses.size() && argumentUses[index])
+      argumentUse.emplace(*this, argument.get(),
+                          std::vector{*argumentUses[index]},
+                          ResultUseAccess::Unknown);
     argumentTypes.emplace_back(analyze(argument));
   }
   analyzingConstructorInitializer = enclosingConstructorInitializer;
@@ -8117,6 +8248,7 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
                  "each borrowed field directly from an exact reference or "
                  "carrier parameter.",
                  "GTI-S2045");
+          unboundBorrowConstructors.insert(constructor.declaration);
         } else {
           constructor.borrowParameter = constructor.borrowParameters.front();
           constructor.borrowAccess =
@@ -8164,6 +8296,7 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
                    "must initialize its borrowed field directly from one "
                    "exact carrier parameter, optionally using std::move.",
                    "GTI-S2045");
+            unboundBorrowConstructors.insert(constructor.declaration);
           }
         }
       } else if (owner.declaration && owner.bases.empty() &&
@@ -9147,6 +9280,32 @@ auto SemanticVisitor::Impl::inheritedClassInstance(const SemanticType &derived,
   return std::nullopt;
 }
 
+void SemanticVisitor::Impl::validateWrittenTextOverride(
+    const FunctionDecl &stmt, const FunctionInfo &function) {
+  if (!function.overrideMethod || function.virtualRoots.empty() ||
+      function.returnBorrowOrigin != BorrowOriginKind::Receiver ||
+      (function.returnType.kind != SemanticType::StringView &&
+       function.returnType.kind != SemanticType::CString))
+    return;
+  const FunctionInfo *root =
+      semanticModel.findFunction(function.virtualRoots.front());
+  if (root == nullptr && instanceBaseModel != nullptr)
+    root = instanceBaseModel->findFunction(function.virtualRoots.front());
+  if (root == nullptr || root->declaration == nullptr ||
+      root->returnBorrowOrigin == BorrowOriginKind::Receiver)
+    return;
+  // The unwritten summary of an override is that of its root.
+  FunctionInfo unwritten = function;
+  unwritten.returnBorrowOrigin = BorrowOriginKind::None;
+  const auto summary = dynamicTextReturnBorrowSummary(unwritten);
+  if (summary && summary->origin == BorrowOriginKind::Receiver)
+    return;
+  report(stmt.name(),
+         "Override reference lifetime must use the same borrow origin as the "
+         "base declaration.",
+         "GTI-S2042");
+}
+
 auto SemanticVisitor::Impl::dynamicTextReturnBorrowSummary(
     const FunctionInfo &function, const SemanticType &ownerType)
     -> std::optional<FunctionReturnBorrowSummary> {
@@ -10013,6 +10172,10 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
       ++workMetrics->semanticBorrowSummaryFunctions;
     }
     FunctionInfo updated = *existing;
+    // A stored-result path needs the completed field and variant metadata.
+    if (updated.declaration)
+      updated.referenceResultSuppliers =
+          referenceResultSuppliers(*updated.declaration, updated);
     if (relaysTask(updated))
       updated.explicitReturnBorrowOrigin = true;
     if (updated.explicitReturnBorrowOrigin) {
@@ -10047,7 +10210,8 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
     }
     FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
         updated.returnType, updated.parameterTypes, updated.ownerClass,
-        updated.staticMember, updated.intrinsic);
+        updated.staticMember, updated.intrinsic, std::nullopt, false,
+        updated.bodyDeclaration());
     // A result written `static` never elides to a parameter: only static
     // storage, which the body's global-origin inference proves, supplies it.
     const FunctionDecl *resultSyntax = updated.bodyDeclaration();
@@ -10089,7 +10253,7 @@ auto SemanticVisitor::Impl::resolveFunctionBorrowSummaries() -> void {
     updated.returnBorrowParameters = summary.parameters;
     updated.returnBorrowFields = summary.fields;
     updated.returnBorrowPlace = summary.place;
-    narrowToTypeParameterSuppliers(updated);
+    narrowToTypeParameterSuppliers(updated, updated);
     if (updated.returnBorrowOrigin == BorrowOriginKind::None &&
         implicitStaticCarrierResult(updated.returnType, updated.parameterTypes,
                                     updated.ownerClass, updated.staticMember,
@@ -10251,8 +10415,16 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
       designatedMoves.insert(transfers.begin(), transfers.end());
       Token name = owner.name;
       name.generated = true;
+      // Storing the inputs is constant whenever they are. The reversed form
+      // serves std::meta::construct, which constant evaluation does not select.
+      std::optional<Token> constexprKeyword;
+      if (!reversed) {
+        constexprKeyword = name;
+        constexprKeyword->kind = TokenKind::CONSTEXPR;
+        constexprKeyword->lexeme = "constexpr";
+      }
       auto declaration = std::make_shared<ConstructorDecl>(
-          std::nullopt, name, std::vector<GenericParameter>{},
+          std::move(constexprKeyword), name, std::vector<GenericParameter>{},
           std::move(parameters), std::nullopt, std::move(initializers),
           std::nullopt, std::make_unique<BlockStmt>(StmtList{}));
       ConstructorInfo info{.id = nextConstructorId++,
@@ -10260,7 +10432,8 @@ auto SemanticVisitor::Impl::registerDesignatedConstructors() -> void {
                            .declaration = declaration.get(),
                            .parameterTypes = std::move(types),
                            .requiredParameterCount =
-                               owner.fields.size() + (reversed ? 1 : 0)};
+                               owner.fields.size() + (reversed ? 1 : 0),
+                           .constexprConstructor = !reversed};
       if (owner.storedReference) {
         for (std::size_t i = 0; i < info.parameterTypes.size(); ++i)
           if (info.parameterTypes[i].kind == SemanticType::Reference)
@@ -11137,7 +11310,8 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
           ? FunctionReturnBorrowSummary{}
           : functionReturnBorrowSummary(
                 candidate.returnType, candidate.parameterTypes, ownerClass,
-                candidate.staticMember, candidate.record().intrinsic);
+                candidate.staticMember, candidate.record().intrinsic,
+                std::nullopt, false, &function);
   declaration->qualifiedName =
       qualifiedName(qualifiedScope, function.name().lexeme);
   declaration->namespaceScope = namespaceScope;
@@ -11288,9 +11462,12 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
         declaration->parameterTypes);
   }
   FunctionInfo projected = projectCallableDeclaration(*declaration);
-  if (declaration->syntax != nullptr)
+  if (declaration->syntax != nullptr) {
     projected.declaredStores =
         declaredStores(*declaration->syntax, declaration->ownerClass);
+    projected.storedOnlyResultParameters =
+        storedOnlyResultParameters(*declaration->syntax);
+  }
   // Blocking atomic operations share the existing transitive thread-runtime
   // requirement. Scalar atomic storage and arithmetic need no profile opt-in.
   if (unit && unit->checkedFunctions && !function.name().generated &&

@@ -179,6 +179,16 @@ int main() {
          "a valid tooling snapshot should produce a documentation index");
   expect(!projected.index.declarations.empty(),
          "the documentation index should contain public library declarations");
+  expect(std::none_of(projected.index.declarations.begin(),
+                      projected.index.declarations.end(),
+                      [](const lang::DocumentationDeclaration &entry) {
+                        return entry.package.has_value();
+                      }) &&
+             projected.index.packages.empty() &&
+             projected.index.modules.empty() &&
+             projected.index.conformances.empty() &&
+             projected.index.sources.empty(),
+         "package facts should never enter the standard-library index");
 
   const lang::DocumentationDeclaration *widget = findDeclaration(
       projected.index, "std::widget", lang::DocumentationKind::Class);

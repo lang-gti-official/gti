@@ -1,0 +1,18 @@
+// PR #521: Every returned reference has the promised lifetime.
+import std.vector;
+class View<lifetime a> {
+  std::vector<int>&<a> table;
+public:
+  View(std::vector<int>&<a> table) : table(table) {}
+  int&<a> either(int&<a> keep, int&<a> fallback) {
+    if (this.table.size() > 0u64) { return this.table[0u64]; }
+    int& result = fallback;
+    return result;
+  }
+};
+int main() {
+  std::vector<int> table{};
+  int keep = 1;
+  int fallback = 0;
+  return View<_>(table).either(keep, fallback);
+}

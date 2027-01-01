@@ -1,0 +1,25 @@
+// #1086: The same, through a reference to the base class.
+//@ check-fail
+import std.string;
+class Shape {
+public:
+  Shape() = default;
+  virtual std::string_view label() { return ""; }
+};
+class Named : public Shape {
+  mut std::string_view text = "";
+public:
+  Named(std::string_view text) { this.text = text; }
+  std::string_view label() override { return this.text; }
+};
+mut std::string_view saved = "";
+void remember(Shape& shape) { saved = shape.label(); }
+void build() {
+  std::string owner{"text"};
+  Named named{owner.view()};
+  remember(named);  //~ ERROR GTI-S2045
+}
+int main() {
+  build();
+  return saved == "text" ? 0 : 1;
+}

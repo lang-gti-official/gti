@@ -1,0 +1,7 @@
+// RULE: LC-7/LC-3
+// EXPECT: accept
+// WHY: a borrow of the referenced object's own storage is stored in the caller's view; the object is alive while the view is used (unwritten lifetimes)
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+class Flat<lifetime a> { public: int&<a> held; mut int count = 1; Flat(int&<a> r) : held(r) {} int& own() { return this.count; } };
+void f(mut View& out, Flat& p) { out = View<_>(p.own()); }
+int main() { int x = 5; int y = 6; Flat<_> p{x}; mut View<_> out{y}; f(out, p); return out.value - 1; }

@@ -1,0 +1,15 @@
+// PR #501: The object's own field is returned with the lifetime of the reference it
+// holds.
+//@ check-fail
+struct View<lifetime a> {
+  int&<a> held;
+  int own = 0;
+  View(int&<a> held) : held(held) {}
+  int& mine() { return this.own; }
+};
+int&<a> get<lifetime a>(View<a>& view) { return view.own; }  //~ ERROR GTI-S2127
+int main() {
+  int owner = 1;
+  int& r = get(View<_>(owner));  //~ ERROR GTI-S2017 //~ ERROR GTI-S2017
+  return r;
+}

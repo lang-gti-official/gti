@@ -1,0 +1,79 @@
+// A call can leave a borrow of a local's own storage in it. Returning the local
+// would move the object away from under that borrow.
+//@ check-fail
+
+class Reading<lifetime a> {
+  int&<a> value;
+
+public:
+  Reading(int&<a> value) : value(value) {}
+};
+
+class Entry<lifetime a> {
+public:
+  mut Reading<a> reading;
+  mut int number;
+  Entry(Reading<a> reading, int number) : reading(reading), number(number) {}
+};
+
+void refer_to_itself(mut Entry& entry) {
+  entry.reading = Reading(entry.number);
+}
+
+struct SelfReference {
+  SelfReference(mut Entry& entry) { entry.reading = Reading(entry.number); }
+};
+
+Entry<a> assigned<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  entry = Entry<_>(Reading<_>(y), 2);
+  refer_to_itself(entry);
+  return entry;  //~ ERROR GTI-S2017
+}
+
+Entry<a> one_branch<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  if (k) {
+    entry = Entry<_>(Reading<_>(y), 2);
+  }
+  refer_to_itself(entry);
+  return entry;  //~ ERROR GTI-S2017
+}
+
+Entry<a> copied<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  if (k) {
+    entry = Entry<_>(Reading<_>(y), 2);
+  }
+  refer_to_itself(entry);
+  mut Entry<_> copy = entry;  //~ WARN GTI-S2096
+  return copy;  //~ ERROR GTI-S2017
+}
+
+Entry<a> in_lambda<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  entry = Entry<_>(Reading<_>(y), 2);
+  auto write = [](mut Entry<_>& target) -> void {
+    target.reading = Reading<_>(target.number);
+  };
+  write(entry);
+  return entry;  //~ ERROR GTI-S2017
+}
+
+Entry<a> in_constructor<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  entry = Entry<_>(Reading<_>(y), 2);
+  SelfReference reference{entry};
+  return entry;  //~ ERROR GTI-S2017
+}
+
+Entry<a> constructor_branch<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut Entry<_> entry = Entry<_>(Reading<_>(x), 1);
+  if (k) {
+    entry = Entry<_>(Reading<_>(y), 2);
+  }
+  SelfReference reference{entry};
+  return entry;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

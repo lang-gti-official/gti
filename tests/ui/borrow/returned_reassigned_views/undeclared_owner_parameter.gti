@@ -1,0 +1,29 @@
+// What a by-value view parameter holds leaves the function only through a result
+// region that names it.
+//@ check-fail
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+View<a> parameter<lifetime a, lifetime b>(int&<a> x, View<b> other, bool k) {
+  mut View<_> view = View<_>(x);
+  if (k) {
+    view = other;
+  }
+  return view;  //~ ERROR GTI-S2085
+}
+
+View<a> first_parameter<lifetime a, lifetime b>(int&<a> x, View<b> other, bool k) {
+  mut View<_> view = other;
+  if (k) {
+    view = View<_>(x);
+  }
+  return view;  //~ ERROR GTI-S2085
+}
+
+int main() { return 0; }

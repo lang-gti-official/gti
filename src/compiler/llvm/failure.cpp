@@ -73,6 +73,8 @@ llvm::GlobalVariable *artifactTable(Session &session, const FailureTable &table,
 } // namespace
 
 Failures::Failures(Session &session) : session(session) {
+  if (session.procedural())
+    return;
   auto *i8 = llvm::Type::getInt8Ty(session.context());
   if (const auto *edit = session.options().replacement;
       edit && !edit->moved.empty()) {
@@ -301,10 +303,8 @@ llvm::Function *Failures::originator() {
   return function;
 }
 
-void Failures::originate(llvm::IRBuilder<> &ir, llvm::Value *channel,
-                         const MirInstruction &instruction,
-                         DefinedFailureOutcome outcome, llvm::Value *callerSite,
-                         llvm::Value *callerArtifact, llvm::Value *message) {
+FailureSiteId Failures::originSite(const MirInstruction &instruction,
+                                   DefinedFailureOutcome outcome) {
   FailureSiteId site = 0;
   for (std::size_t index = 0;
        index < instruction.definedFailure.localOrigins.size(); ++index)
@@ -314,6 +314,14 @@ void Failures::originate(llvm::IRBuilder<> &ir, llvm::Value *channel,
         site = instruction.localFailureSites.at(index);
   if (site == 0)
     throw std::logic_error("LLVM failure has no authorized source outcome");
+  return site;
+}
+
+void Failures::originate(llvm::IRBuilder<> &ir, llvm::Value *channel,
+                         const MirInstruction &instruction,
+                         DefinedFailureOutcome outcome, llvm::Value *callerSite,
+                         llvm::Value *callerArtifact, llvm::Value *message) {
+  const auto site = originSite(instruction, outcome);
   llvm::Value *origin = artifact_;
   llvm::Value *siteValue = ir.getInt32(site);
   if (instruction.tracksCaller) {

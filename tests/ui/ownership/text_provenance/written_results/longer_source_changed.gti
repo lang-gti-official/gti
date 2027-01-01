@@ -1,0 +1,21 @@
+// Text whose lifetime outlives the written one is a source too, and stays borrowed.
+import std.string;
+std::string_view<a> longer<lifetime a, lifetime b>(std::string_view<a> x, std::string&<b> y)
+    requires outlives<b, a> {
+  return y.view();
+}
+uint64_t first() {
+  mut std::string x{"ab"};
+  std::string y{"cd"};
+  std::string_view kept = longer(x.view(), y);
+  x.append("e");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t second() {
+  std::string x{"ab"};
+  mut std::string y{"cd"};
+  std::string_view kept = longer(x.view(), y);
+  y.append("e");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+int main() { return int(first() + second()); }
