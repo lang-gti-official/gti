@@ -3967,6 +3967,45 @@ auto SemanticVisitor::Impl::ownerlessTextOrigin(const Expr *expression) const
          symbol->ownerlessText;
 }
 
+auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
+    -> bool {
+  while (const auto *group = exprAs<Grouping>(expression))
+    expression = group->expression().get();
+  if (ownerlessTextOrigin(expression))
+    return true;
+  if (const auto *conditional = exprAs<ConditionalExpr>(expression))
+    return textWithoutOwner(conditional->thenExpression().get()) &&
+           textWithoutOwner(conditional->elseExpression().get());
+  const auto *call = exprAs<Call>(expression);
+  const auto *info =
+      call == nullptr ? nullptr : semanticModel.findExpression(*expression);
+  const auto *resolved =
+      call == nullptr ? nullptr : semanticModel.findCall(*call);
+  if (info == nullptr || resolved == nullptr ||
+      info->traits.containsBorrowedState ||
+      (info->type.kind != SemanticType::StringView &&
+       info->type.kind != SemanticType::CString) ||
+      !resolved->borrowFields.empty())
+    return false;
+  // A function whose text borrows from no input returns static text.
+  if (resolved->borrowOrigin == BorrowOriginKind::None)
+    return resolved->declaration != nullptr &&
+           !resolved->declaration->hasCLinkage();
+  if (resolved->borrowOrigin != BorrowOriginKind::Argument)
+    return false;
+  const auto suppliers = resolved->borrowArguments.empty()
+                             ? std::vector{resolved->borrowArgument}
+                             : resolved->borrowArguments;
+  return std::all_of(
+      suppliers.begin(), suppliers.end(), [&](std::size_t index) {
+        const ExprPtr *argument =
+            index < resolvedCallArgumentCount(*call, resolved)
+                ? resolvedCallArgument(*call, resolved, index)
+                : nullptr;
+        return argument != nullptr && textWithoutOwner(argument->get());
+      });
+}
+
 auto SemanticVisitor::Impl::textValueSources(const Expr *expression) const
     -> TextValueSources {
   TextValueSources sources;
@@ -4446,7 +4485,14 @@ auto SemanticVisitor::Impl::publishTextReturnResult(const Call &call,
   resolved.borrowAccess = AccessMode::ReadOnly;
   resolved.borrowArguments.clear();
   resolved.borrowFields = callee.returnBorrowFields;
-  resolved.dependentTextReturn = true;
+  // The signature is the same for every call, but text without an owner leaves
+  // the result nothing to depend on.
+  const ExprPtr *argument =
+      resolved.borrowArgument < resolvedCallArgumentCount(call, &resolved)
+          ? resolvedCallArgument(call, &resolved, resolved.borrowArgument)
+          : nullptr;
+  resolved.dependentTextReturn =
+      argument == nullptr || !textWithoutOwner(argument->get());
   semanticModel.record(call, resolved);
 }
 

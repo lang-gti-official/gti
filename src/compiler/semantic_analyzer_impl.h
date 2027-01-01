@@ -3250,6 +3250,10 @@ private:
   // holds ownerless text (`Symbol::ownerlessText`), through grouping, moves
   // and both arms of a conditional.
   [[nodiscard]] bool ownerlessTextOrigin(const Expr *expression) const;
+  // Whether the text of `expression` has no owner: it has an origin as above,
+  // or a call relays only such text. Text of a formal or of a field is not
+  // enough, because a caller can own it.
+  [[nodiscard]] bool textWithoutOwner(const Expr *expression) const;
   void noteLocalTextEscape(const ExprPtr &value, LocalTextEscapeKind kind,
                            std::string destination = {});
   void noteLocalTextFlow(const ExprPtr &value, SymbolId target);

@@ -2398,6 +2398,17 @@ mirFieldTypeThroughBases(const MirProgram &program,
            producer.borrowArguments == target.returnBorrowParameters &&
            producer.borrowFields == target.returnBorrowFields;
   };
+  // Whether the value that a call reads holds no live or expired dependency.
+  const auto holdsNothing = [&](const MirInstruction &input) {
+    if (!ownerlessInputs)
+      ownerlessInputs = deriveMirCarrierFlow(body, &program);
+    const auto held = ownerlessInputs->reads.find(input.id);
+    const auto expired = ownerlessInputs->unavailableReads.find(input.id);
+    return held != ownerlessInputs->reads.end() && held->second &&
+           held->second->empty() &&
+           expired != ownerlessInputs->unavailableReads.end() &&
+           expired->second && expired->second->empty();
+  };
   // A text relay can publish no Stored loan when every declared supplier
   // independently holds no live or expired dependency at its staged read.
   // Neither an absent loan nor an earlier expression trait proves this.
@@ -2423,16 +2434,6 @@ mirFieldTypeThroughBases(const MirProgram &program,
         producer.borrowPlace ||
         producer.borrowFields != target.returnBorrowFields)
       return false;
-    const auto holdsNothing = [&](const MirInstruction &input) {
-      if (!ownerlessInputs)
-        ownerlessInputs = deriveMirCarrierFlow(body, &program);
-      const auto held = ownerlessInputs->reads.find(input.id);
-      const auto expired = ownerlessInputs->unavailableReads.find(input.id);
-      return held != ownerlessInputs->reads.end() && held->second &&
-             held->second->empty() &&
-             expired != ownerlessInputs->unavailableReads.end() &&
-             expired->second && expired->second->empty();
-    };
     const auto &fields = target.returnBorrowFields;
     if (target.returnBorrowOrigin == BorrowOriginKind::Receiver) {
       const auto *input =
@@ -2473,6 +2474,36 @@ mirFieldTypeThroughBases(const MirProgram &program,
         return false;
     }
     return true;
+  };
+  // So can a call whose result holds the text of one argument in a field or a
+  // payload.
+  const auto ownerlessCarrierProducer = [&](const MirInstruction &producer,
+                                            const MirFunctionInstance &target) {
+    if (producer.kind != MirInstructionKind::Call ||
+        producer.dispatch != CallDispatch::Static || producer.loan ||
+        producer.functionTarget != target.id ||
+        !program.definedFunction(target) ||
+        !dependentTextReturnSummary(program, target) ||
+        producer.info.type != target.returnType ||
+        producer.info.traits.containsBorrowedState ||
+        producer.borrowOrigin != target.returnBorrowOrigin ||
+        producer.borrowArgument != target.returnBorrowParameter ||
+        producer.borrowFields != target.returnBorrowFields ||
+        producer.borrowArgument >= producer.operands.size() ||
+        producer.borrowArgument >= producer.parameterTypes.size() ||
+        producer.operands[producer.borrowArgument].kind !=
+            MirOperandKind::Value)
+      return false;
+    const auto kind = producer.parameterTypes[producer.borrowArgument].kind;
+    const auto *input =
+        definitionFor(body, producer.operands[producer.borrowArgument].value);
+    return (kind == SemanticType::StringView ||
+            kind == SemanticType::CString) &&
+           input && input->kind == MirInstructionKind::CallInput &&
+           input->callSite == producer.callSite &&
+           input->callInputRole == MirCallInputRole::Argument &&
+           input->callInputIndex == producer.borrowArgument &&
+           holdsNothing(*input);
   };
   for (const MirBlock &block : body.blocks) {
     for (const MirInstruction &instruction : block.instructions) {
@@ -2776,7 +2807,8 @@ mirFieldTypeThroughBases(const MirProgram &program,
                               ? producer->dispatch == targetDispatch
                               : !target->virtualMethod &&
                                     producer->dispatch == CallDispatch::Static)
-                   : target->returnBorrowOrigin == BorrowOriginKind::None);
+                   : target->returnBorrowOrigin == BorrowOriginKind::None ||
+                         ownerlessCarrierProducer(*producer, *target));
           if (producer->lambdaTarget && !producer->functionTarget) {
             const MirLambdaInstance *lambda =
                 program.findLambda(*producer->lambdaTarget);
@@ -3194,6 +3226,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
                target->returnType == argumentPlace->type &&
                (target->returnBorrowOrigin == BorrowOriginKind::None ||
                 retainedCarrier || ownerlessTextProducer(*producer, *target) ||
+                ownerlessCarrierProducer(*producer, *target) ||
                 callerTextProducer(*producer, *target) ||
                 followedTextProducer(*producer, *target) ||
                 // Loan flow keeps what a container's elements borrow live
@@ -6114,6 +6147,43 @@ projectedMirType(const MirProgram &program, SemanticType current,
           }
           return true;
         }();
+        // A value that holds the text of one argument depends on nothing if
+        // that text has no owner when the call reads it.
+        const bool ownerlessCarrierResult = [&] {
+          if (instruction.kind != MirInstructionKind::Call ||
+              instruction.dispatch != CallDispatch::Static ||
+              !instruction.functionTarget ||
+              instruction.info.traits.containsBorrowedState ||
+              instruction.dependentTextPublication ||
+              instruction.borrowOrigin != BorrowOriginKind::Argument ||
+              instruction.borrowAccess != AccessMode::ReadOnly ||
+              instruction.borrowPlace || !instruction.borrowArguments.empty() ||
+              instruction.borrowArgument >= instruction.parameterTypes.size())
+            return false;
+          const auto *target =
+              program.findFunctionInstance(*instruction.functionTarget);
+          const auto kind =
+              instruction.parameterTypes[instruction.borrowArgument].kind;
+          if (!target || !program.definedFunction(*target) ||
+              !dependentTextReturnSummary(program, *target) ||
+              (kind != SemanticType::StringView &&
+               kind != SemanticType::CString) ||
+              !argumentInput ||
+              argumentInput->kind != MirInstructionKind::CallInput ||
+              argumentInput->callInputRole != MirCallInputRole::Argument ||
+              argumentInput->callInputIndex != instruction.borrowArgument ||
+              argumentInput->info.traits.containsBorrowedState)
+            return false;
+          if (!carriedValues)
+            carriedValues = carrierAnalysis.flow(body);
+          const auto read = carriedValues->reads.find(argumentInput->id);
+          const auto expired =
+              carriedValues->unavailableReads.find(argumentInput->id);
+          return read != carriedValues->reads.end() && read->second &&
+                 read->second->empty() &&
+                 expired != carriedValues->unavailableReads.end() &&
+                 expired->second && expired->second->empty();
+        }();
         // RFC 0003 M6: a by-value formal of this function moved or copied
         // into a call. When no loan of this body is carried by it, it holds
         // only what its caller handed it, which outlives the body.
@@ -6242,7 +6312,8 @@ projectedMirType(const MirProgram &program, SemanticType current,
           return true;
         }();
         if (ownerlessTextResult || ownerlessFieldResult || formalFieldResult ||
-            ownerlessArrayResult || ownerlessOpaqueResult) {
+            ownerlessArrayResult || ownerlessCarrierResult ||
+            ownerlessOpaqueResult) {
           continue;
         }
         return verificationFailure(
