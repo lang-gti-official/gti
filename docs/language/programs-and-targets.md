@@ -186,6 +186,55 @@ diagnostics. See the [standard-library contract](standard-library.md) for exact
 type and borrowing boundaries.
 See [`examples/annotated-tests`](../../examples/annotated-tests/README.md).
 
+### Experimental environment availability
+
+On the RFC 0022 experimental compiler, a project target's `environment`
+selects the role available to this compilation. Both the explicit target
+command and a preset selecting that target use the target's role. A feature
+and a configuration flag cannot alter it.
+
+A root package may use `[[environment("name", ...)]]` on a module header,
+namespace block, function, or named type declaration. Declare the roles on
+targets in that package's manifest. Each annotation requires at least one
+distinct nonempty string literal. Role names are case-sensitive. An annotation
+may follow `export`, or precede `export` at the beginning of the declaration.
+
+```gti
+export [[environment("server", "worker")]] namespace jobs {
+  int process(int job) { return job + 1; }
+
+  [[environment("server")]]
+  int schedule(int job) { return process(job); }
+}
+```
+
+The list in an attribute is a set of alternatives. Restrictions from
+enclosing declarations intersect with that set. An unannotated member inherits
+its scope's restriction. A restriction on one block of a reopened namespace
+does not restrict the other blocks. A module implementation inherits its
+interface's restriction and any written module restriction must agree with
+that interface. Matching declarations and definitions must have the same
+effective restriction.
+
+The frontend checks attributes in every loaded declaration selected by
+ordinary configuration. Empty intersections, unknown names and annotations
+without a role-bearing project target are errors. Declarations excluded by
+the selected role participate in no type or overload lookup, reflection,
+instantiation, or native emission. For example, a worker can call
+`jobs::process` but calling `jobs::schedule` reports that the function is
+unavailable in the worker environment. Ordinary lookup and ownership rules
+apply to each available declaration.
+
+An active import of an unavailable module is an error. A function attribute
+does not affect an import at file scope. Group role-specific imports into
+separate units or guard them using the ordinary configuration directives
+where import syntax permits them. A check of one role does not validate the
+bodies of declarations excluded from that role.
+
+Environment annotations describe availability. Libraries implementing remote
+calls still need an explicit interface and transport. Capability policies in
+the build plan check package dependencies independently.
+
 ## 6.2 Target And Configuration Selection
 
 `#if`, `#elif`, and `#else` select declarations, class members, or block items

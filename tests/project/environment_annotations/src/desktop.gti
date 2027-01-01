@@ -1,0 +1,11 @@
+import shared;
+import std.meta;
+
+int main() {
+  Window window{};
+  mut int reflected = 0;
+  constexpr for (auto method : std::meta::methods_of<Source>()) {
+    reflected += method.name() == "desktop_method" ? 1 : 100;
+  }
+  return choose(4) + window.dimensions() + reflected == 8 ? 0 : 1;
+}

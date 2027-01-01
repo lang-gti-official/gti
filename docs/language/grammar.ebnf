@@ -85,7 +85,18 @@ source-file            = [ module-declaration ]
                          { import-declaration | declaration }
                          END_OF_FILE ;
 
-module-declaration     = [ "export" ] "module" module-name ";" ;
+module-declaration     = [ module-declaration-prefix ] "module" module-name ";" ;
+module-declaration-prefix
+                       = "export" [ environment-attribute ]
+                       | environment-attribute [ "export" ] ;
+
+environment-attribute  = "[[" "environment" "(" STRING_LITERAL
+                         { "," STRING_LITERAL } ")" "]]" ;
+environment-declaration
+                       = environment-attribute [ "export" ]
+                         ( namespace-declaration | type-alias-declaration
+                         | class-declaration | enum-declaration
+                         | function-declaration | out-of-class-method-definition ) ;
 module-name            = IDENTIFIER { "." IDENTIFIER } ;
 (* Every module-header component and every import component after the first
    may be spelled `async` (async-as-identifier above). *)
@@ -118,6 +129,7 @@ program                = { declaration } END_OF_FILE ;
 
 declaration            = conditional-declaration
                        | export-declaration
+                       | environment-declaration
                        | configuration-directive
                        | compile-error-directive
                        | static-assert-declaration
@@ -574,6 +586,9 @@ base-clause            = ":" base-specifier { "," base-specifier } ;
 base-specifier         = [ "public" | "protected" | "private" ] base-type ;
 
 class-member           = conditional-class-members
+                       | environment-attribute
+                         ( nested-class-declaration | type-alias-declaration
+                         | operator-declaration | method-declaration )
                        | nested-class-declaration
                        | configuration-directive
                        | compile-error-directive

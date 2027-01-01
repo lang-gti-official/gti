@@ -14873,7 +14873,9 @@ auto SemanticVisitor::Impl::visitQualifiedNameExpr(const QualifiedName &expr)
                  "Instance member '" + expr.name().last().lexeme +
                      "' requires an object.",
                  "GTI-S2039");
-        } else {
+        } else if (!reportEnvironmentUnavailable(expr.name().last(),
+                                                 pathSpelling(expr.name()),
+                                                 owner.sourceUnit)) {
           report(expr.name().last(),
                  "Unknown static member '" + expr.name().last().lexeme +
                      "' on '" + owner.name.lexeme + "'.",
@@ -14893,7 +14895,9 @@ auto SemanticVisitor::Impl::visitQualifiedNameExpr(const QualifiedName &expr)
       }
     }
     if (!reportInvisibleSymbol(expr.name().last(), pathSpelling(expr.name()),
-                               resolveQualifiedGlobally(expr.name()))) {
+                               resolveQualifiedGlobally(expr.name())) &&
+        !reportEnvironmentUnavailable(expr.name().last(),
+                                      pathSpelling(expr.name()))) {
       report(expr.name().last(),
              "Undefined qualified name '" + pathSpelling(expr.name()) + "'.");
       diagnostics.back().missingIncludeName = expr.name().last().lexeme;
@@ -15725,7 +15729,8 @@ auto SemanticVisitor::Impl::visitVariableExpr(const Variable &expr) -> void {
             "std::meta::is_same<" +
             expr.name().lexeme + ", U>().");
         diagnostics.emplace_back(std::move(diagnostic));
-      } else {
+      } else if (!reportEnvironmentUnavailable(expr.name(),
+                                               expr.name().lexeme)) {
         report(expr.name(), "Undefined name '" + expr.name().lexeme + "'.",
                "GTI-S2001");
         suggestVisibleLocalName(expr.name(), diagnostics.back());

@@ -342,6 +342,33 @@
     "arguments": 2
   },
   {
+    "id": "InvalidEnvironmentRestriction",
+    "code": "GTI-S2146",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "environment",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "UnavailableEnvironmentDeclaration",
+    "code": "GTI-S2147",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "environment",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "EnvironmentRedeclarationMismatch",
+    "code": "GTI-S2148",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "environment",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

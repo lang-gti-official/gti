@@ -7830,6 +7830,53 @@ auto SemanticVisitor::Impl::reportInvisibleDeclaration(
   return true;
 }
 
+bool SemanticVisitor::Impl::reportEnvironmentUnavailable(
+    const Token &use, std::string_view name, SourceUnitId onlyUnit) {
+  if (!sourceGraph || sourceGraph->selectedEnvironment().empty())
+    return false;
+  const SourceUnitId requester = sourceUnitFor(use);
+  const EnvironmentDeclaration *found = nullptr;
+  for (std::size_t depth = currentNamespace.size() + 1; depth != 0; --depth) {
+    const auto qualified = qualifiedName(currentNamespace, depth - 1, name);
+    for (const auto &unit : sourceGraph->sourceUnits()) {
+      if ((onlyUnit && unit.id != onlyUnit) ||
+          !sourceGraph->isVisible(requester, unit.id))
+        continue;
+      const bool local =
+          requester == unit.id || sourceGraph->sameModule(requester, unit.id);
+      for (const auto &entry : unit.environmentDeclarations) {
+        if (!entry.available && entry.name == qualified &&
+            (local || entry.exported)) {
+          found = &entry;
+          break;
+        }
+      }
+      if (found)
+        break;
+    }
+    if (found)
+      break;
+  }
+  if (!found)
+    return false;
+  auto diagnostic = makeDiagnostic(
+      DiagnosticId::UnavailableEnvironmentDeclaration, use,
+      {"'" + std::string(name) + "' is unavailable in environment '" +
+       sourceGraph->selectedEnvironment() + "'."});
+  std::string required;
+  for (const auto &role : found->roles) {
+    if (!required.empty())
+      required += ", ";
+    required += "'" + role + "'";
+  }
+  diagnostic.related.push_back(
+      {found->restriction, "The declaration requires " + required + "."});
+  if (found->declaration != found->restriction)
+    diagnostic.related.push_back({found->declaration, "Declaration is here."});
+  diagnostics.push_back(std::move(diagnostic));
+  return true;
+}
+
 auto SemanticVisitor::Impl::reportInvisibleSymbol(const Token &use,
                                                   std::string name,
                                                   const Symbol *symbol)
@@ -9827,6 +9874,16 @@ auto SemanticVisitor::Impl::resolveMember(const SemanticType &objectType,
 
   const MemberInfo *member = findMember(objectType, name);
   if (member == nullptr) {
+    std::string qualified = owner->name.lexeme + "::" + name.lexeme;
+    for (ClassId parent = owner->enclosingClass; parent != 0;) {
+      const auto &outer = classInfo(parent);
+      qualified = outer.name.lexeme + "::" + qualified;
+      parent = outer.enclosingClass;
+    }
+    if (reportEnvironmentUnavailable(
+            name, qualifiedName(owner->namespaceScope, qualified),
+            owner->sourceUnit))
+      return nullptr;
     report(name, "Unknown member '" + name.lexeme + "' on '" +
                      owner->name.lexeme + "'.");
     if (fieldAccess && !owner->compilerPrivate &&

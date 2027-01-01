@@ -1,4 +1,6 @@
 #include "gti/frontend.h"
+
+#include "environment_projection.h"
 #include "gti/ast_clone.h"
 #include "gti/background_release.h"
 #include "gti/instance_identities.h"
@@ -2032,6 +2034,17 @@ std::string syntaxCacheContext(const FrontendOptions &options) {
           targetEndiannessName(options.target.dataLayout.endianness())) +
       '\n' + std::to_string(options.target.dataLayout.pointerWidthBits());
   result += "\nbuild:" + options.target.build.key();
+  const auto environmentField = [&](std::string_view label,
+                                    std::string_view value) {
+    result += "\n" + std::string(label) + std::to_string(value.size()) + ":";
+    result += value;
+  };
+  if (!options.environment.selected.empty())
+    environmentField("environment:", options.environment.selected);
+  auto vocabulary = options.environment.vocabulary;
+  std::ranges::sort(vocabulary);
+  for (const auto &role : vocabulary)
+    environmentField("environment-name:", role);
   result += "\nsource-debug:";
   result += sourceDebugProfileName(options.sourceDebugProfile);
   for (const std::string &flag : flags) {
@@ -2624,6 +2637,24 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
     macroStore = nullptr;
   const bool proofInputs =
       macroProofAccess() && options.reuseConstantEvaluations;
+  result.sourceGraph.setSelectedEnvironment(options.environment.selected);
+  const auto environmentDiagnosticStart = result.diagnostics.size();
+  const auto moduleRestrictions = environmentModuleRestrictions(
+      result.sourceGraph, options.environment, result.diagnostics);
+  result.environmentValid =
+      result.diagnostics.size() == environmentDiagnosticStart;
+  const auto *root =
+      result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+  const auto ownsUnit = [&](const SourceUnit &unit) {
+    return root && unit.role == SourceUnitRole::Application &&
+           root->packageIdentity == unit.packageIdentity;
+  };
+  const auto hasEnvironmentSyntax = [](std::span<const Token> tokens) {
+    for (std::size_t i = 0; i + 2 < tokens.size(); ++i)
+      if (startsEnvironmentAttribute(tokens.subspan(i)))
+        return true;
+    return false;
+  };
   const auto parseStart = std::chrono::steady_clock::now();
   {
     const PhaseTimeScope timeScope("gti-parse");
@@ -2649,8 +2680,10 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
       if (macroStore || proofInputs)
         row.sourceKey = mir_detail::stagedSourceKey(*unit, *source);
       if (!options.cache && options.bodyStore && !unit->compiledTemplate &&
-          unit->embeddedFiles.empty() && unit->tokens &&
-          source->size() <= compiledTemplateSyntaxLimit &&
+          options.environment.selected.empty() &&
+          !moduleRestrictions.contains(unit->id) && unit->tokens &&
+          !hasEnvironmentSyntax(*unit->tokens) && unit->embeddedFiles.empty() &&
+          unit->tokens && source->size() <= compiledTemplateSyntaxLimit &&
           !options.completionOffset && result.sourceValid) {
         row.bodyKey = options.bodyStore->keyFor(*unit, *source);
         if (!row.bodyKey.empty())
@@ -2679,8 +2712,31 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
                                           !hasMacroInvocation(*unit->tokens);
       StmtList unitDeclarations;
       const auto dependencyDigest = dependencyDigests.find(unitId);
+      const bool owned = ownsUnit(*unit);
+      const auto module = moduleRestrictions.find(unitId);
+      const auto restriction =
+          module == moduleRestrictions.end()
+              ? EnvironmentModuleRestriction{nullptr, owned}
+              : module->second;
+      std::string unitSyntaxContext = syntaxContext;
+      if (owned)
+        unitSyntaxContext += "\nenvironment-owner:root";
+      if (restriction.attribute) {
+        const auto &attribute = *restriction.attribute;
+        const auto source = attribute.name.source.text();
+        unitSyntaxContext +=
+            "\nmodule-environment:" + std::to_string(source.size()) + ":" +
+            source + ":" + std::to_string(attribute.name.position) + ":" +
+            std::to_string(attribute.name.line);
+        for (const auto &role : attribute.roles) {
+          const auto &name = std::get<std::string>(role.literal);
+          unitSyntaxContext += ":" + std::to_string(name.size()) + ":" + name +
+                               ":" + std::to_string(role.position) + ":" +
+                               std::to_string(role.line);
+        }
+      }
       const FrontendUnitCacheKey key =
-          unitCacheKey(options, *unit, syntaxContext,
+          unitCacheKey(options, *unit, unitSyntaxContext,
                        dependencyDigest == dependencyDigests.end()
                            ? 0
                            : dependencyDigest->second);
@@ -2707,8 +2763,12 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
           unit->tokens.reset();
         }
       }
+      EnvironmentProjection projection;
       if (cached) {
         unitDeclarations = std::move(cached->declarations);
+        projection = {std::move(cached->environmentDeclarations),
+                      std::move(cached->environmentInactiveSpans),
+                      std::move(cached->environmentDiagnostics)};
         unit->lifetimeNames = cached->lifetimeNames;
         if (cached->completionContext) {
           result.syntaxCompletion = cached->completionContext;
@@ -2748,6 +2808,10 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
         if (recipe)
           unit->stagedMacroCallsKnownAbsent = !unit->compiledScalarInterface &&
                                               !hasMacroInvocation(parserTokens);
+        const bool projectRoles =
+            restriction.attribute ||
+            (owned && !options.environment.selected.empty()) ||
+            hasEnvironmentSyntax(parserTokens);
         Parser parser(std::move(parserTokens),
                       source ? std::string_view(*source) : std::string_view{});
         const std::size_t parseErrorLimit =
@@ -2812,17 +2876,32 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
             unitDeclarations.begin(),
             std::make_move_iterator(embeddedDeclarations.begin()),
             std::make_move_iterator(embeddedDeclarations.end()));
+        if (projectRoles && !parser.hadError()) {
+          projection = projectEnvironment(unitDeclarations, restriction,
+                                          options.environment, options.target);
+        }
         if (options.cache && !unit->compiledTemplate &&
             !errorLimitReached(parser.errors(), parseErrorLimit)) {
           options.cache->storeParsed(
               key, estimatedInputBytes,
               {.declarations = unitDeclarations,
+               .environmentDeclarations = projection.declarations,
+               .environmentInactiveSpans = projection.inactiveSpans,
+               .environmentDiagnostics = projection.diagnostics,
                .diagnostics = parser.errors(),
                .hadError = parser.hadError(),
                .completionContext = parser.completionContext(),
                .lifetimeNames = unit->lifetimeNames});
         }
       }
+      unit->environmentDeclarations = std::move(projection.declarations);
+      unit->inactiveSpans.insert(unit->inactiveSpans.end(),
+                                 projection.inactiveSpans.begin(),
+                                 projection.inactiveSpans.end());
+      std::ranges::sort(unit->inactiveSpans, {}, &SourceSpan::start);
+      if (!projection.diagnostics.empty())
+        result.environmentValid = false;
+      append(result.diagnostics, projection.diagnostics);
       if (definitionTokens && unit->stagedMacroCallsKnownAbsent)
         mir_detail::stagedMacroDefinitions(*unit, *bodySource,
                                            *definitionTokens, unitDeclarations);
@@ -2849,6 +2928,12 @@ FrontendResult Frontend::finishAnalysis(const std::filesystem::path &entryPath,
         std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - parseStart)
             .count());
+  }
+  if (!options.environment.selected.empty()) {
+    const auto before = result.diagnostics.size();
+    checkEnvironmentRedeclarations(result.sourceGraph, result.diagnostics);
+    result.environmentValid =
+        result.environmentValid && result.diagnostics.size() == before;
   }
   result.program = Program(std::move(declarations));
   if (result.editedLookup) {
@@ -3354,6 +3439,7 @@ Frontend::checkExpanded(const std::filesystem::path &entryPath,
         result.cancelled = true;
         return result;
       }
+      result.semanticValid = result.semanticValid && result.environmentValid;
       if (result.semanticValid) {
         result.semanticValid =
             semantic.applyProgramRequest(result.program, options.program);

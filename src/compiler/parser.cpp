@@ -327,6 +327,8 @@ private:
       return nullptr;
     StmtPtr entry = program.declarations().front();
     static_cast<FunctionDecl &>(*entry).markAsyncProgramEntry();
+    if (main->environmentAttribute())
+      entry->setEnvironmentAttribute(*main->environmentAttribute());
     return entry;
   }
 
@@ -404,7 +406,40 @@ private:
     return result;
   }
 
+  [[nodiscard]] bool atEnvironmentAttribute() const {
+    return startsEnvironmentAttribute(std::span(tokens).subspan(current));
+  }
+
+  StmtPtr environmentDeclaration(ItemContext context, StmtList &usingMembers) {
+    const auto nesting = enterNesting(peek());
+    std::size_t failure = 0;
+    const char *message = nullptr;
+    auto parsed = parseEnvironmentAttribute(std::span(tokens).subspan(current),
+                                            failure, message);
+    if (!parsed)
+      throw error(peekAt(failure), message);
+    current += parsed->tokenEnd;
+    StmtPtr result = itemWithoutExtent(context, usingMembers);
+    const Token &name = parsed->attribute.name;
+    if (result->environmentAttribute())
+      throw error(name, "A declaration cannot repeat '[[environment]]'.");
+    switch (result->stmtKind()) {
+    case StmtKind::NamespaceDecl:
+    case StmtKind::FunctionDecl:
+    case StmtKind::ClassDecl:
+    case StmtKind::EnumDecl:
+    case StmtKind::TypeAliasDecl:
+      result->setEnvironmentAttribute(std::move(parsed->attribute));
+      return result;
+    default:
+      throw error(name, "'[[environment]]' requires a module, namespace, "
+                        "function, or named type declaration.");
+    }
+  }
+
   StmtPtr declarationWithoutExtent(StmtList &usingMembers) {
+    if (atEnvironmentAttribute())
+      return environmentDeclaration(ItemContext::Declaration, usingMembers);
     if (const std::optional<std::size_t> offset = misplacedExportOffset()) {
       // Recover as though 'export' had been written first, so tooling keeps
       // the exported declaration while the syntax error prevents generation.
@@ -3684,6 +3719,9 @@ private:
     if (context == ItemContext::Declaration) {
       return declarationWithoutExtent(usingMembers);
     }
+    if (context != ItemContext::ClassMember && atEnvironmentAttribute())
+      throw error(peekAt(2),
+                  "'[[environment]]' is only allowed on declarations.");
     if (match({TokenKind::HASH_MACRO})) {
       throw error(previous(), "Typed macros are limited to namespace scope.");
     }
@@ -3732,6 +3770,8 @@ private:
     }
 
     if (context == ItemContext::ClassMember) {
+      if (atEnvironmentAttribute())
+        return environmentDeclaration(context, usingMembers);
       if (check(TokenKind::LEFT_BRACKET) &&
           peekAt(1).kind == TokenKind::LEFT_BRACKET) {
         return bracketAttributedDeclaration(LanguageLinkage::Gti);

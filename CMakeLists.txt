@@ -646,6 +646,7 @@ add_library(
   "src/compiler/build_inputs.cpp"
   "src/compiler/diagnostic.cpp"
   "src/compiler/documentation.cpp"
+  "src/compiler/environment.cpp"
   "src/compiler/executable_path.cpp"
   "src/compiler/failure_metadata.cpp"
   "src/compiler/format_config.cpp"

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/diagnostic.h"
+#include "gti/environment.h"
 #include "gti/token.h"
 #include <span>
 #include <string_view>
@@ -48,24 +49,36 @@ struct ModuleHeader {
   SourceSpan span;
   bool interface = false;
   std::size_t tokenEnd = 0;
+  std::optional<EnvironmentAttribute> environment;
 };
-
-[[nodiscard]] inline bool
-startsModuleDeclaration(std::span<const Token> tokens) {
-  return !tokens.empty() &&
-         (tokens[0].kind == TokenKind::MODULE ||
-          (tokens.size() > 1 && tokens[0].kind == TokenKind::EXPORT &&
-           tokens[1].kind == TokenKind::MODULE));
-}
 
 // Shared by source loading and project discovery; neither invents a second
 // interpretation of a module's spelling or leading declaration.
 [[nodiscard]] inline std::optional<ModuleHeader>
 parseModuleHeader(std::span<const Token> tokens) {
-  if (tokens.size() < 3 || !startsModuleDeclaration(tokens))
+  std::size_t first = 0;
+  bool interface = !tokens.empty() && tokens[0].kind == TokenKind::EXPORT;
+  if (interface)
+    ++first;
+  std::optional<EnvironmentAttribute> environment;
+  if (startsEnvironmentAttribute(tokens.subspan(first))) {
+    std::size_t failure = 0;
+    const char *message = nullptr;
+    auto parsed =
+        parseEnvironmentAttribute(tokens.subspan(first), failure, message);
+    if (!parsed)
+      return std::nullopt;
+    environment = std::move(parsed->attribute);
+    first += parsed->tokenEnd;
+    if (!interface && first < tokens.size() &&
+        tokens[first].kind == TokenKind::EXPORT) {
+      interface = true;
+      ++first;
+    }
+  }
+  if (first >= tokens.size() || tokens[first].kind != TokenKind::MODULE)
     return std::nullopt;
-  const bool interface = tokens[0].kind == TokenKind::EXPORT;
-  const std::size_t first = interface ? 2 : 1;
+  ++first;
   std::size_t at = first;
   std::string name;
   while (at < tokens.size() && tokens[at].kind == TokenKind::IDENTIFIER) {
@@ -88,7 +101,20 @@ parseModuleHeader(std::span<const Token> tokens) {
                        tokens[at - 1].position + tokens[at - 1].lexeme.size(),
                        tokens[first].line},
                       interface,
-                      at + 1};
+                      at + 1,
+                      std::move(environment)};
+}
+
+[[nodiscard]] inline bool
+startsModuleDeclaration(std::span<const Token> tokens) {
+  if (tokens.empty())
+    return false;
+  if (tokens[0].kind == TokenKind::MODULE)
+    return true;
+  if (tokens.size() > 1 && tokens[0].kind == TokenKind::EXPORT &&
+      tokens[1].kind == TokenKind::MODULE)
+    return true;
+  return parseModuleHeader(tokens).has_value();
 }
 
 } // namespace lang

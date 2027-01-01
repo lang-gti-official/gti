@@ -1,0 +1,2 @@
+import shared;
+int main() { return server_only(); }

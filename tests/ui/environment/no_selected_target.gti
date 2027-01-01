@@ -1,0 +1,3 @@
+// Direct analysis requires a role-bearing project target when it reads an annotation.
+[[environment("desktop")]] int view() { return 1; } //~ ERROR GTI-S2146
+int main() { return 0; }

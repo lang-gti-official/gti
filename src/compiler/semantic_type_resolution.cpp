@@ -5428,6 +5428,8 @@ auto SemanticVisitor::Impl::validateType(const TypeRef &type,
       }
     }
     const std::string spelling = pathSpelling(type.name);
+    if (reportEnvironmentUnavailable(type.name.last(), spelling))
+      return;
     report(type.name.last(), "Unknown type '" + spelling + "'.");
     diagnostics.back().missingIncludeName = type.name.last().lexeme;
     return;

@@ -1,0 +1,51 @@
+manifest-version = 1
+
+[package]
+name = "environment-annotations"
+version = "0.1.0"
+
+[targets.desktop]
+kind = "executable"
+root = "src/desktop.gti"
+environment = "desktop"
+
+[targets.server]
+kind = "executable"
+root = "src/server.gti"
+environment = "server"
+
+[targets.worker]
+kind = "executable"
+root = "src/worker.gti"
+environment = "worker"
+
+[targets.invalid_call]
+kind = "executable"
+root = "src/invalid_call.gti"
+environment = "desktop"
+
+[targets.invalid_narrowing]
+kind = "executable"
+root = "src/invalid_narrowing.gti"
+environment = "desktop"
+
+[targets.invalid_import]
+kind = "executable"
+root = "src/invalid_import.gti"
+environment = "desktop"
+
+[targets.invalid_alias]
+kind = "executable"
+root = "src/invalid_alias.gti"
+environment = "desktop"
+
+[targets.invalid_generic]
+kind = "executable"
+root = "src/invalid_generic.gti"
+environment = "desktop"
+
+[environments.desktop]
+target = "desktop"
+
+[environments.server]
+target = "server"

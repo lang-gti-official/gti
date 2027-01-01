@@ -1,0 +1,7 @@
+import private_api;
+import shared;
+
+int main() {
+  return server_only() + jobs::schedule() + identity<int>(4)
+             + private_api_value() == 21 && choose(1.0f32) == 1.0f32 ? 0 : 1;
+}

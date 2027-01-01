@@ -1,0 +1,3 @@
+// The parser checks annotations before declaration availability can be selected.
+//@ parse-fail
+[[environment(1)]] void run(); //~ ERROR GTI-P0001

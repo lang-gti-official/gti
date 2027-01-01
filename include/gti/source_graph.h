@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/compiled_interface_names.h"
+#include "gti/environment.h"
 #include "gti/macro_inputs.h"
 #include "gti/region_relations.h"
 #include "gti/source_owner.h"
@@ -220,6 +221,8 @@ struct SourceUnit {
   std::optional<SourceSpan> moduleDeclarationSpan;
   std::optional<Token> implementationDeclaration;
   std::optional<SourceSpan> implementationDeclarationSpan;
+  std::optional<EnvironmentAttribute> moduleEnvironment;
+  std::vector<EnvironmentDeclaration> environmentDeclarations;
   // True only when the current parser inputs and any restored bodies
   // establish no explicit macro invocation sites in this unit.
   bool stagedMacroCallsKnownAbsent = false;
@@ -288,6 +291,12 @@ struct SourceImplementation {
 class SourceGraph {
 public:
   [[nodiscard]] SourceUnitId entryUnit() const;
+  [[nodiscard]] const std::string &selectedEnvironment() const {
+    return selectedEnvironmentName;
+  }
+  void setSelectedEnvironment(std::string name) {
+    selectedEnvironmentName = std::move(name);
+  }
   [[nodiscard]] const std::vector<SourceUnit> &sourceUnits() const;
   [[nodiscard]] const std::vector<SourceModule> &sourceModules() const;
   [[nodiscard]] const SourceModule *findModule(ModuleId id) const;
@@ -386,6 +395,7 @@ private:
   [[nodiscard]] bool hasDependencyPath(SourceUnitId source,
                                        SourceUnitId target) const;
 
+  std::string selectedEnvironmentName;
   std::vector<SourceUnit> units;
   std::vector<SourceModule> modules;
   std::vector<SourceImport> sourceImports;

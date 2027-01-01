@@ -1,0 +1,7 @@
+[[environment("server")]]
+namespace production {
+  [[environment("desktop")]]
+  int invalid() { return 1; }
+}
+
+int main() { return 0; }

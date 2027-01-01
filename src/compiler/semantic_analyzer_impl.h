@@ -7598,6 +7598,9 @@ private:
                                   const Token &declaration,
                                   SourceUnitId declarationUnit);
 
+  bool reportEnvironmentUnavailable(const Token &use, std::string_view name,
+                                    SourceUnitId onlyUnit = 0);
+
   bool reportInvisibleSymbol(const Token &use, std::string name,
                              const Symbol *symbol);
 

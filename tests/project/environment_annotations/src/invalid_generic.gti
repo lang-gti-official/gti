@@ -1,0 +1,7 @@
+[[environment("desktop")]]
+T identity<T>(T value) { return value; }
+
+[[environment("server")]]
+U identity<U>(U value) { return value; }
+
+int main() { return identity<int>(0); }

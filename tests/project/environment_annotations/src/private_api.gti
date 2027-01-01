@@ -1,0 +1,2 @@
+export [[environment("server")]] module private_api;
+export int private_api_value();

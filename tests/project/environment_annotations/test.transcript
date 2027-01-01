@@ -1,0 +1,24 @@
+// Each plan selects declarations before overload resolution, reflection and emission.
+$ gti run --environment desktop
+$ gti run server
+$ gti run worker
+$ gti check invalid_call
+? 65
+stderr: GTI-S2147
+stderr: server_only
+$ gti check invalid_narrowing
+? 65
+stderr: GTI-S2146
+stderr: no environment in common
+$ gti check invalid_import
+? 65
+stderr: GTI-S2147
+stderr: private_api
+$ gti check invalid_alias
+? 65
+stderr: GTI-S2148
+stderr: choose
+$ gti check invalid_generic
+? 65
+stderr: GTI-S2148
+stderr: identity
