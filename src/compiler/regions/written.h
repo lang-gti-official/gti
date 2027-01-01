@@ -26,6 +26,9 @@ struct BodyWrites {
   std::unordered_map<const Expr *,
                      std::vector<std::pair<std::size_t, GenericParameterId>>>
       forwarded;
+  // The type arguments of calls that write no lifetime and name a type
+  // parameter of this body.
+  std::unordered_map<const Expr *, std::vector<RegionType>> open;
   // Expressions that write something which nobody can describe.
   std::unordered_set<const Expr *> unknown;
   // The types and names whose meaning is known, by their place in the source.

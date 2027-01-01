@@ -351,6 +351,10 @@ struct WrittenRegions {
   // A bare type parameter can carry slots even when no lifetime was
   // written. Its identity is evidence only at a matching concrete call.
   std::vector<std::pair<std::size_t, GenericParameterId>> forwarded;
+  // All type arguments of a call that writes no lifetime, if one of them has a
+  // type parameter anywhere inside. Evidence only, like `forwarded`. One that
+  // is computed from other types is `Unknown`.
+  std::vector<RegionType> open;
   // As for a local.
   std::vector<SchemeOutlives> bounds;
   std::optional<std::string> incomplete;

@@ -1,7 +1,8 @@
-// A downcast compares types without lifetimes. With the check in force a
-// closure that captures a callable for text has no type identity, which also
-// refuses valid programs. Without it the earlier rules decide, and they accept
-// the wrong programs of issue #1762.
+// A downcast compares types without lifetimes, so it can confuse two closures
+// of one source that only differ in what a captured callable takes (issue
+// #1762). With the check in force that is an error where the lifetime is not
+// `static`, and the valid programs build. Without it the earlier rules decide,
+// and they accept the wrong programs.
 $ cd app
 env GTI_NATIVE_BORROW_CHECK=0
 $ gti run --progress=never
@@ -32,20 +33,14 @@ stderr: error[GTI-S2079]
 $ cp ../variants/dangling.gti src/main.gti
 $ gti build --progress=never
 ? 65
-stderr: error[GTI-S2079]
+stderr: error[GTI-S2127]
 $ cp ../variants/confused.gti src/main.gti
 $ gti build --progress=never
 ? 65
-stderr: error[GTI-S2079]
+stderr: error[GTI-S2127]
 $ cp ../variants/field.gti src/main.gti
-$ gti build --progress=never
-? 65
-stderr: error[GTI-S2079]
+$ gti run --progress=never
 $ cp ../variants/nested.gti src/main.gti
-$ gti build --progress=never
-? 65
-stderr: error[GTI-S2079]
+$ gti run --progress=never
 $ cp ../variants/drawn.gti src/main.gti
-$ gti build --progress=never
-? 65
-stderr: error[GTI-S2079]
+$ gti run --progress=never

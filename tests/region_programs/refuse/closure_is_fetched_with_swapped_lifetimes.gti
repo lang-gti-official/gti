@@ -1,0 +1,33 @@
+// One function stores the closure, and another one fetches it with its two lifetimes swapped.
+//! a callable for one lifetime where each call chooses
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+class Base { mut int* tag = nullptr; public: Base() {} virtual int id() { return 0; } };
+class Held<F> : public Base { public: F f; Held(F f) : Base(), f(std::move(f)) {} int id() override { return 1; } };
+class Slot { public: mut std::shared_ptr<Base> s{}; Slot() {} };
+using Conv<lifetime a, lifetime b> = std::function_ptr<void(std::string_view<b>, mut std::string_view<a>&)>;
+void pass<lifetime a>(std::string_view<a> x, mut std::string_view<a>& o) { o = x; }
+void lit(std::string_view x, mut std::string_view& o) { o = "lit"; }
+void store<F>(mut Slot& s, F f) { s.s = std::upcast_shared<Base, Held<F>>(std::make_shared<Held<F>>(std::move(f))); }
+void fetch<F, lifetime a, lifetime b>(Slot& s, mut std::string_view<a>& out, std::string_view<b> in, F w) { auto h = s.s.downcast<Held<F>>(); if (h) { h->f(in, out); } }
+void mk<lifetime a, lifetime b>(mut Slot& s, Conv<a, b> g, mut std::string_view<a>& out, std::string_view<b> in, bool first) {
+  auto c = [g](std::string_view<b> x, mut std::string_view<a>& o) -> void { g(x, o); };
+  if (first) { store(s, std::move(c)); return; }
+  fetch(s, out, in, std::move(c));
+}
+void go<lifetime a, lifetime b>(mut Slot& s, Conv<a, b> g, Conv<b, a> h, std::string_view<a> ta, std::string_view<b> tb, mut std::string_view<a>& oa, mut std::string_view<b>& ob) {
+  mk<a, b>(s, g, oa, tb, true);
+  mk<b, a>(s, h, ob, ta, false);
+}
+int main() {
+  mut Slot s{};
+  mut std::string_view<static> ob = "none";
+  { std::string own{"a text that is long enough to live on the heap"}; mut std::string_view oa = own.view(); Conv<_, _> f1{pass}; Conv<_, _> f2{lit}; go(s, f1, f2, own.view(), "x", oa, ob); }
+  std::string next{"another text that is long enough for the heap"};
+  std::println(ob);
+  return 0;
+}

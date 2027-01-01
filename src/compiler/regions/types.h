@@ -30,10 +30,20 @@ namespace lang::regions {
 
 // In the slot of a callable's signature: each call chooses the lifetime (LC-9).
 inline constexpr Region boundRegion = ~Region{0};
-
 // Above it are the numbers for lifetimes in a type written in a body that
 // neither the text nor the body's signature says.
 inline constexpr Region unwrittenRegion = Region{1} << 30;
+
+// Above this one: a lifetime from outside in a part of a type parameter that
+// has no slots, such as the call of a closure. The body does not know which one
+// it is. It is not `static`, each has a number of its own in this body, and it
+// proves nothing. Where it would become a slot, as when a written signature is
+// taken apart into its types, `flatten` reports it.
+inline constexpr Region lostRegions = unwrittenRegion + unwrittenRegion / 2;
+inline constexpr Region lastLostRegion = lostRegions + unwrittenRegion / 4;
+[[nodiscard]] constexpr bool isLost(Region region) {
+  return region > lostRegions && region <= lastLostRegion;
+}
 
 // A slot in a callable's signature says what a call takes or gives. A value
 // whose slots are bound can be used where lifetimes from outside are named, if
@@ -627,7 +637,7 @@ private:
   // The regions of `type` in slot order. `numbered` keeps those that a
   // signature binds.
   void flatten(const RegionType &type, std::vector<Region> &regions,
-               bool numbered = false) const;
+               bool numbered = false);
   [[nodiscard]] std::optional<Typed>
   concrete(const RegionType &type, const SemanticType &actual,
            const std::unordered_set<Region> &fresh);

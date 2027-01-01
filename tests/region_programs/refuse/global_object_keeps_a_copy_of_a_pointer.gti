@@ -1,6 +1,9 @@
-// The copy is a value of its own. A pointer that takes text for `a` can be used as
-// one for `static` text, so the copy only asks more of who calls it. Rust refuses
-// this only because `F` is unknown inside `store`.
+// The copy has the type that `store` is called for, and that one names `a`. An
+// object is only kept under a type whose lifetimes are all `static`. The Rust
+// twin is refused as well ("borrowed data escapes outside of function"):
+//   fn store<F: Copy + 'static>(f: &mut F) { .. Box::new(Runs(*f)) .. }
+//   let mut h: fn(&'a str) = g; store(&mut h);
+//! This use requires a borrow with static lifetime
 //! native
 import std.functional;
 import std.memory;

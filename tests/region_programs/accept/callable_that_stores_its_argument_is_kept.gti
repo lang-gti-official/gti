@@ -1,0 +1,18 @@
+// The signature says something about its lifetimes that the program does not write:
+// what the list holds outlives the reference to it.
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.vector;
+using Add = std::function<void(mut std::vector<std::string_view>&, std::string_view)>;
+void add(mut std::vector<std::string_view>& list, std::string_view text) { list.push_back(text); }
+int main() {
+  std::string owner = "four";
+  mut std::vector<std::string_view> list{};
+  auto shared = std::make_shared<Add>(add);
+  (*shared)(list, owner.view());
+  std::unique_ptr<Add> unique = std::make_unique<Add>(add);
+  (*unique)(list, owner.view());
+  return int(list[0u64].size() + list[1u64].size()) - 8;
+}

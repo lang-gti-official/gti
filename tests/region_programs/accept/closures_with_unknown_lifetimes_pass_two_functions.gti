@@ -1,0 +1,19 @@
+// Neither generic function knows the lifetimes that the closures name. Nothing needs them.
+import std.functional;
+import std.io;
+import std.string;
+import std.string_view;
+import std.utility;
+void last<F>(F f) { F own = std::move(f); std::println("last"); }
+void first<F>(F f) { F own = std::move(f); last<F>(std::move(own)); }
+void go<lifetime a, lifetime b>(std::string_view<a> x, std::string_view<b> y) {
+  auto c = [](std::string_view<a> p, std::string_view<b> q) -> void {};
+  auto d = [](std::string_view<b> p, std::string_view<a> q) -> void {};
+  first(std::move(c));
+  first(std::move(d));
+}
+int main() {
+  std::string own{"a text that is long enough to live on the heap"};
+  go(own.view(), "x");
+  return 0;
+}
