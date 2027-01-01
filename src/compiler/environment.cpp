@@ -72,7 +72,7 @@ public:
   EnvironmentProjection run(StmtList &statements,
                             const EnvironmentAttribute *module) {
     auto restriction = module ? narrow({}, *module) : Restriction{};
-    collectAliases(statements, "");
+    collectAliases(statements, "", restriction);
     visit(statements, restriction, "", false);
     return std::move(projection);
   }
@@ -81,38 +81,59 @@ private:
   struct Alias {
     std::shared_ptr<const TypeAliasDecl> declaration;
     std::string scope;
+    std::vector<std::string> roles;
   };
   using TypeBindings = std::unordered_map<std::string, TypeRef>;
 
-  void collectAliases(const StmtList &statements, std::string_view scope) {
+  void collectAliases(const StmtList &statements, std::string_view scope,
+                      const Restriction &base) {
     for (const auto &statement : statements) {
+      Restriction restriction = base;
+      if (const auto &attribute = statement->environmentAttribute()) {
+        auto roles = rolesOf(*attribute);
+        if (base.origin) {
+          restriction.roles.clear();
+          std::ranges::set_intersection(roles, base.roles,
+                                        std::back_inserter(restriction.roles));
+        } else {
+          restriction.roles = std::move(roles);
+        }
+        restriction.origin = &attribute->name;
+        restriction.valid = base.valid && !restriction.roles.empty();
+      }
+      if (!restriction.valid)
+        continue;
+
       if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
         collectAliases(space->declarations(),
-                       scopeName(scope, space->name().lexeme));
+                       scopeName(scope, space->name().lexeme), restriction);
       } else if (const auto *type = stmtAs<ClassDecl>(statement.get())) {
-        collectAliases(type->members(), scopeName(scope, type->name().lexeme));
+        collectAliases(type->members(), scopeName(scope, type->name().lexeme),
+                       restriction);
       } else if (const auto *conditional =
                      stmtAs<ConditionalStmt>(statement.get())) {
         if (const auto *branch = conditional->activeBranch(target))
-          collectAliases(*branch, scope);
+          collectAliases(*branch, scope, restriction);
       } else if (stmtAs<TypeAliasDecl>(statement.get())) {
         auto alias = std::static_pointer_cast<const TypeAliasDecl>(statement);
         aliases[scopeName(scope, alias->name().lexeme)].push_back(
-            {std::move(alias), std::string(scope)});
+            {std::move(alias), std::string(scope), restriction.roles});
       }
     }
   }
 
-  const Alias *findAlias(std::string_view scope, const TypeRef &type) const {
-    const auto name = semantic_spelling::pathSpelling(type.name);
+  const Alias *findAliasInRole(std::string_view scope, const TypeRef &type,
+                               std::string_view name,
+                               std::string_view role) const {
     for (;;) {
       const auto it = aliases.find(scopeName(scope, name));
       if (it != aliases.end()) {
         for (const auto &alias : it->second)
-          if (alias.declaration->genericParameters().size() ==
-              type.arguments.size())
+          if ((alias.roles.empty() ||
+               std::ranges::find(alias.roles, role) != alias.roles.end()) &&
+              alias.declaration->genericParameters().size() ==
+                  type.arguments.size())
             return &alias;
-        return nullptr;
       }
       if (scope.empty())
         return nullptr;
@@ -120,6 +141,22 @@ private:
       scope =
           scope.substr(0, separator == std::string_view::npos ? 0 : separator);
     }
+  }
+
+  const Alias *findAlias(std::string_view scope, const TypeRef &type,
+                         std::span<const std::string> roles) const {
+    if (roles.empty())
+      roles = selection.vocabulary;
+    if (roles.empty())
+      return nullptr;
+    const auto name = semantic_spelling::pathSpelling(type.name);
+    const auto *selected = findAliasInRole(scope, type, name, roles.front());
+    if (!selected)
+      return nullptr;
+    for (const auto &role : roles.subspan(1))
+      if (findAliasInRole(scope, type, name, role) != selected)
+        return nullptr;
+    return selected;
   }
 
   static TypeRef applyTypeLayers(TypeRef base, const TypeRef &use) {
@@ -135,32 +172,36 @@ private:
   }
 
   TypeRef canonicalType(TypeRef type, std::string_view scope,
-                        const TypeBindings &bindings, unsigned depth = 0) {
+                        const TypeBindings &bindings,
+                        std::span<const std::string> roles, std::size_t &budget,
+                        unsigned depth = 0) {
     // Ordinary semantics validates alias errors. A cycle here may occur in
     // an inactive declaration, so this metadata pass must still terminate.
-    if (depth == 32)
+    if (depth == 32 || budget == 0)
       return type;
+    --budget;
     if (!type.qualifiedOwner && type.name.segments.size() == 1) {
       const auto bound = bindings.find(type.name.last().lexeme);
       if (bound != bindings.end())
         return applyTypeLayers(bound->second, type);
     }
     for (auto &argument : type.arguments)
-      argument = canonicalType(std::move(argument), scope, bindings, depth + 1);
+      argument = canonicalType(std::move(argument), scope, bindings, roles,
+                               budget, depth + 1);
     if (type.qualifiedOwner)
-      type.qualifiedOwner = std::make_shared<const TypeRef>(
-          canonicalType(*type.qualifiedOwner, scope, bindings, depth + 1));
+      type.qualifiedOwner = std::make_shared<const TypeRef>(canonicalType(
+          *type.qualifiedOwner, scope, bindings, roles, budget, depth + 1));
     if (!type.genericValueExpression && !type.isFunctionSignature() &&
         !type.isNativeFunction() && !type.qualifiedOwner) {
-      if (const auto *alias = findAlias(scope, type)) {
+      if (const auto *alias = findAlias(scope, type, roles)) {
         TypeBindings arguments;
         for (std::size_t i = 0; i < type.arguments.size(); ++i)
           arguments.emplace(
               alias->declaration->genericParameters()[i].name.lexeme,
               type.arguments[i]);
         return applyTypeLayers(canonicalType(alias->declaration->target(),
-                                             alias->scope, arguments,
-                                             depth + 1),
+                                             alias->scope, arguments, roles,
+                                             budget, depth + 1),
                                type);
       }
     }
@@ -170,7 +211,8 @@ private:
   // Lookup still resolves real overloads. This comparison catches conflicting
   // role restrictions before an inactive declaration enters that lookup.
   std::string writtenFunctionSignature(const FunctionDecl &function,
-                                       std::string_view scope) {
+                                       std::string_view scope,
+                                       std::span<const std::string> roles) {
     TypeBindings bindings;
     std::size_t index = 0;
     for (const auto &parameter : function.genericParameters()) {
@@ -179,8 +221,9 @@ private:
       bindings.emplace(parameter.name.lexeme, TypeRef(std::move(slot)));
     }
     const auto signatureType = [&](const TypeRef &type) {
+      std::size_t budget = 4096;
       return semantic_spelling::typeRefSpelling(
-          canonicalType(type, scope, bindings));
+          canonicalType(type, scope, bindings, roles, budget));
     };
     std::string result = "(" + genericShape(function.genericParameters()) + ";";
     for (const auto &parameter : function.parameters()) {
@@ -333,7 +376,8 @@ private:
           break;
         remaining.remove_prefix(separator + 2);
       }
-      std::string written = writtenFunctionSignature(*function, owner);
+      std::string written =
+          writtenFunctionSignature(*function, owner, restriction.roles);
       if (signature->conversionTarget)
         written +=
             semantic_spelling::typeRefSpelling(*signature->conversionTarget);

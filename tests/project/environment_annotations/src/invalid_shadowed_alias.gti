@@ -1,0 +1,14 @@
+using Number = int;
+
+namespace readings {
+  [[environment("server")]]
+  using Number = float;
+
+  [[environment("server")]]
+  int choose(int value) { return value; }
+
+  [[environment("desktop")]]
+  int choose(Number value) { return value; }
+}
+
+int main() { return 0; }

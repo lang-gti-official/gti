@@ -30,3 +30,9 @@ $ gti check invalid_imported_alias
 ? 65
 stderr: GTI-S2148
 stderr: choose
+$ gti check shadowed_alias_desktop
+$ gti check shadowed_alias_server
+$ gti check invalid_shadowed_alias
+? 65
+stderr: GTI-S2148
+stderr: readings::choose

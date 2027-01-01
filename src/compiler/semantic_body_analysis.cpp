@@ -509,6 +509,79 @@ void SemanticVisitor::Impl::validateEnvironmentSignatures() {
     std::optional<SemanticType> conversionTarget;
   };
 
+  std::vector<Written> restrictedTypes;
+  for (const auto &unit : sourceGraph->sourceUnits())
+    for (const auto &entry : unit.environmentDeclarations)
+      if (!entry.function && !entry.roles.empty())
+        restrictedTypes.push_back({entry, unit.id});
+
+  // An excluded signature can be resolved using the selected role only
+  // when its type names see the same role restrictions. In particular, an
+  // active type alias may shadow the alias that the other role would use.
+  // Follow visible aliases to account for indirect spelling as well.
+  const auto changesLookup = [&](const Written &signature,
+                                 const TypeRef &type) {
+    std::unordered_set<TypeAliasId> visiting;
+    const auto changes = [&](const auto &self, const TypeRef &subject,
+                             std::span<const std::string> scope,
+                             SourceUnitId sourceUnit) -> bool {
+      if (subject.qualifiedOwner &&
+          self(self, *subject.qualifiedOwner, scope, sourceUnit))
+        return true;
+      for (const auto &argument : subject.arguments)
+        if (self(self, argument, scope, sourceUnit))
+          return true;
+
+      for (const auto &candidate : restrictedTypes) {
+        const auto &roles = candidate.declaration.roles;
+        if (!std::ranges::any_of(
+                signature.declaration.roles, [&](const std::string &role) {
+                  return (std::ranges::find(roles, role) != roles.end()) !=
+                         candidate.declaration.available;
+                }))
+          continue;
+        if (!sourceGraph->isVisible(sourceUnit, candidate.unit) ||
+            (sourceUnit != candidate.unit &&
+             !sourceGraph->sameModule(sourceUnit, candidate.unit) &&
+             !candidate.declaration.exported))
+          continue;
+
+        std::string writtenPrefix;
+        for (const auto &part : subject.name.segments) {
+          if (!writtenPrefix.empty())
+            writtenPrefix += "::";
+          writtenPrefix += part.lexeme;
+          for (std::size_t depth = scope.size() + 1; depth != 0; --depth) {
+            std::string qualified;
+            for (std::size_t index = 0; index + 1 < depth; ++index)
+              qualified += scope[index] + "::";
+            qualified += writtenPrefix;
+            if (qualified == candidate.declaration.name)
+              return true;
+          }
+        }
+      }
+
+      const std::vector<std::string> fromScope(scope.begin(), scope.end());
+      const SourceUnitId previous =
+          std::exchange(currentSourceUnit, sourceUnit);
+      const auto alias = resolveTypeAliasPath(subject, fromScope);
+      currentSourceUnit = previous;
+      if (!alias || alias->id == 0 || alias->id > typeAliases.size() ||
+          !visiting.insert(alias->id).second)
+        return false;
+      const auto &record = typeAliases[alias->id - 1];
+      const bool affected =
+          record.declaration && self(self, record.declaration->target(),
+                                     record.lookupScope, record.sourceUnit);
+      visiting.erase(alias->id);
+      return affected;
+    };
+    return !signature.declaration.available && !restrictedTypes.empty() &&
+           changes(changes, type, signature.declaration.function->scope,
+                   signature.unit);
+  };
+
   // Resolve only the written interface in the declaration's own unit. The
   // existing scope, alias and type machinery determines equality. An
   // unavailable type or an uninstantiated value need not be valid in this
@@ -516,6 +589,12 @@ void SemanticVisitor::Impl::validateEnvironmentSignatures() {
   const auto resolveSignature =
       [&](const Written &written) -> std::optional<Resolved> {
     const auto &signature = *written.declaration.function;
+    if ((signature.conversionTarget &&
+         changesLookup(written, *signature.conversionTarget)) ||
+        std::ranges::any_of(signature.parameters, [&](const auto &parameter) {
+          return changesLookup(written, parameter.type);
+        }))
+      return std::nullopt;
     Resolved result;
     for (const auto &parameter : signature.generics)
       result.generics.push_back(

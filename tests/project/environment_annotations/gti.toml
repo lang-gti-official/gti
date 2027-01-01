@@ -59,3 +59,18 @@ environment = "desktop"
 kind = "executable"
 root = "src/invalid_imported_alias.gti"
 environment = "desktop"
+
+[targets.shadowed_alias_desktop]
+kind = "executable"
+root = "src/shadowed_alias.gti"
+environment = "desktop"
+
+[targets.shadowed_alias_server]
+kind = "executable"
+root = "src/shadowed_alias.gti"
+environment = "server"
+
+[targets.invalid_shadowed_alias]
+kind = "executable"
+root = "src/invalid_shadowed_alias.gti"
+environment = "server"
