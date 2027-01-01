@@ -335,6 +335,7 @@ brk('a closure is judged apart from the body around it', CHECK, '    if (key.fir
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
 brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
 brk('the best declaration of a name decides', WRITTEN, 'known = std::min(known, found);', 'known = BROKEN ? std::max(known, found) : std::min(known, found);')
+brk('a list goes through a base of its collection', BODY, 'made->returnType.classId == declaration(*made->owner);', '(BROKEN || made->returnType.classId == declaration(*made->owner));')
 brk('what a name leads to is looked up once', WRITTEN, '      changed = true;\n      entry.brings = found;', '      changed = !BROKEN;\n      entry.brings = found;')
 brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))')
 brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values')

@@ -1,0 +1,38 @@
+// A list makes the collection with calls that nobody wrote. Their result has the
+// lifetimes of its class.
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Bag<std::vector_element T> {
+  mut std::vector<T> all;
+public:
+  Bag(std::vector<T> all) : all(std::move(all)) {}
+  int size() { return int(this.all.size()); }
+  static Bag<T> collection_init(uint64_t count) {
+    mut std::vector<T> none{};
+    return Bag<T>(std::move(none));
+  }
+  static Bag<T> collection_insert(mut Bag<T> bag, T one) {
+    bag.all.push_back(std::move(one));
+    return bag;
+  }
+};
+Bag<std::string_view> both(std::string_view one) {
+  Bag<std::string_view> bag = {one, "b"};
+  return bag;
+}
+int count<std::vector_element T>(T one, T two) {
+  std::vector<T> list = {std::move(one), std::move(two)};
+  return int(list.size());
+}
+int main() {
+  std::string text{"abc"};
+  std::vector<std::string_view> fixed = {"a", "b"};
+  std::vector<std::string_view<static>> written = {"a", "b"};
+  std::vector<std::string_view> local = {text.view(), "b"};
+  return int(fixed.size() + written.size() + local[0].size()) +
+         both(text.view()).size() + count<std::string_view>(text.view(), "b") -
+         11;
+}

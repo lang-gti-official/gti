@@ -393,12 +393,15 @@ nothing uses is not judged, and neither is what it evaluates at compile time
 for a parameter that is still open. No code is made of either. Rust checks a
 generic body once for all arguments, so it refuses such a body and GTI does not.
 
-Two forms are refused with GTI-S2145 whatever they do, because the checker
-cannot relate their lifetimes yet: a collection literal of a generic class that
-names a lifetime (`collection_init`, a static call that does not show its
-class), and a thread whose task holds a callable. Other static members of
-generic classes do not exist (GTI-S2039). When they do, a program has to show
-that the class of such a call keeps its lifetimes.
+A thread whose task holds a callable is refused with GTI-S2145 whatever it does,
+because the checker cannot relate its lifetimes yet.
+
+A collection literal calls `collection_init` and `collection_insert`, which the
+program does not write. Both make the collection itself, so their result has
+the lifetimes of the class. If they belong to a base of the collection, the
+literal is refused with GTI-S2145. Other static members of generic classes do
+not exist (GTI-S2039). When they do, a program has to show that the class of
+such a call keeps its lifetimes.
 
 ## What is temporary
 

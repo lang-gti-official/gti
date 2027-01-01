@@ -1171,15 +1171,24 @@ private:
   bool namesOwner(const MirInstruction &instruction) const {
     const HirValue *value =
         source ? source->findValue(instruction.hirValue) : nullptr;
+    const auto declaration = [&](HirClassInstanceId owner) -> ClassId {
+      const auto *type = program.findClassInstance(owner);
+      return type ? type->declaration : 0;
+    };
+    // `C values = {one, two}` calls static functions of `C` that make a `C`, so
+    // the result has every lifetime of the class. Nobody wrote the call, and
+    // what is written for the variable holds where the value is stored.
+    if (value && exprAs<ArrayInitializer>(value->source)) {
+      const auto *made =
+          program.findFunctionInstance(*instruction.functionTarget);
+      return made->owner && made->returnType.kind == Kind::Class &&
+             made->returnType.classId == declaration(*made->owner);
+    }
     const auto *call = value ? exprAs<Call>(value->source) : nullptr;
     if (!call || writes.unknown.contains(call))
       return false;
     if (exprAs<QualifiedName>(call->callee().get()))
       return true;
-    const auto declaration = [&](HirClassInstanceId owner) -> ClassId {
-      const auto *type = program.findClassInstance(owner);
-      return type ? type->declaration : 0;
-    };
     ClassId inside = 0;
     if (address.kind == MirBodyKind::Function) {
       if (const auto &owner =
