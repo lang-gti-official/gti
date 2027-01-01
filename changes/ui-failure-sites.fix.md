@@ -1,0 +1,1 @@
+Fix an internal compiler error when checked operations in the string and vector test preludes share a byte range on different lines. Test failures now identify the standard module that contains the operation.

@@ -340,11 +340,13 @@ logicalName(const SourceUnit &unit, const SourceUnit *entry,
             const SourceManager &sources,
             const std::unordered_map<SourceUnitId, SourceRoute> &routes,
             std::vector<std::string> &errors) {
-  if (unit.prelude || unit.role == SourceUnitRole::Prelude) {
-    return "<prelude>";
-  }
+  // Test targets also load standard modules as prelude layers. Their
+  // visibility must not collapse distinct source ranges into <prelude>.
   if (unit.standardLibraryName) {
     return "<" + *unit.standardLibraryName + ">";
+  }
+  if (unit.prelude || unit.role == SourceUnitRole::Prelude) {
+    return "<prelude>";
   }
   if (entry != nullptr && entry->packageIdentity && unit.packageIdentity &&
       *entry->packageIdentity == *unit.packageIdentity &&
