@@ -4355,6 +4355,25 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
             if (arg.kind == SemanticType::TypeParameter && isParameter(arg))
               result.forwarded.emplace_back(i, arg.genericParameterId);
           }
+          const std::function<bool(const RegionType &)> inside =
+              [&](const RegionType &part) {
+                return part.erased.kind == SemanticType::TypeParameter ||
+                       std::ranges::any_of(part.arguments, inside);
+              };
+          if (std::ranges::any_of(result.arguments, inside)) {
+            // `std::meta::field_type<Held<F>, 0>` is computed from the types
+            // alone, so it says nothing about the callables in `F`.
+            const std::function<bool(const RegionType &)> forgets =
+                [&](const RegionType &part) {
+                  return (part.erased.kind == SemanticType::Kind::Class &&
+                          isComputed(part.erased.classId)) ||
+                         std::ranges::any_of(part.arguments, forgets);
+                };
+            for (RegionType &argument : result.arguments)
+              if (forgets(argument))
+                argument = {};
+            result.open = std::move(result.arguments);
+          }
           result.arguments.clear();
           result.lifetimes.clear();
         });

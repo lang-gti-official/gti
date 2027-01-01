@@ -621,7 +621,7 @@ Typed TypeTable::capture(const Typed &closure, std::size_t index) {
 // ---- Applying schemes ----
 
 void TypeTable::flatten(const RegionType &type, std::vector<Region> &regions,
-                        bool numbered) const {
+                        bool numbered) {
   const std::function<void(const RegionType &, std::unordered_set<Region>)>
       visit = [&](const RegionType &part, std::unordered_set<Region> bound) {
         if (isSignature(part.erased.kind)) {
@@ -631,8 +631,13 @@ void TypeTable::flatten(const RegionType &type, std::vector<Region> &regions,
           if (!numbered)
             bound.insert(own.begin(), own.end());
         }
-        for (const Region region : part.regions)
-          regions.push_back(bound.contains(region) ? boundRegion : region);
+        for (const Region region : part.regions) {
+          if (isLost(region))
+            fail("a slot with a lifetime that the body does not know");
+          regions.push_back(bound.contains(region) ? boundRegion
+                            : isLost(region)       ? staticRegion
+                                                   : region);
+        }
         const std::size_t first =
             part.erased.kind == Kind::Lambda ? firstCapture(part.erased) : 0;
         for (std::size_t i = first; i < part.arguments.size(); ++i)
@@ -724,7 +729,7 @@ std::string spelled(const RegionType &signature,
         for (const auto *regions :
              {&part.regions, &part.binder.printable().regions})
           for (const Region region : *regions)
-            if (region != boundRegion)
+            if (region != boundRegion && !isLost(region))
               next = std::max(next, region);
         for (const RegionType &argument : part.arguments)
           last(argument);
@@ -853,7 +858,7 @@ void separateSignatures(RegionType &signature) {
         for (const auto *regions :
              {&part.regions, &part.binder.printable().regions})
           for (const Region region : *regions)
-            if (region != boundRegion)
+            if (region != boundRegion && !isLost(region))
               next = std::max(next, region);
         for (const RegionType &argument : part.arguments)
           last(argument);
@@ -895,6 +900,46 @@ void separateSignatures(RegionType &signature) {
   visit(signature, {});
 }
 
+bool onlyBound(const RegionType &part) {
+  return std::ranges::all_of(
+             part.regions,
+             [](Region region) { return region == boundRegion; }) &&
+         std::ranges::all_of(part.arguments, onlyBound);
+}
+
+bool holds(const RegionType &part, Region region) {
+  return std::ranges::find(part.regions, region) != part.regions.end() ||
+         std::ranges::any_of(part.arguments, [&](const RegionType &argument) {
+           return holds(argument, region);
+         });
+}
+
+// Whether two signatures bind as many lifetimes and say the same about them.
+bool bindAlike(const RegionType &first, const RegionType &second) {
+  using Pairs = std::set<std::pair<std::ptrdiff_t, std::ptrdiff_t>>;
+  const auto said = [](const RegionType &type) -> std::optional<Pairs> {
+    const auto &[regions, bounds] = type.binder.printable();
+    const auto place = [&](Region region) -> std::ptrdiff_t {
+      return region == staticRegion
+                 ? -1
+                 : std::ranges::find(regions, region) - regions.begin();
+    };
+    Pairs result;
+    for (const SchemeOutlives &bound : bounds) {
+      const auto *const longer = std::get_if<SchemeRegion>(&bound.longer);
+      if (!longer || place(*longer) == std::ssize(regions) ||
+          place(bound.shorter) == std::ssize(regions))
+        return std::nullopt;
+      result.emplace(place(*longer), place(bound.shorter));
+    }
+    return result;
+  };
+  const std::optional<Pairs> one = said(first);
+  return one && one == said(second) &&
+         first.binder.printable().regions.size() ==
+             second.binder.printable().regions.size();
+}
+
 } // namespace
 
 void TypeTable::checkSignatures(const RegionType &shown,
@@ -930,10 +975,12 @@ void TypeTable::checkSignatures(const RegionType &shown,
             bound.insert(regions.begin(), regions.end());
           }
           for (std::size_t i = 0; i < own.regions.size(); ++i)
-            if (own.regions[i] != boundRegion &&
-                (own.regions[i] == staticRegion
-                     ? other.regions[i] != staticRegion
-                     : !bound.contains(own.regions[i]))) {
+            if (isLost(own.regions[i]))
+              same = false;
+            else if (own.regions[i] != boundRegion &&
+                     (own.regions[i] == staticRegion
+                          ? other.regions[i] != staticRegion
+                          : !bound.contains(own.regions[i]))) {
               same &= outside;
               named[other.regions[i]].insert(own.regions[i]);
             }
@@ -948,8 +995,14 @@ void TypeTable::checkSignatures(const RegionType &shown,
         return known.count == 1 && known.kinds.front() == SlotKind::Value &&
                known.variance.front() == RegionVariance::Covariant;
       };
+      // One in the body's own type parameter has no numbers left to compare.
+      // `makeSignature` made it from the type without lifetimes, so it has
+      // nothing that the program wrote. Whoever makes such a callable is asked
+      // about what was written.
       if (!type.binder.empty() &&
-          spelled(type, shortens) != spelled(plain.types.front(), shortens))
+          (onlyBound(type) ? !bindAlike(type, plain.types.front())
+                           : spelled(type, shortens) !=
+                                 spelled(plain.types.front(), shortens)))
         same = false;
     } else {
       // Calls through the callable provide what the unwritten signature says. A
@@ -966,6 +1019,11 @@ void TypeTable::checkSignatures(const RegionType &shown,
               repeats(argument);
           };
       repeats(type);
+      // Without numbers, that shows only in how many it binds.
+      if (holds(type, boundRegion) &&
+          type.binder.printable().regions.size() + named.size() !=
+              plain.types.front().binder.printable().regions.size())
+        same = false;
       for (const SchemeOutlives &bound :
            plain.types.front().binder.printable().bounds)
         if (named.contains(bound.shorter))
@@ -2252,10 +2310,23 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
   if (shape.result)
     finish(*shape.result);
   // What the body and its calls can write.
+  // What `flatten` leaves out has no position: the signature of a function
+  // pointer and the call of a closure. One that the signature binds is for any
+  // lifetime. One from outside must not pass for `static`.
+  std::vector<std::vector<SchemeRegion>> binders;
   const std::function<void(RegionType &)> renumber = [&](RegionType &type) {
+    binders.push_back(type.binder.printable().regions);
     for (Region &region : type.regions)
-      if (region != boundRegion && region < positionOf.size())
-        region = positionOf[region];
+      if (region != boundRegion && region < positionOf.size()) {
+        if (region == staticRegion || positionOf[region] != staticRegion)
+          region = positionOf[region];
+        else if (std::ranges::any_of(binders, [&](const auto &own) {
+                   return std::ranges::find(own, region) != own.end();
+                 }))
+          region = boundRegion;
+        else
+          region += lostRegions;
+      }
     // What a signature binds is `boundRegion` by now. Its old number could be
     // that of another lifetime here, which would then seem to be bound.
     RegionBinder::Description &bound = contentsOf(type.binder);
@@ -2272,6 +2343,7 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     }
     for (RegionType &argument : type.arguments)
       renumber(argument);
+    binders.pop_back();
   };
   for (const GenericParameterId id : ownParameters) {
     SignatureShape::Argument &argument = shape.arguments.emplace_back();

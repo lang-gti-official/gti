@@ -35,6 +35,18 @@
 #include <tuple>
 
 namespace lang {
+namespace regions {
+// The ranges of the numbers that a body sees next to those of its signature:
+// written here without a lifetime, bound by a signature inside a type
+// parameter, written in a type, and not known.
+static_assert(firstUnwritten < unwrittenRegion / 2);
+static_assert(!isLost(unwrittenRegion / 2) && !isLost(unwrittenRegion) &&
+              !isLost(firstUnwritten) && !isLost(staticRegion) &&
+              !isLost(boundRegion));
+// `region_intrinsic_flow.cpp` counts down from here.
+static_assert(lastLostRegion < 0x7fffffffu);
+} // namespace regions
+
 namespace {
 
 // A parameter, or a variable that no block or loop of the body encloses.
@@ -3215,6 +3227,7 @@ private:
       all.locals.merge(own.locals);
       all.expressions.merge(own.expressions);
       all.forwarded.merge(own.forwarded);
+      all.open.merge(own.open);
       all.unknown.merge(own.unknown);
       all.judged.merge(own.judged);
     }

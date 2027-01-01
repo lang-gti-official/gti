@@ -14,7 +14,7 @@ int main() {
   All all{keep};
   mut Bound<All> one{all};
   mut Bound<All> two{all};
-  mut std::move_only_function<void(mut Bound<All>&, mut Bound<All>&)> run{step};
+  std::function_ptr<void(mut Bound<All>&, mut Bound<All>&)> run{step};
   run(one, two);
   return kept.size() == 1u64 ? 0 : 1;
 }
