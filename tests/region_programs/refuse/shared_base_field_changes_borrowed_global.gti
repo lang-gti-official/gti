@@ -1,7 +1,7 @@
 // Not the derived class but a field of it changes the global as the last owner of
 // its base goes.
-//! native
 //! accesses persistent storage through an overlapping path
+//! native
 import std.io;
 import std.memory;
 import std.optional;
