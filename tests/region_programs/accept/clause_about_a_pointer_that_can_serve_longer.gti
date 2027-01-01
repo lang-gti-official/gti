@@ -1,0 +1,28 @@
+// `F` may be a pointer for `static` text here, so the clause holds. It holds for a
+// closure that captures the pointer, and through the clause of a class, too.
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+void need<T, lifetime a>() requires outlives<T, a> {}
+void look(std::string_view text) {}
+void ask<F>(F f) { need<F, static>(); }
+class Proof<T, lifetime a> {
+  std::string_view<a> v;
+public:
+  Proof(std::string_view<a> v) requires outlives<T, a> : v(v) {}
+};
+void prove<F>(F f) { auto proof = Proof<F, static>("t"); }
+void within<F, lifetime b>(F f, std::string_view<b> text) requires outlives<F, b> { need<F, b>(); }
+void go<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  ask(g);
+  prove(g);
+  ask([g]() -> void { g("t"); });
+  within(g, text);
+}
+int main() {
+  std::function_ptr<void(std::string_view)> any{look};
+  std::string local{"text"};
+  go(any, local.view());
+  return 0;
+}

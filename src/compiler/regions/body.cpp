@@ -862,7 +862,7 @@ private:
         if (flow.kind == SlotKind::Value || flow.chosen)
           continue;
         spread(flow.from, flow.to);
-        if (flow.kind == SlotKind::FixedCallable)
+        if (isFixed(flow.kind))
           spread(flow.to, flow.from);
       }
       for (const CallableGroup &group : groups)
@@ -4609,10 +4609,9 @@ private:
         for (const auto slot : signature.invocationSlots)
           for (std::size_t i = before; i < callableFlows.size(); ++i) {
             auto &tie = callableFlows[i];
-            if (tie.kind == SlotKind::FixedCallable &&
-                tie.to == receiver.regions[slot] && tie.to != boundRegion &&
-                tie.to != staticRegion && tie.from != boundRegion &&
-                tie.from != staticRegion)
+            if (isFixed(tie.kind) && tie.to == receiver.regions[slot] &&
+                tie.to != boundRegion && tie.to != staticRegion &&
+                tie.from != boundRegion && tie.from != staticRegion)
               tie.invocation = callee;
           }
       }

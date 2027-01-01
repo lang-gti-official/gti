@@ -1,0 +1,26 @@
+// `a` of the closure is that of each call. Nothing says that it outlives `b`.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+void call<F>(F f) {
+  std::string local{"a text that is long enough to live on the heap"};
+  f(local.view());
+}
+void go<lifetime a, lifetime b>(std::function_ptr<void(std::string_view<b>)> h, std::string_view<a> text)
+    requires outlives<a, b> {
+  call([h](std::string_view<a> x) -> void { h(x); });
+}
+int main() {
+  unsafe { where = &slot; }
+  go(std::function_ptr<void(std::string_view<static>)>(keep), "t");
+  return 0;
+}

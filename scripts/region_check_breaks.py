@@ -732,11 +732,11 @@ HEADER = 'src/compiler/regions/types.h'
 brk('callable: one for a single lifetime serves any', HEADER,
     '    if (to == boundRegion)\n      return false;', '    if (to == boundRegion)\n      return BROKEN;')
 brk('callable: behind `mut` any lifetime serves one', HEADER,
-    'return kind != SlotKind::FixedCallable;', 'return BROKEN || kind != SlotKind::FixedCallable;')
+    'return !isFixed(kind);', 'return BROKEN || !isFixed(kind);')
 brk('callable: two of its lifetimes need not be equal', HEADER,
-    '    if (kind != SlotKind::ContravariantCallable)\n      relate(from, to);', '    if (!BROKEN && kind != SlotKind::ContravariantCallable)\n      relate(from, to);')
+    '    if (!isContravariant(kind))\n      relate(from, to);', '    if (!BROKEN && !isContravariant(kind))\n      relate(from, to);')
 brk('callable: two of its lifetimes need not be equal, the other way', HEADER,
-    '    if (kind != SlotKind::CovariantCallable)\n      relate(to, from);', '    if (!BROKEN && kind != SlotKind::CovariantCallable)\n      relate(to, from);')
+    '    if (!isCovariant(kind))\n      relate(to, from);', '    if (!BROKEN && !isCovariant(kind))\n      relate(to, from);')
 brk('callable: nothing keeps one where another use can change it', TYPES,
     '  fixing.emplace(carrier, found);\n  return found;', '  fixing.emplace(carrier, found && !BROKEN);\n  return found && !BROKEN;')
 brk('callable: derived classes keep nothing', TYPES,
@@ -754,7 +754,7 @@ brk('callable: the second look at a body has the same callables as the first', C
 brk('callable: a relation the callee declares is lost', BODY,
     '      if (one.kind == SlotKind::Value) {\n', '      if (one.kind == SlotKind::Value && BROKEN)\n        continue;\n      if (one.kind == SlotKind::Value) {\n')
 brk('callable: a lifetime does not spread back from a `mut` place', BODY,
-    '        if (flow.kind == SlotKind::FixedCallable)\n          spread', '        if (!BROKEN && flow.kind == SlotKind::FixedCallable)\n          spread')
+    '        if (isFixed(flow.kind))\n          spread', '        if (!BROKEN && isFixed(flow.kind))\n          spread')
 brk('callable: two of its places are read as one', TYPES,
     '  const bool shared = splitSignatures(split, fresh);', '  const bool shared = !BROKEN && splitSignatures(split, fresh);')
 brk('callable: another form is not seen', OVERRIDE,
@@ -1070,7 +1070,26 @@ brk("any result shows every type argument", BODY, """             std::ranges::f
                  signature.result->regions.end();""", """             (BROKEN || std::ranges::find(signature.result->regions, region) !=
                             signature.result->regions.end());""")
 brk("a result shows what a callable takes", BODY, "             !isCallable(positions[region - 1]) &&", "             (BROKEN || !isCallable(positions[region - 1])) &&")
-brk("a callable with a lifetime has a type identity", "src/compiler/semantic_ownership_analysis.cpp", "      if (mayNameLifetime(type, visiting, walk))", "      if (!BROKEN && mayNameLifetime(type, visiting, walk))")
+brk("a callable with a lifetime has a type identity", "src/compiler/semantic_ownership_analysis.cpp", "      if ((capturesCount || !captured) && mayNameLifetime(type, visiting, walk))", "      if (!BROKEN && (capturesCount || !captured) && mayNameLifetime(type, visiting, walk))")
+brk("a captured callable does not count for the type identity", "src/compiler/semantic_ownership_analysis.cpp", "  const bool capturesCount = nativeConstants();", "  const bool capturesCount = !BROKEN && nativeConstants();")
+brk("a lifetime of the body has the number of one that a signature bound", TYPES, "    for (SchemeRegion &region : bound.regions)\n      away(region);", "    for (SchemeRegion &region : bound.regions)\n      if (!BROKEN)\n        away(region);")
+brk("an owning callable lets its signature change in one direction", TYPES,
+    "? kind : withoutDirection(kind));", "|| BROKEN ? kind : withoutDirection(kind));")
+brk("a class that uses a result otherwise lets it change", TYPES,
+    "            !givesOnly(*scheme,", "            !BROKEN && !givesOnly(*scheme,")
+brk("an interface lets its signature change in one direction", TYPES,
+    "        const bool all = this->open(type);", "        const bool all = !BROKEN && this->open(type);")
+brk("the direction does not turn at a parameter", TYPES,
+    "inner.variance[slot], i != 0);", "inner.variance[slot], i != 0 && !BROKEN);")
+brk("the direction of a nested callable does not turn", TYPES,
+    "  if (taken ? shorter : longer)\n", "  if (BROKEN && !value)\n    taken = false;\n  if (taken ? shorter : longer)\n")
+brk("a result has the direction of a parameter", TYPES,
+    "  const bool value = kind == SlotKind::Value;\n", "  const bool value = kind == SlotKind::Value;\n  taken = taken || BROKEN;\n")
+brk("a nested callable for any lifetime becomes one for one", HEADER,
+    "  return kind == SlotKind::FixedCallable ||\n         kind == SlotKind::FixedCovariantCallable ||",
+    "  return kind == SlotKind::FixedCallable ||\n         (!BROKEN && kind == SlotKind::FixedCovariantCallable) ||")
+brk("an owning callable for any nested lifetime becomes one for one", HEADER,
+    "                     ? outer.whole[i]", "                     ? (BROKEN ? SlotKind::Callable : outer.whole[i])")
 brk("a class hides the lifetimes of its fields from the type identity", "src/compiler/semantic_ownership_analysis.cpp", "            part(substituteType(member->second.symbol.type, substitution)))", "            (!BROKEN && part(substituteType(member->second.symbol.type, substitution))))")
 brk("what an owner stores or hands out is not kept", BODY, MOVE, '      if (BROKEN) {\n      } else\n' + MOVE)
 brk("what an owner stores or hands out only gives", BODY, MOVE, covariant("one", "other"))

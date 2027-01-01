@@ -1,0 +1,15 @@
+// A store of a pointer for `static` text through `h` would change `m`.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string_view;
+void look(std::string_view text) {}
+void run<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  mut std::function_ptr<void(std::string_view<a>)> m = g;
+  mut std::function_ptr<void(std::string_view<static>)>& h = m;
+  h("t");
+}
+int main() {
+  run(std::function_ptr<void(std::string_view)>(look), "t");
+  return 0;
+}

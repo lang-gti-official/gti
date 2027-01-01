@@ -1,0 +1,24 @@
+// The closure gives back a borrow for the `a` of this call.
+//! This call can keep the borrow for the whole program
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+void go<lifetime a>(std::string&<a> text) {
+  auto same = [](std::string&<a> x) -> std::string&<a> { return x; };
+  std::string local{"a text that is long enough to live on the heap"};
+  keep(same(local).view());
+}
+int main() {
+  unsafe { where = &slot; }
+  std::string outer{"text"};
+  go(outer);
+  return 0;
+}

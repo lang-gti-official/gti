@@ -1,0 +1,23 @@
+// The clause of a constructor, behind a `mut` reference.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+void look(std::string_view text) {}
+class Proof<T, lifetime a> {
+  std::string_view<a> v;
+public:
+  Proof(std::string_view<a> v) requires outlives<T, a> : v(v) {}
+};
+void ask<F>(mut F& f) { auto proof = Proof<F, static>("t"); }
+void go<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  mut std::function_ptr<void(std::string_view<a>)> h = g;
+  ask(h);
+}
+int main() {
+  std::function_ptr<void(std::string_view)> any{look};
+  std::string local{"text"};
+  go(any, local.view());
+  return 0;
+}

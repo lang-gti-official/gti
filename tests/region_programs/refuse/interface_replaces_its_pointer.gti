@@ -1,0 +1,16 @@
+// Behind `wide` a class can replace the pointer, and `h` then gives it text for `a`.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.memory;
+import std.string_view;
+class Calls<R(Args...)> {
+public:
+  std::function_ptr<R(Args...)> first;
+  Calls(std::function_ptr<R(Args...)> first) : first(first) {}
+  virtual void set(std::function_ptr<R(Args...)> f) {}
+};
+void run<lifetime a>(std::shared_ptr<Calls<void(std::string_view<a>)>> h, std::string_view<a> text) {
+  std::shared_ptr<Calls<void(std::string_view<static>)>> wide = h.clone();
+}
+int main() { return 0; }

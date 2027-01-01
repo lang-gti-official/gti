@@ -1,0 +1,19 @@
+// `wide` shares the cell of `h`, so text for `a` put there is `static` text in `h`.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.memory;
+import std.ref_cell;
+import std.string_view;
+import std.utility;
+class Last<R(Args...)> {
+public:
+  std::function_ptr<R(Args...)> f;
+  std::shared_ptr<std::ref_cell<R>> last;
+  Last(std::function_ptr<R(Args...)> f, std::shared_ptr<std::ref_cell<R>> last)
+      : f(f), last(std::move(last)) {}
+};
+void run<lifetime a>(Last<std::string_view<static>(int)>& h, std::string_view<a> text) {
+  Last<std::string_view<a>(int)>& wide = h;
+}
+int main() { return 0; }

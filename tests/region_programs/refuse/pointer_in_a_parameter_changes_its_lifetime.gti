@@ -1,0 +1,9 @@
+// `g` can call its argument with text for `a`. `h` promises only `static` text.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string_view;
+void run<lifetime a>(std::function_ptr<void(std::function_ptr<void(std::string_view<a>)>)> g, std::string_view<a> text) {
+  std::function_ptr<void(std::function_ptr<void(std::string_view<static>)>)> h = g;
+}
+int main() { return 0; }

@@ -1,0 +1,45 @@
+// A pointer that takes text for `a` can be used as one that takes `static` text:
+// as a local, an argument, a result, a field, a type argument, a capture, and
+// behind a shared reference or owner.
+//! native
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+void look(std::string_view text) {}
+void need<T, lifetime a>() requires outlives<T, a> {}
+void want(std::function_ptr<void(std::string_view<static>)> h) { h("t"); }
+std::function_ptr<void(std::string_view<static>)> give<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) { return g; }
+class Holder<lifetime z> { public: std::function_ptr<void(std::string_view<z>)> f; Holder(std::function_ptr<void(std::string_view<z>)> f) : f(f) {} };
+class Keeper<F> { public: F f; Keeper(F f) : f(f) {} };
+void ask<F>(F f) { need<F, static>(); }
+void run<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  std::function_ptr<void(std::string_view<static>)> local = g;
+  std::function_ptr<void(std::string_view<static>)> copy = local;
+  copy("t");
+  mut std::function_ptr<void(std::string_view<static>)> later{look};
+  later = g;
+  later("t");
+  want(g);
+  std::function_ptr<void(std::string_view<static>)> result = give(g, text);
+  result("t");
+  Holder<static> holder{g};
+  holder.f("t");
+  Keeper<std::function_ptr<void(std::string_view<a>)>> narrow{g};
+  Keeper<std::function_ptr<void(std::string_view<static>)>> wide = narrow;
+  wide.f("t");
+  std::function_ptr<void(std::string_view<static>)>& seen = g;
+  seen("t");
+  std::shared_ptr<std::function_ptr<void(std::string_view<a>)>> owner = std::make_shared<std::function_ptr<void(std::string_view<a>)>>(g);
+  std::shared_ptr<std::function_ptr<void(std::string_view<static>)>> other = owner.clone();
+  (*other)("t");
+  auto closure = [g](std::string_view<static> x) -> void { g(x); };
+  closure("t");
+  ask<std::function_ptr<void(std::string_view<static>)>>(g);
+  g(text);
+}
+int main() {
+  std::string local{"a text that is long enough to live on the heap"};
+  run(std::function_ptr<void(std::string_view)>(look), local.view());
+  return 0;
+}
