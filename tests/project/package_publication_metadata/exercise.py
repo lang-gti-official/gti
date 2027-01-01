@@ -58,6 +58,38 @@ git('add', 'gti.lock')
 error = run('publish', '--publisher', 'acme', '--dry-run', error='GTI-B1718')
 assert 'gti.lock:1:1:' in error and 'Git-tracked lockfile' in error, error
 git('rm', '--cached', '-f', 'gti.lock')
+# The development path is mandatory and the registry is never a fallback.
+manifest(GOOD)
+path = PACKAGE / 'gti.toml'
+helper = PACKAGE / 'packages/tailwind'
+(helper / 'src').mkdir(parents=True)
+(helper / 'gti.toml').write_text(BASE.replace('fixture', 'tailwind'))
+(helper / 'src/lib.gti').write_text('export module main;\nexport int scale() { return 2; }\n')
+(PACKAGE / 'packages/tailwind-extra').write_text('preserve sibling')
+git('add', 'packages')
+dual = (path.read_text() + '[dependencies]\n'
+        'theme = { path = "packages/tailwind", registry = "shelf", '
+        'package = "acme/tailwind", version = "^1.0" }\n')
+path.write_text(dual)
+preview = run('publish', '--publisher', 'acme', '--dry-run')
+assert 'packages/tailwind/' not in preview and 'packages/tailwind-extra' in preview, preview
+run('package', '--output', 'fixture.gtipkg')
+run('package', 'verify', 'fixture.gtipkg')
+assert path.read_text() == dual and (PACKAGE / 'gti.lock').read_text() == 'local lock'
+for changed, message in [
+    (dual.replace('^1.0', '=2.0.0'), 'does not satisfy publication requirement'),
+    (dual.replace('^1.0', 'latest'), 'SemVer publication requirement'),
+    (dual.replace('packages/tailwind', 'missing'), 'GTI-B1103'),
+    (dual.replace('path =', 'git = "bad", path ='), 'GTI-B1006'),
+    (dual.split(', registry')[0] + ' }\n', 'registry-only'),
+]:
+    path.write_text(changed)
+    run('publish', '--publisher', 'acme', '--dry-run', error=message)
+path.write_text(dual.replace('^1.0', '=2.0.0'))
+run('metadata', error='does not satisfy publication requirement')
+path.write_text(dual)
+run('metadata')
+
 manifest({'description': 'Description'})
 run('publish', '--dry-run', error='requires [package] license')
 for fields, error in [

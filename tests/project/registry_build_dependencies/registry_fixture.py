@@ -123,6 +123,66 @@ export namespace codegen {{
     run(env, package, "publish", *options)
 
 
+def check_dual_sources(env, registry):
+    # One archive combines an aliased path module with a build-only sibling.
+    # Distinct return values prove the consumer cannot see the local copy.
+    def library(directory, name, source, dependencies=""):
+        (directory / "src").mkdir(parents=True)
+        (directory / "gti.toml").write_text(
+            f'manifest-version = 1\n[package]\nname = "{name}"\nversion = "1.0.0"\n'
+            'description = "Dual source fixture"\nlicense = "MIT"\n'
+            '[modules]\nmain = "src/lib.gti"\n'
+            f'[targets.{name}]\nkind = "gti-library"\nroot = "src/lib.gti"\n'
+            'library-profile = "package"\n' + dependencies)
+        (directory / "src/lib.gti").write_text("export module main;\n" + source)
+        subprocess.run(["git", "init", "-q"], cwd=directory, check=True)
+        subprocess.run(["git", "add", "."], cwd=directory, check=True)
+
+    producer = ROOT / "dual"
+    library(producer, "dual", "import nums;\nexport int compute() { return number(); }\n",
+            '[dependencies]\nnums = { path = "../numbers", package = "numbers", version = "^1" }\n'
+            '[build-dependencies.codegen]\npath = "../codegen-0.1.0"\nversion = "=0.1.0"\n')
+    numbers = ROOT / "numbers"
+    library(numbers, "numbers", "export int number() { return 11; }\n")
+    manifest = producer / "gti.toml"
+    original = manifest.read_bytes()
+    registry.reads.clear()
+    run(env, producer, "check")
+    run(env, producer, "publish", "--dry-run")
+    assert not registry.reads
+    run(env, producer, "publish", expect="GTI-B1711")
+    run(env, numbers, "publish")
+    (numbers / "src/lib.gti").write_text("export module main;\nexport int number() { return 22; }\n")
+    local = numbers / "gti.toml"
+    valid = local.read_text()
+    local.write_text(valid.replace('"numbers"', '"unrelated"'))
+    run(env, producer, "publish", expect="provides 'unrelated'")
+    local.write_text(valid)
+    release = registry.files["numbers", "1.0.0"]
+    archive = release["source.gtipkg"]
+    release["source.gtipkg"] = archive + b"damaged"
+    run(env, producer, "publish", expect="checksum mismatch")
+    assert ("dual", "1.0.0") not in registry.files
+    release["source.gtipkg"] = archive
+    run(env, producer, "publish")
+    assert manifest.read_bytes() == original
+    meta = registry.files["dual", "1.0.0"]["package.toml"]
+    assert b"[build-dependencies.codegen]" in meta and b"[dependencies.nums]" in meta
+    consumer = ROOT / "dualclient"
+    consumer.mkdir()
+    path = consumer / "gti.toml"
+    path.write_text('manifest-version = 1\n[package]\nname = "dualclient"\nversion = "1.0.0"\n'
+                    '[dependencies]\ndual = { path = "../dual" }\n'
+                    '[targets.client]\nkind = "executable"\nroot = "main.gti"\n')
+    (consumer / "main.gti").write_text("import dual;\nint main() { std::println(compute()); return 0; }\n")
+    registry.reads.clear()
+    assert "22" in run(env, consumer, "run").splitlines()
+    assert not registry.reads
+    path.write_text(path.read_text().replace('{ path = "../dual" }', '"=1.0.0"'))
+    run(env, consumer, "fetch")
+    assert "11" in run(env, consumer, "run", "--locked", "--offline").splitlines()
+
+
 def check_tags(env, registry):
     app = ROOT / "tagged"
     app.mkdir()
@@ -327,6 +387,7 @@ root = "main.gti"
         (consumer / "gti.lock").unlink()
         run(dict(env, GTI_PACKAGE_CACHE=str(ROOT / "altered")), consumer, "fetch",
             expect="Archive dependencies differ")
+        check_dual_sources(env, registry)
         check_tags(env, registry)
 
 

@@ -402,8 +402,9 @@ void testMetadataAndDeclarations() {
         "helper = {version = \"^1\", package = \"../bad\"}\n"}) {
     write(project.root / "gti.toml", prefix + declaration);
     auto result = loadProjectManifest(project.root / "gti.toml");
-    expect(!result.succeeded() && !result.diagnostics.empty(),
-           "invalid and hybrid dependency declarations are rejected");
+    expect(
+        !result.succeeded() && !result.diagnostics.empty(),
+        "invalid registry declarations and missing local paths are rejected");
     expect(std::any_of(result.diagnostics.begin(), result.diagnostics.end(),
                        [&](const auto &diagnostic) {
                          return diagnostic.primary.source ==
@@ -415,6 +416,21 @@ void testMetadataAndDeclarations() {
                        }),
            "manifest registry diagnostics preserve an actionable source span");
   }
+  write(project.root / "src/gti.toml", "manifest-version = 1\n[package]\nname "
+                                       "= \"helper\"\nversion = \"1.0.0\"\n");
+  write(project.root / "gti.toml",
+        prefix + "helper = {version = \"^1\", path = \"src\"}\n");
+  const auto local = loadProjectManifest(project.root / "gti.toml");
+  expect(
+      local.succeeded() && local.manifest->dependencies().size() == 1 &&
+          !local.manifest->dependencies().front().registry &&
+          local.manifest->dependencies().front().publishRegistry &&
+          local.manifest->dependencies().front().publishRegistry->requirement ==
+              "^1" &&
+          local.manifest->dependencies().front().packageRoot ==
+              std::filesystem::canonical(project.root / "src"),
+      "a valid path stays local and carries a separate publication "
+      "requirement");
 }
 void testShelfIdentity(const std::filesystem::path &cache) {
   env(cache.string());

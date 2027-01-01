@@ -1,0 +1,1 @@
+- Use `path` with a SemVer `version` in ordinary and build dependencies to develop locally and publish registry requirements without editing your manifest.

@@ -768,6 +768,11 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
           continue;
         }
         const ProjectManifest &target = packages[*dependencyIndex].manifest;
+        if (auto issue = dependency.localVersionError(target.package())) {
+          result.diagnostics.push_back(
+              workspaceDiagnostic("GTI-B1710", dependency.declaration, *issue));
+          continue;
+        }
         if (locked != nullptr &&
             (target.package().name != locked->name ||
              target.package().version != locked->version)) {
