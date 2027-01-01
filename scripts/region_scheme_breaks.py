@@ -333,6 +333,44 @@ brk('fresh type: ignore the enclosing specialization and elide its result',
     'if (!BROKEN && !isComputed(type.classId) && !type.arguments.empty()')
 
 
+brk('a failed closure capture leaves a provisional pack binding',
+    '    } else if (!bindRegionType(open.arguments[i],\n'
+    '                               actual.arguments[i < first ? i : i - 1 + width],\n'
+    '                               bindings, rest))\n'
+    '      return false;',
+    '    } else if (!bindRegionType(open.arguments[i],\n'
+    '                               actual.arguments[i < first ? i : i - 1 + width],\n'
+    '                               bindings, rest)) {\n'
+    '      if (BROKEN) substitution = bindings;\n'
+    '      return false;\n'
+    '    }')
+
+brk('a closure pack binds later captures to its first fixed suffix',
+    'actual.arguments[i < first ? i : i - 1 + width],',
+    'actual.arguments[i < first ? i : BROKEN ? first + width : i - 1 + width],')
+
+brk('a closure pack accepts another lambda declaration',
+    '      open.erased.lambdaId != actual.erased.lambdaId ||',
+    '      (!BROKEN && open.erased.lambdaId != actual.erased.lambdaId) ||')
+
+brk('a closure pack ignores disagreement between erased and region children',
+    '           std::ranges::equal(type.erased.arguments, type.arguments, {}, {},\n'
+    '                              &RegionType::erased);',
+    '           (BROKEN || std::ranges::equal(type.erased.arguments, type.arguments, {}, {},\n'
+    '                              &RegionType::erased));')
+
+brk('a symbolic closure pack may carry an extra lifetime',
+    '    if (symbolic(group)) {\n      supplied = group;',
+    '    if (symbolic(group) || (BROKEN && group.packExpansion)) {\n'
+    '      supplied = group;')
+
+brk('a closure pack drops the first lane signature binder',
+    '  if (auto old = substitution.types.find(id);',
+    '  if (BROKEN && supplied.erased.concretePack && !supplied.arguments.empty())\n'
+    '    supplied.arguments.front().binder = {};\n'
+    '  if (auto old = substitution.types.find(id);')
+
+
 def broken_sources():
     """The text of each source with every break in it."""
     texts = {}

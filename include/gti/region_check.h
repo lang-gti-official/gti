@@ -343,7 +343,7 @@ enum class RegionRecordMode { Disabled, CompareOnly, Store };
 [[nodiscard]] RegionRecordMode regionRecordMode();
 // Part of those keys. Raise it with every change of a verdict or of a row.
 inline constexpr std::string_view regionRulesVersion =
-    "13-structural-nonmaterial-identities";
+    "14-closure-pack-binding";
 
 // With the variable set, says that a build stopped before this target.
 void printUnreachedTarget(std::string_view target);

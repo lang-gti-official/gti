@@ -269,6 +269,85 @@ RegionType instantiateSignature(
   return result;
 }
 
+namespace {
+// Lambda children are [result, parameters..., captures...]. Only the
+// parameter segment expands. Retain the actual RegionType of each element,
+// including nested binders, and match the fixed suffix independently.
+bool bindLambdaPack(const RegionType &open, const RegionType &actual,
+                    std::size_t first, RegionSubstitution &substitution,
+                    RegionBindingRemainder &remainder) {
+  const auto coherent = [](const RegionType &type) {
+    return type.erased.hasLambdaShape() &&
+           type.erased.lambdaParameterCount < type.arguments.size() &&
+           std::ranges::equal(type.erased.arguments, type.arguments, {}, {},
+                              &RegionType::erased);
+  };
+  if (!coherent(open) || !coherent(actual) ||
+      open.erased.lambdaId != actual.erased.lambdaId ||
+      open.erased.lambdaCaptureCount != actual.erased.lambdaCaptureCount ||
+      !first || first > open.erased.lambdaParameterCount ||
+      open.arguments.size() - 1 > actual.arguments.size() ||
+      std::ranges::count_if(open.arguments, &RegionType::packExpansion) != 1)
+    return false;
+  const auto symbolic = [](const RegionType &value) {
+    const auto id = value.erased.genericParameterId;
+    return id && value == RegionType{.erased = SemanticType::typePack(id),
+                                     .packExpansion = true};
+  };
+  const auto groupedOrOpen = [](const RegionType &value) {
+    return value.packExpansion || value.erased.kind == SemanticType::TypePack;
+  };
+  const auto &slot = open.arguments[first];
+  if (!symbolic(slot))
+    return false;
+  const auto id = slot.erased.genericParameterId;
+  const auto width = actual.arguments.size() - (open.arguments.size() - 1);
+  const auto lanes = std::span(actual.arguments).subspan(first, width);
+  for (std::size_t i = 0; i < actual.arguments.size(); ++i)
+    if (groupedOrOpen(actual.arguments[i]) && (i != first || width != 1))
+      return false;
+  RegionType supplied;
+  if (width == 1 && groupedOrOpen(lanes.front())) {
+    const auto &group = lanes.front();
+    if (symbolic(group)) {
+      supplied = group;
+    } else {
+      if (!isPack(group) || group.packExpansion || !group.regions.empty() ||
+          group.binder != RegionBinder{} ||
+          std::ranges::any_of(group.arguments, groupedOrOpen) ||
+          !std::ranges::equal(group.erased.arguments, group.arguments, {}, {},
+                              &RegionType::erased))
+        return false;
+      supplied = packOf(id, group.arguments);
+    }
+  } else {
+    supplied = packOf(id, {lanes.begin(), lanes.end()});
+  }
+  if (auto old = substitution.types.find(id);
+      old != substitution.types.end() && old->second.erased != supplied.erased)
+    return false;
+  // A failed capture match must not leave a provisional pack binding.
+  auto bindings = substitution;
+  auto rest = remainder;
+  for (std::size_t i = 0; i < open.arguments.size(); ++i) {
+    if (i == first) {
+      if (!bindParameter(id, std::move(supplied), bindings, rest))
+        return false;
+    } else if (!bindRegionType(open.arguments[i],
+                               actual.arguments[i < first ? i : i - 1 + width],
+                               bindings, rest))
+      return false;
+  }
+  if (open.binder.empty()) {
+    const auto &bounds = contentsOf(actual.binder).bounds;
+    rest.bounds.insert(rest.bounds.end(), bounds.begin(), bounds.end());
+  }
+  substitution = std::move(bindings);
+  remainder = std::move(rest);
+  return true;
+}
+} // namespace
+
 bool bindRegionType(const RegionType &open, const RegionType &actual,
                     RegionSubstitution &substitution,
                     RegionBindingRemainder &remainder) {
@@ -279,6 +358,14 @@ bool bindRegionType(const RegionType &open, const RegionType &actual,
       open.erased.classId != actual.erased.classId ||
       open.regions.size() != actual.regions.size())
     return false;
+  if (open.erased.kind == SemanticType::Lambda) {
+    const auto pack =
+        std::ranges::find_if(open.arguments, &RegionType::packExpansion);
+    if (pack != open.arguments.end())
+      return open.regions.empty() && open.erased.valueArguments.empty() &&
+             bindLambdaPack(open, actual, pack - open.arguments.begin(),
+                            substitution, remainder);
+  }
   for (std::size_t index = 0; index < open.regions.size(); ++index) {
     SchemeRegion kept = staticSchemeRegion;
     if (open.regions[index] != staticSchemeRegion)

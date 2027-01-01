@@ -143,7 +143,7 @@ int main() { int x=1; int y=2; mut Kept value{x}; int saved=read(value); value=K
 )",
       [](RegionSchemeProvider &schemes, const HirProgram &hir,
          const MirProgram &mir) {
-        regions::TypeTable types(mir, schemes);
+        regions::TypeTable types(hir, mir, schemes);
         for (const auto &fn : hir.functionInstances()) {
           if (!fn.source || fn.source->name().lexeme != "main")
             continue;
@@ -224,7 +224,7 @@ int main() { mut int x = 1; add(x, 2); return x; }
       [](RegionSchemeProvider &schemes, const HirProgram &hir,
          const MirProgram &mir) {
         using namespace regions;
-        TypeTable types(mir, schemes);
+        TypeTable types(hir, mir, schemes);
         for (const auto &fn : hir.functionInstances()) {
           if (!fn.source || fn.source->name().lexeme != "main")
             continue;

@@ -208,8 +208,8 @@ public:
 
   using BodyKey = std::pair<MirBodyKind, std::size_t>;
   using ClassQueries = std::map<BodyKey, RegionClassQueries>;
-  TypeTable(const MirProgram &program, RegionSchemeProvider &schemes,
-            bool trackClasses = false);
+  TypeTable(const HirProgram &source, const MirProgram &program,
+            RegionSchemeProvider &schemes, bool trackClasses = false);
 
   // Only enabled when comparing build records. The consumer is selected
   // for each generation and override check, including repeated rounds.
@@ -368,6 +368,7 @@ private:
 
   using Members = std::vector<std::pair<SchemeMember, Typed>>;
 
+  const HirProgram &source;
   const MirProgram &program;
   RegionSchemeProvider &schemes;
   const bool trackClasses;

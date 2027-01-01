@@ -122,6 +122,14 @@ Every other program gets a second analysis that uses nothing saved. The word
 | Target that a stopped build doesn't reach | Named as not reached |
 | Build script where nothing compiles it: under `gti check`, and when a package library is built | Named as not judged |
 
+For a closure with a direct parameter pack, the comparison checker matches
+the expanded arguments before it matches the captures. Each argument keeps
+its own lifetime information, even when several arguments have the same
+type. The checker compares the receiver and ordered captures with the HIR
+instance. A generic argument used only in the enclosing context distinguishes
+instances without supplying a storage lifetime. Saved comparison rows from
+before this change use a different rules version.
+
 Generic code that nothing instantiates has no body to judge. The report counts it
 as `uninstantiated`, and `all` names each one. Rust would judge it once for every
 use, so **a package that exports such code isn't proven by its own check**.

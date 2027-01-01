@@ -26,10 +26,10 @@ GTI_UNIT_TEST(region_check_override_position_safety) {
     }
   };
   FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     ++hooks;
-    TypeTable types(mir, schemes);
+    TypeTable types(hir, mir, schemes);
     SignatureShape shape;
     shape.receiver = Typed{SemanticType::referenceTo(SemanticType::Int32), {1}};
     shape.parameters.push_back(
@@ -161,7 +161,7 @@ GTI_UNIT_TEST(region_check_override_missing_base_signature) {
     }
   };
   FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
     ++hooks;
     for (const auto &own : mir.functionInstances()) {
@@ -179,12 +179,12 @@ GTI_UNIT_TEST(region_check_override_missing_base_signature) {
                 "actual base owner and one parameter are available");
         if (!owner || base.parameterTypes.size() != 1)
           continue;
-        TypeTable healthy(mir, schemes);
+        TypeTable healthy(hir, mir, schemes);
         const auto ordinary = compareOverride(mir, healthy, own);
         require(ordinary.missing.empty() && ordinary.unsupported.empty() &&
                     !ordinary.verification,
                 "healthy hierarchy comparison remains compatible");
-        TypeTable incomplete(mir, schemes);
+        TypeTable incomplete(hir, mir, schemes);
         // Deliberately cache an unavailable signature with malformed parameter
         // inventory, then exercise the actual hierarchy lookup of that row.
         const auto *absent = incomplete.signature(

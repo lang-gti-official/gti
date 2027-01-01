@@ -569,6 +569,28 @@ brk('a raw borrow drops the identity of a callable slot', TYPES,
     '        shape.callableIdentities.emplace_back(source[i], target[i + 1]);',
     '        if (!BROKEN) shape.callableIdentities.emplace_back(source[i], target[i + 1]);')
 
+brk('a closure pack expands the first parameter instead of its own', TYPES,
+    '                                 pack - scheme.parameters.begin())) {',
+    '                                 BROKEN ? 0 : pack - scheme.parameters.begin())) {')
+
+# Count-only matching misses a one-element grouped pack. Other widths still
+# take the original path. This deliberately restores that specific defect.
+brk('a one-element closure pack skips receiver expansion', TYPES,
+    '    if (closure && packs) {\n      const auto pack = std::ranges::find_if(',
+    '    if (closure && packs && (!BROKEN || parameters.size() != scheme.parameters.size())) {\n'
+    '      const auto pack = std::ranges::find_if(')
+
+brk('a closure pack forgets the HIR capture mode', TYPES,
+    '        if (written.mode != mode || written.type != capture ||',
+    '        if ((!BROKEN && written.mode != mode) || written.type != capture ||')
+
+# The first two can only cost coverage: each altered path retains the exact
+# whole-receiver comparison and refuses mismatched normalized RegionTypes.
+COVERAGE.update({
+    'a closure pack expands the first parameter instead of its own',
+    'a one-element closure pack skips receiver expansion',
+})
+
 
 def broken_sources():
     texts = {}

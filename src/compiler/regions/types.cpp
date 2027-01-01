@@ -111,9 +111,10 @@ std::size_t TypeTable::TypeHash::operator()(const SemanticType &type) const {
   return hash;
 }
 
-TypeTable::TypeTable(const MirProgram &program, RegionSchemeProvider &schemes,
-                     bool trackClasses)
-    : program(program), schemes(schemes), trackClasses(trackClasses) {
+TypeTable::TypeTable(const HirProgram &source, const MirProgram &program,
+                     RegionSchemeProvider &schemes, bool trackClasses)
+    : source(source), program(program), schemes(schemes),
+      trackClasses(trackClasses) {
   for (const MirPayloadEnum &payload : program.payloadEnums())
     for (const MirPayloadEnumVariant &variant : payload.variants)
       for (std::size_t i = 0; i < variant.payloadSymbols.size(); ++i)
@@ -518,6 +519,93 @@ std::string spelled(const RegionType &signature) {
   return spell(signature);
 }
 
+// Substitution keeps a closure parameter pack grouped, while the MIR
+// signature lists individual arguments. Align only that parameter range.
+// Capture positions, binder identities and element lifetimes stay intact.
+bool expandClosureReceiver(RegionType &receiver, const SemanticType &actual,
+                           const std::vector<SemanticType> &parameters,
+                           std::size_t index) {
+  if (receiver.arguments.size() != 1 || receiver.erased.arguments.size() != 1 ||
+      receiver.erased.arguments.front() != receiver.arguments.front().erased ||
+      actual.arguments.size() != 1 || receiver.erased.kind != Kind::Reference ||
+      actual.kind != Kind::Reference)
+    return false;
+  auto &self = receiver.arguments.front();
+  auto &from = self.erased;
+  const auto &to = actual.arguments.front();
+  if (!from.hasLambdaShape() || !to.hasLambdaShape() ||
+      from.lambdaParameterCount >= from.arguments.size() ||
+      to.lambdaParameterCount >= to.arguments.size() ||
+      from.lambdaId != to.lambdaId ||
+      from.lambdaCaptureCount != to.lambdaCaptureCount ||
+      self.arguments.size() != from.arguments.size() ||
+      index >= from.lambdaParameterCount ||
+      to.lambdaParameterCount != parameters.size())
+    return false;
+  auto &group = self.arguments[index + 1];
+  if (group.erased.kind != Kind::TypePack || !group.erased.concretePack ||
+      group.packExpansion || !group.regions.empty() ||
+      !(group.binder == RegionBinder{}) ||
+      group.arguments.size() != group.erased.arguments.size() ||
+      from.lambdaParameterCount - 1 + group.arguments.size() !=
+          parameters.size())
+    return false;
+  const auto consistent = [](const RegionType &parent) {
+    return std::ranges::equal(parent.erased.arguments, parent.arguments, {}, {},
+                              &RegionType::erased);
+  };
+  if (!consistent(self) || !consistent(group))
+    return false;
+  auto elements = std::move(group.arguments);
+  self.arguments.erase(self.arguments.begin() + index + 1);
+  self.arguments.insert(self.arguments.begin() + index + 1,
+                        std::make_move_iterator(elements.begin()),
+                        std::make_move_iterator(elements.end()));
+  from.lambdaParameterCount = parameters.size();
+  from.arguments.clear();
+  for (const auto &part : self.arguments)
+    from.arguments.push_back(part.erased);
+  for (std::size_t i = 0; i < parameters.size(); ++i)
+    if (from.arguments[i + 1] != parameters[i] ||
+        to.arguments[i + 1] != parameters[i])
+      return false;
+  if (from.arguments != to.arguments)
+    return false;
+  // The enclosing constructor may have type arguments used only inside
+  // the lambda body. They distinguish specializations but are not storage
+  // in the receiver. Match only the remaining context variables, without
+  // manufacturing region slots in the callable's substitution.
+  GenericSubstitution identity;
+  const auto match = [&](const auto &pattern, const auto &instance) {
+    if (pattern.size() != instance.size())
+      return false;
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+      const auto &slot = pattern[i];
+      if (slot == instance[i])
+        continue;
+      if (!isParameter(slot) || !slot.genericParameterId ||
+          slot.isAssociatedTypeProjection() || isParameter(instance[i]) ||
+          instance[i].kind == Kind::Unknown)
+        return false;
+      const auto [it, inserted] =
+          identity.types.emplace(slot.genericParameterId, instance[i]);
+      if (!inserted && it->second != instance[i])
+        return false;
+    }
+    return true;
+  };
+  if (!match(from.lambdaClassTypeArguments(), to.lambdaClassTypeArguments()) ||
+      !match(from.lambdaFunctionTypeArguments(),
+             to.lambdaFunctionTypeArguments()))
+    return false;
+  auto specialized = substituteSemanticType(from, identity);
+  if (specialized != to)
+    return false;
+  from = std::move(specialized);
+  receiver.erased.arguments.front() = from;
+  return receiver.erased == actual;
+}
+
 // The pattern of a specialization names a signature's lifetimes, but not what
 // the signature says about them. `object` is the type that it matched.
 void completePattern(RegionType &type, const RegionType &object) {
@@ -830,7 +918,63 @@ std::vector<std::pair<Region, Region>> TypeTable::bounds(const Typed &object) {
 
 const SignatureShape *TypeTable::signature(const MirLambdaInstance &closure) {
   return signature({MirBodyKind::Lambda, closure.id}, [&] {
+    if (!closure.type.hasLambdaShape() ||
+        closure.type.lambdaParameterCount >= closure.type.arguments.size() ||
+        closure.declaration != closure.type.lambdaId) {
+      fail("a closure with an inconsistent callable type");
+      return std::optional<SignatureShape>{};
+    }
     const RegionScheme &found = schemes.lambdaScheme(closure.type);
+    if (!found.incomplete &&
+        std::ranges::any_of(found.parameters, &RegionType::packExpansion)) {
+      const auto access =
+          closure.capability == CallableInvocationCapability::Read
+              ? AccessMode::ReadOnly
+              : AccessMode::Mutable;
+      const auto *original = source.findLambda(closure.id);
+      if (!original || original->id != closure.id ||
+          original->declaration != closure.declaration ||
+          original->type != closure.type ||
+          original->parameterTypes != closure.parameterTypes ||
+          original->returnType != closure.returnType ||
+          original->capability != closure.capability ||
+          original->captures.size() != closure.captureTypes.size() ||
+          !found.receiver || found.receiver->arguments.size() != 1 ||
+          found.receiver->erased.kind != Kind::Reference ||
+          found.receiver->erased.referenceAccess != access ||
+          found.owner !=
+              SchemeOwner{SchemeOwner::Kind::Lambda, closure.declaration} ||
+          closure.type.arguments.front() != closure.returnType ||
+          !std::ranges::equal(closure.type.lambdaCaptureTypes(),
+                              closure.captureTypes) ||
+          closure.captureModes.size() != closure.captureTypes.size() ||
+          closure.captureSymbols.size() != closure.captureTypes.size() ||
+          found.members.size() != closure.captureTypes.size() ||
+          !std::ranges::equal(closure.type.lambdaParameterTypes(),
+                              closure.parameterTypes)) {
+        fail("a closure pack signature inconsistent with its MIR instance");
+        return std::optional<SignatureShape>{};
+      }
+      for (std::size_t i = 0; i < found.members.size(); ++i) {
+        const auto &member = found.members[i];
+        const auto &capture = closure.captureTypes[i];
+        const auto mode = closure.captureModes[i];
+        const auto &written = original->captures[i];
+        if (written.mode != mode || written.type != capture ||
+            written.bindingSymbol != closure.captureSymbols[i] ||
+            member.kind != SchemeMember::Kind::Field || member.element != i ||
+            member.selection != closure.captureSymbols[i] ||
+            ((mode == LambdaCaptureMode::BorrowRead ||
+              mode == LambdaCaptureMode::BorrowMut) &&
+             (capture.kind != Kind::Reference ||
+              capture.referenceAccess != (mode == LambdaCaptureMode::BorrowMut
+                                              ? AccessMode::Mutable
+                                              : AccessMode::ReadOnly)))) {
+          fail("a closure capture inconsistent with its MIR instance");
+          return std::optional<SignatureShape>{};
+        }
+      }
+    }
     if (!found.incomplete)
       return makeSignature(found, &closure.type, {}, closure.parameterTypes,
                            &closure.returnType,
@@ -1143,6 +1287,20 @@ TypeTable::makeSignature(const RegionScheme &scheme, const SemanticType *object,
     auto types = apply(*scheme.receiver);
     if (!types || types->size() != 1)
       return std::nullopt;
+    if (closure && packs) {
+      const auto pack = std::ranges::find_if(
+          scheme.parameters, [](const auto &p) { return p.packExpansion; });
+      if (!expandClosureReceiver(types->front(), *receiver, parameters,
+                                 pack - scheme.parameters.begin())) {
+        fail("a scheme that does not describe the concrete type");
+        return std::nullopt;
+      }
+    }
+    if (closure && packs &&
+        (!whole || types->front().arguments.front() != *whole)) {
+      fail("a closure pack with inconsistent bound lifetimes");
+      return std::nullopt;
+    }
     if (whole)
       completePattern(scheme.receiver->erased.kind == Kind::Reference
                           ? types->front().arguments.front()

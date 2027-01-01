@@ -639,7 +639,7 @@ int checkLoanGraph(
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
-    regions::TypeTable types(mir, schemes);
+    regions::TypeTable types(hir, mir, schemes);
     for (const auto &f : hir.functionInstances()) {
       if (!f.source || f.source->name().lexeme != name)
         continue;
@@ -5803,9 +5803,9 @@ int main() { return seen(); }
 GTI_UNIT_TEST(region_check_owned_interface) {
   int failures = 1;
   FrontendOptions options;
-  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &,
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
-    regions::TypeTable types(mir, schemes);
+    regions::TypeTable types(hir, mir, schemes);
     for (const MirClassInstance &instance : mir.classInstances()) {
       if (!instance.abstract || types.slots(instance.type) != 1)
         continue;
@@ -5843,7 +5843,7 @@ int askTypes(
   FrontendOptions options;
   options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
                            const MirProgram &mir) {
-    regions::TypeTable types(mir, schemes);
+    regions::TypeTable types(hir, mir, schemes);
     failures = ask(types, [&](std::string_view name) -> const auto & {
       for (const HirFunctionInstance &function : hir.functionInstances())
         if (function.source && function.source->name().lexeme == name)
@@ -10538,7 +10538,7 @@ GTI_UNIT_TEST(region_check_nonmaterial_nominal_identity_controls) {
           row.receiver->regions.size() != 2 || row.typeParameters.size() != 2)
         throw std::runtime_error("missing canonical nominal slots");
       const auto probe = [&](RegionSchemeProvider &provider, bool accepted) {
-        regions::TypeTable types(mir, provider);
+        regions::TypeTable types(hir, mir, provider);
         bool unsupported = false;
         types.setReport([&](const std::string &) { unsupported = true; });
         const auto *shape = types.signature(
@@ -10608,6 +10608,101 @@ int main() { return tag<Pair<std::meta::return_type<Queries, 0>, int>&>(); }
     ++failures;
     std::cerr << "missing symbolic ordinary tag instance\n";
   }
+  return failures;
+}
+
+// A parameter pack in a closure expands before the captures. The capture
+// remains borrowed through the last call, even when the pack is empty.
+GTI_UNIT_TEST(region_check_pack_and_capture) {
+  int failures = 0;
+  for (const std::string args : {"", "2", "2, 3, 4"})
+    for (const bool mut : {false, true})
+      for (const bool conflict : {false, true}) {
+        std::string source = R"(
+int exercise<Args...>(Args... args) {
+  mut int value = 0;
+)";
+        source += mut ? "  mut auto callback = [mut &value]"
+                      : "  auto callback = [&value]";
+        source += "(int prefix, Args... rest) -> int {\n";
+        if (mut)
+          source += "    value += prefix;\n";
+        source += R"(
+    return value + prefix;
+  };
+  int first = callback(7, args...);
+)";
+        if (conflict)
+          source += "  value = 1;\n";
+        source += R"(
+  return first + callback(7, args...);
+}
+int main() { return exercise()" +
+                  args + "); }";
+        failures += check("closure pack and capture", source,
+                          {{"closure 1", accepted},
+                           {"exercise", conflict ? rejected : accepted,
+                            conflict ? "assignment" : ""}},
+                          {}, {}, conflict);
+      }
+  return failures;
+}
+
+// A signature must describe the same captures as the concrete HIR instance.
+// Damaged metadata must fail on the first visit and on a cache hit.
+GTI_UNIT_TEST(region_check_pack_capture_metadata) {
+  int failures = 1;
+  FrontendOptions options;
+  options.inspectMir = [&](RegionSchemeProvider &schemes, const HirProgram &hir,
+                           const MirProgram &mir) {
+    if (mir.lambdaInstances().size() != 1)
+      return;
+    const auto &actual = mir.lambdaInstances().front();
+    if (actual.captureModes.size() != 2 || actual.captureSymbols.size() != 2)
+      return;
+    failures = 0;
+    const auto trial = [&](const HirProgram &source, auto edit, bool valid) {
+      auto instance = actual;
+      edit(instance);
+      regions::TypeTable types(source, mir, schemes);
+      bool failed = false;
+      types.setReport([&](std::string) { failed = true; });
+      for (int pass = 0; pass != 2; ++pass) {
+        failed = false;
+        const auto *shape = types.signature(instance);
+        if ((shape != nullptr) != valid || failed == valid) {
+          ++failures;
+          std::cerr << "unexpected closure metadata verdict on pass " << pass
+                    << '\n';
+        }
+      }
+    };
+    trial(hir, [](auto &) {}, true);
+    trial(HirProgram{}, [](auto &) {}, false);
+    trial(
+        hir,
+        [](auto &v) { std::swap(v.captureSymbols[0], v.captureSymbols[1]); },
+        false);
+    trial(
+        hir, [](auto &v) { v.captureModes[0] = LambdaCaptureMode::Move; },
+        false);
+    trial(
+        hir, [](auto &v) { v.capability = CallableInvocationCapability::Once; },
+        false);
+    trial(hir, [](auto &v) { v.captureTypes.pop_back(); }, false);
+    trial(hir, [](auto &v) { v.parameterTypes.clear(); }, false);
+  };
+  (void)Frontend(options).analyze(
+      std::filesystem::current_path() / "regions.gti", R"(
+int exercise<Args...>(Args... args) {
+  int left = 1;
+  int right = 2;
+  auto callback = [left, right](Args... rest) -> int { return left + right; };
+  return callback(args...);
+}
+int main() { return exercise(2); }
+)",
+      {}, {}, {});
   return failures;
 }
 
