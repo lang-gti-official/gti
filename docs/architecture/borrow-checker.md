@@ -470,7 +470,7 @@ above say what stays of them.
 
 | File | Count | What asks | What stays |
 | --- | --- | --- | --- |
-| `mir.cpp` | 56 | Whether the loan checks of a body run, which forms of a loan are allowed, and that marked MIR is verified only by who holds the proof | The loan checks go, and the structural checks stay. Then no function takes the answer |
+| `mir.cpp` | 59 | Whether the loan checks of a body run, which forms of a loan are allowed, and that marked MIR is verified only by who holds the proof | The loan checks go, and the structural checks stay. Then no function takes the answer |
 | `mir_program_verifier.cpp` | 45 | The same for the whole program: of the questions to a program, 7 allow a form that only the new lowering writes, 3 leave out loan checks, 2 choose how failure edges are checked, 4 ask for the proof, and 4 allow a signature alone in a program that was lowered for a constant | A form that is allowed stays without the question, a loan check goes. The 4 for a constant stay |
 | `mir_native_verification.h` | 14 | The type that stands for the answer, and the functions that take it | Goes, with `delegateBorrowRejections` |
 | `mir_storage_effects.cpp` | 21 | Judges stores to persistent storage in both modes, for marked MIR only with the proof | Stays without the question |
@@ -479,6 +479,7 @@ above say what stays of them.
 | `mir_borrow_audit_diagnostics.cpp` | 3 | The same | Goes |
 | `mir_borrow_audit_diagnostics.h` | 3 | The same | Go |
 | `mir_verification_support.h` | 5 | The same | Go |
+| `mir_verification_queries.h` | 3 | Lets a test ask about places with the proof. The compiler never passes it | Goes |
 | `mir_optimization_verifier.cpp` | 14 | Both programs of an optimization have to agree on the mark | Goes: there is one kind of program |
 | `mir_thread_local.cpp` | 1 | New: a thread-local text may come from a call, and the check refuses one that ends. Shown by `thread_local_text_of_a_call` | New, without the question |
 | `mir_constant_evaluator.cpp` | 8 | Old: verifies a program and runs it. New: runs only what the check accepted, and asks about objects that no constant supports when it meets them | New. `StagedMirProgram::lower` goes, `lowerNative` stays |
@@ -492,7 +493,7 @@ above say what stays of them.
 | `include/gti/semantic_analyzer.h` | 2 | Sets and returns the answer | Go |
 | `include/gti/hir.h` | 1 | `constantSignatures` | Goes |
 | `include/gti/frontend.h` | 8 | The setting, and that code is made only of a program with its proof | The setting goes, the proof stays |
-| `include/gti/optimization/pass.h` | 3 | Hands the answer on to the verifier | Goes |
+| `include/gti/optimization/pass.h` | 5 | Hands the answer on to the verifier. Two of them let tests do the same | Goes |
 | `include/gti/optimizer.h` | 3 | Carries the proof | Stays, and is then always there |
 | `include/gti/native_region_proof.h` | 2 | The proof | Stays |
 | `include/gti/lowered_program.h` | 1 | Carries the proof | Stays |

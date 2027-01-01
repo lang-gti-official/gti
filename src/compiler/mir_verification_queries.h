@@ -13,6 +13,7 @@
 #include <unordered_set>
 
 namespace lang::mir_detail {
+class NativeBorrowVerification;
 
 // A ramp retains typed input occurrences, not one uniform access for all
 // references nested inside an object. Parameter indices are zero-based;
@@ -148,7 +149,8 @@ struct MirDebugEntryPlaces {
                                                    MirBodyAddress address);
 [[nodiscard]] MirExistingPlaceQueryBatch
 verifyMirBodyWithPlaceQueries(const MirProgram &program, MirBodyAddress address,
-                              std::span<const MirExistingPlaceQuery> requests);
+                              std::span<const MirExistingPlaceQuery> requests,
+                              const NativeBorrowVerification *native = nullptr);
 
 // Shape of one closed consuming-arm setup: cache every payload address, retire
 // one exact dependency group, then publish its successor bindings. This is not
