@@ -1,0 +1,19 @@
+// A closure stores text in a thread-local variable, and a function gives it back.
+//! GTI-S2045
+//! native
+import std.optional;
+import std.string;
+import std.string_view;
+std::optional<std::string_view> some(std::string_view text) { return text; }
+thread_local mut std::string_view kept = "a";
+std::string_view name() { return kept; }
+int main() {
+  mut std::optional<std::string_view> found = some("a");
+  {
+    std::string owner{"abc"};
+    auto store = [](std::string_view text) -> void { kept = text; };
+    store(owner.view());
+    found = some(name());
+  }
+  return int(found.value().size());
+}

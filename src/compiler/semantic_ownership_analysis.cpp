@@ -3972,14 +3972,16 @@ auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
   while (const auto *group = exprAs<Grouping>(expression))
     expression = group->expression().get();
   // A closure can store the text of its caller in a thread-local variable, and
-  // nothing in this body shows it.
+  // nothing in this body shows it. The text of a parameter is the caller's,
+  // also if it is written `static`.
   const Symbol *symbol = nullptr;
   if (const auto *variable = exprAs<Variable>(expression))
     symbol = resolve(variable->name());
   else if (const auto *qualified = exprAs<QualifiedName>(expression))
     symbol = resolveQualified(qualified->name());
   if (symbol != nullptr &&
-      ((symbol->variableDeclaration != nullptr &&
+      (symbol->parameterDeclaration != nullptr ||
+       (symbol->variableDeclaration != nullptr &&
         symbol->variableDeclaration->isThreadLocal()) ||
        ((symbol->bindingKind == SemanticBindingKind::LocalVariable ||
          symbol->bindingKind == SemanticBindingKind::LambdaCapture) &&
@@ -4008,9 +4010,10 @@ auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
        info->type.kind != SemanticType::CString) ||
       !resolved->borrowFields.empty())
     return false;
-  // A function whose text borrows from no input returns static text.
+  // A function whose text borrows from no input returns static text, or that of
+  // a thread-local variable. Only the lifetime check tells them apart.
   if (resolved->borrowOrigin == BorrowOriginKind::None)
-    return resolved->declaration != nullptr &&
+    return nativeConstants() && resolved->declaration != nullptr &&
            !resolved->declaration->hasCLinkage();
   if (resolved->borrowOrigin != BorrowOriginKind::Argument)
     return false;

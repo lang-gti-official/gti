@@ -15,7 +15,11 @@ std::optional<std::string_view> after(std::string_view text, std::string_view ma
 std::optional<std::string_view> some(std::string_view text) { return text; }
 std::optional<std::string_view> relay(std::string_view text) { return some(text); }
 std::optional<c_string> native(c_string text) { return text; }
-std::string_view name() { return "nothing"; }
+std::optional<std::string_view> fixed(std::string_view<static> text) { return some(text); }
+bool stored(std::string_view<static> text) {
+  auto found = some(text);
+  return found.has_value() && some(text).has_value();
+}
 std::string_view same(std::string_view text) { return text; }
 std::optional<std::string_view> made() {
   std::string_view text = "abc";
@@ -27,11 +31,12 @@ int main() {
   if (!some("x").has_value() || some("xyz").value().size() != 3) {
     return 1;
   }
-  if (!some(name()).has_value() || !some(same("x")).has_value() ||
-      !some(one == 1 ? "a" : "b").has_value() || !some(kept).has_value()) {
+  if (!some(same("x")).has_value() || !some(one == 1 ? "a" : "b").has_value() ||
+      !some(kept).has_value()) {
     return 2;
   }
-  if (!native("x").has_value() || !relay("x").has_value() || !made().has_value()) {
+  if (!native("x").has_value() || !relay("x").has_value() || !made().has_value() ||
+      !fixed("x").has_value() || !stored("x")) {
     return 3;
   }
   std::string_view literal = "abc";

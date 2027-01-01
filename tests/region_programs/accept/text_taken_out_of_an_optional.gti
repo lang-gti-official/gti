@@ -5,6 +5,7 @@ import std.optional;
 import std.string;
 import std.string_view;
 std::optional<std::string_view> some(std::string_view text) { return text; }
+std::string_view name() { return "abc"; }
 int size(std::string_view text) { return int(text.size()); }
 int main() {
   std::string owner{"abc"};
@@ -12,5 +13,6 @@ int main() {
   std::string_view literal = some("abc").value();
   return size(kept) + size(literal) + size(some(owner.view()).value()) +
          int(some(owner.view()).value().size()) +
-         size(some(std::string("abc").view()).value()) - 15;
+         size(some(std::string("abc").view()).value()) +
+         size(some(name()).value()) - 18;
 }
