@@ -4,8 +4,12 @@
 #include "gti/driver/dependencies.h"
 #include "gti/driver/registry.h"
 
+#include <llvm/Support/JSON.h>
+#include <llvm/Support/raw_ostream.h>
+
 #include <algorithm>
 #include <cstddef>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -14,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -96,17 +101,23 @@ bool ResolvedProjectPackage::selectable() const {
 ProjectWorkspace::ProjectWorkspace(
     std::filesystem::path root, std::vector<ResolvedProjectPackage> packages,
     std::string selectedIdentity, bool declaredWorkspace,
-    std::vector<ResolvedProjectPackage> buildOnly)
+    std::vector<ResolvedProjectPackage> buildOnly,
+    ResolvedProjectSelection selection)
     : workspaceRoot(std::move(root)), resolvedPackages(std::move(packages)),
       buildOnlyResolvedPackages(std::move(buildOnly)),
       selectedPackageIdentity(std::move(selectedIdentity)),
-      explicitWorkspace(declaredWorkspace) {}
+      explicitWorkspace(declaredWorkspace),
+      resolvedSelection(std::move(selection)) {}
 
 const std::filesystem::path &ProjectWorkspace::root() const {
   return workspaceRoot;
 }
 
 bool ProjectWorkspace::declared() const { return explicitWorkspace; }
+
+const ResolvedProjectSelection &ProjectWorkspace::selection() const {
+  return resolvedSelection;
+}
 
 const std::vector<ResolvedProjectPackage> &ProjectWorkspace::packages() const {
   return resolvedPackages;
@@ -156,7 +167,10 @@ ProjectWorkspace::buildViewFor(const ResolvedProjectPackage &selected) const {
     if (reachable.contains(package.identity()))
       packages.push_back(package);
   return ProjectWorkspace(workspaceRoot, std::move(packages),
-                          selected.identity(), explicitWorkspace);
+                          selected.identity(), explicitWorkspace, {},
+                          selected.identity() == selectedPackageIdentity
+                              ? resolvedSelection
+                              : ResolvedProjectSelection{});
 }
 
 std::optional<LockedBuildScriptRequest>
@@ -328,7 +342,7 @@ std::vector<PackageSourceRoot> ProjectWorkspace::buildProgramSourceRoots(
 }
 
 ConfigurationFlags ProjectWorkspace::configurationFlags() const {
-  ConfigurationFlags flags;
+  ConfigurationFlags flags = resolvedSelection.defines;
   std::set<std::string> visited;
   std::vector<const ResolvedProjectPackage *> pending{&selectedPackage()};
   while (!pending.empty()) {
@@ -353,6 +367,9 @@ ConfigurationFlags ProjectWorkspace::configurationFlags() const {
 ConfigurationFlags ProjectWorkspace::declaredConfigurationFlags() const {
   ConfigurationFlags flags = configurationFlags();
   const auto &manifest = selectedPackage().manifest;
+  for (const auto &feature : manifest.features()) {
+    flags.insert(flags.end(), feature.defines.begin(), feature.defines.end());
+  }
   for (const auto &profile : manifest.profiles()) {
     flags.insert(flags.end(), profile.defines.begin(), profile.defines.end());
   }
@@ -377,6 +394,8 @@ composeProjectConfigurationFlags(ConfigurationFlags packageFlags,
 
 std::string ProjectWorkspace::modelIdentity() const {
   std::string identity = "gti-workspace-v1";
+  for (const auto &feature : resolvedSelection.features)
+    identity += "\nfeature:" + feature;
   for (const ResolvedProjectPackage &package : resolvedPackages) {
     identity += "\npackage:" + package.identity();
     if (package.manifest.package().defaultLibrary)
@@ -427,12 +446,251 @@ std::string ProjectWorkspace::modelIdentity() const {
   return identity;
 }
 
+namespace {
+
+struct ArtifactDependencyPath {
+  const ResolvedProjectPackage *package;
+  std::size_t parent;
+  const ResolvedProjectDependency *incoming;
+};
+
+std::vector<ArtifactDependencyPath>
+artifactDependencyPaths(const ProjectWorkspace &workspace) {
+  const auto &root = workspace.selectedPackage();
+  std::vector<ArtifactDependencyPath> paths{
+      {.package = &root, .parent = 0, .incoming = nullptr}};
+  std::unordered_map<std::string, const ResolvedProjectPackage *> byIdentity;
+  for (const auto &package : workspace.packages())
+    byIdentity.emplace(package.identity(), &package);
+  std::set<std::string> visited{root.identity()};
+  for (std::size_t index = 0; index < paths.size(); ++index) {
+    std::vector<const ResolvedProjectDependency *> edges;
+    for (const auto &edge : paths[index].package->dependencies)
+      edges.push_back(&edge);
+    std::ranges::sort(edges, [](const auto *left, const auto *right) {
+      return std::tie(left->targetIdentity, left->alias) <
+             std::tie(right->targetIdentity, right->alias);
+    });
+    for (const auto *edge : edges) {
+      if (const auto target = byIdentity.find(edge->targetIdentity);
+          target != byIdentity.end() &&
+          visited.insert(edge->targetIdentity).second) {
+        paths.push_back(
+            {.package = target->second, .parent = index, .incoming = edge});
+      }
+    }
+  }
+  return paths;
+}
+
+llvm::json::Array jsonStrings(const std::vector<std::string> &strings) {
+  llvm::json::Array value;
+  for (const auto &string : strings)
+    value.push_back(string);
+  return value;
+}
+
+llvm::json::Value jsonOptionalString(const std::optional<std::string> &value) {
+  if (value)
+    return *value;
+  return nullptr;
+}
+
+} // namespace
+
+bool validateProjectDependencyPolicy(const ProjectWorkspace &workspace,
+                                     const ProjectTarget &target,
+                                     std::vector<Diagnostic> &diagnostics) {
+  if (workspace.selection().metadataOnly) {
+    diagnostics.push_back(workspaceDiagnostic(
+        "GTI-B1609", target.declaration,
+        "Manifest-only enumeration cannot provide a build plan."));
+    return false;
+  }
+  if (!target.policy)
+    return true;
+  const auto *policy =
+      workspace.selectedPackage().manifest.findPolicy(*target.policy);
+  if (!policy) {
+    diagnostics.push_back(workspaceDiagnostic(
+        "GTI-B1610", target.policyDeclaration,
+        "Target '" + target.name + "' names an unknown dependency policy."));
+    return false;
+  }
+  const auto paths = artifactDependencyPaths(workspace);
+  for (std::size_t index = 0; index < paths.size(); ++index) {
+    const auto &package = paths[index].package->manifest.package();
+    for (const auto &required : package.requiredCapabilities) {
+      if (std::ranges::binary_search(policy->allowedCapabilities,
+                                     required.name))
+        continue;
+      std::vector<std::size_t> chain{index};
+      while (chain.back() != 0)
+        chain.push_back(paths[chain.back()].parent);
+      std::ranges::reverse(chain);
+      std::string description;
+      for (const auto step : chain) {
+        if (step != 0)
+          description += " -> ";
+        description += paths[step].package->manifest.package().name;
+      }
+      auto diagnostic =
+          workspaceDiagnostic("GTI-B1610", target.policyDeclaration,
+                              "Target '" + target.name + "' (policy '" +
+                                  policy->name + "') excludes capability '" +
+                                  required.name + "': " + description + ".");
+      for (const auto step : chain) {
+        if (const auto *edge = paths[step].incoming) {
+          diagnostic.related.push_back(
+              {edge->declaration, "Dependency '" + edge->alias +
+                                      "' resolves to " + edge->targetIdentity +
+                                      "."});
+        }
+      }
+      diagnostic.related.push_back(
+          {required.declaration,
+           "Package '" + package.name + "' declares this requirement."});
+      diagnostic.hints.push_back("Remove the dependency path or review the "
+                                 "target's dependency policy.");
+      diagnostics.push_back(std::move(diagnostic));
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string projectSelectionJson(const ProjectWorkspace &workspace,
+                                 const ProjectTarget &target,
+                                 std::string_view profile,
+                                 const ConfigurationFlags &cliDefines,
+                                 std::string_view platform) {
+  using llvm::json::Array;
+  using llvm::json::Object;
+  const auto &selection = workspace.selection();
+  const auto &manifest = workspace.selectedPackage().manifest;
+  const auto *profileConfig = manifest.findProfile(profile);
+  ConfigurationFlags flags;
+  std::map<std::string, std::vector<std::string>> origins;
+  const auto addDefines = [&](const ConfigurationFlags &defines,
+                              const std::string &origin) {
+    for (const auto &name : defines)
+      origins[name].push_back(origin);
+  };
+  if (profileConfig)
+    addDefines(profileConfig->defines, "profile:" + std::string(profile));
+  addDefines(target.defines, "target:" + target.name);
+  addDefines(cliDefines, "command");
+  for (const auto &name : selection.features) {
+    if (const auto *feature = manifest.findFeature(name))
+      addDefines(feature->defines, "feature:" + name);
+  }
+
+  Array packages;
+  Array hostEdges;
+  std::set<std::string> inspectedHostOwners;
+  std::set<std::string> inspectedHostPackages;
+  const auto recordHostEdges = [&](const ResolvedProjectPackage &owner) {
+    if (!inspectedHostOwners.insert(owner.identity()).second)
+      return;
+    for (const auto &edge : owner.buildDependencies) {
+      hostEdges.push_back(Object{{"owner", owner.identity()},
+                                 {"alias", edge.alias},
+                                 {"target", edge.targetIdentity},
+                                 {"kind", "build_dependency"}});
+    }
+  };
+  for (const auto &path : artifactDependencyPaths(workspace)) {
+    const auto &package = *path.package;
+    addDefines(package.manifest.build().defines,
+               "package:" + package.identity());
+    Array edges;
+    for (const auto &edge : package.dependencies) {
+      edges.push_back(
+          Object{{"alias", edge.alias}, {"target", edge.targetIdentity}});
+    }
+    Array requirements;
+    for (const auto &entry : package.manifest.package().requiredCapabilities)
+      requirements.push_back(entry.name);
+    packages.push_back(
+        Object{{"identity", package.identity()},
+               {"dependencies", std::move(edges)},
+               {"requires_capabilities", std::move(requirements)}});
+    recordHostEdges(package);
+    for (const auto *host : workspace.buildDependencyClosure(package)) {
+      recordHostEdges(*host);
+      if (!inspectedHostPackages.insert(host->identity()).second)
+        continue;
+      for (const auto &edge : host->dependencies) {
+        hostEdges.push_back(Object{{"owner", host->identity()},
+                                   {"alias", edge.alias},
+                                   {"target", edge.targetIdentity},
+                                   {"kind", "host_dependency"}});
+      }
+    }
+  }
+
+  Object flagOrigins;
+  for (auto &[flag, provenance] : origins) {
+    flags.push_back(flag);
+    std::ranges::sort(provenance);
+    provenance.erase(std::unique(provenance.begin(), provenance.end()),
+                     provenance.end());
+    flagOrigins[flag] = jsonStrings(provenance);
+  }
+  const auto *policy =
+      target.policy ? manifest.findPolicy(*target.policy) : nullptr;
+  llvm::json::Value policyValue = nullptr;
+  if (policy) {
+    policyValue = Object{{"name", policy->name},
+                         {"allow", jsonStrings(policy->allowedCapabilities)}};
+  }
+
+  Array command{"gti",
+                "build",
+                target.name,
+                "--package",
+                manifest.package().name,
+                "--profile",
+                std::string(profile)};
+  if (!platform.empty()) {
+    command.push_back("--target");
+    command.push_back(std::string(platform));
+  }
+  for (const auto &name : selection.features) {
+    command.push_back("--feature");
+    command.push_back(name);
+  }
+  for (const auto &define : cliDefines) {
+    command.push_back("-D");
+    command.push_back(define);
+  }
+  Object plan{{"version", 1},
+              {"package", manifest.package().name},
+              {"target", target.name},
+              {"environment", jsonOptionalString(target.environment)},
+              {"platform", std::string(platform)},
+              {"profile", std::string(profile)},
+              {"preset", jsonOptionalString(selection.preset)},
+              {"features", jsonStrings(selection.features)},
+              {"defines", jsonStrings(flags)},
+              {"define_origins", std::move(flagOrigins)},
+              {"policy", std::move(policyValue)},
+              {"packages", std::move(packages)},
+              {"host_dependencies", std::move(hostEdges)},
+              {"expanded_command", std::move(command)}};
+  std::string text;
+  llvm::raw_string_ostream output(text);
+  output << llvm::json::Value(std::move(plan)) << '\n';
+  return text;
+}
+
 WorkspaceResolutionResult
 resolveProjectWorkspace(const std::filesystem::path &startDirectory,
                         const std::optional<std::string> &requestedPackage,
                         const WorkspaceDependencyPolicy &dependencyPolicy,
                         const std::optional<WorkspaceManifestOverlay> &overlay,
-                        ManifestFeaturePolicy manifestFeatures) {
+                        ManifestFeaturePolicy manifestFeatures,
+                        const ProjectSelection &selection) {
   WorkspaceResolutionResult result;
   const auto load = [&](const std::filesystem::path &path) {
     return loadProjectManifest(path,
@@ -556,6 +814,88 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
     }
   }
 
+  std::optional<std::size_t> selectedIndex;
+  if (requestedPackage) {
+    std::string available;
+    for (std::size_t index = 0; index < packages.size(); ++index) {
+      const auto &package = packages[index];
+      if (package.manifest.package().name == *requestedPackage) {
+        selectedIndex = index;
+        break;
+      }
+      if (!available.empty())
+        available += ", ";
+      available += package.manifest.package().name;
+    }
+    if (!selectedIndex) {
+      Diagnostic diagnostic = workspaceDiagnostic(
+          "GTI-B1607", manifestSpan(packages[*rootIndex].manifest),
+          "Unknown workspace package '" + *requestedPackage + "'.");
+      diagnostic.hints.push_back("Available packages: " + available + ".");
+      result.diagnostics.push_back(std::move(diagnostic));
+      result.status = WorkspaceResolutionStatus::SelectionFailure;
+      return result;
+    }
+  } else {
+    const auto nearest = packageByRoot.find(nearestRoot.string());
+    selectedIndex =
+        nearest == packageByRoot.end() ? *rootIndex : nearest->second;
+  }
+
+  const std::string selectedIdentity = packages[*selectedIndex].identity();
+  const auto &selectedManifest = packages[*selectedIndex].manifest;
+  ResolvedProjectSelection expanded{.target = selection.target,
+                                    .features = selection.features,
+                                    .preset = selection.environment,
+                                    .metadataOnly = selection.enumerateOnly};
+  const auto selectionError = [&](std::string message) {
+    result.diagnostics.push_back(workspaceDiagnostic(
+        "GTI-B1609", manifestSpan(selectedManifest), std::move(message)));
+    result.status = WorkspaceResolutionStatus::SelectionFailure;
+  };
+  if (selection.environment) {
+    if (selection.target) {
+      selectionError("An environment preset cannot be combined with an "
+                     "explicit target selection.");
+      return result;
+    }
+    const auto *preset =
+        selectedManifest.findEnvironment(*selection.environment);
+    if (!preset) {
+      selectionError("Unknown environment preset '" + *selection.environment +
+                     "'.");
+      return result;
+    }
+    expanded.target = preset->target;
+    expanded.features.insert(expanded.features.end(), preset->features.begin(),
+                             preset->features.end());
+  }
+  std::ranges::sort(expanded.features);
+  expanded.features.erase(
+      std::unique(expanded.features.begin(), expanded.features.end()),
+      expanded.features.end());
+  std::set<std::string> selectedAliases;
+  for (const auto &name : expanded.features) {
+    const auto *feature = selectedManifest.findFeature(name);
+    if (!feature) {
+      selectionError("Unknown feature '" + name + "' in package '" +
+                     selectedManifest.package().name + "'.");
+      return result;
+    }
+    selectedAliases.insert(feature->dependencies.begin(),
+                           feature->dependencies.end());
+    expanded.defines.insert(expanded.defines.end(), feature->defines.begin(),
+                            feature->defines.end());
+  }
+  normalizeConfigurationFlags(expanded.defines);
+  if (selection.enumerateOnly) {
+    result.workspace =
+        ProjectWorkspace(workspaceRoot, std::move(packages), selectedIdentity,
+                         declaredWorkspace, {}, std::move(expanded));
+    result.status = WorkspaceResolutionStatus::Success;
+    return result;
+  }
+
   // Pinned git dependencies materialize through the verified store. The lock
   // is loaded once on first use and its parse diagnostics are reported once.
   std::optional<DependencyLockLoadResult> lockLoad;
@@ -575,8 +915,38 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
     return *lockLoad;
   };
 
-  for (std::size_t packageIndex = 0; packageIndex < packages.size();
-       ++packageIndex) {
+  // Regular metadata keeps the workspace's required graphs. An explicitly
+  // configured build can resolve just its selected artifact and host inputs.
+  const bool selectedClosure =
+      (expanded.target || !expanded.features.empty()) &&
+      (!selectedManifest.features().empty() ||
+       !selectedManifest.environments().empty() ||
+       std::ranges::any_of(selectedManifest.targets(),
+                           [](const auto &target) {
+                             return target.environment.has_value() ||
+                                    target.policy.has_value();
+                           })) &&
+      !dependencyPolicy.includeOptionalDependencies;
+  const auto activeDependency = [&](std::size_t index,
+                                    const ProjectDependency &dependency) {
+    return !dependency.optional ||
+           dependencyPolicy.includeOptionalDependencies ||
+           (index == *selectedIndex &&
+            selectedAliases.contains(dependency.alias));
+  };
+  std::deque<std::size_t> pendingPackages;
+  if (selectedClosure) {
+    pendingPackages.push_back(*selectedIndex);
+  } else {
+    for (std::size_t index = 0; index < packages.size(); ++index)
+      pendingPackages.push_back(index);
+  }
+  std::set<std::size_t> expandedPackages;
+  while (!pendingPackages.empty()) {
+    const std::size_t packageIndex = pendingPackages.front();
+    pendingPackages.pop_front();
+    if (!expandedPackages.insert(packageIndex).second)
+      continue;
     if (packageIndex != *rootIndex &&
         packages[packageIndex].manifest.workspace()) {
       result.diagnostics.push_back(workspaceDiagnostic(
@@ -592,11 +962,26 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
           build ? packages[packageIndex].manifest.buildDependencies()
                 : packages[packageIndex].manifest.dependencies();
       for (const ProjectDependency &dependency : dependencies) {
+        if (!activeDependency(packageIndex, dependency))
+          continue;
         if (dependency.registry) {
           registryRequests.push_back({packageIndex, dependency, build});
           continue;
         }
         std::filesystem::path targetRoot = dependency.packageRoot;
+        if (dependency.optional && !dependency.git) {
+          std::error_code error;
+          targetRoot = std::filesystem::canonical(targetRoot, error);
+          if (error || !std::filesystem::is_regular_file(
+                           targetRoot / manifestFilename, error)) {
+            result.diagnostics.push_back(workspaceDiagnostic(
+                "GTI-B1103", dependency.pathDeclaration,
+                "Selected optional dependency '" + dependency.alias +
+                    "' does not contain a regular gti.toml at '" +
+                    dependency.packageRoot.string() + "'."));
+            continue;
+          }
+        }
         std::optional<GitSourceKey> gitSource;
         std::string gitChecksum;
         const LockedGitPackage *locked = nullptr;
@@ -727,8 +1112,7 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
           targetRoot = checkout;
           gitSource = key;
           gitChecksum = checksum;
-        } else if (!dependencyRoots.insert(dependency.packageRoot.string())
-                        .second) {
+        } else if (!dependencyRoots.insert(targetRoot.string()).second) {
           result.diagnostics.push_back(workspaceDiagnostic(
               "GTI-B1602", dependency.pathDeclaration,
               "Dependency alias '" + dependency.alias +
@@ -767,6 +1151,7 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
         if (!dependencyIndex) {
           continue;
         }
+        pendingPackages.push_back(*dependencyIndex);
         const ProjectManifest &target = packages[*dependencyIndex].manifest;
         if (locked != nullptr &&
             (target.package().name != locked->name ||
@@ -848,7 +1233,8 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
         }
         const auto selection = resolveRegistryPackages(
             roots, loadedLock.lock, *registries, dependencyPolicy.requireLock,
-            !dependencyPolicy.acquireRegistry, preferred, reservedNames);
+            !dependencyPolicy.acquireRegistry, preferred, reservedNames,
+            dependencyPolicy.includeOptionalDependencies);
         std::map<RegistryPackageKey, std::size_t> selectedIndices;
         for (const auto &[key, chosen] : selection) {
           const auto *pinned =
@@ -865,9 +1251,15 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
               pinned);
           source.tags = chosen.tags;
           for (const auto &dependency : chosen.metadata.dependencies) {
-            source.dependencies.push_back(
-                dependency.key.identity() + "@" +
-                selection.at(dependency.key).metadata.version);
+            if (const auto found = selection.find(dependency.key);
+                found != selection.end()) {
+              source.dependencies.push_back(dependency.key.identity() + "@" +
+                                            found->second.metadata.version);
+            } else if (const auto *pin = loadedLock.lock.findRegistry(
+                           dependency.key.registry, dependency.key.package)) {
+              source.dependencies.push_back(dependency.key.identity() + "@" +
+                                            pin->version);
+            }
           }
           std::sort(source.dependencies.begin(), source.dependencies.end());
           const auto directory = registryPackageSource(source);
@@ -887,7 +1279,8 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
           for (const auto &dep : packages[*index].manifest.buildDependencies())
             registryRequests.push_back({*index, dep, true});
           for (const auto &dep : packages[*index].manifest.dependencies()) {
-            registryRequests.push_back({*index, dep});
+            if (activeDependency(*index, dep))
+              registryRequests.push_back({*index, dep});
           }
         }
         for (const auto &[parent, dependency, build] : registryRequests) {
@@ -1028,47 +1421,6 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
     return result;
   }
 
-  const ResolvedProjectPackage *selected = nullptr;
-  if (requestedPackage) {
-    for (const ResolvedProjectPackage &package : packages) {
-      if (package.selectable() &&
-          package.manifest.package().name == *requestedPackage) {
-        selected = &package;
-        break;
-      }
-    }
-    if (selected == nullptr) {
-      Diagnostic diagnostic = workspaceDiagnostic(
-          "GTI-B1607", manifestSpan(packages[*rootIndex].manifest),
-          "Unknown workspace package '" + *requestedPackage + "'.");
-      std::string available;
-      for (const ResolvedProjectPackage &package : packages) {
-        if (!package.selectable()) {
-          continue;
-        }
-        if (!available.empty()) {
-          available += ", ";
-        }
-        available += package.manifest.package().name;
-      }
-      diagnostic.hints.push_back("Available packages: " + available + ".");
-      result.diagnostics.push_back(std::move(diagnostic));
-    }
-  } else {
-    const auto nearest = packageByRoot.find(nearestRoot.string());
-    if (nearest != packageByRoot.end() &&
-        packages[nearest->second].selectable()) {
-      selected = &packages[nearest->second];
-    } else {
-      selected = &packages[*rootIndex];
-    }
-  }
-
-  if (selected == nullptr) {
-    result.status = WorkspaceResolutionStatus::SelectionFailure;
-    return result;
-  }
-  const std::string selectedIdentity = selected->identity();
   std::sort(
       packages.begin(), packages.end(),
       [](const ResolvedProjectPackage &left,
@@ -1109,9 +1461,19 @@ resolveProjectWorkspace(const std::filesystem::path &startDirectory,
     buildOnly.push_back(std::move(*iterator));
     iterator = packages.erase(iterator);
   }
-  result.workspace =
-      ProjectWorkspace(workspaceRoot, std::move(packages), selectedIdentity,
-                       declaredWorkspace, std::move(buildOnly));
+  result.workspace = ProjectWorkspace(
+      workspaceRoot, std::move(packages), selectedIdentity, declaredWorkspace,
+      std::move(buildOnly), std::move(expanded));
+  if (const auto &targetName = result.workspace->selection().target) {
+    const auto *target =
+        result.workspace->selectedPackage().manifest.findTarget(*targetName);
+    if (target && !validateProjectDependencyPolicy(*result.workspace, *target,
+                                                   result.diagnostics)) {
+      result.workspace.reset();
+      result.status = WorkspaceResolutionStatus::GraphFailure;
+      return result;
+    }
+  }
   result.status = WorkspaceResolutionStatus::Success;
   return result;
 }

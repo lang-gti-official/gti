@@ -172,9 +172,16 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
       } else if (const auto *table = value.as_table()) {
         for (const auto &[field, item] : *table) {
           if (field.str() != "version" && field.str() != "registry" &&
-              field.str() != "package") {
+              field.str() != "package" &&
+              (field.str() != "optional" || build)) {
             fail();
           }
+        }
+        if (const auto *node = table->get("optional")) {
+          const auto value = node->value_exact<bool>();
+          if (!value)
+            fail();
+          dep.optional = *value;
         }
         dep.requirement = string(*table, "version");
         if (table->get("registry")) {
@@ -218,10 +225,12 @@ std::string renderRegistryMetadata(const RegistryPackageMetadata &metadata) {
                                     {"checksum", metadata.checksum}});
   toml::table deps, buildDeps;
   for (const auto &dep : metadata.dependencies) {
-    (dep.build ? buildDeps : deps)
-        .insert(dep.alias, toml::table{{"version", dep.requirement},
-                                       {"registry", dep.key.registry},
-                                       {"package", dep.key.package}});
+    toml::table definition{{"version", dep.requirement},
+                           {"registry", dep.key.registry},
+                           {"package", dep.key.package}};
+    if (dep.optional)
+      definition.insert("optional", true);
+    (dep.build ? buildDeps : deps).insert(dep.alias, std::move(definition));
   }
   doc.insert("dependencies", std::move(deps));
   if (!buildDeps.empty())

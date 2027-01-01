@@ -2489,6 +2489,67 @@ identity. Native compile failures retain the same prior-object/executable
 preservation guarantees. `objective_cpp_bridge`, `driver_pipeline`, and
 `project_model` cover the runtime, argument, cache and target boundaries.
 
+### Experimental compilation environments
+
+A project target can name an environment independently of its machine
+platform and profile. A named environment preset selects a target and adds
+features. The target supplies the source-level environment identity and any
+dependency policy. A preset cannot override either.
+
+```toml
+[dependencies]
+database = { path = "../database", optional = true }
+
+[features.storage]
+dependencies = ["database"]
+
+[features.trace]
+defines = ["APP_TRACE"]
+
+[targets.api]
+kind = "executable"
+root = "src/api.gti"
+environment = "service"
+policy = "service"
+
+[environments.server]
+target = "api"
+features = ["storage"]
+
+[policies.service]
+allow = ["database"]
+```
+
+`gti build --environment server --feature trace` resolves the same target,
+features, and policy as `gti build api --feature storage --feature trace`.
+Feature names form a package-local set. Each selected feature adds its flags
+and enables its direct optional dependency aliases. Passing `-D APP_TRACE`
+sets a source flag independently of feature selection. Features and defines
+cannot change the target's environment identity.
+
+Only the selected package can activate optional aliases in a build.
+Required dependencies of an active package retain their ordinary scope.
+Inactive optional dependencies contribute no source roots, flags, native
+inputs, or build scripts. This applies to path, Git, and registry sources.
+An inactive optional path can be absent. Lock-writing commands resolve the
+union of required and optional edges so subsequent build selections use the
+same pins. Ordinary builds validate the active graph against the lock.
+
+A target policy permits an exact set of package requirement labels. For
+example, a database adapter can declare `requires-capabilities = ["database"]`
+in its `[package]` table. Omit a policy to keep the ordinary unrestricted
+dependency graph. A selected policy with an empty `allow` array prohibits
+all declared requirements. The resolver checks the target's transitive
+artifact edges before executing package build scripts and reports the shortest
+path to a forbidden requirement. Host build dependencies remain governed by
+the existing build-script approval mechanism. Package labels describe declared
+build requirements and do not grant runtime permissions.
+
+Use `gti build --environment server --plan-json` to inspect selection without
+building. The versioned output shows the preset, effective target environment,
+profile and platform, expanded explicit command, active features and flags,
+artifact dependencies, host edges, and target policy.
+
 ### Cross Compilation
 
 `gti build`, `check`, `run`, and `test` accept `--target <triple>`. Omitting

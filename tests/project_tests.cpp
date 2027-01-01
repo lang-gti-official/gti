@@ -104,6 +104,171 @@ root = "src/main.gti"
          "raw-pointer-audit = \"warn\"\n";
 }
 
+void testProjectEnvironmentSelection() {
+  using namespace lang::driver;
+  TemporaryDirectory temporary;
+  const auto app = temporary.root() / "app";
+  const auto helpers = temporary.root() / "helpers";
+  const auto db = temporary.root() / "db";
+  const auto host = temporary.root() / "host";
+  expect(writeFile(app / "src/main.gti", "int main() { return 0; }\n") &&
+             writeFile(helpers / "src/util.gti", "export module util;\n") &&
+             writeFile(db / "src/db.gti", "export module db;\n") &&
+             writeFile(host / "src/util.gti", "export module util;\n"),
+         "environment fixture sources");
+  expect(writeFile(app / "gti.toml", R"(
+manifest-version = 1
+[package]
+name = "app"
+version = "0.1.0"
+[dependencies]
+helpers = {path = "../helpers", optional = true}
+db = {path = "../db", optional = true}
+missing = {path = "../absent", optional = true}
+[build-dependencies]
+host = {path = "../host"}
+[features.storage]
+dependencies = ["helpers"]
+[features.direct]
+dependencies = ["db"]
+[features.unavailable]
+dependencies = ["missing"]
+[features.trace]
+defines = ["TRACE"]
+[targets.app]
+kind = "executable"
+root = "src/main.gti"
+environment = "desktop"
+policy = "interactive"
+[targets.api]
+kind = "executable"
+root = "src/main.gti"
+environment = "server"
+policy = "service"
+[policies.interactive]
+allow = []
+[policies.service]
+allow = ["database"]
+[environments.desktop]
+target = "app"
+[environments.dev-service]
+target = "api"
+features = ["storage"]
+)") && writeFile(helpers / "gti.toml", R"(
+manifest-version = 1
+[package]
+name = "helpers"
+version = "0.1.0"
+[dependencies]
+db = {path = "../db"}
+[build]
+defines = ["STORAGE_AVAILABLE"]
+)") && writeFile(db / "gti.toml", R"(
+manifest-version = 1
+[package]
+name = "db"
+version = "0.1.0"
+requires-capabilities = ["database"]
+)") && writeFile(host / "gti.toml", R"(
+manifest-version = 1
+[package]
+name = "host"
+version = "0.1.0"
+requires-capabilities = ["host-only"]
+)"),
+         "environment fixture manifests");
+  const auto resolve = [&](const ProjectSelection &selection) {
+    return resolveProjectWorkspace(app, std::nullopt, {}, std::nullopt, {},
+                                   selection);
+  };
+  const auto desktop = resolve({.environment = "desktop"});
+  const auto server =
+      resolve({.environment = "dev-service", .features = {"trace", "trace"}});
+  const auto explicitServer =
+      resolve({.target = "api", .features = {"trace", "storage"}});
+  expect(desktop.succeeded() && server.succeeded() &&
+             explicitServer.succeeded(),
+         "permitted plans resolve with either selection interface");
+  if (desktop.succeeded() && server.succeeded() && explicitServer.succeeded()) {
+    const auto &graph = *server.workspace;
+    const auto &selection = graph.selection();
+    const auto &manifest = graph.selectedPackage().manifest;
+    const auto *api = manifest.findTarget("api");
+    expect(selection.target == "api" && api && api->environment == "server" &&
+               selection.preset == "dev-service" &&
+               selection.features ==
+                   std::vector<std::string>{"storage", "trace"},
+           "the preset adds deduplicated features and preserves target role");
+    expect(graph.modelIdentity() == explicitServer.workspace->modelIdentity() &&
+               graph.configurationFlags() ==
+                   explicitServer.workspace->configurationFlags() &&
+               graph.configurationFlags() ==
+                   lang::ConfigurationFlags{"STORAGE_AVAILABLE", "TRACE"},
+           "normalized identities and flags agree across interfaces");
+    const auto desktopDeclaredFlags =
+        desktop.workspace->declaredConfigurationFlags();
+    expect(desktop.workspace->packages().size() == 1 &&
+               desktop.workspace->buildOnlyPackages().size() == 1 &&
+               desktop.workspace->configurationFlags().empty() &&
+               std::ranges::binary_search(desktopDeclaredFlags, "TRACE") &&
+               !std::ranges::binary_search(desktopDeclaredFlags,
+                                           "STORAGE_AVAILABLE"),
+           "inactive package edges contribute neither program roots nor flags");
+    if (api) {
+      const auto json = projectSelectionJson(graph, *api, "dev", {"DIRECT"});
+      expect(
+          json.find("dev-service") != std::string::npos &&
+              json.find("host-only") == std::string::npos &&
+              json.find("host@0.1.0") != std::string::npos &&
+              json.find("db@0.1.0") != std::string::npos &&
+              json.find("package:helpers@0.1.0") != std::string::npos &&
+              json.find("feature:trace") != std::string::npos &&
+              json.find("expanded_command") != std::string::npos,
+          "plan reports provenance, explicit controls and separate host edges");
+    }
+  }
+  const auto forbidden =
+      resolve({.environment = "desktop", .features = {"storage"}});
+  const auto *policy = findDiagnostic(forbidden.diagnostics, "GTI-B1610");
+  expect(!forbidden.succeeded() && policy &&
+             policy->message.find("app -> helpers -> db") !=
+                 std::string::npos &&
+             policy->related.size() == 3,
+         "transitive policy violation reports its path and declarations");
+  const auto direct = resolve({.target = "app", .features = {"direct"}});
+  expect(!direct.succeeded() && findDiagnostic(direct.diagnostics, "GTI-B1610"),
+         "an explicit target cannot bypass its policy");
+  const auto missing = resolve({.target = "api", .features = {"unavailable"}});
+  expect(!missing.succeeded() &&
+             findDiagnostic(missing.diagnostics, "GTI-B1103"),
+         "an active optional path requires a materialized manifest");
+  const auto enumeration = resolve({.enumerateOnly = true});
+  expect(enumeration.succeeded() &&
+             enumeration.workspace->selection().metadataOnly &&
+             enumeration.workspace->selectedPackage()
+                     .manifest.environments()
+                     .size() == 2 &&
+             enumeration.workspace->buildOnlyPackages().empty(),
+         "preset enumeration requires no package acquisition or traversal");
+  const auto conflict = resolve({.environment = "desktop", .target = "app"});
+  const auto unknown = resolve({.features = {"undeclared"}});
+  expect(!conflict.succeeded() && !unknown.succeeded(),
+         "conflicting selectors and unknown features fail before traversal");
+
+  auto duplicateManifest = readFile(app / "gti.toml");
+  duplicateManifest.insert(duplicateManifest.find("[build-dependencies]"),
+                           "anchor = {path = \"../db\"}\n");
+  expect(writeFile(app / "gti.toml", duplicateManifest),
+         "duplicate alias fixture is writable");
+  expect(resolve({.target = "api"}).succeeded(),
+         "an inactive optional alias does not collide with a required alias");
+  const auto duplicate = resolve({.target = "api", .features = {"direct"}});
+  expect(
+      !duplicate.succeeded() &&
+          findDiagnostic(duplicate.diagnostics, "GTI-B1602"),
+      "an active optional path is compared under its canonical package root");
+}
+
 void testDiscoveryParsingAndResolution() {
   TemporaryDirectory temporary;
   const std::filesystem::path source = temporary.root() / "src/main.gti";
@@ -4283,6 +4448,7 @@ int main(int argc, char *argv[]) {
   }
   lang::installCrashHandlers("gti_project_tests");
   testDiscoveryParsingAndResolution();
+  testProjectEnvironmentSelection();
   testCompiledLibraryProjectModel();
   testCompiledDependencyProjectModel();
   testMultipleCompiledLibraryProjectModel();

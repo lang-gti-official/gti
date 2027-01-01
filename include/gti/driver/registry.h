@@ -29,6 +29,7 @@ struct RegistryDependency {
   // Both roles participate in resolution. Only ordinary edges grant imports
   // to the program. Build edges grant imports to the host build script.
   bool build = false;
+  bool optional = false;
   bool operator==(const RegistryDependency &) const = default;
 };
 
@@ -133,7 +134,8 @@ resolveRegistryPackages(
     const std::vector<RegistryDependency> &roots, const DependencyLock &lock,
     RegistryProvider &registries, bool lockedOnly, bool offline,
     const std::optional<RegistryPackageKey> &preferLatest = std::nullopt,
-    const std::vector<std::string> &reservedCanonicalNames = {});
+    const std::vector<std::string> &reservedCanonicalNames = {},
+    bool includeOptionalDependencies = false);
 
 [[nodiscard]] std::filesystem::path registryCacheRoot();
 [[nodiscard]] std::filesystem::path

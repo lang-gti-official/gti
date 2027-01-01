@@ -370,7 +370,8 @@ addRegistryDependency(const std::filesystem::path &start,
              alreadyDeclared
                  ? std::nullopt
                  : std::optional{RegistryPackageKey{std::string(registry),
-                                                    std::string(package)}}},
+                                                    std::string(package)}},
+         .includeOptionalDependencies = true},
         WorkspaceManifestOverlay{path, proposed});
     if (!workspace.succeeded()) {
       result.sources = std::move(workspace.sources);
@@ -754,7 +755,8 @@ PreparedPackage preparePackage(const ProjectManifest &manifest,
           {dep.alias,
            {dep.registry->registry, dep.registry->package},
            dep.registry->requirement,
-           build});
+           build,
+           dep.optional});
     }
   auto entries = trackedFiles(manifest.packageRoot());
   if (package.licenseFile &&
@@ -1073,7 +1075,8 @@ RegistryCommandResult inspectLocalPackage(const std::filesystem::path &archive,
             {dep.alias,
              {dep.registry->registry, dep.registry->package},
              dep.registry->requirement,
-             build});
+             build,
+             dep.optional});
       }
     detail::validateRegistryManifest(root, metadata);
     result.summary =

@@ -11,7 +11,8 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
     const std::vector<RegistryDependency> &roots, const DependencyLock &lock,
     RegistryProvider &registries, bool lockedOnly, bool offline,
     const std::optional<RegistryPackageKey> &preferLatest,
-    const std::vector<std::string> &reservedCanonicalNames) {
+    const std::vector<std::string> &reservedCanonicalNames,
+    bool includeOptionalDependencies) {
   struct Requirement {
     std::optional<PackageVersionRequirement> range;
     std::string tag;
@@ -211,7 +212,8 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
             colors[key] = 1;
             for (const auto &dependency :
                  selected.at(key).metadata.dependencies) {
-              if (!visit(dependency.key)) {
+              if ((includeOptionalDependencies || !dependency.optional) &&
+                  !visit(dependency.key)) {
                 return false;
               }
             }
@@ -250,7 +252,8 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
       }
       auto expanded = constraints;
       for (const auto &dep : candidate->metadata.dependencies) {
-        constrain(expanded, dep);
+        if (includeOptionalDependencies || !dep.optional)
+          constrain(expanded, dep);
       }
       auto assigned = selected;
       assigned.emplace(key, *candidate);
@@ -313,8 +316,26 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
       const auto *entry = lock.findRegistry(key.registry, key.package);
       std::vector<std::string> edges;
       for (const auto &dep : selection.metadata.dependencies) {
-        edges.push_back(dep.key.identity() + "@" +
-                        solution->at(dep.key).metadata.version);
+        if (!includeOptionalDependencies && dep.optional) {
+          // The lock describes the union. Verify this inactive edge against
+          // its pin without consulting metadata or acquiring any source.
+          const auto *pin =
+              lock.findRegistry(dep.key.registry, dep.key.package);
+          const auto range = PackageVersionRequirement::parse(dep.requirement);
+          const auto version =
+              pin ? parsePackageVersion(pin->version) : std::nullopt;
+          if (!version || (range ? !range->accepts(*version)
+                                 : !std::ranges::binary_search(
+                                       pin->tags, dep.requirement))) {
+            throw RegistryError(
+                "GTI-B1701", "gti.lock lacks a compatible optional dependency "
+                             "pin; run `gti fetch`.");
+          }
+          edges.push_back(dep.key.identity() + "@" + pin->version);
+        } else {
+          edges.push_back(dep.key.identity() + "@" +
+                          solution->at(dep.key).metadata.version);
+        }
       }
       std::sort(edges.begin(), edges.end());
       if (!entry || edges != entry->dependencies) {
