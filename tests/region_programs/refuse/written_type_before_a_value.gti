@@ -1,0 +1,15 @@
+// The type before the value is still the one that the call writes.
+//! conflicts with a borrow
+import std;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int take<T, U, uint64_t N>(T first, U second) { return 0; }
+int run(int& local) {
+  return take<int, View<static>, 3>(1, View<_>(local));
+}
+int main() {
+  int number = 1;
+  return run(number);
+}

@@ -4294,8 +4294,15 @@ auto SemanticVisitor::Impl::RegionSchemes::writtenRegions(
           if (type)
             result.type = describe(*type, frame);
           if (arguments != nullptr)
+            // One for a value parameter comes after those for types, and is
+            // told apart as where the call was resolved.
             for (const TypeRef &argument : *arguments)
-              result.arguments.push_back(describe(argument, frame));
+              if (argument.genericArgumentSyntax !=
+                      GenericArgumentSyntax::Value &&
+                  (argument.genericArgumentSyntax !=
+                       GenericArgumentSyntax::UnresolvedIdentifier ||
+                   !impl.genericValueArgument(argument)))
+                result.arguments.push_back(describe(argument, frame));
           if (lifetimes != nullptr)
             for (const TypeRef &lifetime : *lifetimes)
               result.lifetimes.push_back(named(lifetime, frame));

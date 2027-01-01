@@ -1403,6 +1403,10 @@ brk('written: a default that names one with a lifetime shows none', SCHEMES,
 brk('written: a default is not known where its function is defined apart', SCHEMES,
     'if (used != (i < written.size() && hasDefault(written[i])))', 'if (BROKEN && info->definition != nullptr)\n      continue;\n    if (used != (i < written.size() && hasDefault(written[i])))')
 
+brk('written: a value argument is read as a type', SCHEMES,
+    'if (argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value &&', 'if ((BROKEN || argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value) &&')
+brk('written: a value parameter hides the default of a type', WRITTEN,
+    'return bool(parameter.pack);', 'return bool(parameter.pack) || (BROKEN && parameter.valueType);')
 
 order = []
 

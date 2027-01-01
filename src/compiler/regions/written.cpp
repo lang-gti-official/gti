@@ -811,7 +811,7 @@ reliedDefaults(const HirFunctionInstance &callee, const Call &call,
   // Then the position of an argument is not that of its parameter.
   const bool shifted =
       std::ranges::any_of(parameters, [](const GenericParameter &parameter) {
-        return parameter.pack || parameter.valueType;
+        return bool(parameter.pack);
       });
   for (std::size_t i = 0; i < defaults->size(); ++i) {
     std::optional<WrittenLocal> &one = (*defaults)[i];
