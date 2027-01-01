@@ -1,4 +1,5 @@
 #include "gti/driver/package_documentation.h"
+#include "registry_cache.h"
 
 #include "gti/driver/artifact.h"
 #include "gti/driver/native_toolchain.h"
@@ -229,8 +230,10 @@ readManifest(const fs::path &root) {
 
 } // namespace
 
-PackageDocumentationResult
-documentPackage(const PackageDocumentationRequest &request) {
+// Publication shares package discovery with documentation, but must check
+// bodies through MIR and must not use a declaration index as build evidence.
+static PackageDocumentationResult
+analyzePackage(const PackageDocumentationRequest &request, bool publication) {
   PackageDocumentationResult result;
   WorkspaceResolutionResult resolved =
       resolveProjectWorkspace(request.start, request.package);
@@ -253,6 +256,8 @@ documentPackage(const PackageDocumentationRequest &request) {
   }
   const std::vector<AnalyzedRoot> roots = documentationRoots(facts, *owner);
   if (roots.empty()) {
+    if (publication)
+      return result; // No program or public modules.
     result.error = "package '" + selected.name +
                    "' has no modules, executable targets, or conventional "
                    "main.gti/lib.gti source to document";
@@ -269,10 +274,12 @@ documentPackage(const PackageDocumentationRequest &request) {
   std::vector<DocumentationIndex> indexes;
   for (const AnalyzedRoot &root : roots) {
     FrontendOptions options;
-    options.stopAfter = FrontendPhase::Semantics;
-    options.toolingOccurrences = true;
-    options.declarationsOnly = true;
-    options.trustedBodies = TrustedBodyAnalysis::Reachable;
+    if (!publication) {
+      options.stopAfter = FrontendPhase::Semantics;
+      options.toolingOccurrences = true;
+      options.declarationsOnly = true;
+      options.trustedBodies = TrustedBodyAnalysis::Reachable;
+    }
     options.limits = facts.compileLimits();
     options.configurationFlags = facts.configurationFlags();
     const std::optional<std::string_view> target =
@@ -289,7 +296,11 @@ documentPackage(const PackageDocumentationRequest &request) {
     FrontendResult frontend = Frontend(options).analyze(
         root.entry, root.source, {library.prelude}, {}, {library.root}, owners);
     if (!frontend.sourceValid || !frontend.syntaxValid ||
-        !frontend.semanticValid || hasErrorDiagnostics(frontend.diagnostics)) {
+        !frontend.semanticValid ||
+        (publication && !frontend.canGenerateCode()) ||
+        hasErrorDiagnostics(frontend.diagnostics)) {
+      if (publication && !hasErrorDiagnostics(frontend.diagnostics))
+        result.error = "Cannot verify the package through MIR.";
       result.diagnostics = std::move(frontend.diagnostics);
       // The importing consumer is not a file the user can open.
       if (root.source)
@@ -300,6 +311,8 @@ documentPackage(const PackageDocumentationRequest &request) {
       result.sources = std::move(frontend.sources);
       return result;
     }
+    if (publication)
+      continue;
     DocumentationIndexResult projected = DocumentationQueries().packageIndex(
         frontend, selected.identity, request.includePrivate,
         request.includeDependencies, root.program);
@@ -311,11 +324,26 @@ documentPackage(const PackageDocumentationRequest &request) {
     }
     indexes.push_back(std::move(projected.index));
   }
+  if (publication)
+    return result;
   result.index = combinePackageIndexes(std::move(indexes));
   result.index->packageName = selected.name;
   result.index->packageVersion = selected.version;
   result.index->packages = documentedPackages(facts, *result.index);
   return result;
+}
+
+PackageDocumentationResult
+documentPackage(const PackageDocumentationRequest &request) {
+  return analyzePackage(request, false);
+}
+
+RegistryCommandResult detail::checkPublicationSources(const fs::path &root) {
+  auto checked = analyzePackage({.start = root}, true);
+  if (!checked.error.empty())
+    throw RegistryError("GTI-B1710", checked.error);
+  return {.sources = std::move(checked.sources),
+          .diagnostics = std::move(checked.diagnostics)};
 }
 
 std::optional<std::string>
