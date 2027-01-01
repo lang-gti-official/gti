@@ -22,6 +22,16 @@ def exercise(roles):
             return result.stderr
         return result.stdout + result.stderr if "--verbose" in args else result.stdout
 
+    # Documentation of an executable must analyze it under its own role.
+    docs = package("consumer")
+    for role in roles:
+        docs += (f'[targets.run_{role}]\nkind = "executable"\n'
+                 f'root = "src/{role}.gti"\nenvironment = "{role}"\n')
+        (app / f"src/{role}.gti").write_text(
+            f'[[environment("{role}")]]\nint main() {{ return 0; }}\n')
+    (app / "gti.toml").write_text(docs)
+    assert json.loads(invoke("doc", "--format", "json", "--output", "-"))
+
     approved = [f"{name}@0.1.0" for name in roles]
     manifest = (package("consumer") + "[build]\nallow-build-scripts = "
                 + json.dumps(approved) + "\n[dependencies]\n")
