@@ -278,7 +278,9 @@ int main() { return shown() - plain(); }
 }
 
 // A constant gets the table of written types of the one before it only if that
-// was made from the same declarations, variables and target.
+// was made from the same declarations, variables and target. No program has a
+// macro that declares something between two constants: GTI does not allow
+// declarations there. So the case adds one to the list itself.
 GTI_UNIT_TEST(region_written_types_are_kept) {
   return inspect(
       R"(class Fixed<uint64_t n> { public: uint64_t size = n; Fixed() = default; };
