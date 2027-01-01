@@ -1,0 +1,12 @@
+// Preparing a readonly temporary argument cannot release its owner before a later move.
+//@ check-fail
+import std.string;
+import std.string_view;
+import std.utility;
+int take(std::string value) { return int(value.size()); }
+int observe(std::string_view& value, int extra) { return int(value.size()) + extra; }
+int main() {
+  std::string owner{"hello"};
+  std::string_view[2] values = {owner.view(), "world"};
+  return observe(values[0].substr(0, 2), take(std::move(owner))); //~ ERROR GTI-S2017
+}

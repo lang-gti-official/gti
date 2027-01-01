@@ -14439,6 +14439,13 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     }
     return true;
   };
+  // Types that only differ in what a captured callable takes look the same
+  // here, and a downcast can confuse them (#1762). The check of RFC 0021 has to
+  // refuse that. Without it the earlier rules accept such a program, and valid
+  // ones that need the same downcast. Delete this question, and ask for
+  // captures too, when that check is the default.
+  const bool capturesCount = nativeConstants();
+  bool captured = false;
   auto append = [&](const auto &self, const SemanticType &type) -> bool {
     // Reconstruct the supported shape and require full semantic equality.
     // In particular never collapse different lambda or function identities.
@@ -14470,12 +14477,16 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
       number(expected.lambdaCaptureCount = type.lambdaCaptureCount);
       expected.lambdaContext = type.lambdaContext;
       const auto &context = type.lambdaContext.arguments();
+      // These came in through a type argument, also if the closure is itself a
+      // capture.
+      const bool outer = std::exchange(captured, false);
       for (const auto *types : {&context.classTypes, &context.functionTypes}) {
         number(types->size());
         for (const auto &arg : *types)
           if (!self(self, arg))
             return false;
       }
+      captured = outer;
       if (!values(context.classValues) || !values(context.functionValues))
         return false;
       break;
@@ -14504,7 +14515,7 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
       break;
     case SemanticType::FunctionSignature: {
       std::vector<SemanticType> visiting;
-      if (mayNameLifetime(type, visiting))
+      if ((capturesCount || !captured) && mayNameLifetime(type, visiting))
         return false;
       number(expected.signatureReceiver = type.signatureReceiver);
       break;
@@ -14518,9 +14529,15 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     if (type != expected)
       return false;
     number(type.arguments.size());
-    for (const auto &arg : type.arguments)
-      if (!self(self, arg))
+    const bool outer = captured;
+    const std::size_t captures =
+        type.arguments.size() - type.lambdaCaptureTypes().size();
+    for (std::size_t i = 0; i < type.arguments.size(); ++i) {
+      captured = outer || i >= captures;
+      if (!self(self, type.arguments[i]))
         return false;
+    }
+    captured = outer;
     return values(type.valueArguments);
   };
   if (!append(append, subject))

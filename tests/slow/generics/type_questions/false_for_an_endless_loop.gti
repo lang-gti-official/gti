@@ -1,0 +1,19 @@
+// A concept is false if its constant does not end, whatever checks the lifetimes.
+//@ run-pass
+//@ slow
+constexpr bool forever<T>() {
+  mut int n = 0;
+  while (n < 2) {
+    n = 1 - n;
+  }
+  return true;
+}
+concept is_forever<T> = forever<T>();
+int ask_forever<T>(T v) {
+  if constexpr (is_forever<T>) {
+    return 1;
+  } else {
+    return 0;
+  }
+}
+int main() { return ask_forever(1); }

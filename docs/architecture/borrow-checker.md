@@ -41,7 +41,7 @@ the call does not name needs a new row here.
 | What an erased callable holds | A class with a virtual method inside, so the rows above. No callable class is known by name. Where its written type names a lifetime, a call has to give an argument that has it, whatever the callable behind it needs (`askedOfCall`) | The same |
 | What an erased object holds | Whoever erases it: its callables must take any lifetime (`eraseCallables`) | The same |
 | Whether an object is restored to the type it was erased from | The `unsafe` block around `restore_ref`, as for a wrong pointer cast | The same |
-| Whether a base handle holds the type that `downcast` asks for | The run-time type identity, which knows no lifetimes. So the target's have to be `static`, as the upcast asked, and a type argument with a callable that names a lifetime has no identity (`objectTypeIdentity`) | The same |
+| Whether a base handle holds the type that `downcast` asks for | The run-time type identity, which knows no lifetimes. So the target's have to be `static`, as the upcast asked, and a type argument with a callable that names a lifetime has no identity (`objectTypeIdentity`). Only with the check in force that includes what a closure captures | The same |
 | What C does with a callback | The callback has to fit its C signature for `static` or any lifetimes | After a callback was given to C, every C call counts as calling it (`callsBack`). An `unsafe` block vouches for the C call inside it |
 | A body outside this compilation | All that its signature could leave out is asked (`everyNeed`), unless its library was judged too and vouches for it | The call is not accepted, unless the library vouches for it |
 | A generic body without an instance | Nobody. It is not judged | Nobody |

@@ -918,7 +918,8 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
       (place.type.kind != SemanticType::Class &&
        place.type.kind != SemanticType::Lambda &&
        place.type.kind != SemanticType::StringView) ||
-      !place.traits.containsBorrowedState ||
+      (!place.traits.containsBorrowedState &&
+       place.type.kind != SemanticType::StringView) ||
       place.access != AccessMode::Mutable) {
     return {};
   }
@@ -931,8 +932,13 @@ findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place) {
   const auto *retained = loan != nullptr && loan->storedDependency != 0
                              ? body.findLoan(loan->storedDependency)
                              : nullptr;
+  // A text call can publish an exact Stored dependency even when its earlier
+  // aggregate trait says ownerless (for example, an array-element subview).
+  // The concrete producer, group, source and drop proof below still apply.
+  const bool textCall = place.type.kind == SemanticType::StringView &&
+                        producer && producer->kind == MirInstructionKind::Call;
   if (!materialization || producer->info.type != place.type ||
-      !producer->info.traits.containsBorrowedState ||
+      (!producer->info.traits.containsBorrowedState && !textCall) ||
       producer->info.category != ValueCategory::Value || loan == nullptr ||
       loan->kind != MirLoanKind::Stored || loan->entry || loan->escapes ||
       (!loan->carriers.empty() && loan->access != AccessMode::ReadOnly) ||
@@ -17993,6 +17999,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       const bool borrowed =
           captureDependency ||
           (place && mirUnloanedView(body, *place, materialization));
+      const bool dependentText =
+          referent.kind == SemanticType::StringView && captureDependency;
       const bool callableConstruction =
           producer && producer->kind == MirInstructionKind::Compute &&
           ((referent.kind == SemanticType::Lambda &&
@@ -18071,7 +18079,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           source->sourceValue != input.hirValue ||
           source->info.type != referent ||
           source->info.category != ValueCategory::Value ||
-          source->info.traits.containsBorrowedState != borrowed ||
+          (source->info.traits.containsBorrowedState || dependentText) !=
+              borrowed ||
           loan->storedDependency !=
               (captureDependency ? captureDependency.loan->id : 0) ||
           !sameCallInputTraits(place->traits, source->info.traits) ||
@@ -18079,7 +18088,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           producer->hirValue != input.hirValue ||
           producer->info.type != referent ||
           producer->info.category != ValueCategory::Value ||
-          producer->info.traits.containsBorrowedState != borrowed ||
+          (producer->info.traits.containsBorrowedState || dependentText) !=
+              borrowed ||
           !sameCallInputTraits(producer->info.traits, source->info.traits) ||
           (!ordinaryConstruction && !generatedDefault && !ordinaryCall &&
            !mir_detail::taskTake(*producer) && !scalarComputation &&
@@ -19001,6 +19011,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
                             : findMirTemporaryCarrierDependency(body, *source);
       const bool receiver =
           carrier && loan.storedDependency == carrier.loan->id;
+      const bool dependentText =
+          source && source->type.kind == SemanticType::StringView && carrier;
       // A branch-only temporary is promoted into the one hidden slot that
       // carries its conditional drop through the CFG merge; a borrow staged
       // inside the branch names that exact materialization.
@@ -19028,7 +19040,7 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
            source->type.kind != SemanticType::Lambda &&
            source->type.kind != SemanticType::StringView) ||
           source->access != AccessMode::Mutable ||
-          source->traits.containsBorrowedState !=
+          (source->traits.containsBorrowedState || dependentText) !=
               (receiver || mirUnloanedView(body, *source, materialization)) ||
           (!receiver && loan.storedDependency != 0)) {
         return failure(body, owner,

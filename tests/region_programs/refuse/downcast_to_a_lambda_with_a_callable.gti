@@ -1,6 +1,7 @@
 // The lambda is one type for each callable that it can capture.
 //! The target needs an exact type identity
 //! native
+// Without the check `p{keep}` is GTI-S2017, because `keep` stores its text.
 import std.functional;
 import std.io;
 import std.memory;

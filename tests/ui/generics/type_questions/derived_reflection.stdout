@@ -1,0 +1,35 @@
+std::meta::is_struct<T>() false
+std::meta::is_class<T>() true
+std::meta::is_enum<T>() false
+std::meta::is_integral<T>() false
+std::meta::is_floating_point<T>() false
+std::meta::is_bool<T>() false
+std::meta::is_array<T>() false
+std::meta::is_raw_pointer<T>() false
+std::meta::is_text<T>() false
+std::meta::is_payload_enum<T>() false
+std::meta::is_generic_instance<T>() false
+std::meta::is_reflectable<T>() true
+std::meta::is_signed_integral<T>() false
+std::meta::is_copy_constructible<T>() true
+std::meta::is_move_constructible<T>() true
+std::meta::is_copyable<T>() true
+std::meta::is_movable<T>() true
+std::meta::is_relocatable<T>() true
+std::meta::is_bitwise_relocatable<T>() false
+std::meta::is_transferable<T>() true
+std::meta::is_shareable<T>() true
+std::meta::is_default_initializable<T>() true
+std::meta::is_integral_enum<T>() false
+std::meta::is_unsigned_integral<T>() false
+std::meta::is_numeric<T>() false
+std::meta::is_signed_numeric<T>() false
+std::meta::has_object_layout<T>() true
+std::meta::is_borrow_free<T>() true
+std::meta::has_active_cleanup<T>() false
+std::meta::is_polymorphic<T>() true
+std::meta::may_hold_borrow<T>() false
+std::meta::is_same<T, int32_t>() false
+std::meta::is_public_base_of<T, T>() false
+std::meta::is_enum_underlying<T, int32_t>() false
+std::meta::name_of<T>().size() > 0 true
