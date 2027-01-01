@@ -221,7 +221,10 @@ clause of `downcast` keeps them apart because of how it is asked:
 - **No default.** A callable that nothing decides counts as one for any lifetime.
   `showNeeded` refuses that where something has to be `static`, unless a value
   shows such a callable. An empty `Tag<F>()` shows nothing, and neither does a
-  type that is computed from others.
+  type that is computed from others. The same holds for a lifetime of the
+  signature. Any other lifetime can end with the body, and whatever `F` stands
+  for outlives that. So `vector<F>` can be empty and make room for more
+  (`outlastBody`).
 - **Every other slot.** What is no callable has to be `static` as well, where the
   object is seen as its base and where it is asked for.
 

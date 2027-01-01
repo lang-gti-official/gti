@@ -1,0 +1,18 @@
+// The result has to give text that lives forever, so `b` has to be `static`.
+//! a requirement on a callable that nothing shows
+import std.functional;
+import std.string;
+import std.string_view;
+using Look = std::function_ptr<void(std::string_view)>;
+class Tag<F> { public: Tag() {} };
+void show(std::string_view text) {}
+std::string_view<static> word() { return "w"; }
+std::function_ptr<std::string_view<b>()>
+tied<F, lifetime b>(Tag<F> tag, std::string_view<b> text) requires outlives<F, b> {
+  return std::function_ptr<std::string_view<b>()>(word);
+}
+int go<F>(F f) {
+  std::function_ptr<std::string_view<static>()> word = tied(Tag<F>(), "x");
+  return 0;
+}
+int main() { return go<Look>(Look(show)); }

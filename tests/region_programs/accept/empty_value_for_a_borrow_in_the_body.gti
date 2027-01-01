@@ -1,0 +1,34 @@
+// Whatever `F` is, it outlives a borrow that can end before the function does.
+import std.functional;
+import std.string;
+import std.string_view;
+using Look = std::function_ptr<void(std::string_view)>;
+class Tag<F> { public: Tag() {} };
+void show(std::string_view text) {}
+int tied<F, lifetime b>(Tag<F> tag, std::string_view<b> text) requires outlives<F, b> { return 0; }
+class Pot<F> {
+  mut int filled = 0;
+public:
+  Pot() {}
+  void fill(int count) mut { this.filled = count; }
+  int size() { return this.filled; }
+};
+class Kitchen<F> {
+  mut Pot<F> pot;
+public:
+  Kitchen() : pot(Pot<F>()) { this.pot.fill(2); }
+  virtual int size() {
+    mut Pot<F> other{};
+    other.fill(3);
+    return this.pot.size() + other.size();
+  }
+};
+int go<F, lifetime a>(F f, std::string_view<a> text) {
+  std::string own{"abc"};
+  return tied(Tag<F>(), own.view()) + tied(Tag<F>(), "x") + tied(Tag<F>(), text);
+}
+int main() {
+  Look f{show};
+  Kitchen<Look> kitchen{};
+  return go<Look>(f, "y") + kitchen.size() - 5;
+}

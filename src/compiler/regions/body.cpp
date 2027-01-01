@@ -879,9 +879,55 @@ private:
              (isUndecided(flow.from) && shown[flow.from])))
           changed = shown[flow.to] = true;
     }
-    for (const CallableFlow &flow : callableFlows)
-      if (flow.shown && isUndecided(flow.from) && !shown[flow.from])
+    std::optional<std::vector<bool>> lasting;
+    for (const CallableFlow &flow : callableFlows) {
+      if (!flow.shown || !isUndecided(flow.from) || shown[flow.from])
+        continue;
+      // Whatever a type parameter stands for outlives each borrow that ends
+      // within the body: `result.reserve(8)` asks that of the `T` of its
+      // vector, and nothing has to show it.
+      if (!lasting)
+        lasting = outlastBody();
+      if (flow.to >= lasting->size() || (*lasting)[flow.to])
         return unsupported("a requirement on a callable that nothing shows");
+    }
+  }
+
+  // The lifetimes that have to outlive one of the signature or `static`. All
+  // others of this body can end with it.
+  [[nodiscard]] std::vector<bool> outlastBody() const {
+    const auto &regions = output.problem.regions;
+    std::vector<std::vector<Region>> longer(regions.size());
+    const auto relate = [&](Region first, Region second) {
+      if (first < regions.size() && second < regions.size())
+        longer[second].push_back(first);
+    };
+    for (const auto &flow : output.problem.flows)
+      relate(flow.longer, flow.shorter);
+    for (const CallableFlow &flow : callableFlows) {
+      relate(flow.from, flow.to);
+      // What a callable takes goes the other way.
+      if (flow.kind != SlotKind::Value)
+        relate(flow.to, flow.from);
+    }
+    std::vector<bool> result(regions.size());
+    std::vector<Region> pending;
+    const auto add = [&](Region region) {
+      if (!result[region]) {
+        result[region] = true;
+        pending.push_back(region);
+      }
+    };
+    for (Region region = 0; region < regions.size(); ++region)
+      if (region == staticRegion || regions[region].universal)
+        add(region);
+    while (!pending.empty()) {
+      const Region region = pending.back();
+      pending.pop_back();
+      for (const Region other : longer[region])
+        add(other);
+    }
+    return result;
   }
 
   void decideCallables() {
