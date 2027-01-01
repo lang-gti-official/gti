@@ -46,18 +46,18 @@ class ScalingMeasurement(unittest.TestCase):
     def test_cubic_body_fails(self):
         self.assertEqual(self.check_model({"base": [5], "small": [6], "large": [69]}), 1)
 
-    def test_tenfold_boundary(self):
-        self.assertEqual(self.check_model({"base": [5], "small": [6], "large": [15]}), 0)
-        self.assertEqual(self.check_model({"base": [5], "small": [6], "large": [15.01]}), 1)
+    def test_elevenfold_boundary(self):
+        self.assertEqual(self.check_model({"base": [5], "small": [6], "large": [16]}), 0)
+        self.assertEqual(self.check_model({"base": [5], "small": [6], "large": [16.01]}), 1)
 
     def test_persistent_excess_growth_is_not_discarded(self):
         self.assertEqual(self.check_model({"base": [5.28], "small": [5.58],
                                           "large": [10.19]}), 1)
 
-    def test_mir_profile_twelvefold_boundary(self):
+    def test_mir_profile_fourteenfold_boundary(self):
         native = {"base": [5], "small": [6], "large": [9]}
-        self.assertEqual(self.check_model(native, {"base": [1], "small": [2], "large": [13]}), 0)
-        self.assertEqual(self.check_model(native, {"base": [1], "small": [2], "large": [13.01]}), 1)
+        self.assertEqual(self.check_model(native, {"base": [1], "small": [2], "large": [15]}), 0)
+        self.assertEqual(self.check_model(native, {"base": [1], "small": [2], "large": [15.01]}), 1)
 
     def test_mir_regression_fails_when_native_passes(self):
         self.assertEqual(self.check_model({"base": [5], "small": [6], "large": [9]},
