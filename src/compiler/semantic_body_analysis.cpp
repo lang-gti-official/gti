@@ -1,5 +1,7 @@
 #include "semantic_analyzer_impl.h"
 
+#include "environment_projection.h"
+
 #include <cstdio>
 #include <cstdlib>
 
@@ -443,6 +445,7 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   throwIfCancelled();
   bindOutOfClassDefinitions(declarations, {});
   throwIfCancelled();
+  validateEnvironmentSignatures();
   if (requireFunctionDefinitions) {
     for (const auto &owner : registering(classes, floor.classes)) {
       for (const auto &[name, member] : owner.members) {
@@ -491,6 +494,130 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   for (const auto &owner : classes)
     for (const auto &[_, member] : owner.members)
       checkOverloads(member.symbol);
+}
+
+void SemanticVisitor::Impl::validateEnvironmentSignatures() {
+  if (!sourceGraph || sourceGraph->selectedEnvironment().empty())
+    return;
+
+  struct Written {
+    const EnvironmentDeclaration &declaration;
+    SourceUnitId unit;
+  };
+
+  struct Resolved {
+    std::vector<SemanticType> parameters;
+    std::vector<GenericParameterInfo> generics;
+    std::optional<SemanticType> conversionTarget;
+  };
+
+  // Resolve only the written interface in the declaration's own unit. The
+  // existing scope, alias and type machinery determines equality. An
+  // unavailable type or an uninstantiated value need not be valid in this
+  // plan. In that case the written identity check still applies.
+  const auto resolveSignature =
+      [&](const Written &written) -> std::optional<Resolved> {
+    const auto &signature = *written.declaration.function;
+    Resolved result;
+    for (const auto &parameter : signature.generics)
+      result.generics.push_back(
+          {.id = std::numeric_limits<GenericParameterId>::max() -
+                 result.generics.size(),
+           .name = parameter.name,
+           .pack = parameter.pack.has_value(),
+           .value = parameter.valueType.has_value()});
+    const SourceUnitId previous =
+        std::exchange(currentSourceUnit, written.unit);
+    beginTypeParameterScope(result.generics);
+    for (const auto &parameter : signature.parameters) {
+      result.parameters.push_back(
+          typeOf(parameter.type, parameter.mutability, signature.scope));
+    }
+    if (signature.conversionTarget)
+      result.conversionTarget =
+          typeOf(*signature.conversionTarget, signature.scope);
+    endTypeParameterScope();
+    currentSourceUnit = previous;
+
+    const auto unresolved = [](const auto &self,
+                               const SemanticType &type) -> bool {
+      return type.kind == SemanticType::Unknown ||
+             std::ranges::any_of(type.arguments,
+                                 [&](const SemanticType &argument) {
+                                   return self(self, argument);
+                                 });
+    };
+    if ((result.conversionTarget &&
+         unresolved(unresolved, *result.conversionTarget)) ||
+        std::ranges::any_of(result.parameters,
+                            [&](const SemanticType &parameter) {
+                              return unresolved(unresolved, parameter);
+                            }))
+      return std::nullopt;
+    return result;
+  };
+  std::unordered_map<std::string, std::vector<Written>> byName;
+  for (const auto &unit : sourceGraph->sourceUnits()) {
+    for (const auto &entry : unit.environmentDeclarations) {
+      if (!entry.function)
+        continue;
+      throwIfCancelled();
+      const std::string owner =
+          unit.moduleId == 0 || entry.function->sourceLocal
+              ? "unit:" + std::to_string(unit.id)
+              : "module:" + std::to_string(unit.moduleId);
+      auto &otherDeclarations = byName[owner + "/" + entry.name];
+      const Written written{entry, unit.id};
+      for (const Written &other : otherDeclarations) {
+        if (entry.roles == other.declaration.roles ||
+            entry.signature == other.declaration.signature)
+          continue;
+        const auto &left = *entry.function;
+        const auto &right = *other.declaration.function;
+        if (left.receiver != right.receiver ||
+            left.parameterPack != right.parameterPack ||
+            left.parameters.size() != right.parameters.size() ||
+            left.generics.size() != right.generics.size() ||
+            left.conversionTarget.has_value() !=
+                right.conversionTarget.has_value())
+          continue;
+        if (std::ranges::mismatch(left.generics, right.generics,
+                                  [](const auto &first, const auto &second) {
+                                    return first.pack.has_value() ==
+                                               second.pack.has_value() &&
+                                           first.valueType.has_value() ==
+                                               second.valueType.has_value();
+                                  })
+                .in1 != left.generics.end())
+          continue;
+        const auto types = resolveSignature(written);
+        const auto previous = resolveSignature(other);
+        if (!types || !previous)
+          continue;
+        const auto same = [&](const SemanticType &first,
+                              const SemanticType &second) {
+          return sameSignatureType(first, types->generics, second,
+                                   previous->generics);
+        };
+        if ((types->conversionTarget &&
+             !same(*types->conversionTarget, *previous->conversionTarget)) ||
+            std::ranges::mismatch(types->parameters, previous->parameters, same)
+                    .in1 != types->parameters.end())
+          continue;
+        auto diagnostic =
+            makeDiagnostic(DiagnosticId::EnvironmentRedeclarationMismatch,
+                           entry.restriction.source.empty() ? entry.declaration
+                                                            : entry.restriction,
+                           {"Declarations of '" + entry.name +
+                            "' must have the same effective environments."});
+        diagnostic.related.push_back({other.declaration.declaration,
+                                      "The matching declaration is here."});
+        diagnostics.push_back(std::move(diagnostic));
+        break;
+      }
+      otherDeclarations.push_back(written);
+    }
+  }
 }
 
 bool SemanticVisitor::Impl::capturedMemberQuery() const {

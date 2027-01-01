@@ -49,3 +49,13 @@ target = "desktop"
 
 [environments.server]
 target = "server"
+
+[targets.invalid_primitive_alias]
+kind = "executable"
+root = "src/invalid_primitive_alias.gti"
+environment = "desktop"
+
+[targets.invalid_imported_alias]
+kind = "executable"
+root = "src/invalid_imported_alias.gti"
+environment = "desktop"

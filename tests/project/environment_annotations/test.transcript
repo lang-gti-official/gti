@@ -22,3 +22,11 @@ $ gti check invalid_generic
 ? 65
 stderr: GTI-S2148
 stderr: identity
+$ gti check invalid_primitive_alias
+? 65
+stderr: GTI-S2148
+stderr: choose
+$ gti check invalid_imported_alias
+? 65
+stderr: GTI-S2148
+stderr: choose

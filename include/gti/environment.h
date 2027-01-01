@@ -2,6 +2,7 @@
 
 #include "gti/diagnostic.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,8 @@ parseEnvironmentAttribute(std::span<const Token> tokens, std::size_t &failure,
   return ParsedEnvironmentAttribute{std::move(attribute), at};
 }
 
+struct EnvironmentFunctionSignature;
+
 struct EnvironmentDeclaration {
   std::string name;
   std::string signature;
@@ -72,6 +75,7 @@ struct EnvironmentDeclaration {
   std::vector<std::string> roles;
   bool available = true;
   bool exported = false;
+  std::shared_ptr<const EnvironmentFunctionSignature> function;
 };
 
 } // namespace lang

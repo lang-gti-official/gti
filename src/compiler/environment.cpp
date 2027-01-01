@@ -193,23 +193,6 @@ private:
     }
     result += ')' + std::to_string(
                         static_cast<unsigned>(function.receiverMutability()));
-    if (function.requiresClause()) {
-      const auto &expression = function.requiresClause()->expression;
-      result += "requires";
-      for (const auto &application : expression.applications) {
-        result += semantic_spelling::pathSpelling(application.name);
-        for (const auto &argument : application.arguments)
-          result += signatureType(argument) + ',';
-        if (application.predicate)
-          result +=
-              semantic_spelling::expressionSpelling(*application.predicate);
-        result += ';';
-      }
-      for (const auto &node : expression.nodes)
-        result += std::to_string(static_cast<unsigned>(node.kind)) + ',' +
-                  std::to_string(node.left) + ',' + std::to_string(node.right) +
-                  ';';
-    }
     return result;
   }
 
@@ -267,19 +250,22 @@ private:
     return result;
   }
 
-  void record(std::string name, std::string signature, const Token &declaration,
-              const Restriction &restriction, bool exported) {
+  void
+  record(std::string name, std::string signature, const Token &declaration,
+         const Restriction &restriction, bool exported,
+         std::shared_ptr<const EnvironmentFunctionSignature> function = {}) {
     if (declaration.generated || !ownedByRoot || !restriction.valid ||
         (!restriction.origin && selection.selected.empty()))
       return;
     projection.declarations.push_back(
         {std::move(name), std::move(signature), tokenSpan(declaration),
          restriction.origin ? tokenSpan(*restriction.origin) : SourceSpan{},
-         restriction.roles, restriction.allows(selection), exported});
+         restriction.roles, restriction.allows(selection), exported,
+         std::move(function)});
   }
 
   void visit(StmtList &statements, const Restriction &base,
-             std::string_view scope, bool exported) {
+             std::string_view scope, bool exported, bool member = false) {
     auto last = std::remove_if(
         statements.begin(), statements.end(), [&](const StmtPtr &statement) {
           const auto &attribute = statement->environmentAttribute();
@@ -287,7 +273,7 @@ private:
           const bool available = restriction.allows(selection);
           const bool isExported =
               exported || statement->exportKeyword().has_value();
-          collect(*statement, restriction, scope, isExported);
+          collect(*statement, restriction, scope, isExported, member);
           if (!available && statement->extent())
             projection.inactiveSpans.push_back(*statement->extent());
           return !available;
@@ -296,7 +282,7 @@ private:
   }
 
   void collect(Stmt &statement, const Restriction &restriction,
-               std::string_view scope, bool exported) {
+               std::string_view scope, bool exported, bool member) {
     if (auto *space = dynamic_cast<NamespaceDecl *>(&statement)) {
       auto name = scopeName(scope, space->name().lexeme);
       record(name, "", space->name(), restriction, exported);
@@ -308,7 +294,7 @@ private:
       const StmtList *active = conditional->activeBranch(target);
       for (auto &branch : conditional->branches_)
         if (&branch.statements == active)
-          visit(branch.statements, restriction, scope, exported);
+          visit(branch.statements, restriction, scope, exported, member);
     } else if (auto *linkage = dynamic_cast<ExternCDecl *>(&statement)) {
       visit(linkage->declarations_, restriction, scope, exported);
     } else if (auto *type = dynamic_cast<ClassDecl *>(&statement)) {
@@ -321,16 +307,38 @@ private:
       for (const auto &pattern : type->genericArgumentPatterns())
         signature += semantic_spelling::typeRefSpelling(pattern) + ',';
       record(name, signature + '>', type->name(), restriction, exported);
-      visit(type->members_, restriction, name, exported);
+      visit(type->members_, restriction, name, exported, true);
     } else if (auto *function = stmtAs<FunctionDecl>(&statement)) {
       const auto owner =
           function->definitionOwner()
               ? scopeName(scope, semantic_spelling::typeRefSpelling(
                                      *function->definitionOwner()))
               : std::string(scope);
-      record(scopeName(owner, function->name().lexeme),
-             writtenFunctionSignature(*function, owner), function->name(),
-             restriction, exported);
+      auto signature = std::make_shared<EnvironmentFunctionSignature>();
+      signature->generics = function->genericParameters();
+      signature->receiver = function->receiverMutability();
+      signature->sourceLocal =
+          !member && !function->definitionOwner() && function->isStatic();
+      for (const auto &parameter : function->parameters())
+        signature->parameters.push_back({parameter.type, parameter.mutability});
+      signature->parameterPack = !function->parameters().empty() &&
+                                 function->parameters().back().pack.has_value();
+      if (function->operatorName() &&
+          function->operatorName()->kind == OverloadedOperator::Conversion)
+        signature->conversionTarget = function->returnType();
+      for (std::string_view remaining = owner; !remaining.empty();) {
+        const auto separator = remaining.find("::");
+        signature->scope.emplace_back(remaining.substr(0, separator));
+        if (separator == std::string_view::npos)
+          break;
+        remaining.remove_prefix(separator + 2);
+      }
+      std::string written = writtenFunctionSignature(*function, owner);
+      if (signature->conversionTarget)
+        written +=
+            semantic_spelling::typeRefSpelling(*signature->conversionTarget);
+      record(scopeName(owner, function->name().lexeme), std::move(written),
+             function->name(), restriction, exported, std::move(signature));
     } else if (auto *enumeration = stmtAs<EnumDecl>(&statement)) {
       record(scopeName(scope, enumeration->name().lexeme), "enum",
              enumeration->name(), restriction, exported);
@@ -430,8 +438,13 @@ void checkEnvironmentRedeclarations(const SourceGraph &graph,
     for (const auto &declaration : unit.environmentDeclarations) {
       if (declaration.signature.empty())
         continue;
+      const auto &declOwner =
+          declaration.function && declaration.function->sourceLocal
+              ? "unit:" + std::to_string(unit.id)
+              : owner;
       const auto [found, inserted] = first.try_emplace(
-          owner + "/" + declaration.name + declaration.signature, &declaration);
+          declOwner + "/" + declaration.name + declaration.signature,
+          &declaration);
       if (inserted || found->second->roles == declaration.roles)
         continue;
       auto diagnostic = makeDiagnostic(

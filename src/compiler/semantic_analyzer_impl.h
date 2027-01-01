@@ -7598,6 +7598,8 @@ private:
                                   const Token &declaration,
                                   SourceUnitId declarationUnit);
 
+  void validateEnvironmentSignatures();
+
   bool reportEnvironmentUnavailable(const Token &use, std::string_view name,
                                     SourceUnitId onlyUnit = 0);
 
