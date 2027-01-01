@@ -1,0 +1,19 @@
+// `{.start = x}` runs the default of `size` where the class's `T` and `N` have no meaning.
+//! native
+import std.string;
+import std.string_view;
+constexpr int width<T>() { return 2; }
+constexpr int count<uint64_t N>() { return int(N); }
+struct Sized<T, uint64_t N> {
+  T start;
+  int size = width<T>() + count<N>();
+};
+int use<lifetime a>(std::string_view<a> x) {
+  Sized<std::string_view<a>, 4u64> d = {.start = x};
+  return d.size + int(d.start.size());
+}
+int main() {
+  std::string text = std::string("abc");
+  Sized<int, 1u64> plain = {.start = 1};
+  return use(text.view()) + plain.size + plain.start - 13;
+}

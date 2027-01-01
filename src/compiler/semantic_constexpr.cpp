@@ -2124,6 +2124,19 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
       expressionRoot ? static_cast<const void *>(expressionRoot)
       : function     ? static_cast<const void *>(*function)
                      : static_cast<const void *>(construction->declaration);
+  const auto stagedAlready = [&](const auto &open) {
+    return open.declaration == stagedTarget;
+  };
+  // An expression of an instance has one value. Asked for while the same
+  // instance is still evaluating it, it can never be found.
+  if (expressionRoot && reanalysisKey &&
+      std::ranges::any_of(context.work->stagingChain, [&](const auto &open) {
+        return stagedAlready(open) && open.instance == *reanalysisKey;
+      }))
+    return constexprFailure(
+        callSite, ConstantEvaluationFailure::UnsupportedExpression,
+        "This expression is needed to evaluate itself, so its constant "
+        "definition is recursive.");
   if (context.work->stagingChain.size() >= stagedNestingLimit) {
     context.work->headroom.stages = 0;
     // A fixed implementation limit, not a CompileLimits entry: no limit to
@@ -2135,9 +2148,7 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
                         ? construction->declaration->name().lexeme
                         : typeSpelling(construction->constructedType));
     const bool cyclic =
-        std::find(context.work->stagingChain.begin(),
-                  context.work->stagingChain.end(),
-                  stagedTarget) != context.work->stagingChain.end();
+        std::ranges::any_of(context.work->stagingChain, stagedAlready);
     return constexprFailure(
         callSite, ConstantEvaluationFailure::ResourceLimit,
         "Nested constexpr staging depth (" +
@@ -2169,7 +2180,9 @@ auto SemanticVisitor::Impl::executeStagedConstexprOnce(
     }
   } depthGuard{*context.work, enclosingDepth, context.work->headroom};
   context.work->stagingDepth += context.callDepth + 1;
-  context.work->stagingChain.push_back(stagedTarget);
+  context.work->stagingChain.push_back(
+      {stagedTarget,
+       reanalysisKey ? std::optional(*reanalysisKey) : std::nullopt});
   const auto nesting = context.work->stagingChain.size();
   auto &headroom = context.work->headroom;
   headroom = {compileLimits.constexprDepth - context.work->stagingDepth,

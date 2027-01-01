@@ -253,6 +253,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   instanceAnalysisActive = false;
   instanceBaseModel = nullptr;
   reanalysisBase = nullptr;
+  reanalysisKey = nullptr;
   currentFunctionDeclaration = nullptr;
   currentConstructorDeclaration = nullptr;
   currentProgramEffectOwner = {};
@@ -8453,6 +8454,20 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
     updated.traits = *dependentValueTraits;
     semanticModel.record(stmt, std::move(updated));
   }
+  // Only the native check follows what a static field borrows from a global.
+  // Without it a mutable global could be replaced while the field is read.
+  if (bindingKind == SemanticBindingKind::StaticField && !nativeConstants() &&
+      (ownerDependentText || ownerDependentValue) && !stmt.isThreadLocal() &&
+      classInfo(*currentClass).genericParameters.empty()) {
+    Diagnostic diagnostic = makeDiagnostic(
+        "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
+        "A static field cannot be initialized with text that is borrowed "
+        "from another value yet.");
+    diagnostic.hints.emplace_back(
+        "Make the field an owning std::string, or declare a view of a global "
+        "as a global of the namespace.");
+    diagnostics.emplace_back(std::move(diagnostic));
+  }
 
   // A contextual construction or conversion is a fresh value of the declared
   // type.
@@ -16178,7 +16193,16 @@ auto SemanticVisitor::Impl::validateDefaultArgumentCycles(
     stack.pop_back();
     states[root] = VisitState::Complete;
   };
-  for (const auto &[root, _] : defaultArgumentSyntax) {
+  // A cycle is reported at the default that the search meets first. Start in
+  // source order, so that one program always gets the same error.
+  std::vector<std::pair<SourceSpan, const Expr *>> roots;
+  roots.reserve(defaultArgumentSyntax.size());
+  for (const auto &[root, syntax] : defaultArgumentSyntax)
+    roots.emplace_back(tokenSpan(syntax.location), root);
+  std::ranges::sort(roots, {}, [](const auto &entry) {
+    return std::tie(entry.first.source, entry.first.start);
+  });
+  for (const auto &[_, root] : roots) {
     if (states[root] == VisitState::Unvisited) {
       visit(root, visit);
     }
@@ -16897,7 +16921,10 @@ auto SemanticVisitor::Impl::evaluateConstexprConstruction(
           "argument.");
     }
     ConstexprEvaluation argument =
-        evaluateConstexprExpression(*argumentExpressions[index], context);
+        index < argumentExpressions.size() - resolved.defaultArguments.size()
+            ? evaluateConstexprExpression(*argumentExpressions[index], context)
+            : evaluateConstexprDefaultArgument(*argumentExpressions[index],
+                                               callSite, context);
     if (!argument) {
       return argument;
     }
@@ -17938,6 +17965,25 @@ auto SemanticVisitor::Impl::evaluateConstexprNode(const Expr &source,
                           ConstantEvaluationFailure::UnsupportedExpression);
 }
 
+// Written arguments nest only as deep as the source. A default can call its own
+// function again before any body runs, so its nesting has a limit of its own.
+auto SemanticVisitor::Impl::evaluateConstexprDefaultArgument(
+    const Expr &argument, const Token &callSite, ConstexprInterpreter &context)
+    -> ConstexprEvaluation {
+  if (context.callDepth + context.defaultDepth >=
+      compileLimits.constexprDepth) {
+    recordLimitExhaustion(context, &CompileLimits::constexprDepth);
+    return constexprFailure(
+        callSite, ConstantEvaluationFailure::ResourceLimit,
+        "The constexpr call depth exceeded the compiler limit of " +
+            std::to_string(compileLimits.constexprDepth) + ".");
+  }
+  ++context.defaultDepth;
+  ConstexprEvaluation result = evaluateConstexprExpression(argument, context);
+  --context.defaultDepth;
+  return result;
+}
+
 auto SemanticVisitor::Impl::evaluateConstexprCall(
     const Expr &source, const ResolvedCallInfo &call,
     const Expr *receiverExpression,
@@ -18134,7 +18180,10 @@ auto SemanticVisitor::Impl::evaluateConstexprCall(
           "The resolved constexpr call has a missing default argument.");
     }
     ConstexprEvaluation argument =
-        evaluateConstexprExpression(*argumentExpressions[index], context);
+        index < explicitArguments.size()
+            ? evaluateConstexprExpression(*argumentExpressions[index], context)
+            : evaluateConstexprDefaultArgument(*argumentExpressions[index],
+                                               callSite, context);
     if (!argument) {
       if (declaration->isConsteval() && !argument.genericDependency) {
         argument.detail =

@@ -14,4 +14,3 @@ int&<a> through_quiet<lifetime a, lifetime b>(mut Quiet<a>&<b> g) requires outli
 int&<a> through_reads<lifetime a, lifetime b>(Reads<a>&<b> g) { return g.owner[0u64]; }
 mut std::vector<int>&<a> list_of<lifetime a, lifetime b>(mut Quiet<a>&<b> g) requires outlives<b, a> { return g.owner; }
 int main() { mut std::vector<int> x{}; x.push_back(1); mut Quiet<_> g{x}; mut std::vector<int>& p = list_of(g); int& e = p[0u64]; mut std::vector<int>& q = list_of(g); q.clear(); q.shrink_to_fit(); return e; }
-

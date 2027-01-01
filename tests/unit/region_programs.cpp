@@ -54,6 +54,8 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
     std::string internal;
     const bool native = source.contains("\n//! native\n");
     options.borrowCheck.enforce |= native;
+    // As a build does, it lowers only what runs, and judges that as well.
+    options.lowerReachableOnly = native;
     if (source.contains("\n//! concurrent\n")) {
       options.target = TargetInfo::host();
       options.target.executionProfile = ExecutionProfile::Concurrent;

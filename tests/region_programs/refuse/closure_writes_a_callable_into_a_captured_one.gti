@@ -1,0 +1,19 @@
+// The closure is right for a `slot` that takes `static` texts only. Nobody may
+// take it for one that is right for a `slot` that takes any text, too.
+//! This call can keep the borrow for the whole program
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> last = "none";
+using Reader = std::function_ptr<int(std::string_view)>;
+using Fixed = std::function_ptr<int(std::string_view<static>)>;
+int size(std::string_view text) { return int(text.size()); }
+int keep(std::string_view<static> text) { last = text; return int(text.size()); }
+int main() {
+  mut Reader slot{size};
+  mut auto put = [mut &slot](Fixed call) -> void { slot = call; };
+  put(Fixed(keep));
+  { std::string own{"a text that is long enough to live on the heap"}; [[discard]] slot(own.view()); }
+  std::string_view<static> seen = last; return int(seen.size()) - 46;
+}

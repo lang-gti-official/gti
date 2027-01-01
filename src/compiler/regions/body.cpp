@@ -1240,8 +1240,13 @@ private:
       type->regions = ownRegions(type->regions);
       type = asBase(at, *type, program.findClassInstance(*callee->owner)->type,
                     staticRegion, "a written lifetime");
-      if (!type || signature.owner->size() != type->regions.size())
+      if (!type || signature.owner->size() != type->regions.size()) {
+        // `checkWrites` says nothing about a class that only inherits what a
+        // base of it writes.
+        unsupported("a static call through a class that does not show the "
+                    "method's");
         return shown;
+      }
       relateBoth(at, own(*signature.owner), type->regions);
       shown.insert(signature.owner->begin(), signature.owner->end());
     }
@@ -2097,13 +2102,13 @@ private:
   }
 
   // Adds the steps from an object to the base that declares the field. False
-  // if neither its class nor a base of it does: such a field would seem to be
-  // memory of its own.
+  // if neither its class nor a base of it does, or the program does not have
+  // the class: such a field would seem to be memory of its own.
   bool throughBases(const SemanticType &type, SymbolId field,
                     std::vector<Projection> &path) const {
     const auto owner = program.findClassByType(type);
     if (owner == program.classInstances().end())
-      return true;
+      return false;
     const auto &classes = hir.classInstances();
     const auto declares = [&](HirClassInstanceId id) {
       return id != 0 && id <= classes.size() && classes[id - 1].id == id &&
@@ -2398,24 +2403,20 @@ private:
       return Typed{.type = target, .regions = object.regions};
     if (object.type.kind != Kind::Class)
       return std::nullopt;
-    const auto owner = program.findClassByType(object.type);
-    if (owner == program.classInstances().end())
-      return std::nullopt;
-    for (std::size_t i = 0; i < owner->bases.size(); ++i) {
-      const std::vector<std::pair<SchemeMember, Typed>> members =
-          types.members(object);
-      for (const auto &[member, inner] : members)
-        if (member.kind == SchemeMember::Kind::Base && member.selection == i)
-          if (auto found = asBase(at, inner, target, hidden, what)) {
-            for (const Region region : object.regions)
-              if (std::find(found->regions.begin(), found->regions.end(),
-                            region) == found->regions.end())
-                hides(at, region, hidden, what);
-            // From here on, its virtual methods can run.
-            meetCreationNeeds(object, at);
-            return found;
-          }
-    }
+    // The program can lack an instance of a class that a call only names.
+    const std::vector<std::pair<SchemeMember, Typed>> members =
+        types.members(object);
+    for (const auto &[member, inner] : members)
+      if (member.kind == SchemeMember::Kind::Base)
+        if (auto found = asBase(at, inner, target, hidden, what)) {
+          for (const Region region : object.regions)
+            if (std::find(found->regions.begin(), found->regions.end(),
+                          region) == found->regions.end())
+              hides(at, region, hidden, what);
+          // From here on, its virtual methods can run.
+          meetCreationNeeds(object, at);
+          return found;
+        }
     return std::nullopt;
   }
 
@@ -5385,7 +5386,13 @@ private:
         instruction.result ? valueType(*instruction.result).first
                            : SemanticType(Kind::Void));
     if (kind == IntrinsicKind::FunctionPointerInvoke && shape.signature) {
-      if (!borrowsNothing(values, instruction))
+      if (borrowsNothing(values, instruction))
+        return;
+      // Slots that do not fit the signature would give each lifetime a wrong
+      // place in the call.
+      if (shape.incomplete)
+        unsupported("a call through a function pointer: " + *shape.incomplete);
+      else
         (void)applyCall(instruction, values, *shape.signature,
                         {MirBodyKind::Lambda, staticSlotPosition},
                         shape.result.type, at);

@@ -1,0 +1,6 @@
+// A null constant keeps its type: it is no `mut` pointer (#1673).
+constexpr const int* none = nullptr;
+int main() {
+  mut int* writable = none;  //~ ERROR GTI-S2003
+  return writable == nullptr ? 0 : 1;
+}

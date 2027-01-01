@@ -1,0 +1,8 @@
+// The default of a generic struct's field needs a constant that needs the default again. This ended never (#1675).
+//@ check-fail
+struct Node<T> {
+  T value;
+  int next = visit({.value = 1});  //~ ERROR GTI-S2057 //~ ERROR GTI-S2057 //~ ERROR GTI-S2057 //~ ERROR GTI-S2057 //~ ERROR GTI-S2057 //~ ERROR GTI-S2077
+};
+consteval int visit(Node<int> node) { return 0; }
+int main() { return visit({.value = 1}); }  //~ ERROR GTI-S2057

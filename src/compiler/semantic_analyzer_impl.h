@@ -554,6 +554,8 @@ public:
         visitor.semanticModel.beginInstanceReuseJournal();
       visitor.diagnostics.clear();
       visitor.reanalysisBase = &baseModel;
+      key = instance;
+      enclosingKey = std::exchange(visitor.reanalysisKey, &key);
       // A constant that one of the instance's static assertions requires can
       // need the instance itself (reflecting on its own fields, constructing
       // it), so staging may reanalyse it in a nested worker. The enclosing
@@ -604,6 +606,7 @@ public:
       visitor.nextPlaceSelectionId = savedPlaceSelectionId;
       visitor.instanceBaseModel = nullptr;
       visitor.reanalysisBase = nullptr;
+      visitor.reanalysisKey = enclosingKey;
       visitor.instanceAnalysisActive = false;
       visitor.requestSession.assertionsOwnedUpChain = false;
       if (!nested)
@@ -625,6 +628,8 @@ public:
     ProgramExpressionCache savedProgramExpressionCache;
     std::vector<ProgramFullExpressionState> savedFullExpressionStates;
     std::shared_ptr<std::vector<InstanceAnalysisKey>> openReanalyses;
+    InstanceAnalysisKey key;
+    const InstanceAnalysisKey *enclosingKey = nullptr;
     bool nested = false;
   };
 
@@ -2453,8 +2458,13 @@ private:
     };
     Headroom headroom;
     // The staged evaluations currently being lowered, outermost first, by
-    // target declaration (see stagedNestingLimit); also names a cycle.
-    std::vector<const void *> stagingChain;
+    // target declaration (see stagedNestingLimit); also names a cycle. The
+    // instance is the one whose reanalysis asked for the evaluation.
+    struct StagedTarget {
+      const void *declaration = nullptr;
+      std::optional<InstanceAnalysisKey> instance;
+    };
+    std::vector<StagedTarget> stagingChain;
     // The per-request limit this request last exhausted, and the function
     // executing when it did. Failure-only evidence for the diagnostic.
     struct Exhaustion {
@@ -2702,6 +2712,9 @@ private:
     };
     std::vector<Refused> refused;
     std::size_t callDepth = 0;
+    // Default arguments open around the current expression. They are evaluated
+    // in the caller, whose depth they must not change.
+    std::size_t defaultDepth = 0;
     bool requireMir = false;
     bool recordValues = true;
     bool allowVoidCompletion = false;
@@ -2909,6 +2922,10 @@ private:
   // hint in `limitHint`. Idempotent; other failures are unchanged.
   void describeLimitExhaustion(ConstexprEvaluation &failure,
                                const ConstexprInterpreter &context) const;
+
+  [[nodiscard]] ConstexprEvaluation
+  evaluateConstexprDefaultArgument(const Expr &argument, const Token &callSite,
+                                   ConstexprInterpreter &context);
 
   [[nodiscard]] ConstexprEvaluation
   evaluateConstexprCall(const Expr &source, const ResolvedCallInfo &resolved,
@@ -6794,6 +6811,16 @@ private:
   // interfaces, that instantiates class `base`.
   [[nodiscard]] std::optional<SemanticType>
   inheritedClassInstance(const SemanticType &derived, ClassId base) const;
+  // Reports a concrete class whose chain of bases, with the exact
+  // specializations that its arguments select, has one class twice, or whose
+  // virtual methods would come from another class than its generic form's.
+  [[nodiscard]] bool validateSelectedBases(const SemanticType &type,
+                                           const Token &location);
+  // Reports a member that a concrete class lacks, because its arguments
+  // select an exact specialization of the base that declares it.
+  [[nodiscard]] bool validateSelectedMember(const SemanticType &objectType,
+                                            const MemberInfo &member,
+                                            const Token &name);
 
   // The receiver's direct text field, or text payload of a payload-enum
   // field, that every returned reference to text designates, in a
@@ -9147,6 +9174,8 @@ private:
     // every kind of concrete reanalysis. instanceBaseModel publishes the
     // same model to function and constructor bodies only.
     const SemanticModel *reanalysisBase = nullptr;
+    // The instance whose reanalysis is running, owned by its scope.
+    const InstanceAnalysisKey *reanalysisKey = nullptr;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
     const ConstructorDecl *currentConstructorDeclaration = nullptr;
     std::optional<SemanticType> contextualInitializerType;
@@ -9858,6 +9887,7 @@ private:
   bool &instanceAnalysisActive = requestSession.instanceAnalysisActive;
   const SemanticModel *&instanceBaseModel = requestSession.instanceBaseModel;
   const SemanticModel *&reanalysisBase = requestSession.reanalysisBase;
+  const InstanceAnalysisKey *&reanalysisKey = requestSession.reanalysisKey;
   const FunctionDecl *&currentFunctionDeclaration =
       requestSession.currentFunctionDeclaration;
   const ConstructorDecl *&currentConstructorDeclaration =

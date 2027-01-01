@@ -17143,9 +17143,17 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           instruction.result &&
           provenance.kind == MirLiteralProvenanceKind::Source &&
           onlyNegated(onlyNegated, *instruction.result, 0);
+      // Source text gives null its own type and converts it. A named constant
+      // already has the pointer type; the inventory check compares its value.
+      const bool nullPointerConstant =
+          instruction.programConstantSubstitution && instruction.literal &&
+          std::holds_alternative<std::nullptr_t>(*instruction.literal) &&
+          resultType.kind == SemanticType::RawPointer &&
+          isReadOnlyConstantAddressType(resultType);
       return instruction.operands.empty() && instruction.literal &&
-             literalMatchesType(*instruction.literal, resultType,
-                                negatedMinimum) &&
+             (nullPointerConstant ||
+              literalMatchesType(*instruction.literal, resultType,
+                                 negatedMinimum)) &&
              ((provenance.kind == MirLiteralProvenanceKind::Source &&
                provenance.sourceValue == 0) ||
               (provenance.kind == MirLiteralProvenanceKind::IdentityFold &&

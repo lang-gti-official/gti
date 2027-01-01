@@ -28,7 +28,7 @@ LIST = Path(__file__).resolve().parent / "borrow_gate/old_errors.json"
 CODES = ("GTI-S2017", "GTI-S2018", "GTI-S2019", "GTI-S2022", "GTI-S2045", "GTI-S2067", "GTI-S2081", "GTI-S2093",
          "GTI-S2127", "GTI-S2140")
 TEXT = re.compile(r'"((?:\\.|[^"\\\n])*)"')
-FUNCTION = re.compile(r"^[A-Za-z_][^\n;{}]*?(\w+)\((?:[^;{}]*?)\)[^;{}]*\{\s*$", re.M)
+FUNCTION = re.compile(r"^(?=[A-Za-z_])[^\n;{}]*?(\w+)\((?:[^;{}]*?)\)[^;{}]*\{\s*$", re.M)
 
 
 def boundary(text: str, position: int, forward: bool) -> int:
@@ -60,7 +60,7 @@ def reported(source: Path, named: dict[str, dict] | None = None, *, sites: bool 
     """Each place that reports one of the codes: its function and the fixed parts of its message."""
     found, named = [], named or {}
     for file in sorted([*source.rglob("*.cpp"), *source.rglob("*.h")]):
-        if "regions" in file.relative_to(source).parts:
+        if "regions" in file.relative_to(source).parts or file.name == "region_check_diagnostics.cpp":  # The new checker.
             continue
         text = file.read_text(encoding="utf-8")
         starts = [(one.start(), one[1]) for one in FUNCTION.finditer(text)]

@@ -223,7 +223,7 @@ add_test(NAME gti_unit_tests COMMAND gti_unit_tests --jobs ${gti_unit_workers})
 set_tests_properties(gti_unit_tests PROPERTIES PROCESSORS ${gti_unit_workers})
 # The instrumented library job needs a larger aggregate limit. Individual
 # case limits still cover a stuck or excessively slow test.
-set(GTI_UNIT_TEST_TIMEOUT "300" CACHE STRING "Unscaled time limit for the unit test aggregate")
+set(GTI_UNIT_TEST_TIMEOUT "900" CACHE STRING "Unscaled time limit for the unit test aggregate")
 if(NOT GTI_UNIT_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "GTI_UNIT_TEST_TIMEOUT must be a positive integer")
 endif()

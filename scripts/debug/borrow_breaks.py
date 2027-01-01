@@ -442,7 +442,12 @@ def unit_cases(file: Path | None) -> dict[str, str]:
     if not file:
         return {}
     rows = [line.split("\t") for line in file.read_text(encoding="utf-8").splitlines()]
-    return {row[1]: row[2] for row in rows if len(row) == 3 and row[2] != "NOT CAUGHT"}
+    found = {}
+    for row in rows:
+        if len(row) == 3 and not row[2].startswith(("NOT CAUGHT", "NO TEST RUNS IT", "half of a pair")):
+            # Two breaks that hide each other are caught together.
+            found.update(dict.fromkeys(row[1].split(" + "), row[2]))
+    return found
 
 
 # How the unit script marks a break that no test can tell from the whole checker today.

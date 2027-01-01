@@ -1,0 +1,10 @@
+// Each step of this cycle names a new argument. It is reported, not followed.
+namespace demo {
+class Low<uint64_t N> : public High<N - 1> { public: Low() : High<N - 1>() {} };
+class High<uint64_t N> : public Low<N> { public: High() : Low<N>() {} };
+//~^ ERROR GTI-S2040 Inheritance cycle
+//~^^ ERROR GTI-S2000
+//~^^^ ERROR GTI-S2012
+}
+class demo::High<0> { public: High() {} };
+int main() { return 0; }

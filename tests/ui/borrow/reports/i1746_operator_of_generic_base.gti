@@ -1,0 +1,8 @@
+// #1746: The base is a specialization without the operator, and the operator ran.
+namespace demo {
+class Base<T> { public: Base() {} int operator[](int i) { return i; } };
+class Derived<T> : public Base<T> { public: Derived() : Base<T>() {} };
+}
+class demo::Base<bool> { public: int other = 9; Base() {} };
+int use(demo::Derived<bool>& d) { return d[1]; }  //~ ERROR GTI-S2040 does not inherit this member
+int main() { demo::Derived<bool> d{}; return use(d); }

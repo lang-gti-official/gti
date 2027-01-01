@@ -1,6 +1,7 @@
 // A getter's text may be lent to a call without a loan only if the MIR proves
 // that no owner stands behind it: the text comes from one named field, and that
-// field holds none. Without either fact the verifier refuses the program.
+// field holds none. Without either fact the verifier refuses the program. With
+// the lifetime check the text may have an owner, but the field must be named.
 #include "../compiler_test_fixture.h"
 #include "../verified_mir_test_access.h"
 #include "gti/mir_editor.h"
@@ -111,7 +112,8 @@ int main() {
   });
   if (!replaced || !lang::rebuildMirValueUses(body))
     return 4;
-  if (!refusesTheArgument(ownedText))
+  // The lifetime check follows the text to its string, which lives long enough.
+  if (refusesTheArgument(ownedText) == ownedText.requiresNativeBorrowProof())
     return 5;
   return 0;
 }

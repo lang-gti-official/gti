@@ -1,0 +1,17 @@
+// `Under` writes `static` for its base. No result shows it.
+//! main: the end of its storage
+class Keep<lifetime a> {
+public:
+  int&<a> held;
+  Keep(int&<a> held) : held(held) {}
+  static int put(int&<a> value) { return value; }
+  static Keep<a> make(int&<a> value) { return Keep<a>(value); }
+};
+class Under : public Keep<static> {
+public:
+  Under(int&<static> value) : Keep(value) {}
+};
+int main() {
+  int local = 1;
+  return Under::put(local) - 1;
+}

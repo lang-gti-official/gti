@@ -1,0 +1,26 @@
+// The lifetime of the base is one of the class that the call names, which has no
+// object. Without a written one, the call chooses it.
+//! native
+class Keep<lifetime a> {
+public:
+  int&<a> held;
+  Keep(int&<a> held) : held(held) {}
+  static int put(int&<a> value) { return value; }
+  static Keep<a> make(int&<a> value) { return Keep<a>(value); }
+};
+class Under<lifetime b> : public Keep<b> {
+public:
+  Under(int&<b> value) : Keep(value) {}
+};
+class Pair<lifetime b, lifetime c> : public Keep<c> {
+public:
+  int&<b> own;
+  Pair(int&<b> own, int&<c> value) : Keep(value), own(own) {}
+};
+int one = 1;
+int main() {
+  int local = 1;
+  return Under<static>::put(one) + Under<static>::make(one).held +
+         Pair<_, static>::put(one) + Pair<_, static>::make(one).held +
+         Under::put(local) + Under::make(local).held - 6;
+}

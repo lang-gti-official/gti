@@ -154,8 +154,10 @@ std::optional<SchemeOwner> declarationFor(RegionSchemeProvider &schemes,
   const RegionScheme *found = nullptr;
   for (const SchemeOwner &owner : schemes.intrinsicDeclarations(use.kind)) {
     const RegionScheme &scheme = schemes.regionScheme(owner);
+    // Nothing shows whether this is the one that the call means.
     if (scheme.incomplete)
-      continue;
+      throw std::out_of_range("a declaration without lifetimes: " +
+                              *scheme.incomplete);
     // Only the shapes matter here. An operand can be recorded without its
     // reference, so one position says nothing about a type in another.
     const auto fits = [&](const RegionType &open, const RegionType &actual) {

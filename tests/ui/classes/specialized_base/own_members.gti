@@ -1,0 +1,21 @@
+// A generic class that inherits from an exact specialization keeps its own
+// members, lends itself as that base, and ends with the base's destructor.
+//@ run-pass
+mut int ended = 0;
+namespace demo {
+class Base<T> { public: int k = 1; Base() {} int id() { return this.k; } ~Base() { ended += 1; } };
+class Derived<T> : public Base<T> { public: int j = 2; Derived() : Base<T>() {} int own() { return this.j; } };
+}
+class demo::Base<bool> { public: int other = 9; Base() {} ~Base() { ended += 10; } };
+int ask(demo::Base<bool>& b) { return b.other; }
+int main() {
+  {
+    demo::Derived<bool> d{};
+    if (d.j + d.own() + ask(d) != 13) return 1;
+  }
+  {
+    demo::Derived<int> d{};
+    if (d.k + d.id() + d.own() != 4) return 2;
+  }
+  return ended - 11;
+}

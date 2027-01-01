@@ -4,6 +4,7 @@
     region_scheme_breaks.py --build build-release             # every break
     region_scheme_breaks.py --build build-release --only 3 17
     region_scheme_breaks.py --check                           # anchors only
+    region_scheme_breaks.py --build build-release --results now.tsv --first last.tsv
 
 Each break makes the producer choose a wrong lifetime: two exchanged, a
 declared one replaced by a new one, or a relation dropped. All of them are
@@ -11,19 +12,30 @@ compiled into one build, and GTI_REGION_BREAK selects one when a test runs.
 It compiles copies of the broken sources in a scratch directory and links them
 in front of the library, so neither the sources nor the build tree change.
 
-Run it after changing the producer. The exit status is 1 when no unit case
-catches some break: add a case for it, or remove the code it breaks if the two
+Every break is asked twice: with the borrow check off (mode 0) and on (mode 1).
+It is caught in a mode if a case that passes without it fails there. A crash, a
+case that takes too long, or one that does not say how it ended is no answer.
+
+`--results` writes one line for each break and mode, with the case that failed,
+or the program if the case asks several of tests/region_programs.
+`--first` reads such files of earlier runs and asks those cases first. That only
+saves time: the case has to fail again, and if it does not, all others are asked.
+
+Run it after changing the producer. The exit status is 1 when some break is not
+caught in both modes: add a case for it, or remove the code it breaks if the two
 cannot be told apart. A break whose anchor is gone is an error.
 """
 
 import argparse
 import concurrent.futures
+import functools
 import os
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,24 +45,35 @@ INTRINSICS = "src/compiler/region_intrinsic_flow.cpp"
 SELECT = """#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 [[maybe_unused]] static bool regionBreak(int number) {
-  static const int selected = [] {
-    const char *value = std::getenv("GTI_REGION_BREAK");
-    return value ? std::atoi(value) : -1;
+  static const char *const value = std::getenv("GTI_REGION_BREAK");
+  static const int selected = value ? std::atoi(value) : -1;
+  // `3,17` breaks both.
+  static const int second = [] {
+    const char *const comma = value ? std::strchr(value, ',') : nullptr;
+    return comma ? std::atoi(comma + 1) : -1;
   }();
   static std::atomic<bool> seen[4096];
   if (selected == 0 && !seen[number].load(std::memory_order_relaxed) &&
       !seen[number].exchange(true))
     std::fprintf(stderr, "\\ngti-region-break %d\\n", number);
-  return selected == number;
+  return selected == number || second == number;
 }
 """
 REACHED = re.compile(rb"^gti-region-break (\d+)$", re.M)
 CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:algebra|scheme|choice|intrinsic)_\w+)\)")
 
 FILES = ["region_*.cpp"]  # of tests/unit
+# The names that region_check_breaks.py asks, and the script to name for them.
+OTHER = (re.compile(r"region_(?!(?:algebra|scheme|choice|intrinsic)_)\w+"), "region_check_breaks.py")
 
 breaks = []  # (name, file, anchor, replacement)
+known = {}  # name -> why no test can catch it yet
+# (name, name, case): two breaks of which each hides the other. The case has to
+# fail with both of them, and to pass with each one alone.
+pairs = []
+MODES = (0, 1)  # of GTI_NATIVE_BORROW_CHECK
 reached = set()  # numbers of the breaks whose line some case runs
 source = PRODUCER
 
@@ -488,39 +511,141 @@ def build(directory, jobs, scratch):
     return binary
 
 
-def fails(binary, case, number, timeout=30):
+PART = re.compile(r"region_programs_(accept|refuse)_(\d+)")
+PROGRAM = re.compile(r"(accept|refuse)/(\w+)")  # of tests/region_programs
+
+
+@functools.cache
+def case_of(what):
+    """The unit case that asks this program now, or None. A case is itself.
+
+    Each part asks every so many programs, so a new program moves the others."""
+    program = PROGRAM.fullmatch(what)
+    if not program:
+        return what
+    kind, name = program.groups()
+    names = sorted(file.name for file in (ROOT / "tests/region_programs" / kind).glob("*.gti"))
+    parts = re.search(rf'judge\("{kind}", 0, (\d+)\)', (ROOT / "tests/unit/region_programs.cpp").read_text())
+    if f"{name}.gti" not in names:
+        return None
+    return f"region_programs_{kind}_{names.index(f'{name}.gti') % int(parts[1]) + 1}"
+
+
+def fails(binary, case, numbers, mode, timeout=180):
+    """What fails with these breaks: the case, or the first program of a part.
+    Nothing if the case passes. Raises RuntimeError if it does not say."""
     # Give each case its own process. In --no-fork mode the unit runner
     # prints its final marker only after the case has returned normally.
     # A timeout, signal, early exit, skip or missing case proves nothing.
-    environment = dict(os.environ, GTI_REGION_BREAK=str(number))
+    environment = dict(os.environ, GTI_REGION_BREAK=",".join(map(str, numbers)) or "0",
+                       GTI_NATIVE_BORROW_CHECK=str(mode))
     environment.pop("GTI_UNIT_TEST_CASE", None)
     try:
         result = subprocess.run([binary, "--no-fork", "--test", case], cwd=ROOT, env=environment,
                                 capture_output=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError(f"break {number}, {case}: {error}") from error
-    if not number:
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"{case}: no end after {timeout} s") from error
+    except OSError as error:
+        raise RuntimeError(f"{case}: {error}") from error
+    if not numbers:
         reached.update(map(int, REACHED.findall(result.stderr or b"")))
     status = result.returncode
     marker = result.stdout.splitlines()[-1:]  # empty when the runner never started
     if status == 0 and marker == [f"PASS {case}".encode()]:
-        return False
+        return None
     if status > 0 and status != 77 and marker == [f"FAIL {case}".encode()]:
-        return True
-    detail = (result.stderr or result.stdout)[-600:].decode(errors="replace")
-    raise RuntimeError(f"break {number}, {case}: incomplete unit result (status {status}): {detail}")
+        if part := PART.fullmatch(case):
+            for name in re.findall(rf"^{part[1]} (\w+)".encode(), result.stderr or b"", re.M):
+                if case_of(f"{part[1]}/{name.decode()}") == case:
+                    return f"{part[1]}/{name.decode()}"
+        return case
+    raise RuntimeError(f"{case}: status {status} without its end line")
 
 
-def caught_by(binary, cases, number):
-    # Check the complete baseline. Then a single normal failing assertion
-    # proves a break was detected, just as in region_check_breaks. Direct
-    # algebra tests sort before programs whose fixed points need those laws.
-    if not number:
-        return [case for case in cases if fails(binary, case, number)]
+def quickest_first(binary, cases, jobs):
+    """Asks every case without a break, in each mode. All have to pass."""
+    def timed(asked):
+        case, mode = asked
+        start = time.monotonic()
+        try:
+            problem = f"{case} fails in mode {mode}" if fails(binary, case, (), mode) else None
+        except RuntimeError as error:
+            problem = f"{error} in mode {mode}"
+        return time.monotonic() - start, case, problem
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        answers = list(pool.map(timed, [(case, mode) for mode in MODES for case in cases]))
+    if problems := [problem for _, _, problem in answers if problem]:
+        sys.exit("error: these results count for nothing, for without a break " + "; ".join(problems))
+    times = dict.fromkeys(cases, 0.0)
+    for seconds, case, _ in answers:
+        times[case] += seconds
+    return sorted(cases, key=times.get)
+
+
+# What a break and a mode can come out as. Only the first is evidence.
+CAUGHT, MISSED, SILENT, ALONE = "caught", "not caught", "no answer", "one alone is enough"
+TRY = "try first"  # only in a file for --first: a case that is likely to fail
+
+
+def ask(binary, cases, number, mode):
+    """The verdict, and the case that fails or those that gave no answer."""
+    silent = []
     for case in cases:
-        if fails(binary, case, number):
-            return [case]
-    return []
+        try:
+            if failing := fails(binary, case, (number,), mode):
+                return CAUGHT, failing
+        except RuntimeError as error:
+            silent.append(str(error))
+    return (SILENT, "; ".join(silent)) if silent else (MISSED, "")
+
+
+def ask_break(binary, cases, number, first=()):
+    """The verdict for each mode. What fails in one is asked first in the next."""
+    order = [case for case in first if case in cases]
+    answers = []
+    for mode in MODES:
+        order += [case for case in cases if case not in order]
+        verdict, case = ask(binary, order, number, mode)
+        answers.append((verdict, case))
+        if verdict == CAUGHT:
+            order = [case_of(case)] + [other for other in order if other != case_of(case)]
+    return answers
+
+
+def ask_pair(binary, numbers, case):
+    """For each mode: the verdict for both together, and what each does alone."""
+    answers = []
+    for mode in MODES:
+        said = []
+        for asked in (numbers, numbers[:1], numbers[1:]):
+            try:
+                said.append(CAUGHT if fails(binary, case, asked, mode) else MISSED)
+            except RuntimeError as error:
+                said.append(f"{SILENT}: {error}")
+        both, *alone = said
+        if any(one.startswith(SILENT) for one in said):
+            both = SILENT
+        elif CAUGHT in alone:
+            both = ALONE
+        answers.append((both, alone))
+    return answers
+
+
+def earlier(files):
+    """The cases that caught each break in earlier runs, by its name."""
+    first = {}
+    for file in files:
+        for line in Path(file).read_text(encoding="utf-8").splitlines():
+            if line.startswith("#"):
+                continue
+            row = line.split("\t")
+            if len(row) != 5:
+                sys.exit(f"error: {file} is no file of results: {line}")
+            _, _, verdict, what, name = row
+            case = case_of(what)
+            if verdict in (CAUGHT, TRY) and case and case not in first.setdefault(name, []):
+                first[name].append(case)
+    return first
 
 
 NOTHING_YET = "nothing yet: "
@@ -539,12 +664,27 @@ def unit_cases():
     return sorted(cases)
 
 
-def result_of(number, caught):
-    if caught:
-        return " ".join(caught)
-    if number not in reached:
+def coverage_of(cases):
+    """What becomes of each region case in tests/unit, wherever it is."""
+    every = re.compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_\w+)")
+    found = {case for path in (ROOT / "tests/unit").rglob("*.cpp") for case in every.findall(path.read_text())}
+    pattern, script = OTHER
+    left = {case for case in found - set(cases) if pattern.fullmatch(case)}
+    skipped = sorted(found - set(cases) - left)
+    return (f"{len(found)} region cases: {len(found & set(cases))} taken, {len(left)} left to {script}, "
+            f"{len(skipped)} skipped" + (": " + " ".join(skipped) if skipped else ""))
+
+
+def result_of(number, answers):
+    """What to say about a break, from its answer in each mode."""
+    if all(verdict == CAUGHT for verdict, _ in answers):
+        return " ".join(dict.fromkeys(case for _, case in answers))
+    if number not in reached and all(verdict == MISSED for verdict, _ in answers):
         return f"NO TEST RUNS IT: no case in tests/unit/{{{','.join(FILES)}}} reaches this line of {breaks[number - 1][1]}"
-    return "NOT CAUGHT, but cases reach it"
+    if all(verdict == MISSED for verdict, _ in answers):
+        return "NOT CAUGHT, but cases reach it"
+    return "NOT CAUGHT in both modes: " + ", ".join(
+        f"mode {mode} {verdict}" + (f" ({case})" if case else "") for mode, (verdict, case) in zip(MODES, answers))
 
 
 def main():
@@ -554,36 +694,89 @@ def main():
     parser.add_argument("--jobs", type=int, default=4, help="tests at a time (default 4)")
     parser.add_argument("--build-jobs", type=int, default=6)
     parser.add_argument("--check", action="store_true", help="only check that every break still applies")
+    parser.add_argument("--results", type=Path, metavar="FILE", help="write a line for each break and mode")
+    parser.add_argument("--first", type=Path, nargs="+", default=[], metavar="FILE",
+                        help="results of earlier runs, whose cases are asked first")
     parser.add_argument("--strict", action="store_true", help="also fail on known undetected breaks")
     options = parser.parse_args()
     if options.only and any(n < 1 or n > len(breaks) for n in options.only):
         parser.error(f"break numbers must be between 1 and {len(breaks)}")
+    number_of = {name: number for number, (name, *_) in enumerate(breaks, 1)}
+    halves = {name for one, other, _ in pairs for name in (one, other)}
+    if unknown := (halves | set(known)) - set(number_of):
+        sys.exit("error: no break has the name " + ", ".join(sorted(unknown)))
+    cases = unit_cases()
+    if lost := {case for *_, case in pairs} - set(cases):
+        sys.exit("error: no case has the name " + ", ".join(sorted(lost)))
     if options.check:
         broken_sources()
         print(f"{len(breaks)} breaks apply")
+        print(coverage_of(cases))
         return 0
     if options.build is None:
         parser.error("--build is required")
-    cases = unit_cases()
-    with tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
+    first = earlier(options.first)
+    print(coverage_of(cases), flush=True)
+    results = options.results.open("w", encoding="utf-8") if options.results else open(os.devnull, "w")
+
+    def write(numbers, mode, verdict, case, name):
+        print("+".join(map(str, numbers)), mode, verdict, case, name, sep="\t", file=results, flush=True)
+
+    with results, tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
         binary = build(options.build.resolve(), options.build_jobs, Path(scratch))
-        if failing := caught_by(binary, cases, 0):
-            sys.exit("error: cases fail without a break: " + " ".join(failing))
+        cases = quickest_first(binary, cases, options.jobs)
+        print(f"# {len(cases)} cases pass without a break in modes {MODES}", file=results, flush=True)
         numbers = options.only or range(1, len(breaks) + 1)
         silent = [number for number in range(1, len(breaks) + 1) if number not in reached]
         print(f"{len(silent)} of {len(breaks)} breaks are at lines that no case reaches: "
               + (" ".join(map(str, silent)) or "none"), flush=True)
-        missed = unnoticed = 0
+        missed = unnoticed = paired = 0
+
+        def answers_for(number):
+            name = breaks[number - 1][0]
+            if name in known and name in halves:
+                return None
+            return ask_break(binary, cases, number, first.get(name, ()))
+
         with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
-            for number, caught in zip(numbers, pool.map(lambda n: caught_by(binary, cases, n), numbers)):
+            for number, answers in zip(numbers, pool.map(answers_for, numbers)):
+                name = breaks[number - 1][0]
+                if answers is None:
+                    paired += 1
+                    print(f"{number}\t{name}\thalf of a pair, see below", flush=True)
+                    continue
+                result = result_of(number, answers)
+                for mode, (verdict, case) in zip(MODES, answers):
+                    write((number,), mode, verdict, case, name)
+                if not all(verdict == CAUGHT for verdict, _ in answers):
+                    # A reason excuses a break that no case notices, not one
+                    # that has different answers or none.
+                    if name in known and all(verdict == MISSED for verdict, _ in answers):
+                        unnoticed += 1
+                        result = NOTHING_YET + known[name]
+                    else:
+                        missed += 1
+                print(f"{number}\t{name}\t{result}", flush=True)
+            asked = [pair for pair in pairs if {number_of[pair[0]], number_of[pair[1]]} & set(numbers)]
+            numbered = [(number_of[one], number_of[other]) for one, other, _ in asked]
+            for (one, other, case), both, answers in zip(asked, numbered, pool.map(
+                    lambda at: ask_pair(binary, numbered[at], asked[at][2]), range(len(asked)))):
+                for mode, (verdict, alone) in zip(MODES, answers):
+                    write(both, mode, verdict, case, f"{one} + {other}")
+                    for number, name, said in zip(both, (one, other), alone):
+                        write((number,), mode, "alone: " + said, case, name)
+                caught = all(verdict == CAUGHT for verdict, _ in answers)
                 missed += not caught
-                unnoticed += bool(caught) and caught[0].startswith(NOTHING_YET)
-                print(f"{number}\t{breaks[number - 1][0]}\t{result_of(number, caught)}", flush=True)
+                print(f"{both[0]}+{both[1]}\t{one} + {other}\t" + (case if caught else "NOT CAUGHT in both modes: " + ", ".join(
+                    f"mode {mode} {verdict} ({case}, alone: {' and '.join(alone)})"
+                    for mode, (verdict, alone) in zip(MODES, answers))), flush=True)
         # The tests read the library and their programs from the tree.
-        if failing := caught_by(binary, cases, 0):
-            sys.exit("error: these results count for nothing, for the tree changed: " + " ".join(failing))
+        quickest_first(binary, cases, options.jobs)
+        print("# all of them still pass", file=results, flush=True)
     coverage = sum(breaks[number - 1][0] in COVERAGE for number in numbers)
-    print(f"{len(numbers)} breaks: {len(numbers) - missed - unnoticed} caught, "
+    print(f"{len(numbers)} breaks and {len(asked)} pairs: "
+          f"{len(numbers) + len(asked) - paired - missed - unnoticed} caught in both modes, "
+          f"{paired} only as a part of a pair, "
           f"{coverage} of all can cost coverage only, "
           f"{unnoticed} that nothing can catch yet, {missed} not caught")
     return int(bool(missed or (options.strict and unnoticed)))

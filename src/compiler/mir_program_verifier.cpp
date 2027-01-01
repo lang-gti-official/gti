@@ -2380,6 +2380,24 @@ mirFieldTypeThroughBases(const MirProgram &program,
            (expired == ownerlessInputs->unavailableReads.end() ||
             !expired->second || expired->second->empty());
   };
+  // A call that copies text out of a named field publishes no loan, although
+  // this body can own that text. The lifetime check follows it by its type.
+  // Without a field, the text could be of the receiver's own storage.
+  const auto followedTextProducer = [&](const MirInstruction &producer,
+                                        const MirFunctionInstance &target) {
+    return program.requiresNativeBorrowProof() && !producer.loan &&
+           !producer.borrowFields.empty() &&
+           producer.functionTarget == target.id &&
+           (target.returnType.kind == SemanticType::StringView ||
+            target.returnType.kind == SemanticType::CString) &&
+           producer.info.type == target.returnType &&
+           producer.parameterTypes == target.parameterTypes &&
+           producer.borrowOrigin == target.returnBorrowOrigin &&
+           producer.borrowAccess == target.returnBorrowAccess &&
+           producer.borrowArgument == target.returnBorrowParameter &&
+           producer.borrowArguments == target.returnBorrowParameters &&
+           producer.borrowFields == target.returnBorrowFields;
+  };
   // A text relay can publish no Stored loan when every declared supplier
   // independently holds no live or expired dependency at its staged read.
   // Neither an absent loan nor an earlier expression trait proves this.
@@ -3177,6 +3195,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
                (target->returnBorrowOrigin == BorrowOriginKind::None ||
                 retainedCarrier || ownerlessTextProducer(*producer, *target) ||
                 callerTextProducer(*producer, *target) ||
+                followedTextProducer(*producer, *target) ||
                 // Loan flow keeps what a container's elements borrow live
                 // through the call, as for a local lent to it.
                 (opaqueBorrowResult(program, argumentPlace->type) &&

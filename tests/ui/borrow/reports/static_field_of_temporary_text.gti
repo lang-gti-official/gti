@@ -1,0 +1,6 @@
+// RFC 0021: A static field gets text of a temporary through a function.
+import std.string;
+import std.string_view;
+std::string_view<a> same<lifetime a>(std::string_view<a> s) { return s; }
+class K { public: static std::string_view<static> s = same(std::string("some text").view()); };  //~ ERROR GTI-S2045
+int main() { return 0; }

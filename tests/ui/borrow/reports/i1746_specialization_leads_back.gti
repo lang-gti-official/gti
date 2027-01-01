@@ -1,0 +1,10 @@
+// #1746: The base of a specialization leads back to its class. It was an internal error.
+namespace demo {
+class L<T> { public: L() {} int id() { return 0; } };
+class M<T> : public L<T> { public: M() : L<T>() {} };
+}
+class demo::L<int> : public demo::M<bool> { public: L() : demo::M<bool>() {} };
+int main() {
+  demo::M<int> b{};  //~ ERROR GTI-S2040 more than once
+  return b.id();  //~ ERROR GTI-S2040 more than once
+}

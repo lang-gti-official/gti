@@ -1,0 +1,20 @@
+// This program is valid and refused today, see issue #1715: the new thread has a
+// variable of its own. When the issue is fixed, this becomes an accept program.
+//! This call accesses persistent storage
+//! concurrent
+//! native
+import std.thread;
+struct Number {
+  mut int value;
+  Number(int value) : value(value) {}
+};
+thread_local mut Number mine = Number(3);
+struct Task {
+  Task() {}
+  void operator()() { mine = Number(4); }
+};
+int main() {
+  int& held = mine.value;
+  auto thread = std::thread::start(Task());
+  return held - 3;
+}

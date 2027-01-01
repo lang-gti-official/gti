@@ -5,6 +5,7 @@
 #include "unit_test.h"
 
 #include <algorithm>
+#include <iostream>
 
 namespace {
 class Storage : public lang::RegionSchemeProvider {
@@ -515,5 +516,44 @@ GTI_UNIT_TEST(region_global_origins) {
   body.globalAccesses = {{1, {0, {}}, AccessKind::Read, {}, {}}};
   if (bodyGlobalEffects(body, solution, missingTypes, hir).known)
     return 8;
+  return 0;
+}
+
+// Whoever writes through a raw pointer in a global reads the pointer first.
+// The body is made by hand and has the write only. No program was found: in
+// the five that get to the line (regions/globals.cpp:380), MIR also has a load
+// of the pointer, which is a read by itself.
+GTI_UNIT_TEST(region_global_pointer_in_an_access) {
+  using namespace lang;
+  using namespace lang::regions;
+  HirProgram hir;
+  MirProgram mir;
+  Storage schemes;
+  TypeTable types(mir, schemes);
+  GeneratedBody body;
+  body.problem.blocks = {{0, 3, {}}};
+  body.problem.pointCount = 4;
+  body.problem.regions = {{.universal = true}};
+  body.globalRoots = {{10, 1}};
+  body.instructionPoints = {{20, 2}};
+  body.globalAccesses = {
+      {2,
+       {10, {fieldPart(3), {Projection::Kind::Raw, 0}, fieldPart(2)}},
+       AccessKind::Write,
+       {},
+       {},
+       20}};
+  const auto found =
+      bodyGlobalAccessOrigins(body, solve(body.problem), types, hir);
+  const RegionGlobalPlace pointer{
+      "root1", {{RegionGlobalProjection::Kind::Field, "field3"}}};
+  int reads = 0;
+  for (const auto &access : found.accesses)
+    reads += access.kind == AccessKind::Read && access.origin.place == pointer;
+  if (!found.known || reads != 1) {
+    std::cerr << "known=" << found.known << " reads=" << reads << " of "
+              << found.accesses.size() << '\n';
+    return 1;
+  }
   return 0;
 }

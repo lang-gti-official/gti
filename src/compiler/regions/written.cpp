@@ -68,9 +68,11 @@ bool isBuiltIn(TokenKind kind) {
   case TokenKind::NULLPTR_TYPE:
   case TokenKind::VOID:
   case TokenKind::AUTO:
-  // The bytes of a file, which are constants of the program.
-  case TokenKind::EMBED_BYTES:
     return true;
+  // Lowering puts a call of the array's `as_span` in the place of this one, so
+  // no body that is searched has it.
+  case TokenKind::EMBED_BYTES:
+    return false;
   default:
     return false;
   }
@@ -117,6 +119,24 @@ struct WrittenTypes::Names {
       if (parameter.defaultArgument && parameter.defaultArgument->expression)
         defaultArguments.try_emplace(
             parameter.defaultArgument->expression.get(), scope);
+  }
+  // `{.x = 1}` runs the initializers of the fields that it leaves out, in a
+  // body that knows no name of the class. The scope of a class never has its
+  // lifetimes, so one that is written there is not judged.
+  std::unordered_map<const Expr *, Scope> fieldDefaults;
+  void addDefault(const VariableDecl &field, const Scope &scope) {
+    if (!field.isStatic() && field.initializer())
+      fieldDefaults.try_emplace(field.initializer().get(), scope);
+  }
+  // The names around a default that something of another declaration runs.
+  const Scope *aroundDefault(const Expr *value, const Scope &running) const {
+    if (const auto written = defaultArguments.find(value);
+        written != defaultArguments.end())
+      return &written->second;
+    const auto field = fieldDefaults.find(value);
+    return field == fieldDefaults.end() || field->second.owner == running.owner
+               ? nullptr
+               : &field->second;
   }
 
   explicit Names(const TargetInfo &target) : target(target) {}
@@ -303,9 +323,11 @@ WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
         }
         if (const auto *method = stmtAs<FunctionDecl>(&member))
           table->addDefaults(*method, scope);
-        if (const auto *field = stmtAs<VariableDecl>(&member))
+        if (const auto *field = stmtAs<VariableDecl>(&member)) {
+          table->addDefault(*field, scope);
           if (field->isStatic())
             addValue(field->name());
+        }
       });
       addLifetimes(type->name(), type->lifetimeParameters());
       addGeneric(type->name(), std::move(parameters), scope);
@@ -612,10 +634,9 @@ public:
 private:
   template <typename Runs> void visitValues(const HirBody &body, Runs runs) {
     for (const HirValue &value : body.values)
-      if (const auto written = names.defaultArguments.find(value.source);
-          written != names.defaultArguments.end() &&
-          !seen.contains(value.source)) {
-        const Scope around = std::exchange(scope, written->second);
+      if (const Scope *written = names.aroundDefault(value.source, scope);
+          written && !seen.contains(value.source)) {
+        const Scope around = std::exchange(scope, *written);
         visit(*value.source);
         scope = around;
       }

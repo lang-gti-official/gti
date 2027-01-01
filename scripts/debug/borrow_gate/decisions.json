@@ -1,0 +1,57 @@
+[
+ {
+  "key": "int/class/written_in_body.lambda_parameter_unrelated/once/none/value",
+  "gti_sha256": "70723ca23e17da365f0e1d7c14f6b68356ed256166a050272f84b2b6782bcfb2",
+  "rust_sha256": "68205dcad249a0eea0ec510708331f955f0073a8b06bed33361164c4adc34b16",
+  "outcomes": {
+   "gti": "accept",
+   "rust": "reject"
+  },
+  "rationale": "The body of a lambda is known wherever it is called, so the check goes by what the body needs and not by the lifetime that its parameter writes. This lambda needs nothing. Thirteen forms in which the lambda does need the lifetime are all refused on dee6c9b21, among them: it pushes the value into a list of the caller, directly, through a helper and through a generic function, keeps it in a global, and hands it to a parameter of `static`.",
+  "review": "written argument, evidence.md: a lambda whose parameter is written with a longer lifetime"
+ },
+ {
+  "key": "int/class/written_in_body.lambda_parameter_unrelated/once/write_after_use/value",
+  "gti_sha256": "9286ebe742775e2435e370c263024ddb8bcd4c8abdc043db53133e9a591bb3de",
+  "rust_sha256": "b1efd123447115f9765aa2e02685bbcd39ac0cdf6a23fc4eab8fecc9adc89db6",
+  "outcomes": {
+   "gti": "accept",
+   "rust": "reject"
+  },
+  "rationale": "The body of a lambda is known wherever it is called, so the check goes by what the body needs and not by the lifetime that its parameter writes. This lambda needs nothing. Thirteen forms in which the lambda does need the lifetime are all refused on dee6c9b21, among them: it pushes the value into a list of the caller, directly, through a helper and through a generic function, keeps it in a global, and hands it to a parameter of `static`.",
+  "review": "written argument, evidence.md: a lambda whose parameter is written with a longer lifetime"
+ },
+ {
+  "key": "int/class/written_in_body.lambda_parameter_shorter/once/none/value",
+  "gti_sha256": "a86bedd10d7081cb72c7f0602a60710620941b2326cca33c147ad413384b168d",
+  "rust_sha256": "c10190efef3c124b934548b1d5021b01cbb3054ec473bf18065dc56bfad22eaf",
+  "outcomes": {
+   "gti": "accept",
+   "rust": "reject"
+  },
+  "rationale": "The body of a lambda is known wherever it is called, so the check goes by what the body needs and not by the lifetime that its parameter writes. This lambda needs nothing. Thirteen forms in which the lambda does need the lifetime are all refused on dee6c9b21, among them: it pushes the value into a list of the caller, directly, through a helper and through a generic function, keeps it in a global, and hands it to a parameter of `static`.",
+  "review": "written argument, evidence.md: a lambda whose parameter is written with a longer lifetime"
+ },
+ {
+  "key": "int/class/written_in_body.lambda_parameter_shorter/once/write_after_use/value",
+  "gti_sha256": "c6a3c87e734bb76af9768122a19c6a2688eeae4fd90455bf870ed07c9793f993",
+  "rust_sha256": "4553c7b7e07622367f8ba398c5c1b4ed1eab19e36a35c225084f0d5615638d09",
+  "outcomes": {
+   "gti": "accept",
+   "rust": "reject"
+  },
+  "rationale": "The body of a lambda is known wherever it is called, so the check goes by what the body needs and not by the lifetime that its parameter writes. This lambda needs nothing. Thirteen forms in which the lambda does need the lifetime are all refused on dee6c9b21, among them: it pushes the value into a list of the caller, directly, through a helper and through a generic function, keeps it in a global, and hands it to a parameter of `static`.",
+  "review": "written argument, evidence.md: a lambda whose parameter is written with a longer lifetime"
+ },
+ {
+  "key": "int/class/callable_variance.function_ref_by_method_result_shorter/once/none/value",
+  "gti_sha256": "85ae77ddda43e88c3b03d7a8c6c277cee2856a553d28b4876dbd43ec247babf8",
+  "rust_sha256": "f94b3ae4f5c2e41c4a3ca67707abe14b6f13282c4a9048bcc5ea6ccd6b15bf95",
+  "outcomes": {
+   "gti": "accept",
+   "rust": "reject"
+  },
+  "rationale": "A method hands out a stored function_ref by a read-only reference and shortens the lifetime in its result. Nobody can store another callable through that reference, and a call through it gives a borrow that lives longer than promised. The neighbours are refused on dee6c9b21: a longer result, a longer or shorter parameter, and a `mut` reference, which for function_ref is refused with the signature unchanged as well.",
+  "review": "written argument, evidence.md: a stored function_ref seen with a shorter result"
+ }
+]

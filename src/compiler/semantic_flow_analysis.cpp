@@ -9816,6 +9816,44 @@ auto SemanticVisitor::Impl::findMember(const SemanticType &objectType,
   return found == owner->members.end() ? nullptr : &found->second;
 }
 
+auto SemanticVisitor::Impl::validateSelectedMember(
+    const SemanticType &objectType, const MemberInfo &member, const Token &name)
+    -> bool {
+  // Members come from the generic form of a base. Another class stands there
+  // when the arguments of this type select an exact specialization of it.
+  const ClassInfo *owner = classInfo(objectType);
+  if (exactClassSpecializations.empty() || owner == nullptr ||
+      owner->bases.empty() || !isConcreteExactSpecializationType(objectType))
+    return true;
+  if (!validateSelectedBases(objectType, name))
+    return false;
+  const auto replaced = [&](ClassId declaring) {
+    return declaring != 0 && !inheritedClassInstance(objectType, declaring);
+  };
+  ClassId declaring = member.symbol.ownerClass;
+  bool missing = replaced(declaring);
+  for (const CallableCandidate &overload : member.symbol.overloads)
+    if (!missing && replaced(overload.ownerClass)) {
+      declaring = overload.ownerClass;
+      missing = true;
+    }
+  if (!missing)
+    return true;
+  Diagnostic diagnostic = makeDiagnostic(
+      "GTI-S2040", DiagnosticPhase::Semantics, name,
+      "'" + typeSpelling(objectType) + "' does not inherit this member of '" +
+          classInfo(declaring).name.lexeme +
+          "', because its base is an exact specialization of that class.");
+  diagnostic.related.push_back(
+      {tokenSpan(member.symbol.declaration), "Member declared here."});
+  diagnostic.hints.emplace_back(
+      "Members of an exact specialization cannot be used through a generic "
+      "class yet. Declare the member in the generic class or use the "
+      "specialization itself.");
+  diagnostics.emplace_back(std::move(diagnostic));
+  return false;
+}
+
 auto SemanticVisitor::Impl::resolveMember(const SemanticType &objectType,
                                           const Token &name,
                                           std::optional<AccessMode> fieldAccess)
@@ -9852,6 +9890,8 @@ auto SemanticVisitor::Impl::resolveMember(const SemanticType &objectType,
     }
     return nullptr;
   }
+  if (!validateSelectedMember(objectType, *member, name))
+    return nullptr;
   // Bodies may project a field before visiting its declaring class. Its
   // constant extent belongs to that class's lexical scope, not the caller's
   // locals. Retain the open field binding so other instantiations can
