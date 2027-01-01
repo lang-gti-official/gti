@@ -10984,7 +10984,7 @@ auto SemanticVisitor::Impl::beginSourceDebugBody(
   tables.snapshot = semanticModel.placeSnapshot();
   tables.instance = semanticModel.sourceDebug_.tables->instance;
   tables.scopes.push_back({.id = 1,
-                           .sourceUnit = currentSourceUnit,
+                           .sourceUnit = sourceDebugUnit(extent),
                            .source = extent,
                            .expansion = expansion});
   tables.frameAnchors.push_back({});
@@ -11055,6 +11055,17 @@ auto SemanticVisitor::Impl::recordSourceDebugLocal(
 
 auto SemanticVisitor::Impl::beginScope() -> void {
   Scope next;
+// A scope's unit names the file its extent is in. While a macro body from
+// another unit expands, the extent still comes from the expansion site in the
+// caller's file.
+auto SemanticVisitor::Impl::sourceDebugUnit(const SourceSpan &extent) const
+    -> SourceUnitId {
+  const SourceUnitId unit = sourceGraph == nullptr
+                                ? 0
+                                : sourceGraph->sourceUnitForPath(extent.source);
+  return unit != 0 ? unit : currentSourceUnit;
+}
+
   if (auto *active = activeSourceDebugTables()) {
     Scope &parent = scopes.back();
     next.sourceDebugBody = parent.sourceDebugBody;
@@ -11078,18 +11089,10 @@ auto SemanticVisitor::Impl::beginScope() -> void {
           anchor != nullptr && anchor->extent()
               ? *anchor->extent()
               : tables.scopes[parent.sourceDebugScope - 1].source;
-      // A scope's unit names the file its extent is in. While a macro body
-      // from another unit expands, the extent still comes from the expansion
-      // site in the caller's file.
-      const SourceUnitId extentUnit =
-          sourceGraph == nullptr
-              ? 0
-              : sourceGraph->sourceUnitForPath(extent.source);
-      tables.scopes.push_back(
-          {.id = next.sourceDebugScope,
-           .parent = parent.sourceDebugScope,
-           .sourceUnit = extentUnit != 0 ? extentUnit : currentSourceUnit,
-           .source = extent});
+      tables.scopes.push_back({.id = next.sourceDebugScope,
+                               .parent = parent.sourceDebugScope,
+                               .sourceUnit = sourceDebugUnit(extent),
+                               .source = extent});
       tables.frameAnchors.push_back({parent.sourceDebugScope, anchor, ordinal});
     }
   }

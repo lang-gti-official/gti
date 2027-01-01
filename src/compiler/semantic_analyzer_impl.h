@@ -8279,6 +8279,7 @@ private:
   void recordSourceDebugStatement(const Stmt &statement);
   void recordSourceDebugExpression(const Expr &expression);
   void recordSourceDebugLocal(const VariableDecl &declaration);
+  [[nodiscard]] SourceUnitId sourceDebugUnit(const SourceSpan &extent) const;
   void beginScope();
   void endScope();
 

@@ -1,0 +1,6 @@
+import "twice.gti";
+
+int main() {
+  int four = twice!({1 + 1});
+  return four - 4;
+}
