@@ -7,6 +7,8 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -163,6 +165,7 @@ StagedEffects::Program::ordered() const {
 }
 void StagedEffects::Program::merge(const Program &other) {
   prepared += other.prepared;
+  depth = std::max(depth, other.depth);
   for (const auto &[key, finished] : other.receipts)
     receipts[key] |= finished;
   for (const auto &[boundary, finished] : other.ordered())
@@ -213,11 +216,15 @@ std::size_t StagedEffects::retainedBytes() const {
   return bytes;
 }
 
-std::string MirVerificationCache::effectsProfile(std::string_view entry) const {
+std::string
+MirVerificationCache::effectsProfile(std::string_view entry,
+                                     bool sourcePackageProfile) const {
   const auto *store = storage->programs.get();
   return {'k', store ? '1' : '0', storage->collectFunctions ? '1' : '0',
           store && store->cachesPackageConstants() ? '1' : '0',
-          store && store->containsPackageSource(entry) ? '1' : '0'};
+          store && (sourcePackageProfile || store->containsPackageSource(entry))
+              ? '1'
+              : '0'};
 }
 // Repeat what StagedMirProgram::prepare does to this build's caches for each
 // program: restore and verify the stored one, or lower it and store it.
@@ -227,6 +234,12 @@ bool MirVerificationCache::republish(const StagedEffects &effects) {
   for (const auto &program : effects.programs) {
     const bool kept = store && !program.key.empty() && !program.bytes.empty();
     const bool held = kept && store->read(program.key) == program.bytes;
+    if (std::getenv("GTI_TRACE_MACRO_PROOFS"))
+      std::fprintf(stderr,
+                   "macro-proof-effect kind=%s key=%zx count=%zu stored=%u\n",
+                   program.macro ? "macro" : "constant",
+                   std::hash<std::string>{}(program.key), program.prepared,
+                   unsigned(held));
     if (kept) {
       if (!held)
         store->write(program.key, program.bytes);

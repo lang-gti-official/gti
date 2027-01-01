@@ -210,12 +210,14 @@ SourceUnitId SourceGraph::sourceUnitForPath(std::string_view path) const {
 
 void SourceGraph::markVerifiedPackageBodies(
     SourceUnitId id, std::shared_ptr<const CheckedPackageFunctions> functions,
-    std::shared_ptr<const CheckedPackageTypes> types) {
+    std::shared_ptr<const CheckedPackageTypes> types, std::string_view record) {
   auto *unit = findUnit(id);
   if (!unit || unit->entry || unit->role != SourceUnitRole::Application ||
       !unit->packageIdentity || unit->compiledScalarInterface)
     throw std::invalid_argument("invalid verified package body provenance");
   unit->verifiedPackageBodies = true;
+  if (!record.empty())
+    unit->checkedPackageRecords.emplace_back(record);
   unit->checkedFunctions = std::move(functions);
   unit->checkedTypes = std::move(types);
 }
@@ -244,6 +246,7 @@ void SourceGraph::attachApplicationEntries(
 void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
   for (auto &unit : units) {
     unit.verifiedPackageBodies = false;
+    unit.checkedPackageRecords.clear();
     unit.recordedBodies = false;
     std::erase_if(unit.packageEntries, [&](const auto &entries) {
       return !keepToolchainEntries || !entries->toolchain;
@@ -255,6 +258,36 @@ void SourceGraph::clearVerifiedPackageBodies(bool keepToolchainEntries) {
 bool SourceGraph::isCompilerTrusted(SourceUnitId id) const {
   const SourceUnit *unit = findUnit(id);
   return unit != nullptr && unit->role != SourceUnitRole::Application;
+}
+
+std::unordered_set<SourceUnitId>
+SourceGraph::proceduralDependencies(SourceUnitId definition) const {
+  if (!findUnit(definition))
+    return {};
+  std::unordered_multimap<SourceUnitId, SourceUnitId> dependencies;
+  for (const auto &edge : dependencyEdges())
+    dependencies.emplace(edge.source, edge.target);
+  for (const auto &pair : moduleImplementations()) {
+    dependencies.emplace(pair.interfaceUnit, pair.implementationUnit);
+    dependencies.emplace(pair.implementationUnit, pair.interfaceUnit);
+  }
+  std::unordered_set<SourceUnitId> keep;
+  std::vector<SourceUnitId> pending{definition};
+  for (const auto &unit : sourceUnits())
+    if (unit.prelude)
+      pending.push_back(unit.id);
+  for (auto id : preludeRoots())
+    pending.push_back(id);
+  while (!pending.empty()) {
+    const auto id = pending.back();
+    pending.pop_back();
+    if (!keep.insert(id).second)
+      continue;
+    const auto [first, last] = dependencies.equal_range(id);
+    for (auto it = first; it != last; ++it)
+      pending.push_back(it->second);
+  }
+  return keep;
 }
 
 bool SourceGraph::isVisible(SourceUnitId requester,

@@ -1743,22 +1743,27 @@ private:
   };
 
   struct CompleteReturnQuery {
-    InstanceAnalysisKey key;
     std::optional<FunctionBorrowDependencySummary> result;
-    bool complete = false;
   };
   struct CompleteReturnQueryState {
     std::unordered_map<InstanceAnalysisKey,
-                       std::shared_ptr<CompleteReturnQuery>,
+                       std::shared_ptr<const CompleteReturnQuery>,
                        InstanceAnalysisKeyHash>
         entries;
     std::unordered_set<InstanceAnalysisKey, InstanceAnalysisKeyHash> discovered;
     std::size_t depth = 0;
     // Retention is independent of the compilation resource policy: completed
     // entries can be discarded and recomputed without changing acceptance.
-    static constexpr std::size_t maximumRetainedResults = 64;
-    std::vector<InstanceAnalysisKey> completed;
+    // Keep common concrete borrow summaries resident across a large source
+    // unit's call graph without retaining any instance's semantic delta.
+    static constexpr std::size_t maximumRetainedResults = 512;
+    std::deque<InstanceAnalysisKey> completed;
     std::vector<SemanticCatalog> idleCatalogs;
+
+    // A probe inherits the active cycle markers (null entries), completed
+    // immutable answers and work already charged. Its inserts, evictions
+    // and idle workers remain private.
+    [[nodiscard]] std::shared_ptr<CompleteReturnQueryState> fork() const;
   };
 
   struct Symbol {
@@ -2379,6 +2384,21 @@ private:
   struct ConstexprWorkBudget {
     std::size_t steps = 0;
     std::size_t stagingDepth = 0;
+    // Additional enclosing calls and staging frames which every operation
+    // so far would also have admitted. Each child intersects its allowance
+    // into the parent, including deferred or replayed constant evaluations.
+    struct Headroom {
+      std::size_t calls = 0, stages = 0;
+      void restrictTo(Headroom other) {
+        calls = std::min(calls, other.calls);
+        stages = std::min(stages, other.stages);
+      }
+      Headroom above(std::size_t depth, std::size_t nesting) const {
+        return {calls - std::min(calls, depth),
+                stages - std::min(stages, nesting)};
+      }
+    };
+    Headroom headroom;
     // The staged evaluations currently being lowered, outermost first, by
     // target declaration (see stagedNestingLimit); also names a cycle.
     std::vector<const void *> stagingChain;
@@ -2455,6 +2475,9 @@ private:
       // The enclosing staging plus call depth the evaluation succeeded at; a
       // shallower or equal depth leaves every nested limit at least as wide.
       std::size_t depth = 0;
+      // Supplemental evidence for a macro that replays this constant while
+      // preparing. Does not affect eligibility of an ordinary result.
+      ConstexprWorkBudget::Headroom ceilings;
       std::vector<Diagnostic> warnings;
       bool nativeObjectLayout = false;
       // Of the closure it executed, for a closure that replays it.
@@ -2468,8 +2491,21 @@ private:
       std::set<std::shared_ptr<const StagedEffects>> merged;
     };
     std::vector<Preparation> preparing;
+    // A nested program already resident in the build that saved the
+    // producer may be introduced by the producer in this request.
+    std::map<std::string, std::size_t> introducedPrograms;
+    bool introduced(const StagedEffects::Program &row) const {
+      auto it = introducedPrograms.find(row.key);
+      return it != introducedPrograms.end() && it->second >= row.depth;
+    }
     void noteEffects(const std::shared_ptr<const StagedEffects> &nested,
                      bool resident) {
+      if (nested && !resident)
+        for (const auto &row : nested->programs)
+          if (!row.key.empty() && !row.macro && row.prepared) {
+            auto &depth = introducedPrograms[row.key];
+            depth = std::max(depth, row.depth);
+          }
       if (!nested && !preparing.empty())
         preparing.back().effects->complete = false;
       if (nested && !preparing.empty() &&
@@ -2503,14 +2539,13 @@ private:
       unsigned uses = 1;
     };
     std::unordered_multimap<std::size_t, ClosureEntry> closures;
-    // Request-local locators only. No closure, MIR or syntax survives eviction.
-    struct EvictedProof {
-      Key key;
-      std::size_t depth;
-      std::string query;
-      std::string producer;
+    // All staging workers of this request share verified macro programs.
+    // A new frontend/snapshot has to authenticate and validate them again.
+    struct ProducerSlot {
+      std::weak_ptr<const Closure> pending;
+      std::shared_ptr<const Closure> published;
     };
-    std::vector<EvictedProof> evictedProofs;
+    std::map<std::string, ProducerSlot> producers;
     std::size_t closureBytes = 0;
     double evictionAge = 0;
     // FrontendOptions::reuseConstantEvaluations: false disables both caches,
@@ -2636,10 +2671,8 @@ private:
       const std::optional<ConstantValue> &receiver,
       std::vector<FunctionId> completed,
       std::vector<ConstructorId> constructors);
+  void configureEditedBodyProofs(Impl &worker) const;
   void appendStagedWarnings(const std::vector<Diagnostic> &warnings);
-  // Whether an error already reported lies in a declaration the unit uses: one
-  // of its functions, its classes and their fields, or its constants.
-  [[nodiscard]] bool errorReportedIn(const VerifiedMacroUnit &unit) const;
 
   [[nodiscard]] ConstexprInterpreter makeConstexprInterpreter() const;
 
@@ -2712,6 +2745,9 @@ private:
       const GenericSubstitution &substitution,
       std::unordered_map<SymbolId, ConstexprLocalValue> &scope);
 
+  [[nodiscard]] ConstexprEvaluation evaluateConstexprDesignated(
+      const Expr *source, const ResolvedConstructionInfo &resolved,
+      const Token &callSite, ConstexprInterpreter &context);
   [[nodiscard]] ConstexprEvaluation evaluateConstexprConstruction(
       const Expr *source, const ResolvedConstructionInfo &resolved,
       const ExprList &explicitArguments, const Token &callSite,
@@ -2953,7 +2989,9 @@ private:
              std::vector<SemanticType> &visiting) const;
 
   [[nodiscard]] std::optional<ShareCapabilityDenial>
-  shareCapabilityDenial(const SemanticType &type) const;
+  // `constantText` accepts the fields sharesAsConstantText accepts.
+  shareCapabilityDenial(const SemanticType &type,
+                        bool constantText = false) const;
 
   [[nodiscard]] std::optional<TransferCapabilityDenial>
   transferCapabilityDenial(const SemanticType &type) const;
@@ -2963,6 +3001,7 @@ private:
       const SemanticType &sourcePointee, const SemanticType &targetPointee,
       const SemanticType &sourceOwner, const SemanticType &targetOwner);
 
+  [[nodiscard]] bool sharesAsConstantText(const SemanticType &type) const;
   bool reportConcurrentGlobalPolicyFailure(const VariableDecl &declaration,
                                            const SemanticType &type,
                                            bool globalStorage);
@@ -3610,7 +3649,7 @@ private:
   // The region, in the written result's own names, that a stored reference
   // path of a by-value result belongs to: read through each carrier field's
   // lifetime arguments from the class the result names. Empty when the walk
-  // cannot name it (an elided slot, a type parameter, a payload or capture).
+  // cannot name it (an elided slot, a type parameter or a capture).
   [[nodiscard]] std::optional<std::string>
   storedPathResultRegion(const TypeRef &written, const SemanticType &result,
                          std::span<const StoredField> fields,
@@ -3672,6 +3711,9 @@ private:
   // (FunctionInfo::storedOnlyResultParameters).
   [[nodiscard]] std::vector<std::size_t>
   storedOnlyResultParameters(const FunctionDecl &syntax) const;
+  [[nodiscard]] std::vector<BorrowedFieldOrigin>
+  referenceResultSuppliers(const FunctionDecl &syntax,
+                           const FunctionInfo &function);
   // The relations named lifetime concepts in a clause state.
   [[nodiscard]] std::vector<std::pair<std::string, std::string>>
   namedOutlives(const RequiresClause &clause) const;
@@ -4063,8 +4105,12 @@ private:
   [[nodiscard]] std::vector<SemanticLoanPlace>
   loanPlaces(const ExprPtr &expression, bool transient = false);
 
-  [[nodiscard]] static bool loanPlacesOverlap(const SemanticLoanPlace &left,
-                                              const SemanticLoanPlace &right);
+  [[nodiscard]] bool isUnionMember(SymbolId field) const;
+  [[nodiscard]] UnionMemberQuery unionMemberQuery() const {
+    return [this](SymbolId field) { return isUnionMember(field); };
+  }
+  [[nodiscard]] bool loanPlacesOverlap(const SemanticLoanPlace &left,
+                                       const SemanticLoanPlace &right) const;
 
   [[nodiscard]] BindingDependencyRef
   accessDependency(const SemanticPlace &place) const;
@@ -8504,10 +8550,10 @@ private:
               nextFunctionId};
     }
   };
-  // Copies of this analyzer's sealed catalog released by finished
-  // unevaluated-query workers (see UnevaluatedWorker). Outside the request
-  // session, so a worker never inherits its creator's pool.
+  // A suspended query lends its spare sealed catalogs to nested queries
+  // and their staged predicates. No request, flow or model goes in the pool.
   mutable std::vector<SemanticCatalog> idleQueryCatalogs;
+  [[nodiscard]] std::optional<SemanticCatalog> takeIdleQueryCatalog() const;
 
   // Initialization/move state lives in lexical scopes; loop/switch snapshots
   // and their joins are part of the same body-scoped value-flow owner.
@@ -8542,18 +8588,30 @@ private:
     // DeclarationIndex::shareFrom). The source must stay untouched until this
     // state is released, cleared or reassigned. Keep in step with the
     // members above.
-    void assignSharingNamespaces(const ValueFlowState &source) {
+    // A longer-lived staged worker can only join an existing loan from
+    // a suspended ancestor. A private index may have mutable pointers
+    // outstanding in the caller, so it must still be copied in that case.
+    enum class NamespaceSharing { SuspendSource, ExistingLoansOnly };
+    void assignSharingNamespaces(
+        const ValueFlowState &source,
+        NamespaceSharing mode = NamespaceSharing::SuspendSource) {
       namespaceSeal = source.namespaceSeal;
       scopes = source.scopes;
       rawOperatorResults = source.rawOperatorResults;
       controlFlow = source.controlFlow;
       rawPointerLoops = source.rawPointerLoops;
       nextRawPointerLoop = source.nextRawPointerLoop;
-      namespaceSymbols.shareFrom(source.namespaceSymbols);
-      const auto shareUnits = [](auto &units, const auto &sourceUnits) {
+      const auto assign = [mode](auto &index, const auto &bindings) {
+        if (mode == NamespaceSharing::SuspendSource || bindings.sharesStorage())
+          index.shareFrom(bindings);
+        else
+          index = bindings;
+      };
+      assign(namespaceSymbols, source.namespaceSymbols);
+      const auto shareUnits = [&](auto &units, const auto &sourceUnits) {
         units.clear();
         for (const auto &[unit, bindings] : sourceUnits)
-          units[unit].shareFrom(bindings);
+          assign(units[unit], bindings);
       };
       shareUnits(internalNamespaceSymbols, source.internalNamespaceSymbols);
       shareUnits(visibleNamespaceSymbols, source.visibleNamespaceSymbols);
@@ -9389,6 +9447,16 @@ private:
     std::vector<RawProgramStorageState> rawProgramStorage;
     bool measureTopLevelStatements = false;
     bool onDemandBodyAnalysis = false;
+    // A demanded body is a separate declaration check, even when its caller
+    // is inside a macro expansion. Resume the caller's invocation afterward.
+    std::size_t macroExpansionDepth = 0;
+    std::size_t macroExpandedBodies = 0;
+    std::optional<SourceSpan> macroOutermostInvocation;
+    bool macroLimitReported = false;
+    decltype(Impl::macroActiveBodies) macroActiveBodies;
+    decltype(Impl::proceduralActive) proceduralActive;
+    decltype(Impl::proceduralWork) proceduralWork;
+    decltype(Impl::proceduralSyntaxBudget) proceduralSyntaxBudget;
     // `constexpr for` expansion state is per declaration: a demanded callee
     // must neither consume nor reset the caller's expansion budget.
     std::vector<ConstexprForFrame> constexprForFrames;
@@ -9509,7 +9577,9 @@ private:
       const std::uint64_t startRevision = context->revision();
       BodyContext::AttemptNeeds needs{
           .resolving = resolving,
-          .canReschedule = resolving && round + 1 < bodyDemandRoundLimit};
+          .reschedulable = resolving && round + 1 < bodyDemandRoundLimit
+                               ? &deferredBodyIndex
+                               : nullptr};
       auto result = [&] {
         const BodyAttemptScope scope(*context, needs);
         return attempt();
@@ -9696,6 +9766,7 @@ private:
   }
 
   // ---- Staged constant evaluation worker --------------------------------
+  struct StagedInstanceMemo;
   // The model the constants required here stage against: this analyzer's
   // canonical model, which an open concrete reanalysis has detached into its
   // scope. Never the reanalysis's partial delta, whose copy would keep
@@ -9716,6 +9787,7 @@ private:
   // floor) is refreshed on every use.
   struct StagedWorker {
     std::unique_ptr<Impl> impl;
+    std::shared_ptr<StagedInstanceMemo> instanceMemo;
     bool reanalysis = false;
     std::size_t declarationOrder = 0;
     std::size_t definitions = 0;

@@ -45,8 +45,7 @@ describe(const SourceOwnerDescriptor &owner) {
 // case-insensitive file system a differently cased entry is not a match, so
 // every platform agrees (RFC 0018: case-exact matching).
 bool hasExactEntry(const std::filesystem::path &directory,
-                   std::string_view name) {
-  std::error_code error;
+                   std::string_view name, std::error_code &error) {
   for (std::filesystem::directory_iterator it(directory, error), end;
        !error && it != end; it.increment(error))
     if (it->path().filename().generic_string() == name)
@@ -60,6 +59,7 @@ struct Probe {
   std::filesystem::path hostPath;
   std::uintmax_t size = 0;
   std::string error;
+  bool verifiedAbsence = false;
 };
 
 // Walks the components of `path`, matching each one exactly. An absence is
@@ -73,10 +73,11 @@ Probe probeFile(const std::filesystem::path &root, std::string_view path) {
     const auto component = path.substr(begin, end - begin);
     std::error_code error;
     if (!std::filesystem::is_directory(current, error) || error ||
-        !hasExactEntry(current, component)) {
+        !hasExactEntry(current, component, error)) {
       BuildInputs::note(current);
       return {.status = MacroFileRead::Status::Absent,
-              .hostPath = current / std::string(component)};
+              .hostPath = current / std::string(component),
+              .verifiedAbsence = !error};
     }
     current /= std::string(component);
     if (end == path.size())
@@ -122,6 +123,37 @@ std::optional<std::string> readProbed(Probe &probe, std::string_view path) {
     return std::nullopt;
   }
   return bytes;
+}
+
+bool validObservation(const MacroObservation &observation) {
+  if (!macroPathError(observation.path).empty())
+    return false;
+  switch (observation.kind) {
+  case MacroObservation::Kind::File:
+    return observation.contentSha256.size() == 32;
+  case MacroObservation::Kind::Absent:
+    return observation.contentSha256.empty() && observation.digest == 0;
+  }
+  return false;
+}
+
+bool sameObservation(const MacroFileRead &read,
+                     const MacroObservation &observation) {
+  if (observation.kind == MacroObservation::Kind::Absent)
+    return read.status == MacroFileRead::Status::Absent && read.verifiedAbsence;
+  return read.status == MacroFileRead::Status::Found &&
+         read.contentSha256 == observation.contentSha256 &&
+         read.digest == observation.digest;
+}
+
+MacroHostInput hostInput(const MacroPackage &package, std::string_view path,
+                         const MacroFileRead &read) {
+  return {.root = package.root,
+          .path = std::string(path),
+          .kind = read.status == MacroFileRead::Status::Found
+                      ? MacroObservation::Kind::File
+                      : MacroObservation::Kind::Absent,
+          .digest = llvm::toHex(read.contentSha256, /*LowerCase=*/true)};
 }
 
 } // namespace
@@ -194,6 +226,72 @@ MacroInputSnapshot::package(std::string_view identity) const {
   return nullptr;
 }
 
+const MacroPackage *
+MacroInputSnapshot::uniquePackageLocked(std::string_view identity) const {
+  // Never derive a root from an observation's package string. Direct
+  // packages must already have been registered by loading current sources.
+  if (identity.empty())
+    return nullptr;
+  const MacroPackage *found = nullptr;
+  const auto consider = [&](const auto &package) {
+    if (package->identity != identity)
+      return true;
+    if (found)
+      return false;
+    found = package.get();
+    return true;
+  };
+  for (const auto &package : packages_)
+    if (!consider(package))
+      return nullptr;
+  for (const auto &[key, package] : direct_)
+    if (!consider(package))
+      return nullptr;
+  return found;
+}
+
+std::string
+MacroInputSnapshot::packageIdentity(std::string_view identity) const {
+  const std::lock_guard lock(mutex_);
+  // A macro may ask whether an alias exists without reading a single
+  // file. Include every name and alias the package handle can reach,
+  // including the set searched by an unsuccessful lookup.
+  std::string bytes;
+  const auto add = [&](std::string_view part) {
+    bytes += std::to_string(part.size()) + ":";
+    bytes.append(part);
+  };
+  add("gti-macro-package-v1");
+  add(identity);
+  std::vector<std::string_view> pending{identity};
+  std::set<std::string_view> visited;
+  while (!pending.empty()) {
+    const auto id = pending.back();
+    pending.pop_back();
+    if (!visited.insert(id).second)
+      continue;
+    const auto *package = uniquePackageLocked(id);
+    if (!package)
+      return {};
+    add(id);
+    add(package->name);
+    const auto *owner = owners_ ? owners_->find(id) : nullptr;
+    add(owner && owner->packageVersion ? "versioned" : "unversioned");
+    if (owner && owner->packageVersion)
+      add(*owner->packageVersion);
+    add(std::to_string(package->dependencies.size()));
+    std::set<std::string_view> aliases;
+    for (const auto &[alias, target] : package->dependencies) {
+      if (!aliases.insert(alias).second)
+        return {};
+      add(alias);
+      add(target);
+      pending.push_back(target);
+    }
+  }
+  return llvm::toHex(hostFileDigest(bytes), /*LowerCase=*/true);
+}
+
 MacroFileRead MacroInputSnapshot::read(const MacroPackage &package,
                                        std::string_view path,
                                        std::set<MacroHostInput> *pending) {
@@ -209,13 +307,7 @@ MacroFileRead MacroInputSnapshot::readLocked(
   const auto record = [&](const MacroFileRead &read) -> const MacroFileRead & {
     if (read.status == MacroFileRead::Status::Rejected)
       return read;
-    MacroHostInput input{.root = package.root,
-                         .path = std::string(path),
-                         .kind = read.status == MacroFileRead::Status::Found
-                                     ? MacroObservation::Kind::File
-                                     : MacroObservation::Kind::Absent,
-                         .digest = llvm::toHex(read.contentSha256,
-                                               /*LowerCase=*/true)};
+    auto input = hostInput(package, path, read);
     if (pending) {
       pending->insert(std::move(input));
       return read;
@@ -237,7 +329,8 @@ MacroFileRead MacroInputSnapshot::readLocked(
   auto probe = probeFile(package.root, path);
   if (probe.status == MacroFileRead::Status::Absent) {
     return remember({.status = MacroFileRead::Status::Absent,
-                     .hostPath = std::move(probe.hostPath)});
+                     .hostPath = std::move(probe.hostPath),
+                     .verifiedAbsence = probe.verifiedAbsence});
   }
   if (probe.status == MacroFileRead::Status::Rejected)
     return remember({.status = MacroFileRead::Status::Rejected,
@@ -278,6 +371,9 @@ MacroInputSnapshot::Checkpoint MacroInputSnapshot::checkpoint() const {
   saved.owner = this;
   saved.reads = reads_;
   saved.inputs = hostInputs_;
+  saved.captures = captures_;
+  saved.declarations = declarations_;
+  saved.direct = direct_;
   saved.bytes = bytesRead_;
   return saved;
 }
@@ -288,34 +384,145 @@ void MacroInputSnapshot::restore(Checkpoint saved) {
         "macro input checkpoint belongs to another compilation");
   const std::lock_guard lock(mutex_);
   reads_ = std::move(saved.reads);
+  declarations_ = std::move(saved.declarations);
   hostInputs_ = std::move(saved.inputs);
+  direct_ = std::move(saved.direct);
   bytesRead_ = saved.bytes;
+  // Never resurrect a capture whose preparing frame has already left.
+  // A still-active frame created after this checkpoint cannot publish.
+  for (auto &[id, capture] : captures_) {
+    if (auto it = saved.captures.find(id); it != saved.captures.end())
+      capture = std::move(it->second);
+    else
+      capture.complete = false;
+  }
+}
+
+MacroInputSnapshot::Capture::Capture(MacroInputSnapshot &snapshot)
+    : snapshot_(snapshot) {
+  const std::lock_guard lock(snapshot_.mutex_);
+  id_ = snapshot_.nextCapture_++;
+  snapshot_.captures_.emplace(id_, Captured{std::this_thread::get_id()});
+}
+
+MacroInputSnapshot::Capture::~Capture() {
+  const std::lock_guard lock(snapshot_.mutex_);
+  snapshot_.captures_.erase(id_);
+}
+
+std::optional<std::vector<MacroObservation>>
+MacroInputSnapshot::Capture::observations() const {
+  const std::lock_guard lock(snapshot_.mutex_);
+  const auto &capture = snapshot_.captures_.at(id_);
+  if (!capture.complete)
+    return std::nullopt;
+  return capture.observations;
+}
+
+std::optional<std::vector<MacroObservation>>
+MacroInputSnapshot::declarationInputs(std::string_view source) const {
+  const std::lock_guard lock(mutex_);
+  const auto it = declarations_.find(source);
+  if (it == declarations_.end())
+    return std::vector<MacroObservation>{};
+  if (!it->second.complete)
+    return std::nullopt;
+  return it->second.observations;
+}
+
+void MacroInputSnapshot::record(
+    const std::vector<MacroObservation> &observations,
+    std::string_view source) {
+  if (observations.empty())
+    return;
+  const std::lock_guard lock(mutex_);
+  if (!source.empty())
+    appendLocked(declarations_[std::string(source)], observations, false);
+  recordLocked(observations);
+}
+
+void MacroInputSnapshot::recordLocked(
+    const std::vector<MacroObservation> &observations) {
+  for (auto &[id, capture] : captures_)
+    if (capture.thread == std::this_thread::get_id())
+      appendLocked(capture, observations, true);
+}
+
+void MacroInputSnapshot::appendLocked(
+    Captured &capture, const std::vector<MacroObservation> &observations,
+    bool mustReplay) {
+  if (!capture.complete)
+    return;
+  for (const auto &observation : observations) {
+    const auto *package = uniquePackageLocked(observation.package);
+    const auto read = reads_.find({observation.package, observation.path});
+    // Worker reads can be pending or cancelled. Only a successful
+    // expansion with a committed observation can contribute evidence.
+    if (!package || !validObservation(observation) || read == reads_.end() ||
+        !sameObservation(read->second, observation) ||
+        !hostInputs_.contains(
+            hostInput(*package, observation.path, read->second)) ||
+        (mustReplay && observation.path.starts_with("build/gti/"))) {
+      capture.complete = false;
+      break;
+    }
+    auto &saved = capture.observations;
+    if (std::ranges::find(saved, observation) != saved.end())
+      continue;
+    if (saved.size() == MacroInputAccess::observationLimit) {
+      capture.complete = false;
+      break;
+    }
+    saved.push_back(observation);
+  }
+}
+
+bool MacroInputSnapshot::matches(
+    const std::vector<MacroObservation> &observations) const {
+  const std::lock_guard lock(mutex_);
+  return matchesLocked(observations, nullptr);
+}
+
+bool MacroInputSnapshot::matchesLocked(
+    const std::vector<MacroObservation> &observations,
+    std::vector<const MacroPackage *> *replayOwners) const {
+  if (observations.size() > MacroInputAccess::observationLimit)
+    return false;
+  // Only real reads establish a snapshot. A rejected proof must not pin
+  // speculative bytes, consume embed_bytes allowance, or reach the build
+  // driver's quick freshness record. Use already-pinned bytes when present.
+  const BuildInputs::Unnoted unnoted;
+  MacroInputSnapshot trial(nullptr, replayOwners ? bytesRead_ : 0);
+  for (const auto &observation : observations) {
+    // Output tree reads may have a warning to replay. A fresh execution
+    // still diagnoses them, but silently replaying preparation cannot.
+    if (!validObservation(observation) ||
+        (replayOwners && observation.path.starts_with("build/gti/")))
+      return false;
+    const auto *owner = uniquePackageLocked(observation.package);
+    if (!owner || !owner->unreadable.empty())
+      return false;
+    const auto pinned = reads_.find({owner->identity, observation.path});
+    const auto read = pinned == reads_.end()
+                          ? trial.readLocked(*owner, observation.path)
+                          : pinned->second;
+    if (!sameObservation(read, observation))
+      return false;
+    if (replayOwners)
+      replayOwners->push_back(owner);
+  }
+  return true;
 }
 
 bool MacroInputSnapshot::replay(
     const std::vector<MacroObservation> &observations) {
-  if (observations.size() > MacroInputAccess::observationLimit)
-    return false;
-  std::vector<std::shared_ptr<const MacroPackage>> observedPackages;
-  observedPackages.reserve(observations.size());
-  for (const auto &observation : observations) {
-    // Paths in the build output tree can issue warnings. A warning may
-    // have been suppressed by an earlier invocation at the producer.
-    if (!macroPathError(observation.path).empty() ||
-        observation.path.starts_with("build/gti/") ||
-        (observation.kind != MacroObservation::Kind::File &&
-         observation.kind != MacroObservation::Kind::Absent) ||
-        (observation.kind == MacroObservation::Kind::File
-             ? observation.contentSha256.size() != 32
-             : !observation.contentSha256.empty()))
-      return false;
-    auto owner = package(observation.package);
-    if (!owner)
-      return false;
-    observedPackages.push_back(std::move(owner));
-  }
-
   const std::lock_guard lock(mutex_);
+  std::vector<const MacroPackage *> observedPackages;
+  if (!matchesLocked(observations, &observedPackages))
+    return false;
+
+  // The real read stamps the host input before consuming it. Recheck the
+  // exact bytes in case a file changed after the non-publishing probe.
   const auto previousBytes = bytesRead_;
   std::vector<std::pair<std::string, std::string>> newReads;
   std::vector<MacroHostInput> newInputs;
@@ -326,12 +533,7 @@ bool MacroInputSnapshot::replay(
     if (!reads_.contains(key))
       newReads.push_back(std::move(key));
     const auto result = readLocked(owner, observation.path, &newInputs);
-    if ((observation.kind == MacroObservation::Kind::File &&
-         result.status == MacroFileRead::Status::Found &&
-         result.contentSha256 == observation.contentSha256) ||
-        (observation.kind == MacroObservation::Kind::Absent &&
-         result.status == MacroFileRead::Status::Absent &&
-         observation.digest == 0))
+    if (sameObservation(result, observation))
       continue;
     for (const auto &read : newReads)
       reads_.erase(read);
@@ -340,6 +542,7 @@ bool MacroInputSnapshot::replay(
     bytesRead_ = previousBytes;
     return false;
   }
+  recordLocked(observations);
   return true;
 }
 

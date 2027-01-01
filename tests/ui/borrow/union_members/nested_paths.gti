@@ -1,0 +1,92 @@
+// Paths that part at a union member overlap whatever follows it.
+//@ check-fail
+[[c_abi]] struct Pair {
+  mut int first;
+  mut int second;
+};
+union Pairs {
+  mut Pair one;
+  mut Pair other;
+  mut int raw[4];
+};
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+union Outer {
+  mut Number number;
+  mut Pair pair;
+};
+struct Holder {
+  mut Number number{};
+  Holder() = default;
+};
+class Derived : public Holder {
+public:
+  Derived() : Holder() {}
+};
+int parts() {
+  mut Pairs pairs{};
+  unsafe {
+    int& first = pairs.one.first;
+    pairs.other.second = 2; //~ ERROR GTI-S2017
+    return first;
+  }
+}
+int whole_member(Pair replacement) {
+  mut Pairs pairs{};
+  unsafe {
+    int& first = pairs.one.first;
+    pairs.other = replacement; //~ ERROR GTI-S2017
+    return first;
+  }
+}
+int element() {
+  mut Pairs pairs{};
+  unsafe {
+    int& last = pairs.raw[3];
+    pairs.one.first = 2; //~ ERROR GTI-S2017
+    return last;
+  }
+}
+int outer_member() {
+  mut Outer outer{};
+  unsafe {
+    int& whole = outer.number.whole;
+    outer.pair.second = 2; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int inner_member() {
+  mut Outer outer{};
+  unsafe {
+    int& whole = outer.number.whole;
+    outer.number.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int in_struct() {
+  mut Holder holder{};
+  unsafe {
+    int& whole = holder.number.whole;
+    holder.number.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int in_base() {
+  mut Derived derived{};
+  unsafe {
+    int& whole = derived.number.whole;
+    derived.number.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int in_array(int index) {
+  Number zero{};
+  mut Number numbers[2] = {zero, zero};
+  unsafe {
+    int& whole = numbers[index].whole;
+    numbers[1].bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}

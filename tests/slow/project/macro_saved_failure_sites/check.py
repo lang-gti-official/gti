@@ -61,6 +61,23 @@ try:
         first = run(20, [proof], None, **loaded)
         assert first == run(20, ["hit"], ["hit"], **loaded) == expected, (name, first, expected)
     assert "library.gti:17:14: note: Evaluation stopped here." in "\n".join(expected[1])
+    # A changed earlier sibling moves both helper and macro tokens. A
+    # loaded stop must name the current line and column for each one.
+    library = Path("library.gti")
+    first = """export #macro(proc) std::syntax::expr other(std::syntax::tokens input) {
+  return std::syntax::parse(input);
+}
+"""
+    library.write_text(library.read_text().replace("constexpr int spin", first + "constexpr int spin"))
+    for limit in (20, 91):
+        assert run(limit, ["miss"], None, **loaded) == run(
+            limit, [], [], GTI_MACRO_ENGINE="interpreter")
+    for old, new in (("  return std::syntax::parse(input);", "  // unrelated\n\n  return std::syntax::parse(input);"),
+                     ("  // unrelated\n\n", "")):
+        library.write_text(library.read_text().replace(old, new))
+        for limit in (20, 91):
+            expected = run(limit, [], [], GTI_MACRO_ENGINE="interpreter")
+            assert run(limit, ["hit"], ["hit"], **loaded) == expected, expected
 finally:
     for root in roots:
         shutil.rmtree(root, ignore_errors=True)

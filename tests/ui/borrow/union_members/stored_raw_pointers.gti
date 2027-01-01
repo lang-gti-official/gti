@@ -1,0 +1,87 @@
+// A pointer stored in one union member can be read from every other member.
+//@ raw-pointer-audit: strict
+//@ check-fail
+union Slot {
+  mut int* first;
+  mut int* second;
+};
+[[c_abi]] struct Named {
+  mut int* pointer;
+  mut int size;
+};
+union Nested {
+  mut Named named;
+  mut int* bare;
+};
+struct Two {
+  mut int* first = nullptr;
+  mut int* second = nullptr;
+  Two() = default;
+};
+int out_of_scope() {
+  mut Slot slot{};
+  unsafe {
+    {
+      mut int gone = 2;
+      slot.second = &gone;
+    }
+    return *slot.first; //~ ERROR GTI-S2102
+  }
+}
+int borrowed() {
+  mut int kept = 1;
+  mut Slot slot{};
+  unsafe {
+    slot.second = &kept;
+    int& shared = kept;
+    *slot.first = 4; //~ ERROR GTI-S2102
+    return shared;
+  }
+}
+int copied() {
+  mut int kept = 1;
+  mut Slot slot{};
+  unsafe {
+    slot.second = &kept;
+    Slot other = slot;
+    int& shared = kept;
+    *other.first = 4; //~ ERROR GTI-S2102
+    return shared;
+  }
+}
+int nested() {
+  mut int kept = 1;
+  mut Nested slot{};
+  unsafe {
+    slot.named.pointer = &kept;
+    int& shared = kept;
+    *slot.bare = 4; //~ ERROR GTI-S2102
+    return shared;
+  }
+}
+int replaced() {
+  mut int kept = 1;
+  mut int other = 2;
+  mut Slot slot{};
+  unsafe {
+    slot.second = &kept;
+    slot.first = &other;
+    int& shared = kept;
+    *slot.first = 4;
+    *slot.second = 5;
+    return shared;
+  }
+}
+int separate_fields() {
+  mut int kept = 1;
+  mut int other = 2;
+  mut Two two{};
+  unsafe {
+    two.second = &kept;
+    two.first = &other;
+    int& shared = kept;
+    *two.first = 4;
+    return shared;
+  }
+}
+int main() { return 0; }

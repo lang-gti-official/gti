@@ -16,3 +16,9 @@ $ gti build client
 stderr: region-check body main
 !stderr: ]: rejected
 !stderr: NOT JUDGED
+// So does a build that keeps rows for later builds, where the packages' compiled
+// functions could stand in for their sources.
+env GTI_REGION_CHECK=records
+$ gti build client
+stderr: region-check record: accepted relay (
+!stderr: NOT JUDGED

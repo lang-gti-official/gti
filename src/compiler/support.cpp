@@ -408,6 +408,11 @@ bool endTimeTrace(const std::string &path) {
   return !failed;
 }
 
+void discardTimeTrace() {
+  if (llvm::timeTraceProfilerEnabled())
+    llvm::timeTraceProfilerCleanup();
+}
+
 bool timeTraceAvailable() { return true; }
 
 PhaseTimeScope::PhaseTimeScope(std::string_view name) {

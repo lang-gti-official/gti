@@ -1,0 +1,25 @@
+// A stored field is valid for the enclosing borrow when its slot outlives that borrow.
+class Item<lifetime a, lifetime b> {
+public:
+  int owned = 4;
+  int&<a> first;
+  int&<b> borrowed;
+  Item(int&<a> m, int&<b> n) : first(m), borrowed(n) {}
+};
+enum class Choice<lifetime a, lifetime b> { left(Item<a,b> x), right(Item<a,b> x) };
+
+int&<k> stored<lifetime k, lifetime a, lifetime b>(Choice<a,b>&<k> value) {
+  switch (value) {
+  case Choice::left(auto& item): { return item.borrowed; }
+  case Choice::right(auto& item): { return item.borrowed; }
+  }
+}
+
+int main() {
+  int m = 7;
+  int n = 17;
+  Choice<_,_> first = Choice<_,_>::left(Item<_,_>(m, n));
+  Choice<_,_> second = Choice<_,_>::right(Item<_,_>(n, m));
+  if (stored(first) != 17 || stored(second) != 7) { return 1; }
+  return 0;
+}

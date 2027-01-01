@@ -1784,6 +1784,10 @@ struct MirFunctionContract {
   // argument at one of these positions reaches the result only through the
   // references the argument stores.
   std::vector<std::size_t> storedOnlyResultParameters;
+  // Positive declaration proof for a reference result. Empty sourceFields
+  // means the referent itself. Stored paths include their exact alternatives.
+  // Independent of the caller's conservative dependency inventory.
+  std::vector<BorrowedFieldOrigin> referenceResultSuppliers;
   // The returned value views the referent of read-only reference formal
   // returnBorrowParameter at the one returnBorrowFields path (L-OWN-02).
   bool dependentTextReturn = false;
@@ -2650,6 +2654,11 @@ struct MirConstantAddress {
   const SemanticType *referent = nullptr;
   bool erased = false;
 };
+
+// The fields of every union in the program. The members of one union are the
+// same memory, so two paths that part at such a field still overlap.
+[[nodiscard]] std::unordered_set<SymbolId>
+mirUnionMembers(const MirProgram &program);
 
 [[nodiscard]] const MirPlace *findMirConstantStorage(const MirProgram &program,
                                                      SymbolId symbol);

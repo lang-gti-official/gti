@@ -1,0 +1,32 @@
+// Independent package macro expansions may be demanded while a caller macro
+// is active. A later entry-body string edit must preserve their separate
+// syntax budgets and incremental reuse, with the same result as a fresh build.
+env GTI_EDIT_COMPARE=1
+$ gti run --verbose
+? 13
+$ python3 edit.py Prism Prism!
+$ gti run --verbose
+? 15
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+// An illegal edit gets its own diagnostic and a bounded fallback reason.
+unset GTI_EDIT_COMPARE
+$ python3 edit.py "return scale::twice(int(label.size())) + one();" "return missing_name();"
+$ gti build --verbose
+? 65
+stderr: compiled every function, because an edited function has errors or other warnings
+stderr: incremental analysis only, error GTI-S2001
+stderr: error[GTI-S2001]
+$ python3 edit.py Prism! Prism!!
+$ python3 edit.py "return missing_name();" "return scale::twice(int(label.size())) + one();"
+env GTI_EDIT_COMPARE=1
+$ gti run --verbose
+? 17
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+// A true nested expansion still shares its outer budget and exceeds the limit.
+unset GTI_EDIT_COMPARE
+$ cp nested.gti src/main.gti
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2124]: Procedural syntax-tokens limit exceeded.

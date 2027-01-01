@@ -22,17 +22,36 @@ bool within(const std::filesystem::path &root,
   return first == root.end();
 }
 
-bool nestedPackage(const std::filesystem::path &packageRoot,
-                   std::filesystem::path directory) {
-  for (; directory != packageRoot && within(packageRoot, directory);
-       directory = directory.parent_path()) {
+// A discovery checks each directory's package boundary once. Without this,
+// every candidate repeats a gti.toml status query for every ancestor. Keep
+// the memo scoped to one resolution so the next build sees added, removed and
+// broken child manifests.
+class PackageBoundaries {
+public:
+  PackageBoundaries(const std::filesystem::path &packageRoot,
+                    ModuleDiscoveryWork *work)
+      : packageRoot(packageRoot), work(work) {}
+
+  bool nested(std::filesystem::path directory) {
+    if (directory == packageRoot || !within(packageRoot, directory))
+      return false;
+    if (const auto found = memo.find(directory); found != memo.end())
+      return found->second;
     std::error_code error;
-    if (std::filesystem::exists(
-            std::filesystem::symlink_status(directory / "gti.toml", error)))
-      return true;
+    if (work)
+      ++work->packageBoundaryProbes;
+    const bool here = std::filesystem::exists(
+        std::filesystem::symlink_status(directory / "gti.toml", error));
+    const bool result = here || nested(directory.parent_path());
+    memo.emplace(std::move(directory), result);
+    return result;
   }
-  return false;
-}
+
+private:
+  const std::filesystem::path &packageRoot;
+  ModuleDiscoveryWork *work;
+  std::map<std::filesystem::path, bool> memo;
+};
 
 void conflict(std::vector<Diagnostic> &diagnostics, const SourceSpan &span,
               std::string message, const SourceSpan &other) {
@@ -50,9 +69,11 @@ void conflict(std::vector<Diagnostic> &diagnostics, const SourceSpan &span,
 std::vector<DiscoveredModule>
 discoverModules(const std::filesystem::path &packageRoot,
                 const ModuleDiscoverySettings &settings, SourceManager &sources,
-                std::vector<Diagnostic> &diagnostics) {
+                std::vector<Diagnostic> &diagnostics,
+                ModuleDiscoveryWork *work) {
   std::set<std::filesystem::path> files;
   std::set<std::filesystem::path> visited;
+  PackageBoundaries boundaries(packageRoot, work);
   const auto report = [&](std::string code, std::string message) {
     diagnostics.push_back(
         makeDiagnostic(std::move(code), DiagnosticPhase::Driver,
@@ -66,7 +87,7 @@ discoverModules(const std::filesystem::path &packageRoot,
   std::function<void(const std::filesystem::path &)> visit;
   visit = [&](const std::filesystem::path &directory) {
     if (excluded(directory) || !visited.insert(directory).second ||
-        nestedPackage(packageRoot, directory))
+        boundaries.nested(directory))
       return;
     BuildInputs::note(directory);
     std::error_code error;
@@ -122,7 +143,7 @@ discoverModules(const std::filesystem::path &packageRoot,
     } else if (!within(packageRoot, canonical)) {
       report("GTI-B1104", "Module discovery root escapes its owning package: " +
                               root.string() + ".");
-    } else if (nestedPackage(packageRoot, canonical)) {
+    } else if (boundaries.nested(canonical)) {
       report("GTI-B1104",
              "Module discovery root belongs to a nested package: " +
                  root.string() + ".");
@@ -142,7 +163,7 @@ discoverModules(const std::filesystem::path &packageRoot,
       continue;
     }
     if (!within(packageRoot, canonical) ||
-        nestedPackage(packageRoot, canonical.parent_path())) {
+        boundaries.nested(canonical.parent_path())) {
       report("GTI-B1104", "Module discovery candidate escapes its owning "
                           "package: " +
                               path.string() + ".");

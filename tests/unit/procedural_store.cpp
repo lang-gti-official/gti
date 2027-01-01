@@ -172,10 +172,37 @@ GTI_UNIT_TEST_OWN_ENGINE(procedural_store_clean_build) {
   require(std::filesystem::is_regular_file(cache / "macro-lifetime-v1"),
           "no project record was saved");
   require(access->read("query", "macro").empty(), "a clean build read one");
+  require(access->readFrom &&
+              access->readFrom("query", "macro", Reach::Project).empty(),
+          "a scoped read bypassed the clean build guard");
   require(ProjectRecords::ownOnly(), "a clean build counted one as read");
+  access->write("both", "second", "shared", Reach::Shared);
   ProjectRecords::read("another build's record");
   require(access->read("query", "macro") == "proof",
           "a build with earlier records does not read it");
+  access->write("both", "second", "project", Reach::Project);
+  require(access->read("both", "second") == "shared" &&
+              access->readFrom("both", "second", Reach::Shared) == "shared" &&
+              access->readFrom("both", "second", Reach::Project) == "project",
+          "a shared record hid the independent project candidate");
+  require(access->readFrom("query", "macro", Reach::Shared).empty() &&
+              access->readFrom("both", "second", Reach::None).empty() &&
+              access->readFrom("different", "second", Reach::Project).empty(),
+          "a scoped read accepted a different authority or query");
+  // A deferred publication must recheck the overlay guard even if it was
+  // authorized at preparation time. Neither candidate may be replaced.
+  const bool allowed = lang::driver::worker::allowSaving(false);
+  require(access->saves() == Reach::None, "an overlay authorized publication");
+  access->write("both", "second", "dirty", Reach::Shared);
+  access->write("both", "second", "dirty", Reach::Project);
+  lang::driver::worker::allowSaving(allowed);
+  access->write("both", "second", "dirty", Reach::None);
+  require(access->readFrom("both", "second", Reach::Shared) == "shared" &&
+              access->readFrom("both", "second", Reach::Project) == "project",
+          "an unauthorized publication replaced an authenticated proof");
+  require(std::filesystem::remove(cache / "macro-lifetime-v1") &&
+              access->readFrom("both", "second", Reach::Project).empty(),
+          "a scoped read ignored the project lifetime");
   std::filesystem::remove_all(cache.parent_path());
   for (const char *kind : {"producers", "expansions"})
     std::filesystem::remove_all(std::string(getpwuid(geteuid())->pw_dir) +

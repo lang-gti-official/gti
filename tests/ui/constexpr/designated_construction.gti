@@ -1,0 +1,135 @@
+// Designated construction is a constant expression wherever its inputs are.
+//@ run-pass
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+
+struct Point {
+  int x;
+  int y = 9;
+};
+struct Line {
+  Point start;
+  Point end = {.x = 1};
+};
+struct Entry {
+  std::string_view name;
+  uint32_t code;
+};
+struct Box<T> {
+  T value;
+  uint64_t size = sizeof(T);
+};
+struct Sized<uint64_t N> {
+  int tag;
+  uint64_t count = N;
+};
+struct Defaulted {
+  int left = 2;
+  int right = 3;
+  Defaulted() = default;
+};
+
+constexpr Point origin = {.x = 3, .y = 4};
+constexpr Point swapped = {.y = 4, .x = 3};
+constexpr Point partial{.x = 5};
+static_assert(origin.x * 10 + origin.y == 34);
+static_assert(swapped.x * 10 + swapped.y == 34);
+static_assert(partial.x * 10 + partial.y == 59);
+
+constexpr Line line = {.start = {.x = origin.y}};
+static_assert(line.start.x == 4 && line.start.y == 9);
+static_assert(line.end.x == 1 && line.end.y == 9);
+
+constexpr Entry[2] entries = {{.name = "one", .code = 1},
+                              {.code = 2, .name = "two"}};
+static_assert(entries[1].name == "two" && entries[1].code == 2);
+
+constexpr Box<int> box = {.value = 7};
+static_assert(box.value == 7 && box.size == 4);
+constexpr Sized<6> sized = {.tag = 1};
+static_assert(sized.count == 6);
+constexpr Defaulted defaulted = {.right = 8};
+static_assert(defaulted.left == 2 && defaulted.right == 8);
+
+constexpr int next(mut int& counter) { return ++counter; }
+// Written inputs run in source order, not in field order.
+constexpr int written_order() {
+  mut int counter = 0;
+  Point point = {.y = next(counter), .x = next(counter)};
+  return point.x * 10 + point.y;
+}
+static_assert(written_order() == 21);
+
+constexpr Point make(int x) { return {.x = x}; }
+constexpr Point made = make(6);
+static_assert(made.x == 6 && made.y == 9);
+constexpr int total(Point point) { return point.x + point.y; }
+static_assert(total({.x = 1, .y = 2}) == 3);
+
+constexpr T boxed<T>(T value) {
+  Box<T> local = {.value = value};
+  return local.value;
+}
+static_assert(boxed<int>(12) == 12);
+
+consteval int immediate(int x) {
+  Line local = {.start = {.x = x}, .end = {.y = 1, .x = 2}};
+  return local.start.x + local.start.y + local.end.x + local.end.y;
+}
+constexpr int now = immediate(4);
+static_assert(now == 16);
+
+struct Owned {
+  std::unique_ptr<int> value;
+  std::string name;
+  int extra = 1;
+};
+constexpr int owned() {
+  auto value = std::make_unique<int>(4);
+  Owned local = {.name = std::string("abc"), .value = std::move(value)};
+  return *local.value * 10 + int(local.name.size()) + local.extra;
+}
+static_assert(owned() == 44);
+
+struct View {
+  int& value;
+  int extra = 1;
+};
+constexpr int viewed(int value) {
+  View view = {.value = value};
+  return view.value + view.extra;
+}
+static_assert(viewed(3) == 4);
+constexpr int base = 6;
+constexpr View stored_view = {.value = base};
+static_assert(stored_view.value == 6);
+
+enum class Shape { Circle(int radius), Empty };
+struct Item {
+  Shape shape;
+  int id = 4;
+};
+constexpr int read(Item item) {
+  switch (item.shape) {
+  case Shape::Circle(radius):
+    return radius * 10 + item.id;
+  case Shape::Empty:
+    return item.id;
+  }
+}
+constexpr Item item = {.shape = Shape::Circle(3)};
+static_assert(read(item) == 34);
+static_assert(read({.shape = Shape::Empty, .id = 7}) == 7);
+
+int main() {
+  Point runtime = make(6);
+  Point stored = origin;
+  return runtime.x == made.x && runtime.y == made.y && stored.y == 4 &&
+                 written_order() == 21 && entries[0].name == "one" &&
+                 total({.x = 1, .y = 2}) == 3 && owned() == 44 &&
+                 viewed(3) == 4 && read(item) == 34
+             ? 0
+             : 1;
+}

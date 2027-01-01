@@ -86,14 +86,13 @@ public:
     return std::move(output);
   }
 
-  [[nodiscard]] HirLoweringResult
-  lowerConstantFunction(const SemanticModel &semantics,
-                        SemanticInstanceProvider &provider, FunctionId root,
-                        const std::vector<FunctionId> &completedFunctions,
-                        const GenericSubstitution &substitution,
-                        const std::vector<ConstructorId> &completedConstructors,
-                        const Expr *expressionRoot,
-                        std::span<const SymbolId> storageDependencies) {
+  [[nodiscard]] HirLoweringResult lowerConstantFunction(
+      const SemanticModel &semantics, SemanticInstanceProvider &provider,
+      FunctionId root, const std::vector<FunctionId> &completedFunctions,
+      const GenericSubstitution &substitution,
+      const std::vector<ConstructorId> &completedConstructors,
+      const Expr *expressionRoot, std::span<const SymbolId> storageDependencies,
+      const SourceGraph *producerGraph) {
     initializeConstant(semantics, provider, completedFunctions,
                        completedConstructors);
     constantExpression = expressionRoot;
@@ -108,6 +107,30 @@ public:
             constantFunctions.end()) {
       output.program.valid_ = false;
       return std::move(output);
+    }
+    // The parent model already owns its native-layout requirement. A
+    // reusable producer must report the *additional* requirement from
+    // staging its concrete instances, even under an already marked caller.
+    // Keep the target and all actual layouts, including erased queries.
+    if (function->declaration->isProceduralMacro()) {
+      proceduralClosure = true;
+      output.program.nativeObjectLayout_ = false;
+      if (producerGraph && producerGraph->findUnit(function->sourceUnit)) {
+        // Only the producer's graph goes into this partial HIR. Keep the
+        // original source IDs and every trust/contract field for the units
+        // that can supply declarations. No caller may supply a trusted fact.
+        auto &domain = output.program.semanticAnalysisSeal.sourceGraph;
+        const auto keep =
+            producerGraph->proceduralDependencies(function->sourceUnit);
+        domain.entry = function->sourceUnit;
+        std::erase_if(domain.units,
+                      [&](const auto &u) { return !keep.contains(u.id); });
+        for (auto &u : domain.units)
+          u.entry = u.id == domain.entry;
+        std::erase_if(domain.dependencies, [&](const auto &edge) {
+          return !keep.contains(edge.source);
+        });
+      }
     }
     std::vector<SemanticType> types;
     std::vector<CompileTimeValue> values;
@@ -682,6 +705,7 @@ private:
     output.program.programKind_ = baseModel->programKind();
     output.program.semanticAnalysisSeal = baseModel->analysisSeal();
     constantClosure = false;
+    proceduralClosure = false;
     constantExpression = nullptr;
     constantExpressionFunction = 0;
     constantFunctions.clear();
@@ -1192,6 +1216,7 @@ private:
          .publishedTextFields = declaration.publishedTextFields,
          .declaredStores = declaration.declaredStores,
          .storedOnlyResultParameters = declaration.storedOnlyResultParameters,
+         .referenceResultSuppliers = declaration.referenceResultSuppliers,
          .dependentTextReturn = declaration.dependentTextReturn,
          .entryKind = declaration.entryKind,
          .returnBorrowOrigin = declaration.returnBorrowOrigin,
@@ -1338,10 +1363,13 @@ private:
     const bool implicitTransfer =
         construction.kind != ConstructorKind::Ordinary &&
         construction.declaration == nullptr && construction.constructor == 0;
+    // Designated construction selects a generated constructor that only stores
+    // its inputs. No source body has to complete before it can run.
+    const bool designated = !construction.designatedArguments.empty();
     if (constantClosure && !implicitTransfer &&
         !construction.generatedDefault &&
         (!constant ||
-         (!defaulted &&
+         (!defaulted && !designated &&
           std::find(constantConstructors.begin(), constantConstructors.end(),
                     construction.constructor) == constantConstructors.end()))) {
       lifecycleValid = false;
@@ -1651,6 +1679,104 @@ private:
              !token.source.text().empty();
     };
     const auto &program = output.program;
+    // A macro can create a lambda whose bracket has no written location.
+    // Its body still has an exact owner when this HIR contains one formation
+    // in a fully lowered creator, with that creator itself rooted in a
+    // written declaration. Demand edges alone are insufficient: a signature
+    // can name a lambda type without forming its body.
+    struct LambdaCreator {
+      std::optional<DemandNode> parent;
+      bool ambiguous = false;
+      bool demand = false;
+    };
+    const auto generatedLambda = [](const HirLambda &lambda) {
+      return lambda.source && (lambda.source->bracket().generated ||
+                               lambda.source->bracket().expansion != 0);
+    };
+    std::vector<LambdaCreator> lambdaCreators;
+    if (std::ranges::any_of(program.lambdas, generatedLambda)) {
+      lambdaCreators.resize(program.lambdas.size() + 1);
+      const auto formations = [&](const HirBody &body, DemandNode parent) {
+        for (const HirValue &value : body.values) {
+          if (value.kind != HirValueKind::Lambda || !value.lambdaTarget)
+            continue;
+          const auto id = *value.lambdaTarget;
+          if (id == 0 || id > program.lambdas.size())
+            continue;
+          auto &creator = lambdaCreators[id];
+          if (value.source != program.lambdas[id - 1].source ||
+              (creator.parent && *creator.parent != parent)) {
+            creator.ambiguous = true;
+          } else {
+            creator.parent = parent;
+          }
+        }
+      };
+      for (const auto &row : program.functions)
+        if (!row.bodyOmitted)
+          formations(row.body, {DemandKind::Function, row.id});
+      for (const auto &row : program.constructors)
+        if (!row.bodyOmitted)
+          formations(row.body, {DemandKind::Constructor, row.id});
+      for (const auto &row : program.destructors)
+        if (!row.bodyOmitted)
+          formations(row.body, {DemandKind::Destructor, row.id});
+      for (const auto &row : program.lambdas)
+        formations(row.body, {DemandKind::Lambda, row.id});
+      for (const auto &edge : trace.edges)
+        if (edge.to.kind == DemandKind::Lambda && edge.to.id > 0 &&
+            edge.to.id < lambdaCreators.size()) {
+          auto &creator = lambdaCreators[edge.to.id];
+          creator.demand |= creator.parent == edge.from;
+        }
+    }
+    enum class OwnerState { Unseen, Checking, Rooted, Unknown };
+    std::vector<OwnerState> lambdaOwnerState(lambdaCreators.size());
+    const auto rootedLambda = [&](auto &self, std::size_t id) -> bool {
+      if (id == 0 || id >= lambdaCreators.size())
+        return false;
+      auto &state = lambdaOwnerState[id];
+      if (state != OwnerState::Unseen)
+        return state == OwnerState::Rooted;
+      state = OwnerState::Checking; // A cycle has no written root.
+      const auto &creator = lambdaCreators[id];
+      if (creator.ambiguous || !creator.demand || !creator.parent ||
+          !program.lambdas[id - 1].source)
+        return false;
+      const auto parent = *creator.parent;
+      bool rooted = false;
+      switch (parent.kind) {
+      case DemandKind::Function:
+        if (parent.id > 0 && parent.id <= program.functions.size()) {
+          const auto &row = program.functions[parent.id - 1];
+          rooted = !row.bodyOmitted && row.source && row.source->body() &&
+                   written(row.source->name());
+        }
+        break;
+      case DemandKind::Constructor:
+        if (parent.id > 0 && parent.id <= program.constructors.size()) {
+          const auto &row = program.constructors[parent.id - 1];
+          rooted = !row.bodyOmitted &&
+                   (sourceOwnedGeneratedConstructor(program, row) ||
+                    (row.source && written(row.source->name())));
+        }
+        break;
+      case DemandKind::Destructor:
+        if (parent.id > 0 && parent.id <= program.destructors.size()) {
+          const auto &row = program.destructors[parent.id - 1];
+          rooted =
+              !row.bodyOmitted && row.source && written(row.source->name());
+        }
+        break;
+      case DemandKind::Lambda:
+        rooted = self(self, parent.id);
+        break;
+      default:
+        break;
+      }
+      state = rooted ? OwnerState::Rooted : OwnerState::Unknown;
+      return rooted;
+    };
     const auto recordUnresolved = [&](DemandKind kind, const auto &rows,
                                       const auto &hasOwner) {
       for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -1687,7 +1813,10 @@ private:
                           }) ||
         !recordUnresolved(DemandKind::Lambda, program.lambdas,
                           [&](const auto &row) {
-                            return row.source && written(row.source->bracket());
+                            return row.source &&
+                                   (written(row.source->bracket()) ||
+                                    (generatedLambda(row) &&
+                                     rootedLambda(rootedLambda, row.id)));
                           }) ||
         !recordUnresolved(DemandKind::Enum, program.enums,
                           [&](const auto &row) {
@@ -3019,7 +3148,9 @@ private:
   }
 
   void retainInstanceSymbols(const SemanticModel &model) {
-    output.program.nativeObjectLayout_ |= model.requiresNativeObjectLayout();
+    output.program.nativeObjectLayout_ |=
+        proceduralClosure ? model.nativeObjectLayoutMarked()
+                          : model.requiresNativeObjectLayout();
     const auto &symbols = model.database().symbols();
     output.program.concreteSymbols.insert(output.program.concreteSymbols.end(),
                                           symbols.begin(), symbols.end());
@@ -9674,6 +9805,7 @@ private:
   const FunctionDecl *editedDeclaration = nullptr;
   const BlockStmt *replacementBody = nullptr;
   bool constantClosure = false;
+  bool proceduralClosure = false;
   std::size_t discoveryDepth = 0;
   std::optional<SourceSpan> discoverySite;
   // Diagnostic provenance only; this does not participate in instance identity,
@@ -9753,10 +9885,12 @@ HirLoweringResult HirLowerer::lowerConstantFunction(
     FunctionId root, const std::vector<FunctionId> &completedFunctions,
     const GenericSubstitution &substitution,
     const std::vector<ConstructorId> &completedConstructors,
-    const Expr *expressionRoot, std::span<const SymbolId> storageDependencies) {
-  return impl->lowerConstantFunction(
-      semantics, instanceProvider, root, completedFunctions, substitution,
-      completedConstructors, expressionRoot, storageDependencies);
+    const Expr *expressionRoot, std::span<const SymbolId> storageDependencies,
+    const SourceGraph *producerGraph) {
+  return impl->lowerConstantFunction(semantics, instanceProvider, root,
+                                     completedFunctions, substitution,
+                                     completedConstructors, expressionRoot,
+                                     storageDependencies, producerGraph);
 }
 
 HirLoweringResult HirLowerer::lowerConstantConstructor(

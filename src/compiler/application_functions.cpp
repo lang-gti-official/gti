@@ -905,12 +905,10 @@ static std::string relationFacts(const MirProgram &mir, MirBodyAddress body) {
   return relationFacts(row ? *row : RegionRelations{});
 }
 
-ApplicationBodies applicationBodies(const SemanticModel &model,
-                                    const SourceGraph &graph,
-                                    const HirProgram &hir,
-                                    const MirProgram &mir,
-                                    const ApplicationBodyIds *only,
-                                    const PersistentInstanceIdentities *ids) {
+ApplicationBodies applicationBodies(
+    const SemanticModel &model, const SourceGraph &graph, const HirProgram &hir,
+    const MirProgram &mir, const ApplicationBodyIds *only,
+    const PersistentInstanceIdentities *ids, InventoryProof proof) {
   PackageInstanceKeys keys(model, hir);
   // An edit reads whether the inventory is required only for its own bodies.
   std::vector<MirBodyAddress> wanted;
@@ -958,7 +956,8 @@ ApplicationBodies applicationBodies(const SemanticModel &model,
                 f.id <= summaries.functions.size() &&
                 summaries.functions[f.id - 1].requiresClassInventory;
        }))) {
-    result.inventory = applicationInventory(model, graph, hir, mir, *ids);
+    result.inventory =
+        applicationInventory(model, graph, hir, mir, *ids, proof);
     // A generic adapter may keep its identity across a nested call edit.
     // ApplicationRecords compares its exact storage facts below the inventory
     // check. An unknown target summary cannot establish that proof.

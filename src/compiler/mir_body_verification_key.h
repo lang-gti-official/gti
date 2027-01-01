@@ -52,6 +52,8 @@ struct FunctionReceiptIdentities;
 inline constexpr char structureReceiptTag = 'S', loanReceiptTag = 'L';
 inline constexpr std::size_t functionReceiptBytes = 33;
 std::string stagedSourceKey(const SourceUnit &, std::string_view);
+void stagedMacroDefinitions(SourceUnit &, std::string_view,
+                            const std::vector<Token> &, const StmtList &);
 // How many bodies were analysed first decides the number of a local. The key
 // and the archive of a staged program number its locals by where the HIR first
 // uses them.

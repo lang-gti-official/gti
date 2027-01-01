@@ -1,0 +1,4 @@
+// Raw native object reference projection: readonly.
+class View<lifetime a>{public:int&<a> value;View(int&<a> x):value(x){}};
+void change(mut View<_>* p){unsafe{(*p).value=42;}}
+int main(){return 0;}
