@@ -1,0 +1,55 @@
+// Where the address of a function is taken: in a static, in a default argument
+// or in edited code. Each scenario first rebuilds the base program.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 3
+// A target whose address a static takes.
+$ cp base.gti src/main.gti
+$ python3 edit.py "helper(0);" "helper(50);"
+$ gti run
+? 53
+$ python3 edit.py "int stored_target(int value) { return value + 1; }" "int stored_target(int value) {@@  writes = writes + 1;@@  return value + 1;@@}"
+$ gti run --verbose
+? 53
+stderr: compiled only
+stderr: gti edit compare:
+// A target whose address a default argument takes.
+$ cp base.gti src/main.gti
+$ python3 edit.py "helper(0);" "helper(60);"
+$ gti run
+? 63
+$ python3 edit.py "int default_target(int value) { return value + 1; }" "int default_target(int value) {@@  writes = writes + 1;@@  return value + 1;@@}"
+$ gti run --verbose
+? 63
+stderr: compiled only
+stderr: gti edit compare:
+// A target edited without changing what it can do.
+$ cp base.gti src/main.gti
+$ python3 edit.py "helper(0);" "helper(70);"
+$ gti run
+? 73
+$ python3 edit.py "int target(int value) { return value + 1; }" "int target(int value) { return value + 0 + 1; }"
+$ gti run --verbose
+? 73
+stderr: compiled only
+stderr: gti edit compare:
+// Code that stops taking an address: the target is still assumed.
+$ cp base.gti src/main.gti
+$ python3 edit.py "helper(0);" "helper(80);"
+$ gti run
+? 83
+$ python3 edit.py "Fn make_target() { return Fn(target); }" "Fn make_target() { return make_other(); }"
+$ gti run --verbose
+? 84
+stderr: compiled only
+stderr: gti edit compare:
+// A new address taken in edited code.
+$ cp base.gti src/main.gti
+$ python3 edit.py "helper(0);" "helper(90);"
+$ gti run
+? 93
+$ python3 edit.py "helper(90);" "call_through(Fn(helper)) - 1 + helper(90);"
+$ gti run --verbose
+? 93
+stderr: compiled only
+stderr: gti edit compare:

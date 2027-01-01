@@ -13,10 +13,10 @@ stderr: gti edit compare: 1 edited bodies, diagnostics and inventory equal a who
 $ python3 edit.py main.gti "mut int t = 1;~  for (auto e : made())" "mut int t = 6;~  for (auto e : made())"
 $ gti run --verbose
 ? 26
-stderr: compiled only 2 edited functions;
-stderr: gti edit compare: 2 edited bodies, diagnostics and inventory equal a whole build
+stderr: compiled only 1 edited function;
+stderr: gti edit compare: 1 edited bodies, diagnostics and inventory equal a whole build
 $ python3 edit.py main.gti "mut int t = 1;~  for (auto& e" "mut int t = 7;~  for (auto& e"
 $ gti run --verbose
 ? 32
-stderr: compiled only 3 edited functions;
-stderr: gti edit compare: 3 edited bodies, diagnostics and inventory equal a whole build
+stderr: compiled only 1 edited function;
+stderr: gti edit compare: 1 edited bodies, diagnostics and inventory equal a whole build

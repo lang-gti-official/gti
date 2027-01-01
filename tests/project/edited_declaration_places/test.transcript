@@ -1,0 +1,39 @@
+// Kept code does not depend on where a type or a lambda is written. A shared
+// pointer asks for its exact type, and kept and new code must name it alike.
+$ gti run
+stdout: start 2
+stdout: square 0
+stdout: lambdas 0
+stdout: run time 7
+stdout: constant 7
+stdout: condition 1
+// Two more lines before the types. Only code that asks for a line is redone,
+// also where the compiler ran it.
+$ python3 edit.py src/shapes.gti "  return 1;" "  int one = 1;@@  int two = 2;@@  return two - one;"
+$ gti run --verbose
+stdout: square 0
+stdout: lambdas 0
+stdout: run time 9
+stdout: constant 9
+stdout: condition 2
+stderr: 0 redone needlessly
+!stderr: compiled every function
+// The code that made the pointer is from before the type moved.
+$ python3 edit.py src/main.gti "  return 0;@@}@@bool one" "  return shape.downcast<Square>() != nullptr ? 1 : 0;@@}@@bool one"
+$ gti run --verbose
+stdout: square 1
+stdout: run time 9
+stdout: constant 9
+!stderr: compiled every function
+// Another lambda before one that is part of a type.
+$ python3 edit.py src/main.gti "  return record([](int value) { return value + 1; }, slot);" "  auto zero = [](int value) { return value - value; };@@  if (zero(1) != 0) return false;@@  return record([](int value) { return value + 1; }, slot);"
+$ gti run --verbose
+stdout: square 1
+stdout: lambdas 0
+stderr: 0 redone needlessly
+!stderr: compiled every function
+$ python3 edit.py src/main.gti "  return false;@@}@@std" "  return slot.downcast<Tag<F>>() != nullptr;@@}@@std"
+$ gti run --verbose
+stdout: square 1
+stdout: lambdas 11
+!stderr: compiled every function

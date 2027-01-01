@@ -889,6 +889,9 @@ public:
     for (const MirLambdaInstance &instance : program.lambdaInstances()) {
       output << "lambda @" << instance.id << " type=";
       type(instance.type);
+      if (instance.definitionKind != MirDefinitionKind::Source)
+        output << " definition=declaration may-raise-defined-failure="
+               << instance.importedMayRaise;
       output << " returns=";
       type(instance.returnType);
       output << " invocation=" << number(instance.capability)

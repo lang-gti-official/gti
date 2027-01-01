@@ -1,0 +1,28 @@
+import kit;
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+
+void run(std::shared_ptr<int>& channel, std::string_view root) {
+  auto words = kit::words();
+  std::println(words.view());
+  std::println(root);
+}
+
+struct Driver {
+  std::shared_ptr<int> channel;
+  Driver(std::string root) : channel(std::make_shared<int>(3)) {
+    std::transfer_function<void()> task{
+      [shared = this.channel.clone(), directory = std::move(root)]() -> void {
+        run(shared, directory.view());
+      }};
+    task();
+    std::println("started");
+  }
+};
+
+int main() {
+  Driver driver{std::string("root")};
+  return 0;
+}

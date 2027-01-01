@@ -4,6 +4,7 @@
 
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 
@@ -21,6 +22,13 @@ namespace lang::mir_detail {
 [[nodiscard]] bool
 mirHasMutableRetainingDestination(const MirProgram &program,
                                   const MirFunctionInstance &function);
+// The functions that put text or a reference in storage whose layout does not
+// show it, or call one that does. What a function whose body is not here does
+// is in its record (`ownedTextMark`).
+[[nodiscard]] std::set<HirFunctionInstanceId>
+ownedTextWriters(const MirProgram &program);
+[[nodiscard]] bool recordsOwnedText(const MirProgram &program,
+                                    HirFunctionInstanceId id);
 // Text, or a class that may hold text with an owner.
 [[nodiscard]] bool mayHoldText(const MirProgram &program,
                                const SemanticType &type);
@@ -52,6 +60,21 @@ enum class TextReach : std::uint8_t { None, Inline, Storage };
 [[nodiscard]] bool
 constructorStoresTextInputs(const MirProgram &program,
                             const MirConstructorInstance &constructor);
+// The same for a program that omits the body: " t:" and what the initializers
+// store, or nothing if they store no text. No value if a place has no name
+// there.
+[[nodiscard]] std::optional<std::string>
+constructorTextRecord(const MirProgram &program,
+                      const MirConstructorInstance &constructor);
+// The same for a lambda: " text:" and whether its result is ownerless text,
+// then " given:" and which of its captures every closure of it gets ownerless
+// text for. The body was checked with those captures.
+[[nodiscard]] std::string lambdaTextRecord(const MirProgram &program,
+                                           const MirLambdaInstance &lambda);
+// Whether the closures that this program makes of an omitted lambda get the
+// same captures that its body was checked with.
+[[nodiscard]] bool sameGivenCaptures(const MirProgram &program,
+                                     const MirLambdaInstance &lambda);
 // The formal that alone initializes the text field path `path` of the
 // constructor's class, when that formal reaches no other text initializer.
 [[nodiscard]] std::optional<std::size_t>

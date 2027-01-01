@@ -1,0 +1,21 @@
+import std.format;
+import "parts.gti";
+
+// Nothing in here changes, so neither does what it hands its lambdas to.
+int kept(int value) {
+  int offset = 3;
+  mut int sum = 0;
+  Box box{value};
+  each(4, [mut& sum](int step) { sum += step; });
+  return read(value, [offset](int x) { return x + offset; }) +
+         finish(value, [offset](int x) { return x * offset; }) +
+         forward(value, [](int x) { return x + 1; }) +
+         box.with([&offset](int x) { return x - offset; }) + sum;
+}
+
+int edited(int value) { return value + 1; }
+
+int main() {
+  std::println("{} {}", kept(2), edited(3));
+  return 0;
+}

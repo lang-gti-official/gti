@@ -31,11 +31,13 @@ auto SemanticVisitor::Impl::freshRequest() const -> std::unique_ptr<Impl> {
   fresh->recordsLambdaSchemes = recordsLambdaSchemes;
   fresh->recordsProjectedStores = recordsProjectedStores;
   fresh->constantInstances = constantInstances;
+  fresh->constantUses = constantUses;
   fresh->proceduralVerificationCache = proceduralVerificationCache;
   fresh->proceduralBodyJobs = proceduralBodyJobs;
   fresh->deferConstexprBodies = deferConstexprBodies;
   fresh->declarationsOnly = declarationsOnly;
   fresh->requiredFunctionBodies = requiredFunctionBodies;
+  fresh->requiredConstructorBodies = requiredConstructorBodies;
   return fresh;
 }
 
@@ -124,6 +126,10 @@ void SemanticVisitor::setConstantInstanceRecording(bool record) {
       record ? std::make_shared<HirConstantInstances>() : nullptr;
 }
 
+void SemanticVisitor::recordConstantUses(std::shared_ptr<ConstantUses> uses) {
+  impl->constantUses = std::move(uses);
+}
+
 const HirConstantInstances *SemanticVisitor::constantInstances() const {
   return impl->constantInstances.get();
 }
@@ -157,11 +163,20 @@ void SemanticVisitor::requireFunctionBodies(
   impl->requiredFunctionBodies = bodies;
 }
 
+void SemanticVisitor::requireConstructorBodies(
+    const std::unordered_set<const ConstructorDecl *> &bodies) {
+  impl->requiredConstructorBodies = bodies;
+}
+
 bool SemanticVisitor::check(const Expr &expr) { return impl->check(expr); }
 
 bool SemanticVisitor::analyzeDemandedPrimaryBody(const FunctionDecl &body) {
   const FunctionDecl *roots[] = {&body};
   return impl->analyzeLateDemand(roots);
+}
+
+DeclaredLambda SemanticVisitor::declareLambda(LambdaInfo info) {
+  return impl->declareLambda(std::move(info));
 }
 
 bool SemanticVisitor::lateDemandFailed() const {
@@ -170,6 +185,11 @@ bool SemanticVisitor::lateDemandFailed() const {
 
 std::vector<const FunctionDecl *> SemanticVisitor::unmetBodyDemands() const {
   return impl->unmetBodyDemandList();
+}
+
+std::unordered_set<const ConstructorDecl *>
+SemanticVisitor::unmetConstructorDemands() const {
+  return impl->unmetConstructorDemandList();
 }
 
 std::vector<const FunctionDecl *> SemanticVisitor::lateDemandedBodies() const {
@@ -624,6 +644,16 @@ SemanticInstanceAnalysis SemanticVisitor::analyzeFunctionInstance(
   });
 }
 
+std::optional<FunctionInfo> SemanticVisitor::functionInstanceSignature(
+    FunctionId functionId, const std::vector<SemanticType> &classTypeArguments,
+    const std::vector<CompileTimeValue> &classValueArguments,
+    const std::vector<SemanticType> &functionTypeArguments,
+    const std::vector<CompileTimeValue> &functionValueArguments) {
+  return impl->functionInstanceSignature(
+      functionId, classTypeArguments, classValueArguments,
+      functionTypeArguments, functionValueArguments);
+}
+
 SemanticInstanceAnalysis SemanticVisitor::analyzeConstructorInstance(
     ConstructorId constructorId,
     const std::vector<SemanticType> &classTypeArguments,
@@ -637,6 +667,33 @@ SemanticInstanceAnalysis SemanticVisitor::analyzeConstructorInstance(
                           .types = constructorTypeArguments,
                           .values = constructorValueArguments};
   return impl->analyzeReusableInstance(std::move(key), [&] {
+    return impl->analyzeConstructorInstance(
+        constructorId, classTypeArguments, classValueArguments,
+        constructorTypeArguments, constructorValueArguments);
+  });
+}
+
+std::optional<SemanticInstanceAnalysis>
+SemanticVisitor::analyzeFunctionDefaults(
+    FunctionId functionId, const std::vector<SemanticType> &classTypeArguments,
+    const std::vector<CompileTimeValue> &classValueArguments,
+    const std::vector<SemanticType> &functionTypeArguments,
+    const std::vector<CompileTimeValue> &functionValueArguments) {
+  return impl->analyzeInstanceDefaults([&] {
+    return impl->analyzeFunctionInstance(
+        functionId, classTypeArguments, classValueArguments,
+        functionTypeArguments, functionValueArguments);
+  });
+}
+
+std::optional<SemanticInstanceAnalysis>
+SemanticVisitor::analyzeConstructorDefaults(
+    ConstructorId constructorId,
+    const std::vector<SemanticType> &classTypeArguments,
+    const std::vector<CompileTimeValue> &classValueArguments,
+    const std::vector<SemanticType> &constructorTypeArguments,
+    const std::vector<CompileTimeValue> &constructorValueArguments) {
+  return impl->analyzeInstanceDefaults([&] {
     return impl->analyzeConstructorInstance(
         constructorId, classTypeArguments, classValueArguments,
         constructorTypeArguments, constructorValueArguments);

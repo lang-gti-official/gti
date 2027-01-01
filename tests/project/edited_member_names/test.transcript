@@ -1,0 +1,18 @@
+// The language calls members such as `size` and `invoke` without their names
+// being written. A function that is no member can have such a name too, and
+// what uses it can be found.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 113
+$ python3 edit.py src/main.gti "return value; }" "return value + locks(); }"
+$ gti run --verbose
+stdout: 114
+stderr: compiled only 3 edited functions
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "return value + locks(); }" "return value + 2; }"
+$ gti run --verbose
+stdout: 115
+stderr: compiled only 3 edited functions
+stderr: 0 redone needlessly
+stderr: equal a whole build

@@ -26,6 +26,8 @@ struct ProgramData {
     std::string facts;
     // In the program that this describes.
     SymbolId symbol = 0;
+    // Whether each thread has its own. Only an edited program knows this.
+    bool threadLocal = false;
 
     [[nodiscard]] std::string identity() const {
       return file + '\n' + function + '\n' + name;
@@ -34,7 +36,9 @@ struct ProgramData {
   // In the order of their declarations.
   std::vector<Datum> storage;
   // The code that initializes static storage before `main`. Only a whole
-  // program has all of it.
+  // program has all of it. `unknownCode` once an edit has changed what storage
+  // there is.
+  static constexpr std::string_view unknownCode = "-";
   std::string initializers;
   // What the dispatch table of each named polymorphic class selects.
   std::map<std::string, std::string> dispatch;
@@ -59,5 +63,8 @@ using FunctionAt =
 [[nodiscard]] ProgramData programData(const FrontendResult &,
                                       const PersistentInstanceIdentities &,
                                       const FunctionAt &);
+
+// The body without where its code is written.
+[[nodiscard]] MirBody withoutPlaces(MirBody);
 
 } // namespace lang::driver::detail

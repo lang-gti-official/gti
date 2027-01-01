@@ -1,0 +1,25 @@
+// An edit checks the function that it changed. The record of the last build answers for each other body: what a caller takes from one is in its signature, and the few facts that are not are in its row.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 0
+$ python3 edit.py src/main.gti "return value + 1; }" "return value + 2; }"
+$ gti run --verbose
+? 1
+stderr: compiled only 1 edited function;
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "this.corners.clear();" "this.corners.clear(); this.corners.clear();"
+$ gti run --verbose
+? 1
+stderr: compiled only 1 edited function;
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// A check that reads through bodies that were not checked again finds what a whole build finds.
+$ python3 edit.py src/main.gti "return value * 2; }" "return value * 2 + late(); }"
+$ gti run
+? 65
+stderr: error[GTI-S2068]
+stderr: before its initialization step completes
+$ python3 edit.py src/main.gti "return value * 2 + late(); }" "return value * 2; }"
+$ gti run
+? 1

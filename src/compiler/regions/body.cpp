@@ -3416,7 +3416,8 @@ private:
     const SignatureShape *signature = types.signature(*callee);
     if (!signature)
       return;
-    needBody(true, callee->body, *signature, {MirBodyKind::Lambda, callee->id});
+    needBody(callee->definitionKind == MirDefinitionKind::Source, callee->body,
+             *signature, {MirBodyKind::Lambda, callee->id});
     (void)applyCall(instruction, values, *signature,
                     {MirBodyKind::Lambda, callee->id}, callee->returnType, at);
   }

@@ -1,0 +1,12 @@
+export module shapes;
+import std.meta;
+export int first() {
+  return 1;
+}
+export interface Shape {};
+export struct Square : public Shape {
+  int side;
+  Square(int side) : side(side) {}
+  int area() { return this.side * this.side; }
+};
+export enum class Color { Red, Green };

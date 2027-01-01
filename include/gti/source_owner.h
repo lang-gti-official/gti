@@ -45,6 +45,8 @@ struct SourceOwnerDescriptor {
   std::vector<std::pair<std::string, std::filesystem::path>> moduleLookupPaths;
   // Present only when a resolved package manifest supplies this owner.
   std::optional<std::string> packageVersion;
+  // From a registry or a Git revision, so nobody edits its files.
+  bool fetched = false;
 };
 
 // Preserve the public frontend embedding API while all callers use the same

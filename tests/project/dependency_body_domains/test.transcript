@@ -4,7 +4,7 @@ $ gti run --verbose
 $ sh -c "sed 's/return via/return extra() + via/' main.gti > next && mv next main.gti"
 $ gti run --verbose
 ? 13
-stderr: compiled only 1 edited function
+stderr: compiled only 2 edited functions
 $ sh -c "sed 's/return extra/return label<bool>() + extra/;s/via<int>(3)/via<int>(5)/' main.gti > next && mv next main.gti"
 $ gti run --verbose
 ? 24

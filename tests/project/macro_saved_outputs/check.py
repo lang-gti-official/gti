@@ -161,6 +161,8 @@ def build(namespace, settings, case, command=("build", "app"), compiler=sys.argv
     # Staging directories carry a process identity. The work counters count
     # what saving avoids.
     log = re.sub(r"(gti-stage-)[\d-]+", r"\1", log)
+    # A replayed macro is not checked, so replay changes this count of work.
+    log = re.sub(r"; checked \d+ more to run at compile time", "", log)
     report = [line for line in log.splitlines()
               if not re.match(r"macro-|project-replay|gti: work:", line)]
     states = set(re.findall(r"^macro-proof .* state=(\w+)", log, re.M)) - {"memory"}

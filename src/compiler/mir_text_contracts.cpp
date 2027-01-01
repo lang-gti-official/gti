@@ -1,4 +1,5 @@
 #include "mir_text_contracts.h"
+#include "mir_body_answers.h"
 #include "mir_carrier_flow.h"
 
 #include "mir_verification_queries.h"
@@ -126,6 +127,15 @@ bool mayStoreText(const MirProgram &program, const SemanticType &root,
   return false;
 }
 
+// Initializes text or a reference in storage whose layout does not show it.
+bool initializesOwnedText(const MirProgram &program,
+                          const MirInstruction &instruction) {
+  return !instruction.tombstone &&
+         instruction.intrinsic == IntrinsicKind::ObjectInitializeOwned &&
+         instruction.parameterTypes.size() == 3 &&
+         mayStoreText(program, instruction.parameterTypes[2]);
+}
+
 // A possible destination demands a proof; it is not evidence of a write.
 bool hasMutableRetainingDestination(const MirProgram &program,
                                     const MirFunctionInstance &function) {
@@ -161,16 +171,19 @@ bool hasMutableRetainingDestination(const MirProgram &program,
   while (!pending.empty()) {
     const auto *candidate = pending.back();
     pending.pop_back();
-    if (!visited.insert(candidate->id).second ||
-        candidate->definitionKind != MirDefinitionKind::Source)
+    if (!visited.insert(candidate->id).second)
       continue;
+    if (candidate->definitionKind != MirDefinitionKind::Source) {
+      // Its body is not here. The build that checked it recorded the answer.
+      if (mir_detail::recordsOwnedText(program, candidate->id))
+        return true;
+      continue;
+    }
     for (const auto &block : candidate->body.blocks)
       for (const auto &instruction : block.instructions) {
         if (instruction.tombstone)
           continue;
-        if (instruction.intrinsic == IntrinsicKind::ObjectInitializeOwned &&
-            instruction.parameterTypes.size() == 3 &&
-            mayStoreText(program, instruction.parameterTypes[2]))
+        if (initializesOwnedText(program, instruction))
           return true;
         if (instruction.kind == MirInstructionKind::Call &&
             instruction.dispatch == CallDispatch::Static &&
@@ -1077,6 +1090,7 @@ private:
     return answer;
   }
 
+public:
   // What an invocation of a lambda returns: the text its returns hold in its
   // own body, as a source function's call holds its returns'. A lambda has
   // no text relay contract, so a returned formal is unknown text, and so is
@@ -1088,6 +1102,10 @@ private:
     if (lambda == program.lambdaInstances().end() ||
         !activeLambdas.insert(id).second)
       return {};
+    if (const auto *record = program.packageLambda(id)) {
+      activeLambdas.erase(id);
+      return {.known = mir_detail::recordPart(*record, "text:") == "1"};
+    }
     auto temporaries = std::exchange(activeTemporaries, {});
     const TextBody body{.body = lambda->body,
                         .types = lambda->parameterTypes,
@@ -1135,6 +1153,12 @@ private:
             instruction.kind != MirInstructionKind::Drop &&
             instruction.kind != MirInstructionKind::EndBorrow)
           return {};
+    return givenSources(lambda, capture);
+  }
+
+  // What every closure of a lambda stored in a capture when it was formed.
+  TextSources givenSources(const MirLambdaInstance &lambda,
+                           std::size_t capture) {
     if (!closureSites) {
       closureSites.emplace();
       for (const auto &address : enumerateMirBodyAddresses(program))
@@ -1184,6 +1208,7 @@ private:
     return answer;
   }
 
+private:
   // What an invocation through a GTI function pointer returns: the text one
   // of its targets returns. A pointer value only comes from a forming site,
   // which names one stateless function or lambda, so the program's forming
@@ -2150,11 +2175,24 @@ private:
     const auto *constructor =
         input.constructor ? program.findConstructorInstance(input.constructor)
                           : nullptr;
+    const auto answers = mir_detail::BodyAnswers::read(
+        constructor && program.packageConstructor(constructor->id)
+            ? *program.packageConstructor(constructor->id)
+        : function ? program.checkedPackageRetention(function->id)
+                   : std::string());
     if (constructor && program.packageConstructor(constructor->id))
-      return {.result = true}; // It writes only the new object.
+      // A package's writes only the new object.
+      return {.kept =
+                  answers && answers->keeps(input.parameter, true, false,
+                                            mir_detail::KeptInputs::everywhere),
+              .result = true};
     if (function && program.checkedPackageDefinition(function->id))
       if (const auto recorded = recordedFollow(*function, input.parameter))
         return *recorded;
+    if (answers)
+      return {.kept = answers->keeps(input.parameter, true, false,
+                                     mir_detail::KeptInputs::everywhere),
+              .result = true};
     if ((!function && !constructor) ||
         (function ? function->definitionKind : constructor->definitionKind) !=
             MirDefinitionKind::Source ||
@@ -2568,6 +2606,142 @@ private:
   }
 };
 
+namespace {
+bool readNumber(std::string_view text, std::size_t &value) {
+  const auto *end = text.data() + text.size();
+  return !text.empty() && std::from_chars(text.data(), end, value).ptr == end;
+}
+
+// The class of a parameter, or of what it refers to.
+const MirClassInstance *formalClass(const MirProgram &program,
+                                    const MirConstructorInstance &constructor,
+                                    std::size_t parameter) {
+  if (parameter >= constructor.parameterTypes.size())
+    return nullptr;
+  const auto &type = constructor.parameterTypes[parameter];
+  const auto found = program.findClassByType(
+      type.kind == SemanticType::Reference && type.arguments.size() == 1
+          ? type.arguments.front()
+          : type);
+  return found == program.classInstances().end() ? nullptr : &*found;
+}
+
+// One more than a field's position in its class. Zero names no field.
+std::optional<std::size_t> fieldNumber(const MirClassInstance *owner,
+                                       SymbolId field) {
+  if (field == 0)
+    return 0;
+  if (!owner)
+    return std::nullopt;
+  const auto found = std::ranges::find(owner->declaredFields, field,
+                                       &MirClassFieldInfo::symbol);
+  if (found == owner->declaredFields.end())
+    return std::nullopt;
+  return found - owner->declaredFields.begin() + 1;
+}
+
+// A field, or a payload of the enum in it, by position: `field[.payload]`.
+std::string textPathName(const MirProgram &program,
+                         const MirClassInstance &owner,
+                         const TextFieldPath &path) {
+  const auto field =
+      path.empty() ? std::nullopt : fieldNumber(&owner, path.front());
+  if (!field || *field == 0 || path.size() > 2)
+    return {};
+  if (path.size() == 1)
+    return std::to_string(*field);
+  const auto *enumeration =
+      program.findPayloadEnum(owner.declaredFields[*field - 1].type);
+  if (!enumeration)
+    return {};
+  std::size_t index = 0;
+  for (const auto &variant : enumeration->variants)
+    for (const auto symbol : variant.payloadSymbols) {
+      if (symbol == path.back())
+        return std::to_string(*field) + '.' + std::to_string(index);
+      ++index;
+    }
+  return {};
+}
+
+std::optional<TextFieldPath> textPathNamed(const MirProgram &program,
+                                           const MirClassInstance &owner,
+                                           std::string_view name) {
+  const auto dot = name.find('.');
+  std::size_t field = 0, index = 0;
+  if (!readNumber(name.substr(0, dot), field) || field == 0 ||
+      field > owner.declaredFields.size())
+    return std::nullopt;
+  const auto &declared = owner.declaredFields[field - 1];
+  if (dot == std::string_view::npos)
+    return TextFieldPath{declared.symbol};
+  const auto *enumeration = program.findPayloadEnum(declared.type);
+  if (!enumeration || !readNumber(name.substr(dot + 1), index))
+    return std::nullopt;
+  for (const auto &variant : enumeration->variants) {
+    if (index < variant.payloadSymbols.size())
+      return TextFieldPath{declared.symbol, variant.payloadSymbols[index]};
+    index -= variant.payloadSymbols.size();
+  }
+  return std::nullopt;
+}
+
+// What `constructorTextRecord` wrote. A row that names nothing here proves
+// nothing about its callers' arguments, so they stay without a contract.
+void readTextInputs(const MirProgram &program,
+                    const MirConstructorInstance &constructor,
+                    std::string_view record,
+                    ConstructorFieldOrigins::InitializerTextInputs &inputs) {
+  const auto part = mir_detail::recordPart(record, "t:");
+  const auto *owner = program.findClassInstance(constructor.owner);
+  if (!part || !owner)
+    return;
+  const auto rows = [](std::string_view list, auto visit) {
+    while (!list.empty()) {
+      const auto comma = list.find(',');
+      visit(list.substr(0, comma));
+      list = comma == std::string_view::npos ? std::string_view{}
+                                             : list.substr(comma + 1);
+    }
+  };
+  const auto first = part->find('|');
+  const auto second = part->find('|', first + 1);
+  if (first == std::string_view::npos || second == std::string_view::npos)
+    return;
+  rows(part->substr(0, first), [&](std::string_view row) {
+    if (std::size_t parameter = 0; readNumber(row, parameter))
+      inputs.requirements.insert(parameter);
+  });
+  rows(part->substr(first + 1, second - first - 1), [&](std::string_view row) {
+    const auto equal = row.find('=');
+    std::size_t parameter = 0;
+    if (equal == std::string_view::npos ||
+        !readNumber(row.substr(0, equal), parameter))
+      return;
+    if (auto path = textPathNamed(program, *owner, row.substr(equal + 1)))
+      inputs.fields.emplace(parameter, std::move(*path));
+  });
+  rows(part->substr(second + 1), [&](std::string_view row) {
+    const auto equal = row.find('=');
+    const auto dot = row.find('.');
+    std::size_t parameter = 0, field = 0;
+    if (equal == std::string_view::npos || dot > equal ||
+        !readNumber(row.substr(0, dot), parameter) ||
+        !readNumber(row.substr(dot + 1, equal - dot - 1), field))
+      return;
+    const auto *source = formalClass(program, constructor, parameter);
+    if (field != 0 && (!source || field > source->declaredFields.size()))
+      return;
+    if (auto path = textPathNamed(program, *owner, row.substr(equal + 1)))
+      inputs.fieldRelays.emplace(
+          std::pair{parameter, field == 0
+                                   ? SymbolId{0}
+                                   : source->declaredFields[field - 1].symbol},
+          std::move(*path));
+  });
+}
+} // namespace
+
 auto ConstructorFieldOrigins::initializerTextInputs(
     const MirConstructorInstance &constructor) -> InitializerTextInputs {
   const TextBody context{.body = constructor.body,
@@ -2575,6 +2749,10 @@ auto ConstructorFieldOrigins::initializerTextInputs(
                          .bindings = constructor.parameterBindings,
                          .constructor = &constructor};
   InitializerTextInputs inputs;
+  if (const auto *record = program.packageConstructor(constructor.id)) {
+    readTextInputs(program, constructor, *record, inputs);
+    return inputs;
+  }
   std::map<std::size_t, std::size_t> uses;
   FieldUses fieldUses;
   for (const auto &initializer : constructor.initializers) {
@@ -2963,6 +3141,74 @@ dependentTextRelayPath(const MirProgram &program,
   return std::nullopt;
 }
 
+std::optional<std::string>
+constructorTextRecord(const MirProgram &program,
+                      const MirConstructorInstance &constructor) {
+  ConstructorFieldOrigins origins(program);
+  const auto inputs = origins.initializerTextInputs(constructor);
+  if (inputs.requirements.empty() && inputs.fields.empty() &&
+      inputs.fieldRelays.empty())
+    return "";
+  const auto *owner = program.findClassInstance(constructor.owner);
+  std::string result = " t:";
+  for (const auto parameter : inputs.requirements)
+    result += (result.back() == ':' ? "" : ",") + std::to_string(parameter);
+  result += '|';
+  for (const auto &[parameter, path] : inputs.fields) {
+    const auto name = owner ? textPathName(program, *owner, path) : "";
+    if (name.empty())
+      return std::nullopt;
+    result += (result.back() == '|' ? "" : ",") + std::to_string(parameter) +
+              '=' + name;
+  }
+  result += '|';
+  for (const auto &[source, path] : inputs.fieldRelays) {
+    const auto name = owner ? textPathName(program, *owner, path) : "";
+    const auto field = fieldNumber(
+        formalClass(program, constructor, source.first), source.second);
+    if (name.empty() || !field)
+      return std::nullopt;
+    result += (result.back() == '|' ? "" : ",") + std::to_string(source.first) +
+              '.' + std::to_string(*field) + '=' + name;
+  }
+  return result;
+}
+
+static std::string givenCaptures(ConstructorFieldOrigins &origins,
+                                 const MirLambdaInstance &lambda) {
+  std::string result;
+  for (std::size_t index = 0; index < lambda.captureTypes.size(); ++index) {
+    const auto kind = lambda.captureTypes[index].kind;
+    const bool text =
+        kind == SemanticType::StringView || kind == SemanticType::CString;
+    result += !text || index >= lambda.captureModes.size() ||
+                      isBorrowingCapture(lambda.captureModes[index])
+                  ? '-'
+              : origins.givenSources(lambda, index).known ? '1'
+                                                          : '0';
+  }
+  return result;
+}
+
+std::string lambdaTextRecord(const MirProgram &program,
+                             const MirLambdaInstance &lambda) {
+  ConstructorFieldOrigins origins(program);
+  const auto kind = lambda.returnType.kind;
+  const bool text =
+      kind == SemanticType::StringView || kind == SemanticType::CString;
+  return std::string(" text:") +
+         (text && origins.lambdaResultSources(lambda.id).known ? '1' : '0') +
+         " given:" + givenCaptures(origins, lambda);
+}
+
+bool sameGivenCaptures(const MirProgram &program,
+                       const MirLambdaInstance &lambda) {
+  const auto *record = program.packageLambda(lambda.id);
+  ConstructorFieldOrigins origins(program);
+  return record &&
+         recordPart(*record, "given:") == givenCaptures(origins, lambda);
+}
+
 bool constructorStoresTextInputs(const MirProgram &program,
                                  const MirConstructorInstance &constructor) {
   ConstructorFieldOrigins origins(program);
@@ -3264,6 +3510,45 @@ bool mirTypeMayCarryTextOrReference(const MirProgram &program,
 bool mirHasMutableRetainingDestination(const MirProgram &program,
                                        const MirFunctionInstance &function) {
   return hasMutableRetainingDestination(program, function);
+}
+
+bool recordsOwnedText(const MirProgram &program, HirFunctionInstanceId id) {
+  return program.checkedPackageDefinition(id) &&
+         recordPart(program.checkedPackageRetention(id), ownedTextMark);
+}
+
+std::set<HirFunctionInstanceId> ownedTextWriters(const MirProgram &program) {
+  std::map<HirFunctionInstanceId, std::vector<HirFunctionInstanceId>> callers;
+  std::vector<HirFunctionInstanceId> pending;
+  for (const auto &function : program.functionInstances()) {
+    if (function.definitionKind != MirDefinitionKind::Source) {
+      if (recordsOwnedText(program, function.id))
+        pending.push_back(function.id);
+      continue;
+    }
+    bool writes = false;
+    for (const auto &block : function.body.blocks)
+      for (const auto &instruction : block.instructions) {
+        writes = writes || initializesOwnedText(program, instruction);
+        if (!instruction.tombstone &&
+            instruction.kind == MirInstructionKind::Call &&
+            instruction.dispatch == CallDispatch::Static &&
+            instruction.functionTarget)
+          callers[*instruction.functionTarget].push_back(function.id);
+      }
+    if (writes)
+      pending.push_back(function.id);
+  }
+  std::set<HirFunctionInstanceId> result;
+  while (!pending.empty()) {
+    const auto id = pending.back();
+    pending.pop_back();
+    if (!result.insert(id).second)
+      continue;
+    if (const auto found = callers.find(id); found != callers.end())
+      pending.insert(pending.end(), found->second.begin(), found->second.end());
+  }
+  return result;
 }
 
 } // namespace lang::mir_detail

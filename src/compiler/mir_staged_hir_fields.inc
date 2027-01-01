@@ -19,7 +19,7 @@ MIR_RECEIPT_FIELDS(HirBody::SourceAlias, source, value)
 MIR_RECEIPT_FIELDS(HirCallableForwarding, source, parameterIndex,
                    functionTarget)
 MIR_RECEIPT_FIELDS(HirCallableParameter, parameterIndex, callableType, access,
-                   boundary, ownedTransport, signatures, forwardings)
+                   boundary, ownedTransport, signatures, forwardings, once)
 MIR_RECEIPT_FIELDS(HirCallableSignature, source, returnType, parameterTypes,
                    requiredCapability, selectedCapability, functionTarget,
                    lambdaTarget, nativeCalleeType)
@@ -102,7 +102,7 @@ MIR_RECEIPT_FIELDS(HirLambda, id, environment, declaration, source, type, return
                    lifecycleBoundBorrowCarrier, returnBorrowOrigin,
                    returnBorrowParameter, returnBorrowAccess, async,
                    asyncResultType, asyncCompletionTarget,
-                   returnBorrowParameters, body)
+                   returnBorrowParameters, body, bodyOmitted, code)
 MIR_RECEIPT_FIELDS(HirNativeCallbackAdapter, id, target, type, cThreadCallback)
 MIR_RECEIPT_FIELDS(HirProgramInitializationPlan, unitOrder, steps)
 #define HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
@@ -137,12 +137,13 @@ MIR_LABELED_RECORD(HirThreadLocalStorage, HIR_THREAD_LOCAL_STORAGE_MEMBERS)
 MIR_RECEIPT_FIELDS(HirThreadTaskAdapter, id, taskType, spawnValue,
                    functionTarget, lambdaTarget, targetInvocation, invocation,
                    scoped, scopeArgument, scopeDependencies)
+MIR_RECEIPT_FIELDS(DeclarationQuery, line, identity)
 MIR_RECEIPT_FIELDS(HirWrittenUse, lexeme, source, position, callPosition,
                    callLine, functionItemParameter)
 #define HIR_VALUE_MEMBERS(idOf) \
   id, kind, source, writtenUse, info, unsafeOperation, idOf(Symbol, symbol), operands, \
       regionBody, defaultArguments, parameterTypes, operation, literal, \
-      constant, programConstantSubstitution, intrinsic, \
+      constant, programConstantSubstitution, declarationQuery, intrinsic, \
       intrinsicCallContractProof, objectLayoutType, neverReturns, \
       noNormalBorrowResultProof, tracksCaller, callerLocation, \
       callerLocationProof, sourceLocation, synchronization, definedFailure, \
@@ -165,7 +166,7 @@ MIR_LABELED_RECORD(HirValue, HIR_VALUE_MEMBERS)
 #undef HIR_VALUE_MEMBERS
 #define LAMBDA_CAPTURE_INFO_MEMBERS(idOf) \
   capture, declaration, initializer, type, traits, mode, \
-      idOf(Symbol, sourceSymbol), idOf(Symbol, bindingSymbol)
+      idOf(Symbol, sourceSymbol), idOf(Symbol, bindingSymbol), ownerlessText
 MIR_LABELED_RECORD(LambdaCaptureInfo, LAMBDA_CAPTURE_INFO_MEMBERS)
 #undef LAMBDA_CAPTURE_INFO_MEMBERS
 MIR_RECEIPT_FIELDS(Parameter, type, name, mutability, pack, defaultArgument)

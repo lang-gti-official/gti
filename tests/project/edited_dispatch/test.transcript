@@ -19,7 +19,7 @@ stderr: compiled only 1 edited function;
 $ python3 edit.py "value + amount" "value * amount"
 $ gti run --verbose
 stdout: 9
-stderr: compiled only 2 edited functions;
+stderr: compiled only 1 edited function;
 // Code compiled for a function must call it as it is now.
 $ python3 edit.py "same(int value) { return value; }" "same(int value) { std::println(value); return value; }"
 $ gti run --verbose

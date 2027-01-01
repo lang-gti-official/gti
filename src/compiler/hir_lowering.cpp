@@ -2,6 +2,7 @@
 #include "gti/hir.h"
 #include "gti/hir_expression_cache.h"
 #include "gti/instance_identities.h"
+#include "gti/instance_requests.h"
 #include "gti/source_graph.h"
 #include <cstdlib>
 
@@ -44,7 +45,10 @@ public:
         completeDeclarations(std::move(scope.completeDeclarations)),
         borrowCheckedDeclarations(std::move(scope.borrowCheckedDeclarations)),
         expressionCache(scope.expressionCache), reuse(scope.reuse),
-        packageGraph(scope.packageGraph), packageSources(scope.packageSources),
+        packageGraph(scope.packageGraph),
+        verifiedUnits(scope.verifiedUnits.begin(), scope.verifiedUnits.end()),
+        packageSources(scope.packageSources),
+        packageSourcePlaces(scope.packageSourcePlaces),
         packageConstructors(scope.packageConstructors),
         inspectsApart(scope.inspectsApart),
         beforeInspected(std::move(scope.beforeInspected)),
@@ -79,7 +83,14 @@ public:
     replacementBody = &changed;
     prepareModuleStorage(false);
     processPendingInstances();
+    for (const auto &[id, entry] : output.program.packageEntries_)
+      if (functionAnalyses.contains(id))
+        output.recheckedFunctions.push_back(id);
+    for (const auto &[id, entry] : output.program.packageConstructors_)
+      if (constructorAnalyses.contains(id))
+        output.recheckedConstructors.push_back(id);
     finishSourceDebugInventory();
+    nameTypeIdentities();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
                             lifecycleValid;
@@ -247,6 +258,7 @@ public:
             if (unit.entry && entries->application) {
               incompleteDemands = true;
               seedEditedFunctions(source.declarations(), *entries);
+              seedRequestedInstances(source, *entries);
             }
     } else {
       seedDeclarations(source.declarations(), std::nullopt);
@@ -257,6 +269,7 @@ public:
       prepareModuleStorage(true);
     }
     processPendingInstances();
+    seedRequestedClosures();
     const InstanceCounts reachable = instanceCounts();
     demandPhase = HirDemandTrace::Phase::Diagnostic;
     // Every other declaration in scope is still lowered: concrete semantic
@@ -288,6 +301,7 @@ public:
       processPendingInstances();
     }
     finishSourceDebugInventory();
+    nameTypeIdentities();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
                             lifecycleValid;
@@ -374,35 +388,37 @@ private:
         instanceProvider->constantInstances();
     // Lowering one can evaluate more.
     for (std::size_t i = 0; constants && i < constants->all().size(); ++i) {
-      const HirConstantInstances::Instance one = constants->all()[i];
-      std::optional<HirClassInstanceId> owner;
-      if (one.owner.kind == SemanticType::Class)
-        owner = enqueueClass(one.owner);
-      if (const auto *function =
-              std::get_if<const FunctionDecl *>(&one.source)) {
-        if (const FunctionInfo *info = baseModel->findFunction(**function))
-          (void)enqueueFunction(*info, one.owner.arguments,
-                                one.owner.valueArguments, one.types, one.values,
-                                one.returnType, one.parameterTypes);
-      } else if (const auto *constructor =
-                     std::get_if<const ConstructorDecl *>(&one.source)) {
-        if (const ConstructorInfo *info =
-                baseModel->findConstructor(**constructor))
-          (void)enqueueConstructor({.constructor = info->id,
-                                    .declaration = *constructor,
-                                    .constructedType = one.owner,
-                                    .typeArguments = one.types,
-                                    .valueArguments = one.values,
-                                    .parameterTypes = one.parameterTypes,
-                                    .borrowOrigin = one.borrowOrigin,
-                                    .borrowArgument = one.borrowParameter,
-                                    .borrowAccess = one.borrowAccess,
-                                    .borrowArguments = one.borrowParameters});
-      } else if (owner &&
-                 std::holds_alternative<const DestructorDecl *>(one.source)) {
-        (void)enqueueDestructor(*owner);
-      }
+      enqueueInstance(HirConstantInstances::Instance(constants->all()[i]));
       processPendingInstances();
+    }
+  }
+
+  void enqueueInstance(const HirConstantInstances::Instance &one) {
+    std::optional<HirClassInstanceId> owner;
+    if (one.owner.kind == SemanticType::Class)
+      owner = enqueueClass(one.owner);
+    if (const auto *function = std::get_if<const FunctionDecl *>(&one.source)) {
+      if (const FunctionInfo *info = baseModel->findFunction(**function))
+        (void)enqueueFunction(*info, one.owner.arguments,
+                              one.owner.valueArguments, one.types, one.values,
+                              one.returnType, one.parameterTypes);
+    } else if (const auto *constructor =
+                   std::get_if<const ConstructorDecl *>(&one.source)) {
+      if (const ConstructorInfo *info =
+              baseModel->findConstructor(**constructor))
+        (void)enqueueConstructor({.constructor = info->id,
+                                  .declaration = *constructor,
+                                  .constructedType = one.owner,
+                                  .typeArguments = one.types,
+                                  .valueArguments = one.values,
+                                  .parameterTypes = one.parameterTypes,
+                                  .borrowOrigin = one.borrowOrigin,
+                                  .borrowArgument = one.borrowParameter,
+                                  .borrowAccess = one.borrowAccess,
+                                  .borrowArguments = one.borrowParameters});
+    } else if (owner &&
+               std::holds_alternative<const DestructorDecl *>(one.source)) {
+      (void)enqueueDestructor(*owner);
     }
   }
 
@@ -418,37 +434,46 @@ private:
   class DemandScope {
   public:
     DemandScope(Impl &impl, DemandKind kind, std::size_t id)
-        : impl(impl), previous(impl.demandParent) {
+        : impl(impl), previous(impl.demandParent),
+          walked(std::exchange(impl.walksArguments, false)) {
       if (impl.output.demands)
         impl.demandParent = DemandNode{kind, id};
     }
     DemandScope(Impl &impl, DemandRoot::Kind kind,
                 const std::optional<SourceSpan> &source = {})
-        : impl(impl), previous(impl.demandParent) {
+        : impl(impl), previous(impl.demandParent),
+          walked(std::exchange(impl.walksArguments, false)) {
       if (!impl.output.demands)
         return;
       auto &trace = *impl.output.demands;
       if (!impl.demandRowAvailable())
         return;
       // The members of one using group share its extent, so they are one root.
+      // So is everything that an edit requests.
       std::size_t row = trace.roots.size() + 1;
-      if (kind == DemandRoot::Kind::Declaration && source)
-        row =
-            impl.demandRoots
-                .try_emplace(
-                    std::tuple(source->source, source->start, source->end), row)
-                .first->second;
+      if (kind == DemandRoot::Kind::Requested ||
+          (kind == DemandRoot::Kind::Declaration && source)) {
+        const SourceSpan extent = source.value_or(SourceSpan{});
+        row = impl.demandRoots
+                  .try_emplace(
+                      std::tuple(extent.source, extent.start, extent.end), row)
+                  .first->second;
+      }
       if (row > trace.roots.size())
         trace.roots.push_back({kind, source, impl.demandPhase});
       impl.demandParent = DemandNode{DemandKind::Root, row};
     }
-    ~DemandScope() { impl.demandParent = previous; }
+    ~DemandScope() {
+      impl.demandParent = previous;
+      impl.walksArguments = walked;
+    }
     DemandScope(const DemandScope &) = delete;
     DemandScope &operator=(const DemandScope &) = delete;
 
   private:
     Impl &impl;
     std::optional<DemandNode> previous;
+    bool walked;
   };
 
   struct InstanceCounts {
@@ -498,7 +523,7 @@ private:
   }
 
   std::size_t demand(DemandKind kind, std::size_t id) {
-    if (output.demands && id != 0) {
+    if (output.demands && id != 0 && !walksArguments) {
       if (!demandParent)
         output.demands.reset();
       else if (demandRowAvailable())
@@ -648,6 +673,7 @@ private:
       finishInitializerSourceDebug(output.program.moduleBody);
     }
     finishSourceDebugInventory();
+    nameTypeIdentities();
     output.program.valid_ = output.requiredSemanticBodies.empty() &&
                             !hasErrorDiagnostics(output.diagnostics) &&
                             lifecycleValid && output.program.lambdas.empty();
@@ -704,6 +730,7 @@ private:
     output.program.sourceDebugProfile_ = sourceDebug;
     output.program.programKind_ = baseModel->programKind();
     output.program.semanticAnalysisSeal = baseModel->analysisSeal();
+    asksTypeIdentity = false;
     constantClosure = false;
     proceduralClosure = false;
     constantExpression = nullptr;
@@ -738,6 +765,8 @@ private:
     loweredProgramStorage.clear();
     functionAnalyses.clear();
     constructorAnalyses.clear();
+    functionDefaultAnalyses.clear();
+    constructorDefaultAnalyses.clear();
     retainedSourceStatements.clear();
     activeDefaultArguments.clear();
     activeDefaultSourceLocation.reset();
@@ -913,6 +942,12 @@ private:
         return demand(DemandKind::Class, *existing);
       }
     }
+    // A class demands its own arguments; see `demandSignatures`. Which user of
+    // it came first says nothing about the program.
+    const bool walked = std::exchange(
+        walksArguments,
+        walksArguments || (resolvedType.kind == SemanticType::Class &&
+                           resolvedType.classId != 0));
     for (const SemanticType &argument : resolvedType.arguments) {
       if (constantClosure && resolvedType.kind == SemanticType::Class) {
         // A type argument identifies an instantiation; it is not an object
@@ -925,6 +960,7 @@ private:
         (void)enqueueClass(argument, site);
       }
     }
+    walksArguments = walked;
     if (resolvedType.kind == SemanticType::Enum) {
       enqueueEnum(resolvedType);
       return std::nullopt;
@@ -1078,6 +1114,7 @@ private:
       // Keep the lexical declaration shell even when only its child is used.
       // No outer object is constructed or captured. Register this instance
       // before following the parent, whose fields can refer back to the child.
+      const DemandScope demandScope(*this, DemandKind::Class, id);
       (void)enqueueClass(SemanticType::classType(declaration->enclosingClass));
     }
     return demand(DemandKind::Class, id);
@@ -1173,6 +1210,9 @@ private:
     if (!admitInstance(declarationToken, site, generic)) {
       return 0;
     }
+    // The function demands these, not its first caller; see `processFunction`
+    // and `demandSignatures`.
+    const bool walked = std::exchange(walksArguments, true);
     if (declaration.ownerClass != 0) {
       owner = enqueueClass(SemanticType::classType(declaration.ownerClass,
                                                    classTypeArguments,
@@ -1183,6 +1223,7 @@ private:
     for (const SemanticType &parameter : parameterTypes) {
       (void)enqueueClass(parameter, classUse);
     }
+    walksArguments = walked;
     // Discovering signature classes may consume the final inventory entry.
     // Recheck immediately before publication, as well as before expansion.
     if (!admitInstance(declarationToken, site, generic)) {
@@ -1270,10 +1311,14 @@ private:
         instance.asyncResultType = instance.returnType.arguments.front();
       else
         lifecycleValid = false;
+      // Whichever caller is lowered first asks for this function, but the
+      // function itself needs these.
+      const DemandScope demand(*this, DemandKind::Function, id);
       const auto completion = asyncCompletionTarget();
       output.program.functions[id - 1].asyncCompletionTarget = completion;
     }
     if (declaration.entryKind == ProgramEntryKind::OwnedArguments) {
+      const DemandScope demand(*this, DemandKind::Function, id);
       const FunctionInfo *append =
           baseModel->findFunction(declaration.entryArgumentAppendFunction);
       const HirFunctionInstance &entry = output.program.functions[id - 1];
@@ -1813,7 +1858,7 @@ private:
                           }) ||
         !recordUnresolved(DemandKind::Lambda, program.lambdas,
                           [&](const auto &row) {
-                            return row.source &&
+                            return !row.bodyOmitted && row.source &&
                                    (written(row.source->bracket()) ||
                                     (generatedLambda(row) &&
                                      rootedLambda(rootedLambda, row.id)));
@@ -1840,9 +1885,7 @@ private:
         return true;
       // An unchanged dependency's checked record stands for the declarations
       // that the program does not reach, in this build as in the next.
-      if (const auto *source =
-              packageGraph ? packageGraph->findUnit(unit.id) : nullptr;
-          source && source->verifiedPackageBodies)
+      if (verifiedUnits.contains(unit.id))
         return false;
       return unit.declarationCount && completeDeclarations &&
              std::ranges::none_of(*completeDeclarations, [&](auto range) {
@@ -1866,11 +1909,57 @@ private:
                          baseModel->analysisSeal().sourceGraph.units, gap) &&
                      !boundApplication(program.packageEntries()) &&
                      !boundApplication(program.packageConstructors()) &&
-                     !boundApplication(program.packageDestructors());
+                     !boundApplication(program.packageDestructors()) &&
+                     !boundApplication(program.packageLambdas());
   }
 
   // Instance identities are table positions, so truncating every table keeps
   // all identities in the prefix unchanged.
+  [[nodiscard]] std::optional<DeclarationQuery>
+  declarationQuery(const SemanticModel &model, const Expr &expression) {
+    const auto *query = model.findDeclarationQuery(expression);
+    if (query == nullptr)
+      return std::nullopt;
+    asksTypeIdentity |= query->identity.has_value();
+    return *query;
+  }
+
+  // The names of types that lambdas are part of are known once every body that
+  // creates one is lowered. A type without a name keeps its placeholder: no
+  // code that names it is ever taken from another build.
+  void nameTypeIdentities() {
+    if (!asksTypeIdentity || constantClosure)
+      return;
+    std::vector<HirValue *> asks;
+    const auto find = [&](HirBody &body) {
+      for (auto &value : body.values)
+        if (value.declarationQuery && value.declarationQuery->identity &&
+            value.constant)
+          asks.push_back(&value);
+    };
+    auto &program = output.program;
+    find(program.moduleBody);
+    for (auto &row : program.classes) {
+      find(row.fieldInitializers);
+      find(row.staticFieldInitializers);
+    }
+    for (auto &row : program.functions)
+      find(row.body);
+    for (auto &row : program.constructors)
+      find(row.body);
+    for (auto &row : program.destructors)
+      find(row.body);
+    for (auto &row : program.lambdas)
+      find(row.body);
+    std::vector<const SemanticType *> types;
+    for (const auto *value : asks)
+      types.push_back(&*value->declarationQuery->identity);
+    auto names = typeIdentities(*baseModel, program, types);
+    for (std::size_t i = 0; i < asks.size(); ++i)
+      if (!names[i].empty())
+        asks[i]->constant = ConstantValue{std::move(names[i])};
+  }
+
   [[nodiscard]] HirProgram reachablePrefix(const InstanceCounts &counts) const {
     HirProgram prefix = output.program;
     prefix.enums.resize(counts.enums);
@@ -1885,6 +1974,9 @@ private:
     });
     std::erase_if(prefix.packageDestructors_, [&](const auto &entry) {
       return entry.first > counts.destructors;
+    });
+    std::erase_if(prefix.packageLambdas_, [&](const auto &entry) {
+      return entry.first > counts.lambdas;
     });
     prefix.nativeCallbacks.resize(counts.nativeCallbacks);
     prefix.threadTasks.resize(counts.threadTasks);
@@ -1926,20 +2018,23 @@ private:
   void seedInstanceSignatureClasses(std::vector<SemanticType> typeArguments,
                                     SemanticType returnType,
                                     std::vector<SemanticType> parameterTypes) {
+    // The instance demands these, not the first user of it.
+    const bool walked = std::exchange(walksArguments, true);
     // Both complete and reachable lowering retain generic argument identities.
     // Even when no value/signature uses the enum, MIR must have its exact row.
     // Do not instantiate otherwise unused class layouts merely to find enums.
     for (const SemanticType &argument : typeArguments)
       (void)seedEnumIdentities(argument);
-    if (!reachablePrefixRequested)
-      return;
-    for (const SemanticType &argument : typeArguments) {
-      seedConcreteDeclarationType(argument);
+    if (reachablePrefixRequested) {
+      for (const SemanticType &argument : typeArguments) {
+        seedConcreteDeclarationType(argument);
+      }
+      seedConcreteDeclarationType(returnType);
+      for (const SemanticType &parameter : parameterTypes) {
+        seedConcreteDeclarationType(parameter);
+      }
     }
-    seedConcreteDeclarationType(returnType);
-    for (const SemanticType &parameter : parameterTypes) {
-      seedConcreteDeclarationType(parameter);
-    }
+    walksArguments = walked;
   }
 
   // Template declarations are emitted whether or not they are instantiated,
@@ -2106,10 +2201,7 @@ private:
     if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
       const FunctionInfo *info = baseModel->findFunction(*function);
       if (info != nullptr) {
-        seedConcreteDeclarationType(info->returnType);
-        for (const SemanticType &parameter : info->parameterTypes) {
-          seedConcreteDeclarationType(parameter);
-        }
+        seedSignature(*info);
       }
       if (info == nullptr || (function->isConsteval() && !inspectsEveryBody) ||
           !info->genericParameters.empty()) {
@@ -2129,9 +2221,7 @@ private:
     if (const auto *constructor = stmtAs<ConstructorDecl>(statement.get())) {
       if (const ConstructorInfo *info =
               baseModel->findConstructor(*constructor)) {
-        for (const SemanticType &parameter : info->parameterTypes) {
-          seedConcreteDeclarationType(parameter);
-        }
+        seedSignature(*info);
         if (packageConstructors || inspectsEveryBody)
           seedPackageConstructor(*constructor, *info);
       }
@@ -2162,8 +2252,17 @@ private:
   }
 
   // An application may construct what its package never does.
+  // The declaration alone needs these types.
+  template <typename Declared> void seedSignature(const Declared &info) {
+    if constexpr (requires { info.returnType; })
+      seedConcreteDeclarationType(info.returnType);
+    for (const SemanticType &parameter : info.parameterTypes)
+      seedConcreteDeclarationType(parameter);
+  }
+
   void seedPackageConstructor(const ConstructorDecl &declaration,
-                              const ConstructorInfo &info) {
+                              const ConstructorInfo &info,
+                              bool edited = false) {
     const ClassTypeInfo *owner = baseModel->findClassType(info.owner);
     if (!lowersSyntax() &&
         std::any_of(info.parameterTypes.begin(), info.parameterTypes.end(),
@@ -2175,7 +2274,7 @@ private:
         info.compilerPrivate || info.parameterPack ||
         !info.genericParameters.empty())
       return;
-    if (!inspectsEveryBody &&
+    if (!inspectsEveryBody && !edited &&
         (info.kind != ConstructorKind::Ordinary || info.borrowParameter ||
          !info.borrowParameters.empty() || info.completeBorrow))
       return;
@@ -2183,7 +2282,7 @@ private:
     const SemanticType type =
         SemanticType::classType(info.owner, owner->genericArgumentPatterns);
     const auto instance = enqueueClass(type);
-    if (!instance || (!inspectsEveryBody &&
+    if (!instance || (!inspectsEveryBody && !edited &&
                       output.program.classes[*instance - 1].polymorphic))
       return;
     // Package and edited bodies can be checked before any construction
@@ -3052,6 +3151,8 @@ private:
     finishInitializerSourceDebug(staticFieldInitializers);
     output.program.classes[index].staticFieldInitializers =
         std::move(staticFieldInitializers);
+    completeBody(MirBodyKind::FieldInitializers, index + 1);
+    completeBody(MirBodyKind::StaticFieldInitializers, index + 1);
     output.program.classes[index].destructor = enqueueDestructor(snapshot.id);
   }
 
@@ -3245,6 +3346,68 @@ private:
     return result;
   }
 
+  // Who calls an instance needs no more of it than its default arguments. The
+  // rest of it can be omitted.
+  template <typename Analyses, typename Analyze, typename Ensure>
+  const SemanticModel &defaultsOf(
+      const Analyses &complete, std::size_t id,
+      std::unordered_map<std::size_t, std::unique_ptr<SemanticInstanceAnalysis>>
+          &alone,
+      Analyze analyze, Ensure ensure) {
+    if (const auto found = complete.find(id); found != complete.end())
+      return found->second->model;
+    if (const auto found = alone.find(id); found != alone.end())
+      return found->second->model;
+    // The whole instance reports what is wrong with them.
+    if (auto defaults = analyze(); defaults && defaults->diagnostics.empty()) {
+      lifecycleValid =
+          lifecycleValid && defaults->model.verifySourceDebug().empty();
+      retainInstanceSymbols(defaults->model);
+      return alone
+          .emplace(id, std::make_unique<SemanticInstanceAnalysis>(
+                           *std::move(defaults)))
+          .first->second->model;
+    }
+    const SemanticInstanceAnalysis *whole = ensure();
+    return whole ? whole->model : *baseModel;
+  }
+
+  const SemanticModel &functionDefaults(HirFunctionInstanceId id) {
+    const HirFunctionInstance &snapshot = output.program.functions[id - 1];
+    return defaultsOf(
+        functionAnalyses, id, functionDefaultAnalyses,
+        [&]() -> std::optional<SemanticInstanceAnalysis> {
+          static const std::vector<SemanticType> noTypes;
+          static const std::vector<CompileTimeValue> noValues;
+          const auto *owner = snapshot.owner
+                                  ? &output.program.classes[*snapshot.owner - 1]
+                                  : nullptr;
+          return instanceProvider->analyzeFunctionDefaults(
+              snapshot.declaration, owner ? owner->typeArguments : noTypes,
+              owner ? owner->valueArguments : noValues, snapshot.typeArguments,
+              snapshot.valueArguments);
+        },
+        [&] { return ensureFunctionAnalysis(id); });
+  }
+
+  const SemanticModel &constructorDefaults(HirConstructorInstanceId id) {
+    if (id == 0 || id > output.program.constructors.size())
+      return *baseModel;
+    const HirConstructorInstance &snapshot =
+        output.program.constructors[id - 1];
+    return defaultsOf(
+        constructorAnalyses, id, constructorDefaultAnalyses,
+        [&]() -> std::optional<SemanticInstanceAnalysis> {
+          if (snapshot.generatedDefault || snapshot.owner == 0)
+            return std::nullopt;
+          const auto &owner = output.program.classes[snapshot.owner - 1];
+          return instanceProvider->analyzeConstructorDefaults(
+              snapshot.declaration, owner.typeArguments, owner.valueArguments,
+              snapshot.typeArguments, snapshot.valueArguments);
+        },
+        [&] { return ensureConstructorAnalysis(id); });
+  }
+
   // Whether `type` names only compiler-trusted classes and enums (see
   // `HirLoweringScope::omitLibraryOnlyBodies`). Mirrors the instance-reuse
   // eligibility of semantic analysis: no lambda, function item, open
@@ -3341,14 +3504,13 @@ private:
   // concrete reanalysis are needed, because evaluation never enters it.
   // The functions HIR publishes an ownerless text contract for (see the
   // matching validation in hir_model.cpp).
-  static bool textContract(const HirFunctionInstance &function,
-                           const FunctionInfo &declaration) {
+  static bool textContract(const HirFunctionInstance &function) {
     return std::ranges::any_of(function.parameterTypes,
                                [](const SemanticType &type) {
                                  return type.kind == SemanticType::StringView ||
                                         type.kind == SemanticType::CString;
                                }) ||
-           !declaration.publishedTextFields.empty();
+           !function.publishedTextFields.empty();
   }
 
   template <typename Declaration>
@@ -3363,9 +3525,13 @@ private:
   void seedEditedFunctions(const StmtList &declarations,
                            const CheckedPackageEntries &entries) {
     for (const StmtPtr &statement : declarations) {
-      if (const auto *space = stmtAs<NamespaceDecl>(statement.get()))
+      if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
         seedEditedFunctions(space->declarations(), entries);
-      else if (const auto *owner = stmtAs<ClassDecl>(statement.get())) {
+      } else if (const auto *conditional =
+                     stmtAs<ConditionalStmt>(statement.get())) {
+        if (const auto *branch = conditional->activeBranch(target))
+          seedEditedFunctions(*branch, entries);
+      } else if (const auto *owner = stmtAs<ClassDecl>(statement.get())) {
         if (owner->genericParameters().empty() &&
             owner->genericArgumentPatterns().empty() &&
             !owner->isExactSpecialization())
@@ -3376,6 +3542,7 @@ private:
             !function->isConsteval() && info->genericParameters.empty()) {
           const DemandScope root(*this, DemandRoot::Kind::EditedDeclaration,
                                  statement->extent());
+          seedSignature(*info);
           (void)enqueueFunction(*info, {}, {}, {}, {}, info->returnType,
                                 info->parameterTypes);
         }
@@ -3385,7 +3552,8 @@ private:
         if (info && editedSince(entries, *constructor)) {
           const DemandScope root(*this, DemandRoot::Kind::EditedDeclaration,
                                  statement->extent());
-          seedPackageConstructor(*constructor, *info);
+          seedSignature(*info);
+          seedPackageConstructor(*constructor, *info, true);
         }
       } else if (const auto *destructor =
                      stmtAs<DestructorDecl>(statement.get())) {
@@ -3397,6 +3565,193 @@ private:
         }
       }
     }
+  }
+
+  // A name can lead to another declaration than it did. The caller compares
+  // the identities of what was lowered, and finds the rest another way.
+  void seedRequestedInstances(const Program &source,
+                              const CheckedPackageEntries &entries) {
+    if (!entries.requested || entries.requested->rows.empty())
+      return;
+    requested.emplace(entries.requested,
+                      DeclarationNames(*baseModel, source, target));
+    for (const auto &row : entries.requested->rows)
+      requested->rows.push_back(&row);
+    seedRequested();
+  }
+
+  // One that names a lambda has to wait until the lambda's creator is lowered,
+  // which can be such an instance too.
+  void seedRequestedClosures() {
+    while (requested && !requested->rows.empty() &&
+           (requested->lambdas != output.program.lambdas.size() ||
+            declareLambdas())) {
+      auto &keys = instanceKeys();
+      for (; requested->lambdas != output.program.lambdas.size();
+           ++requested->lambdas) {
+        const auto &lambda = output.program.lambdas[requested->lambdas];
+        if (auto identity = keys.lambdaIdentity(lambda.id); !identity.empty())
+          requested->closures.try_emplace(std::move(identity), lambda.type);
+      }
+      seedRequested();
+      processPendingInstances();
+    }
+  }
+
+  // Give the lambdas of functions that nothing redoes the types that they had.
+  // The caller compares what they are called and their contracts.
+  bool declareLambdas() {
+    const auto &known = packageGraph->checkedLambdas();
+    if (!known)
+      return false;
+    const auto before = output.program.lambdas.size();
+    for (const auto &row : known->declared) {
+      if (requested->closures.contains(row->identity))
+        continue;
+      const auto read = [&](InstanceRequestTable::Index at) {
+        return readInstanceRequest(known->results, at, requested->names,
+                                   requested->closures);
+      };
+      const auto call = read(row->call);
+      if (!call || call->types.size() != row->modes.size() ||
+          call->parameterTypes.size() != row->inferred.size() ||
+          call->types.size() != row->written.ownerless.size())
+        continue;
+      std::vector<SemanticType> types;
+      std::vector<CompileTimeValue> values;
+      if (row->given.size() > call->types.size()) {
+        const auto around = read(row->given.back());
+        if (!around)
+          continue;
+        types = around->types;
+        values = around->values;
+      }
+      if (types.size() < row->classTypes || values.size() < row->classValues)
+        continue;
+      const auto type = types.begin() + std::ptrdiff_t(row->classTypes);
+      const auto value = values.begin() + std::ptrdiff_t(row->classValues);
+      LambdaInfo info{
+          .inferredParameters = row->inferred,
+          .type = SemanticType::lambdaType(
+              0, call->returnType, call->parameterTypes, call->types,
+              {types.begin(), type}, {type, types.end()},
+              {values.begin(), value}, {value, values.end()}),
+          .returnType = call->returnType,
+          .parameterTypes = call->parameterTypes,
+          .capability = row->capability,
+          .returnBorrowOrigin = row->returnBorrowOrigin,
+          .returnBorrowParameter = row->returnBorrowParameter,
+          .returnBorrowAccess = row->returnBorrowAccess,
+          .written = std::make_shared<const WrittenLambda>(row->written),
+          .kept = row,
+          .rawAccessFree = row->rawAccessFree,
+          .capturedText = row->capturedText};
+      for (std::size_t at = 0; at < call->types.size(); ++at)
+        info.captures.push_back({.type = call->types[at],
+                                 .mode = row->modes[at],
+                                 .ownerlessText = row->written.ownerless[at]});
+      if (auto declared = instanceProvider->declareLambda(std::move(info));
+          declared.info)
+        lowerDeclaredLambda(*declared.info, std::move(declared.parameters));
+    }
+    return output.program.lambdas.size() != before;
+  }
+
+  void lowerDeclaredLambda(const LambdaInfo &info,
+                           std::vector<BindingInfo> bindings) {
+    const DemandScope root(*this, DemandRoot::Kind::Requested);
+    const HirLambdaId id = output.program.lambdas.size() + 1;
+    programLambdaTargets[info.id].emplace_back(info.type, id);
+    output.program.lambdas.push_back({.id = id});
+    (void)demand(DemandKind::Lambda, id);
+    const DemandScope scope(*this, DemandKind::Lambda, id);
+    (void)enqueueClass(info.returnType);
+    HirBody body;
+    std::vector<HirBindingId> parameters;
+    for (auto &binding : bindings) {
+      (void)enqueueClass(binding.type);
+      parameters.push_back(nextBindingId++);
+      body.bindings.push_back(
+          {.id = parameters.back(), .info = std::move(binding)});
+    }
+    std::vector<bool> cleanup;
+    for (const auto &capture : info.captures) {
+      (void)enqueueClass(capture.type);
+      cleanup.push_back(
+          instanceProvider->requiresActiveCleanupFor(capture.type));
+    }
+    if (!bindApplicationLambda(id, *info.kept))
+      lifecycleValid = false;
+    output.program.lambdas[id - 1] = {
+        .id = id,
+        .declaration = info.id,
+        .type = info.type,
+        .returnType = info.returnType,
+        .parameterTypes = info.parameterTypes,
+        .parameterBindings = std::move(parameters),
+        .captures = info.captures,
+        .capability = info.capability,
+        .captureRequiresActiveCleanup = std::move(cleanup),
+        .traits = info.traits,
+        .lifecycleBoundBorrowCarrier =
+            instanceProvider->lifecycleBoundBorrowCarrierFor(info.type),
+        .returnBorrowOrigin = info.returnBorrowOrigin,
+        .returnBorrowParameter = info.returnBorrowParameter,
+        .returnBorrowAccess = info.returnBorrowAccess,
+        .body = std::move(body),
+        .bodyOmitted = true,
+        .code = info.kept->code};
+    output.program.lambdaChecks_.emplace(
+        id, std::make_shared<const LambdaInfo>(info));
+    completeBody(MirBodyKind::Lambda, id);
+  }
+
+  void seedRequested() {
+    const DemandScope root(*this, DemandRoot::Kind::Requested);
+    std::erase_if(requested->rows, [&](const auto *row) {
+      const Stmt *body = requested->names.at(row->place);
+      // Only a generated constructor is written nowhere.
+      const bool generated = row->place.first.empty();
+      auto instance =
+          body || generated
+              ? readInstanceRequest(requested->table->table, row->request,
+                                    requested->names, requested->closures)
+              : std::nullopt;
+      if (!instance)
+        return !body && !generated;
+      if (generated) {
+        (void)enqueueConstructor(
+            {.constructedType = instance->owner, .generatedDefault = true});
+        return true;
+      }
+      if (const auto *function = stmtAs<FunctionDecl>(body))
+        instance->source = function;
+      else if (const auto *constructor = stmtAs<ConstructorDecl>(body))
+        instance->source = constructor;
+      else if (const auto *destructor = stmtAs<DestructorDecl>(body))
+        instance->source = destructor;
+      enqueueInstance(*instance);
+      return true;
+    });
+  }
+
+  // The recorded contract of an instance has what its body added. Its body is
+  // not checked here, but whatever makes the same contract is what it added:
+  // mostly nothing, or what the body of the declaration adds.
+  void matchBodyFacts(HirFunctionInstance &function,
+                      const FunctionInfo &declaration,
+                      const FunctionInfo &concrete, const SourceUnit &unit) {
+    setSignature(function, concrete);
+    if (std::ranges::none_of(unit.packageEntries, [](const auto &entries) {
+          return entries->application;
+        }))
+      return;
+    setBodyFacts(function, concrete);
+    const auto contract = applicationContract(instanceKeys(), function);
+    if (std::ranges::none_of(unit.packageEntries, [&](const auto &entries) {
+          return entries->application && entries->symbols.contains(contract);
+        }))
+      setBodyFacts(function, declaration);
   }
 
   void lowerSignatureOnlyFunction(std::size_t index,
@@ -3451,6 +3806,38 @@ private:
                                           : std::optional(row->second);
   }
 
+  PackageInstanceKeys &instanceKeys() {
+    if (!packageKeys)
+      packageKeys = std::make_unique<PackageInstanceKeys>(
+          *baseModel, output.program,
+          std::ranges::any_of(
+              packageGraph->sourceUnits(), [](const auto &unit) {
+                return std::ranges::any_of(
+                    unit.packageEntries,
+                    [](const auto &entry) { return entry->application; });
+              }));
+    return *packageKeys;
+  }
+  // The body names the lambdas that it creates.
+  void completeBody(MirBodyKind kind, std::size_t id) {
+    if (packageKeys)
+      packageKeys->learn(kind, id);
+  }
+
+  // The program storage that a function of the previous build uses.
+  bool applicationStorageOf(const CheckedPackageEntries &entries,
+                            const std::string &symbol, HirPackageEntry &entry) {
+    const auto rows = entries.accesses.find(symbol);
+    if (rows == entries.accesses.end())
+      return true;
+    if (!applicationNames)
+      applicationNames.emplace(*baseModel, *packageGraph);
+    auto accesses = applicationNames->read(rows->second);
+    if (accesses)
+      entry.storage = std::move(*accesses);
+    return accesses.has_value();
+  }
+
   // The package entry that defines a constructor or destructor instance.
   // `symbol` names the instance within one package's scope.
   template <class Instance, class Symbol>
@@ -3461,20 +3848,54 @@ private:
     if (!unit)
       return std::nullopt;
     for (const auto &entries : unit->packageEntries) {
-      if (!packageKeys)
-        packageKeys =
-            std::make_unique<PackageInstanceKeys>(*baseModel, output.program);
-      const auto name = symbol(*packageKeys, entries->scope);
+      const auto name = symbol(instanceKeys(), entries->scope);
       if (name.empty() || !entries->symbols.contains(name))
         continue;
-      HirPackageEntry entry{entries, {}, {}};
-      entry.relations = relationsRow(*entries, name);
-      if (const auto retention = entries->retentions.find(name);
-          retention != entries->retentions.end())
-        entry.retention = retention->second;
-      return entry;
+      if (entries->application && instance.source &&
+          editedSince(*entries, *instance.source))
+        break;
+      return packageEntry(entries, name);
     }
     return std::nullopt;
+  }
+
+  std::optional<HirPackageEntry>
+  packageEntry(const std::shared_ptr<const CheckedPackageEntries> &entries,
+               const std::string &name) {
+    HirPackageEntry entry{entries, {}, {}};
+    entry.mayRaise = !entries->unfailing.contains(name);
+    entry.relations = relationsRow(*entries, name);
+    if (const auto retention = entries->retentions.find(name);
+        retention != entries->retentions.end()) {
+      auto record = entries->application
+                        ? applicationStatics.record(*baseModel, *packageGraph,
+                                                    retention->second)
+                        : std::optional(retention->second);
+      if (!record)
+        return std::nullopt;
+      entry.retention = *std::move(record);
+    }
+    if (entries->storage.contains(name) ||
+        !applicationStorageOf(*entries, name, entry))
+      return std::nullopt;
+    return entry;
+  }
+
+  // Leave a lambda as a declaration that the application's previous build
+  // checked in the same function. The driver compares what it is called.
+  bool bindApplicationLambda(HirLambdaId id, const CheckedLambda &kept) {
+    if (packageGraph)
+      for (const auto &unit : packageGraph->sourceUnits())
+        for (const auto &entries : unit.packageEntries)
+          if (entries->application) {
+            if (!entries->symbols.contains(kept.contract))
+              return false;
+            auto entry = packageEntry(entries, kept.contract);
+            if (entry)
+              output.program.packageLambdas_.emplace(id, *std::move(entry));
+            return entry.has_value();
+          }
+    return false;
   }
 
   // Leave a constructor or destructor instance as a declaration if a package
@@ -3485,7 +3906,10 @@ private:
         packageLifecycle(instance, [&](auto &keys, const std::string &scope) {
           return keys.constructor(scope, instance.id);
         });
-    if (!entry || !lowerSignatureOnly(instance, instance.source->parameters()))
+    static const std::vector<Parameter> none;
+    if (!entry ||
+        !lowerSignatureOnly(
+            instance, instance.source ? instance.source->parameters() : none))
       return false;
     instance.bodyOmitted = true;
     output.program.packageConstructors_.emplace(instance.id, *std::move(entry));
@@ -3521,6 +3945,171 @@ private:
            home->checkedFunctions->contains(body->name().position);
   }
 
+  // Whether the declaration of a function states all that its body adds: this
+  // build checked the body, or the last one did and it added nothing.
+  [[nodiscard]] bool bodyFactsKnown(const FunctionDecl &body) const {
+    if (baseModel->hasAnalyzedFunctionBody(body))
+      return true;
+    const auto *unit = packageGraph->findUnit(
+        packageGraph->sourceUnitForPath(body.name().source.text()));
+    return unit && unit->recordedChecks && !body.name().generated &&
+           body.name().expansion == 0 &&
+           unit->recordedChecks->contains(body.name().position);
+  }
+
+  // What a function promises about the callables it receives, and how its body
+  // uses them unless the program omits it.
+  std::vector<HirCallableParameter>
+  callableParametersOf(const HirFunctionInstance &snapshot,
+                       const FunctionInfo &declaration,
+                       const std::vector<SemanticType> &classArguments,
+                       const std::vector<CompileTimeValue> &classValueArguments,
+                       const SemanticModel *model, HirBody *body) {
+    std::vector<HirCallableParameter> callableParameters;
+    callableParameters.reserve(declaration.callableParameters.size());
+    for (const CallableParameterContract &parameter :
+         declaration.instantiatedCallableParameters(snapshot.parameterTypes)) {
+      if (parameter.parameterIndex >= snapshot.parameterTypes.size() ||
+          (parameter.boundary == CallableBoundary::Owned &&
+           (!parameter.ownedTransport ||
+            parameter.ownedTransport->kind !=
+                CallableOwnedTransportKind::ThreadTask) &&
+           !containsLambdaType(
+               snapshot.parameterTypes[parameter.parameterIndex]))) {
+        continue;
+      }
+      HirCallableParameter lowered{
+          .parameterIndex = parameter.parameterIndex,
+          .callableType = snapshot.parameterTypes[parameter.parameterIndex],
+          .access = parameter.access,
+          .boundary = parameter.boundary,
+          .ownedTransport = parameter.ownedTransport};
+      if (lowered.ownedTransport) {
+        if (lowered.ownedTransport->kind == CallableOwnedTransportKind::Value) {
+          lowered.ownedTransport->destinationType = lowered.callableType;
+        } else if (lowered.ownedTransport->kind !=
+                   CallableOwnedTransportKind::ThreadTask) {
+          lowered.ownedTransport->destinationType = snapshot.returnType;
+        } else if (declaration.ownerClass != 0) {
+          const ClassTypeInfo *owner =
+              baseModel->findClassType(declaration.ownerClass);
+          if (owner != nullptr) {
+            lowered.ownedTransport->destinationType = substitute(
+                lowered.ownedTransport->destinationType,
+                classSubstitution(*owner, classArguments, classValueArguments));
+          }
+        }
+      }
+      if (!body) {
+        // Its calls are part of the body that this program omits.
+        callableParameters.emplace_back(std::move(lowered));
+        continue;
+      }
+      lowered.signatures.reserve(parameter.signatures.size());
+      for (const CallableSignatureRequirement &signature :
+           parameter.signatures) {
+        HirCallableSignature concrete{
+            .source = signature.source,
+            .returnType = signature.returnType,
+            .parameterTypes = signature.parameterTypes,
+            .requiredCapability = signature.capability};
+        if (signature.source != nullptr) {
+          if (const ResolvedLambdaCallInfo *resolved =
+                  model->findLambdaCall(*signature.source)) {
+            concrete.returnType = resolved->returnType;
+            concrete.parameterTypes = resolved->parameterTypes;
+            concrete.selectedCapability = resolved->capability;
+          } else if (const ResolvedOperatorInfo *resolved =
+                         model->findOperator(*signature.source)) {
+            concrete.returnType = resolved->returnType;
+            concrete.parameterTypes = resolved->parameterTypes;
+            concrete.selectedCapability = resolved->capability;
+          } else if (const ResolvedCallInfo *resolved =
+                         model->findCall(*signature.source);
+                     resolved != nullptr &&
+                     (resolved->nativeCalleeType ||
+                      model->typeOf(*signature.source->callee())
+                          .hasFunctionItemShape())) {
+            concrete.returnType = resolved->returnType;
+            concrete.parameterTypes = resolved->parameterTypes;
+            concrete.selectedCapability = CallableInvocationCapability::Read;
+          }
+          const auto value =
+              std::find_if(body->values.begin(), body->values.end(),
+                           [&](const HirValue &candidate) {
+                             return candidate.source == signature.source;
+                           });
+          if (value != body->values.end()) {
+            concrete.functionTarget = value->functionTarget;
+            if (value->writtenUse && concrete.functionTarget &&
+                lowered.callableType.kind == SemanticType::FunctionItem)
+              value->writtenUse->functionItemParameter = true;
+            concrete.lambdaTarget = value->lambdaTarget;
+            if (value->nativeCalleeType)
+              concrete.nativeCalleeType = *value->nativeCalleeType;
+          }
+        }
+        lowered.signatures.emplace_back(std::move(concrete));
+      }
+      lowered.forwardings.reserve(parameter.forwardings.size());
+      for (const CallableForwardingRequirement &forwarding :
+           parameter.forwardings) {
+        HirCallableForwarding concrete{.source = forwarding.source,
+                                       .parameterIndex =
+                                           forwarding.parameterIndex};
+        if (forwarding.source != nullptr) {
+          const auto value =
+              std::find_if(body->values.begin(), body->values.end(),
+                           [&](const HirValue &candidate) {
+                             return candidate.source == forwarding.source;
+                           });
+          if (value != body->values.end()) {
+            concrete.functionTarget = value->functionTarget;
+          }
+        }
+        const bool duplicate = std::any_of(
+            lowered.forwardings.begin(), lowered.forwardings.end(),
+            [&](const HirCallableForwarding &existing) {
+              return existing.parameterIndex == concrete.parameterIndex &&
+                     existing.functionTarget == concrete.functionTarget;
+            });
+        if (!duplicate) {
+          lowered.forwardings.emplace_back(std::move(concrete));
+        }
+      }
+      callableParameters.emplace_back(std::move(lowered));
+    }
+    std::sort(callableParameters.begin(), callableParameters.end(),
+              [](const HirCallableParameter &left,
+                 const HirCallableParameter &right) {
+                return left.parameterIndex < right.parameterIndex;
+              });
+    return callableParameters;
+  }
+
+  // What an instance's signature says that its result borrows.
+  static void setSignature(HirFunctionInstance &function,
+                           const FunctionInfo &concrete) {
+    function.returnBorrowOrigin = concrete.returnBorrowOrigin;
+    function.explicitReturnBorrowOrigin = concrete.explicitReturnBorrowOrigin;
+    function.returnBorrowParameter = concrete.returnBorrowParameter;
+    function.returnBorrowParameters = concrete.returnBorrowParameters;
+    function.returnBorrowFields = concrete.returnBorrowFields;
+    function.completeReturnBorrow = concrete.completeReturnBorrow;
+    function.returnBorrowAccess = concrete.returnBorrowAccess;
+    function.returnBorrowPlace = concrete.returnBorrowPlace;
+  }
+
+  // What checking an instance's body adds to its signature.
+  static void setBodyFacts(HirFunctionInstance &function,
+                           const FunctionInfo &concrete) {
+    function.publishedTextFields = concrete.publishedTextFields;
+    function.dependentTextReturn = concrete.dependentTextReturn;
+    function.restoresReferenceResult = concrete.restoresReferenceResult;
+    function.restoredBorrowFields = concrete.restoredBorrowFields;
+    function.ownedPointeeProjection = concrete.ownedPointeeProjection;
+  }
+
   void processFunction(std::size_t index) {
     const DemandScope demandScope(*this, DemandKind::Function, index + 1);
     if (const auto owner = output.program.functions[index].owner)
@@ -3550,32 +4139,57 @@ private:
       return;
     }
     if (packageGraph &&
-        (!packageSources || !packageSources->contains(snapshot.source))) {
+        (!packageSources || !packageSources->contains(snapshot.source)) &&
+        (!packageSourcePlaces || packageSourcePlaces->empty() ||
+         !snapshot.source ||
+         !packageSourcePlaces->contains({snapshot.source->name().source.text(),
+                                         snapshot.source->name().position}))) {
       const auto *unit = packageGraph->findUnit(snapshot.sourceUnit);
-      if (unit && (packageGraph->isCompilerTrusted(unit->id) ||
+      const bool checked =
+          unit && (packageGraph->isCompilerTrusted(unit->id) ||
                    !unit->verifiedPackageBodies ||
                    (snapshot.source &&
                     baseModel->hasAnalyzedFunctionBody(*snapshot.source)) ||
-                   checkedInPackage(*unit, *declaration, snapshot.source))) {
-        const auto keys = [&]() -> PackageInstanceKeys & {
-          if (!packageKeys)
-            packageKeys = std::make_unique<PackageInstanceKeys>(*baseModel,
-                                                                output.program);
-          return *packageKeys;
-        };
-        const bool unfailing =
+                   checkedInPackage(*unit, *declaration, snapshot.source));
+      // The last build of the application can have checked what the package's
+      // own build says nothing about.
+      if (checked ||
+          (unit && snapshot.source && bodyFactsKnown(*snapshot.source))) {
+        // The declaration says it of open types. Its callers rely on what it
+        // says of the instance's own.
+        const auto *owner = snapshot.owner
+                                ? &output.program.classes[*snapshot.owner - 1]
+                                : nullptr;
+        if (!unit->packageEntries.empty() &&
+            (!snapshot.typeArguments.empty() ||
+             !snapshot.valueArguments.empty() ||
+             (owner && (!owner->typeArguments.empty() ||
+                        !owner->valueArguments.empty())))) {
+          static const std::vector<SemanticType> noTypes;
+          static const std::vector<CompileTimeValue> noValues;
+          if (const auto concrete = instanceProvider->functionInstanceSignature(
+                  declaration->id, owner ? owner->typeArguments : noTypes,
+                  owner ? owner->valueArguments : noValues,
+                  snapshot.typeArguments, snapshot.valueArguments))
+            matchBodyFacts(output.program.functions[index], *declaration,
+                           *concrete, *unit);
+        }
+        // What the last build compiled itself is what the code that is kept
+        // calls. A package's copy does not promise as much: that it cannot
+        // fail, or which part of a variable it uses.
+        const bool own =
             std::ranges::any_of(unit->packageEntries, [&](const auto &entries) {
-              return entries->application && !entries->unfailing.empty() &&
-                     entries->unfailing.contains(
-                         applicationContract(keys(), output.program, snapshot));
+              return entries->application && !entries->symbols.empty() &&
+                     entries->symbols.contains(
+                         applicationContract(instanceKeys(), snapshot));
             });
         for (const auto &entries : unit->packageEntries) {
-          if (unfailing)
-            break;
+          if ((own || !checked) && !entries->application)
+            continue;
           const auto symbol =
               entries->application
-                  ? applicationContract(keys(), output.program, snapshot)
-                  : keys().symbol(entries->scope, snapshot.id);
+                  ? applicationContract(instanceKeys(), snapshot)
+                  : instanceKeys().symbol(entries->scope, snapshot.id);
           if (symbol.empty() || !entries->symbols.contains(symbol))
             continue;
           auto relations = relationsRow(*entries, symbol);
@@ -3586,9 +4200,18 @@ private:
           // attaches. Bind only when the declaration's facts are complete and
           // that proof describes this exact instance.
           std::optional<SemanticOwnerlessTextContractProof> textProof;
-          if (textContract(output.program.functions[index], *declaration)) {
-            if (!snapshot.source ||
-                !baseModel->hasAnalyzedFunctionBody(*snapshot.source))
+          if (const auto &row = output.program.functions[index];
+              entries->application && textContract(row)) {
+            // The record's contract names the text fields.
+            textProof = baseModel->recordedTextContractProof(
+                *declaration->declaration, row.parameterTypes,
+                row.publishedTextFields);
+            if (!textProof)
+              break;
+          } else if (!entries->application &&
+                     (textContract(row) ||
+                      !declaration->publishedTextFields.empty())) {
+            if (!snapshot.source || !bodyFactsKnown(*snapshot.source))
               break;
             textProof = baseModel->ownerlessTextContractProof(
                 *declaration->declaration);
@@ -3604,22 +4227,22 @@ private:
           }
           HirPackageEntry entry{entries, {}, {}};
           entry.relations = std::move(relations);
+          entry.mayRaise = !entries->unfailing.contains(symbol);
           if (const auto retention = entries->retentions.find(symbol);
-              retention != entries->retentions.end())
-            entry.retention = retention->second;
-          if (auto effects = entries->storage.find(symbol);
-              effects != entries->storage.end() && entries->application) {
-            if (!applicationRoots)
-              applicationRoots = applicationStorage(*baseModel, *packageGraph);
-            for (const auto &[name, write] : effects->second)
-              if (const auto found = applicationRoots->find(name);
-                  found != applicationRoots->end())
-                entry.storage.emplace(found->second,
-                                      write ? AccessMode::Mutable
-                                            : AccessMode::ReadOnly);
-            if (entry.storage.size() != effects->second.size())
+              retention != entries->retentions.end()) {
+            auto record =
+                entries->application
+                    ? applicationStatics.record(*baseModel, *packageGraph,
+                                                retention->second)
+                    : std::optional(retention->second);
+            if (!record)
               continue;
-          } else if (effects != entries->storage.end()) {
+            entry.retention = *std::move(record);
+          }
+          if (!applicationStorageOf(*entries, symbol, entry))
+            continue;
+          if (auto effects = entries->storage.find(symbol);
+              effects != entries->storage.end()) {
             // A missing or ambiguous storage root requires the original source
             // body.
             if (!packageRoots) {
@@ -3637,16 +4260,16 @@ private:
             }
             for (const auto &[key, write] : effects->second) {
               if (key == packageAnyStorage) {
-                entry.storage.emplace(SymbolId{}, AccessMode::Mutable);
+                entry.storage.emplace_back();
                 continue;
               }
               auto found = packageRoots->find(key);
               if (found == packageRoots->end() || !found->second)
                 break;
               entry.storageNames.emplace(found->second, key);
-              entry.storage.emplace(found->second, write
-                                                       ? AccessMode::Mutable
-                                                       : AccessMode::ReadOnly);
+              entry.storage.push_back(
+                  {found->second,
+                   write ? AccessMode::Mutable : AccessMode::ReadOnly});
             }
             if (entry.storage.size() != effects->second.size())
               continue;
@@ -3654,11 +4277,26 @@ private:
           lowerSignatureOnlyFunction(index, *declaration);
           auto &f = output.program.functions[index];
           f.bodyOmitted = true;
-          if (textProof) {
+          if (entries->application) {
+            static const std::vector<SemanticType> noTypes;
+            static const std::vector<CompileTimeValue> noValues;
+            const auto *owner =
+                f.owner ? &output.program.classes[*f.owner - 1] : nullptr;
+            f.callableParameters = callableParametersOf(
+                f, *declaration, owner ? owner->typeArguments : noTypes,
+                owner ? owner->valueArguments : noValues, baseModel, nullptr);
+            if (const auto once = entries->once.find(symbol);
+                once != entries->once.end())
+              for (auto &parameter : f.callableParameters)
+                parameter.once =
+                    once->second.contains(parameter.parameterIndex);
+          }
+          if (textProof && !entries->application) {
             f.publishedTextFields = declaration->publishedTextFields;
             f.dependentTextReturn = declaration->dependentTextReturn;
-            f.ownerlessTextContractProof = std::move(textProof);
           }
+          if (textProof)
+            f.ownerlessTextContractProof = std::move(textProof);
           output.program.packageEntries_.emplace(f.id, std::move(entry));
           return;
         }
@@ -3721,37 +4359,13 @@ private:
       model = &analysis->model;
     }
 
-    const FunctionInfo *concrete =
-        model->findFunction(*declaration->declaration);
-    if (concrete != nullptr) {
-      output.program.functions[index].publishedTextFields =
-          concrete->publishedTextFields;
-      output.program.functions[index].dependentTextReturn =
-          concrete->dependentTextReturn;
-      output.program.functions[index].ownerlessTextContractProof =
+    if (const FunctionInfo *concrete =
+            model->findFunction(*declaration->declaration)) {
+      auto &function = output.program.functions[index];
+      setSignature(function, *concrete);
+      setBodyFacts(function, *concrete);
+      function.ownerlessTextContractProof =
           model->ownerlessTextContractProof(*concrete->declaration);
-      output.program.functions[index].returnBorrowOrigin =
-          concrete->returnBorrowOrigin;
-      output.program.functions[index].explicitReturnBorrowOrigin =
-          concrete->explicitReturnBorrowOrigin;
-      output.program.functions[index].returnBorrowParameter =
-          concrete->returnBorrowParameter;
-      output.program.functions[index].returnBorrowParameters =
-          concrete->returnBorrowParameters;
-      output.program.functions[index].returnBorrowFields =
-          concrete->returnBorrowFields;
-      output.program.functions[index].completeReturnBorrow =
-          concrete->completeReturnBorrow;
-      output.program.functions[index].returnBorrowAccess =
-          concrete->returnBorrowAccess;
-      output.program.functions[index].returnBorrowPlace =
-          concrete->returnBorrowPlace;
-      output.program.functions[index].restoresReferenceResult =
-          concrete->restoresReferenceResult;
-      output.program.functions[index].restoredBorrowFields =
-          concrete->restoredBorrowFields;
-      output.program.functions[index].ownedPointeeProjection =
-          concrete->ownedPointeeProjection;
     }
 
     if (omitBody) {
@@ -3829,120 +4443,9 @@ private:
     if (!count.restored)
       finalizeLifetimes(body, *model);
     ensurePlaceDomain(body);
-    std::vector<HirCallableParameter> callableParameters;
-    callableParameters.reserve(declaration->callableParameters.size());
-    for (const CallableParameterContract &parameter :
-         declaration->instantiatedCallableParameters(snapshot.parameterTypes)) {
-      if (parameter.parameterIndex >= snapshot.parameterTypes.size() ||
-          (parameter.boundary == CallableBoundary::Owned &&
-           (!parameter.ownedTransport ||
-            parameter.ownedTransport->kind !=
-                CallableOwnedTransportKind::ThreadTask) &&
-           !containsLambdaType(
-               snapshot.parameterTypes[parameter.parameterIndex]))) {
-        continue;
-      }
-      HirCallableParameter lowered{
-          .parameterIndex = parameter.parameterIndex,
-          .callableType = snapshot.parameterTypes[parameter.parameterIndex],
-          .access = parameter.access,
-          .boundary = parameter.boundary,
-          .ownedTransport = parameter.ownedTransport};
-      if (lowered.ownedTransport) {
-        if (lowered.ownedTransport->kind == CallableOwnedTransportKind::Value) {
-          lowered.ownedTransport->destinationType = lowered.callableType;
-        } else if (lowered.ownedTransport->kind !=
-                   CallableOwnedTransportKind::ThreadTask) {
-          lowered.ownedTransport->destinationType = snapshot.returnType;
-        } else if (declaration->ownerClass != 0) {
-          const ClassTypeInfo *owner =
-              baseModel->findClassType(declaration->ownerClass);
-          if (owner != nullptr) {
-            lowered.ownedTransport->destinationType = substitute(
-                lowered.ownedTransport->destinationType,
-                classSubstitution(*owner, classArguments, classValueArguments));
-          }
-        }
-      }
-      lowered.signatures.reserve(parameter.signatures.size());
-      for (const CallableSignatureRequirement &signature :
-           parameter.signatures) {
-        HirCallableSignature concrete{
-            .source = signature.source,
-            .returnType = signature.returnType,
-            .parameterTypes = signature.parameterTypes,
-            .requiredCapability = signature.capability};
-        if (signature.source != nullptr) {
-          if (const ResolvedLambdaCallInfo *resolved =
-                  model->findLambdaCall(*signature.source)) {
-            concrete.returnType = resolved->returnType;
-            concrete.parameterTypes = resolved->parameterTypes;
-            concrete.selectedCapability = resolved->capability;
-          } else if (const ResolvedOperatorInfo *resolved =
-                         model->findOperator(*signature.source)) {
-            concrete.returnType = resolved->returnType;
-            concrete.parameterTypes = resolved->parameterTypes;
-            concrete.selectedCapability = resolved->capability;
-          } else if (const ResolvedCallInfo *resolved =
-                         model->findCall(*signature.source);
-                     resolved != nullptr &&
-                     (resolved->nativeCalleeType ||
-                      model->typeOf(*signature.source->callee())
-                          .hasFunctionItemShape())) {
-            concrete.returnType = resolved->returnType;
-            concrete.parameterTypes = resolved->parameterTypes;
-            concrete.selectedCapability = CallableInvocationCapability::Read;
-          }
-          const auto value =
-              std::find_if(body.values.begin(), body.values.end(),
-                           [&](const HirValue &candidate) {
-                             return candidate.source == signature.source;
-                           });
-          if (value != body.values.end()) {
-            concrete.functionTarget = value->functionTarget;
-            if (value->writtenUse && concrete.functionTarget &&
-                lowered.callableType.kind == SemanticType::FunctionItem)
-              value->writtenUse->functionItemParameter = true;
-            concrete.lambdaTarget = value->lambdaTarget;
-            if (value->nativeCalleeType)
-              concrete.nativeCalleeType = *value->nativeCalleeType;
-          }
-        }
-        lowered.signatures.emplace_back(std::move(concrete));
-      }
-      lowered.forwardings.reserve(parameter.forwardings.size());
-      for (const CallableForwardingRequirement &forwarding :
-           parameter.forwardings) {
-        HirCallableForwarding concrete{.source = forwarding.source,
-                                       .parameterIndex =
-                                           forwarding.parameterIndex};
-        if (forwarding.source != nullptr) {
-          const auto value =
-              std::find_if(body.values.begin(), body.values.end(),
-                           [&](const HirValue &candidate) {
-                             return candidate.source == forwarding.source;
-                           });
-          if (value != body.values.end()) {
-            concrete.functionTarget = value->functionTarget;
-          }
-        }
-        const bool duplicate = std::any_of(
-            lowered.forwardings.begin(), lowered.forwardings.end(),
-            [&](const HirCallableForwarding &existing) {
-              return existing.parameterIndex == concrete.parameterIndex &&
-                     existing.functionTarget == concrete.functionTarget;
-            });
-        if (!duplicate) {
-          lowered.forwardings.emplace_back(std::move(concrete));
-        }
-      }
-      callableParameters.emplace_back(std::move(lowered));
-    }
-    std::sort(callableParameters.begin(), callableParameters.end(),
-              [](const HirCallableParameter &left,
-                 const HirCallableParameter &right) {
-                return left.parameterIndex < right.parameterIndex;
-              });
+    auto callableParameters =
+        callableParametersOf(snapshot, *declaration, classArguments,
+                             classValueArguments, model, &body);
     if (bodyDeclaration->body())
       captureSourceDebug(SourceDebugBodyKind::Function, bodyDeclaration, *model,
                          body);
@@ -3954,6 +4457,7 @@ private:
         std::move(parameterBindings);
     output.program.functions[index].callableParameters =
         std::move(callableParameters);
+    completeBody(MirBodyKind::Function, index + 1);
     currentReceiverType = enclosingReceiverType;
     currentReceiverAccess = enclosingReceiverAccess;
     currentSourceFunctionName = enclosingSourceFunctionName;
@@ -4135,10 +4639,7 @@ private:
             targetClassArguments = targetOwner.typeArguments;
             targetClassValueArguments = targetOwner.valueArguments;
           }
-          const SemanticInstanceAnalysis *targetAnalysis =
-              ensureConstructorAnalysis(target);
-          const SemanticModel &defaultModel =
-              targetAnalysis == nullptr ? *baseModel : targetAnalysis->model;
+          const SemanticModel &defaultModel = constructorDefaults(target);
           for (const Expr *defaultArgument : resolved->defaultArguments) {
             if (const std::optional<HirValueId> value = lowerDefaultArgument(
                     defaultArgument, defaultModel, targetClassArguments,
@@ -4202,10 +4703,7 @@ private:
                   .generatedDefault = generated});
           if (target != 0) {
             lowered.constructorTarget = target;
-            const SemanticInstanceAnalysis *targetAnalysis =
-                ensureConstructorAnalysis(target);
-            const SemanticModel &defaultModel =
-                targetAnalysis == nullptr ? *baseModel : targetAnalysis->model;
+            const SemanticModel &defaultModel = constructorDefaults(target);
             for (const Expr *defaultArgument : defaultArguments) {
               if (const std::optional<HirValueId> value = lowerDefaultArgument(
                       defaultArgument, defaultModel, base->type.arguments,
@@ -4310,6 +4808,7 @@ private:
                          bodyModel, body);
     finishInitializerSourceDebug(body);
     output.program.constructors[index].body = std::move(body);
+    completeBody(MirBodyKind::Constructor, index + 1);
     currentReceiverType = enclosingReceiverType;
     currentReceiverAccess = enclosingReceiverAccess;
     currentSourceFunctionName = enclosingSourceFunctionName;
@@ -4336,7 +4835,8 @@ private:
     SemanticInstanceAnalysis analysis;
     const SemanticModel *model = baseModel;
     if ((ownerInfo != nullptr && !ownerInfo->genericParameters.empty()) ||
-        !owner.typeArguments.empty() || !owner.valueArguments.empty()) {
+        !owner.typeArguments.empty() || !owner.valueArguments.empty() ||
+        baseModel->omitsDestructorBody(*snapshot.source)) {
       const PhaseTimeScope timeScope("hir-instance-analysis", "destructor");
       analysis = instanceProvider->analyzeDestructorInstance(
           owner.declaration, owner.typeArguments, owner.valueArguments);
@@ -4368,6 +4868,7 @@ private:
     captureSourceDebug(SourceDebugBodyKind::Destructor, snapshot.source, *model,
                        body);
     output.program.destructors[index].body = std::move(body);
+    completeBody(MirBodyKind::Destructor, index + 1);
     currentReceiverType = enclosingReceiverType;
     currentReceiverAccess = enclosingReceiverAccess;
     currentSourceFunctionName = enclosingSourceFunctionName;
@@ -5877,14 +6378,21 @@ private:
     for (const Parameter &parameter : lambda.parameters()) {
       parameterBindings.push_back(lowerBinding(parameter, model, body));
     }
-    const auto enclosingResultRegion = std::exchange(activeResultRegion, 0);
-    body.roots = lowerStatements(lambda.body(), model, classArguments,
-                                 classValueArguments, body);
-    activeResultRegion = enclosingResultRegion;
-    currentSourceFunctionName = enclosingSourceFunctionName;
-    finalizeLifetimes(body, model);
-    ensurePlaceDomain(body);
-    captureSourceDebug(SourceDebugBodyKind::Lambda, &lambda, model, body);
+    if (info->kept) {
+      currentSourceFunctionName = enclosingSourceFunctionName;
+      // Semantics did not check the body, so nothing else can stand for it.
+      if (!bindApplicationLambda(id, *info->kept))
+        lifecycleValid = false;
+    } else {
+      const auto enclosingResultRegion = std::exchange(activeResultRegion, 0);
+      body.roots = lowerStatements(lambda.body(), model, classArguments,
+                                   classValueArguments, body);
+      activeResultRegion = enclosingResultRegion;
+      currentSourceFunctionName = enclosingSourceFunctionName;
+      finalizeLifetimes(body, model);
+      ensurePlaceDomain(body);
+      captureSourceDebug(SourceDebugBodyKind::Lambda, &lambda, model, body);
+    }
     std::vector<bool> captureRequiresActiveCleanup;
     captureRequiresActiveCleanup.reserve(info->captures.size());
     for (const LambdaCaptureInfo &capture : info->captures) {
@@ -5914,7 +6422,15 @@ private:
         .async = info->async,
         .returnBorrowParameters = info->returnBorrowParameters,
         .body = std::move(body),
+        .bodyOmitted = info->kept != nullptr,
     };
+    if (info->written)
+      output.program.lambdaChecks_.emplace(
+          id, std::make_shared<const LambdaInfo>(*info));
+    output.program.lambdas[id - 1].code =
+        info->kept ? info->kept->code
+                   : codeDigest(output.program.lambdas[id - 1].body);
+    completeBody(MirBodyKind::Lambda, id);
     if (info->async) {
       HirLambda &lowered = output.program.lambdas[id - 1];
       if (lowered.returnType.kind == SemanticType::Class &&
@@ -5926,6 +6442,20 @@ private:
       output.program.lambdas[id - 1].asyncCompletionTarget = completion;
     }
     return id;
+  }
+
+  // Two lambdas with the same digest are most likely the same code. It has no
+  // position, and nothing of a lambda in this one.
+  static std::uint64_t codeDigest(const HirBody &body) {
+    std::string text;
+    for (const auto &value : body.values) {
+      text += std::to_string(static_cast<unsigned>(value.kind));
+      text += ' ';
+      if (value.source)
+        text += expressionAnchorToken(*value.source).lexeme;
+      text += '\n';
+    }
+    return sourceTextDigest(text);
   }
 
   // The scheduler's completion hook, bound by trusted declaration identity.
@@ -6630,10 +7160,7 @@ private:
         targetClassArguments = owner.typeArguments;
         targetClassValueArguments = owner.valueArguments;
       }
-      if (const SemanticInstanceAnalysis *analysis =
-              ensureConstructorAnalysis(target)) {
-        defaultModel = &analysis->model;
-      }
+      defaultModel = &constructorDefaults(target);
     }
     for (const Expr *defaultArgument : construction.defaultArguments) {
       if (const std::optional<HirValueId> lowered = lowerDefaultArgument(
@@ -7594,10 +8121,7 @@ private:
         targetClassArguments = owner.typeArguments;
         targetClassValueArguments = owner.valueArguments;
       }
-      const SemanticInstanceAnalysis *targetAnalysis =
-          ensureConstructorAnalysis(target);
-      const SemanticModel &defaultModel =
-          targetAnalysis == nullptr ? *baseModel : targetAnalysis->model;
+      const SemanticModel &defaultModel = constructorDefaults(target);
       for (const Expr *defaultArgument : construction.defaultArguments) {
         const std::optional<HirValueId> lowered = lowerDefaultArgument(
             defaultArgument, defaultModel, targetClassArguments,
@@ -8497,6 +9021,7 @@ private:
                    .constant = model.findConstant(*raw),
                    .programConstantSubstitution =
                        model.isProgramConstantSubstitution(*raw),
+                   .declarationQuery = declarationQuery(model, *raw),
                    .receiver = receiver,
                    .functionTarget = functionItemTarget,
                    .nativeCallbackAdapter = nativeCallbackAdapter,
@@ -9008,10 +9533,8 @@ private:
             targetClassArguments = owner.typeArguments;
             targetClassValueArguments = owner.valueArguments;
           }
-          const SemanticInstanceAnalysis *targetAnalysis =
-              ensureFunctionAnalysis(*value.functionTarget);
           const SemanticModel &defaultModel =
-              targetAnalysis == nullptr ? *baseModel : targetAnalysis->model;
+              functionDefaults(*value.functionTarget);
           for (const Expr *defaultArgument : resolved->defaultArguments) {
             if (const std::optional<HirValueId> lowered = lowerDefaultArgument(
                     defaultArgument, defaultModel, targetClassArguments,
@@ -9209,10 +9732,7 @@ private:
             targetClassArguments = owner.typeArguments;
             targetClassValueArguments = owner.valueArguments;
           }
-          const SemanticInstanceAnalysis *targetAnalysis =
-              ensureConstructorAnalysis(target);
-          const SemanticModel &defaultModel =
-              targetAnalysis == nullptr ? *baseModel : targetAnalysis->model;
+          const SemanticModel &defaultModel = constructorDefaults(target);
           for (const Expr *defaultArgument : construction->defaultArguments) {
             if (const std::optional<HirValueId> lowered = lowerDefaultArgument(
                     defaultArgument, defaultModel, targetClassArguments,
@@ -9765,7 +10285,9 @@ private:
   HirExpressionCache *expressionCache = nullptr;
   LoweringReuse *reuse = nullptr;
   const SourceGraph *packageGraph;
+  std::unordered_set<SourceUnitId> verifiedUnits;
   const std::unordered_set<const FunctionDecl *> *packageSources;
+  const std::set<std::pair<std::string, std::size_t>> *packageSourcePlaces;
   bool packageConstructors = false;
   // While `inspected` is made.
   bool inspectsEveryBody = false;
@@ -9775,6 +10297,9 @@ private:
   bool recordWrittenUses = false;
   bool executableRootsOnly = false;
   bool recordDemands = false;
+  // What an instance's signature or a class's arguments name is being found,
+  // not demanded.
+  bool walksArguments = false;
   std::size_t demandRowLimit = HirDemandTrace::maxRows;
   HirDemandTrace::Phase demandPhase = HirDemandTrace::Phase::Executable;
   std::optional<DemandNode> demandParent;
@@ -9785,7 +10310,21 @@ private:
   bool incompleteDemands = false;
   std::unique_ptr<PackageInstanceKeys> packageKeys;
   std::optional<std::map<std::string, SymbolId>> packageRoots;
-  std::optional<std::map<std::string, SymbolId>> applicationRoots;
+  std::optional<ApplicationStorageNames> applicationNames;
+  // The instances that an edit asks for and that are not lowered yet.
+  struct RequestedInstances {
+    RequestedInstances(std::shared_ptr<const ApplicationInstanceRequests> table,
+                       DeclarationNames names)
+        : table(std::move(table)), names(std::move(names)) {}
+    std::shared_ptr<const ApplicationInstanceRequests> table;
+    DeclarationNames names;
+    std::vector<const ApplicationInstanceRequests::Row *> rows;
+    ClosureTypes closures;
+    // How many lambdas of the program `closures` knows.
+    std::size_t lambdas = 0;
+  };
+  std::optional<RequestedInstances> requested;
+  ApplicationStatics applicationStatics;
   bool omitLibraryOnlyBodies = false;
   std::unordered_set<SourceUnitId> trustedUnits;
   std::unordered_set<std::string> trustedSources;
@@ -9805,6 +10344,7 @@ private:
   const FunctionDecl *editedDeclaration = nullptr;
   const BlockStmt *replacementBody = nullptr;
   bool constantClosure = false;
+  bool asksTypeIdentity = false;
   bool proceduralClosure = false;
   std::size_t discoveryDepth = 0;
   std::optional<SourceSpan> discoverySite;
@@ -9851,6 +10391,9 @@ private:
   std::unordered_map<HirConstructorInstanceId,
                      std::unique_ptr<SemanticInstanceAnalysis>>
       constructorAnalyses;
+  // Those of which only the default arguments were needed.
+  std::unordered_map<std::size_t, std::unique_ptr<SemanticInstanceAnalysis>>
+      functionDefaultAnalyses, constructorDefaultAnalyses;
   std::unordered_set<const Stmt *> retainedSourceStatements;
   std::unordered_set<const Expr *> activeDefaultArguments;
   std::optional<SourceLocationLiteral> activeDefaultSourceLocation;

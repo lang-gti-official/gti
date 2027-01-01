@@ -242,6 +242,8 @@ std::string LoweredProgram::packageSymbol(MirBodyAddress address) const {
     return find(packageConstructors_);
   case MirBodyKind::Destructor:
     return find(packageDestructors_);
+  case MirBodyKind::Lambda:
+    return find(packageLambdas_);
   default:
     return {};
   }
@@ -261,18 +263,25 @@ std::uint64_t constructionSeal(const LoweredProgram &program) {
              << record->second;
   }
   for (const auto *rows :
-       {&program.packageConstructors(), &program.packageDestructors()}) {
+       {&program.packageConstructors(), &program.packageDestructors(),
+        &program.packageLambdas()}) {
     output << "package-lifecycle:" << rows->size();
     for (const auto &[id, symbol] : *rows)
       output << ':' << id << ':' << symbol;
   }
   for (const auto &[id, effects] : program.mir().checkedPackageDefinitions())
-    for (const auto &[root, mode] : effects)
-      output << "package-storage:" << id << ':' << root << ':' << unsigned(mode)
-             << ':'
-             << (program.compiledModuleStorage().contains(root)
-                     ? program.compiledModuleStorage().at(root)
+    for (const auto &row : effects) {
+      output << "package-storage:" << id << ':' << row.symbol << ':'
+             << unsigned(row.access) << ':' << row.destructiveTransfer << ':'
+             << (row.throughPointer ? "pointer:" : "")
+             << (row.initializer ? "initializer:" : "")
+             << (program.compiledModuleStorage().contains(row.symbol)
+                     ? program.compiledModuleStorage().at(row.symbol)
                      : "<unbound>");
+      for (const auto &part : row.parts)
+        output << '/' << unsigned(part.kind) << ':' << part.field << ':'
+               << part.constantIndex.value_or(0);
+    }
   const auto &ids = program.instanceIdentities();
   for (const auto *rows : {&ids.classes, &ids.functions, &ids.constructors,
                            &ids.destructors, &ids.lambdas}) {

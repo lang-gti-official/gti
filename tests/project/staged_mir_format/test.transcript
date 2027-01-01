@@ -1,3 +1,4 @@
 // Staged MIR preserves payload reference suppliers and mutable and consuming
 // receivers across edits. Older archives are refused and recomputed.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ python3 run.py "$GTI"

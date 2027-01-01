@@ -1,4 +1,7 @@
 // Reuse imported constant calls and structural results only with matching inputs and limits.
+// An edit can change a dependency that is compiled from source, and what a
+// saved constant ran is not recorded.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cd app
 $ gti run --verbose
 ? 27

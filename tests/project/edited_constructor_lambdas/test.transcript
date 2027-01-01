@@ -1,0 +1,23 @@
+// A lambda that a constructor makes is compared by itself, as one in a function
+// is. What it calls reads an embedded file, which nothing changes.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: hello
+stdout: started
+$ python3 edit.py src/main.gti "started" "ready"
+$ gti run --verbose
+stdout: ready
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "run(shared, directory.view());" "run(shared, directory.view()); run(shared, directory.view());"
+$ gti run --verbose
+stdout: ready
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "ready" "done"
+$ gti run --verbose
+stdout: done
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: equal a whole build

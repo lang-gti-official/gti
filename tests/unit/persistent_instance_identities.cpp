@@ -132,3 +132,43 @@ GTI_UNIT_TEST(persistent_instance_parameter_patterns) {
              ? 0
              : 1;
 }
+
+// The lambdas of an edited body, by a digest of their code.
+GTI_UNIT_TEST(kept_lambda_names) {
+  using Numbers = std::vector<std::size_t>;
+  using Row = lang::LambdaNames::Row;
+  const auto keep = [](std::vector<Row> before,
+                       std::vector<std::uint64_t> now) {
+    return lang::keepLambdaNames(before, now);
+  };
+  constexpr std::uint64_t a = 11, b = 12, c = 13, x = 21, y = 22;
+  const std::vector<Row> last{{a, 1}, {b, 2}, {c, 3}};
+  const std::vector<std::pair<std::vector<std::uint64_t>, Numbers>> edits{
+      {{a, b, c}, {1, 2, 3}},
+      // Added, removed, moved and edited.
+      {{x, a, b, c}, {4, 1, 2, 3}},
+      {{a, x, y, b, c}, {1, 4, 5, 2, 3}},
+      {{b, c}, {2, 3}},
+      {{c, a, b}, {3, 1, 2}},
+      {{a, x, c}, {1, 2, 3}},
+      {{x, b, c}, {1, 2, 3}},
+      // The first is gone and the last edited, and the reverse.
+      {{b, x}, {2, 3}},
+      {{x, b}, {1, 2}},
+      {{x, y, b, c}, {1, 4, 2, 3}},
+      {{}, {}},
+  };
+  for (const auto &[now, numbers] : edits)
+    if (keep(last, now) != numbers) {
+      std::cerr << "An edited body's lambdas were renamed.\n";
+      return 1;
+    }
+  // Equal code has distinct names, and a number is not given out twice.
+  if (keep({{a, 4}, {a, 1}, {b, 2}}, {a, x, a, a, b}) !=
+          Numbers{4, 5, 1, 6, 2} ||
+      keep({}, {a, b}) != Numbers{1, 2}) {
+    std::cerr << "Two lambdas share a name.\n";
+    return 1;
+  }
+  return 0;
+}

@@ -1,0 +1,27 @@
+import std.string;
+
+class Label {
+  int before;
+  std::string_view text;
+
+public:
+  Label(int before, std::string_view text) : before(before), text(text) {}
+  int size() { return this.before + int(this.text.size()); }
+};
+
+class Framed {
+  Label label;
+
+public:
+  Framed(Label label) : label(label) {}
+  int size() { return this.label.size(); }
+};
+
+int measure(int extra) {
+  mut std::string name{"four"};
+  Label label{1, name.view()};
+  Framed framed{label};
+  return framed.size() + label.size() + extra;
+}
+
+int main() { return measure(2); }

@@ -1,2 +1,3 @@
 // No record of a native build answers for the interpreter, and what answers for the native engine starts no worker.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ python3 check.py "$GTI" records aot

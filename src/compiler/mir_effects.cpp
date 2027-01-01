@@ -1339,6 +1339,45 @@ bool isMirStructuralValueDrop(const MirProgram &program,
                                   MirStructuralValueOperation::Drop);
 }
 
+// Every function and lambda whose pointer the program forms: what a function
+// pointer can call. A pointer holds no captures, so nothing else can be one.
+void mir_detail::addressTakenTargets(const MirProgram &program,
+                                     std::vector<MirBodyAddress> &addresses) {
+  const auto scan = [&](const MirBody &body) {
+    for (const auto &block : body.blocks)
+      for (const auto &instruction : block.instructions) {
+        if (instruction.tombstone)
+          continue;
+        if (instruction.functionPointerFunctionTarget)
+          addresses.push_back(
+              {.kind = MirBodyKind::Function,
+               .owner = static_cast<std::size_t>(
+                   *instruction.functionPointerFunctionTarget)});
+        if (instruction.functionPointerLambdaTarget)
+          addresses.push_back({.kind = MirBodyKind::Lambda,
+                               .owner = static_cast<std::size_t>(
+                                   *instruction.functionPointerLambdaTarget)});
+      }
+  };
+  for (const auto &instance : program.functionInstances())
+    scan(instance.body);
+  for (const auto &instance : program.constructorInstances())
+    scan(instance.body);
+  for (const auto &instance : program.destructorInstances())
+    scan(instance.body);
+  for (const auto &instance : program.lambdaInstances())
+    scan(instance.body);
+  // Those whose address omitted code of an edited application takes.
+  for (const auto id : program.assumedPointerTargets().functions)
+    if (std::ranges::find(addresses, MirBodyAddress{MirBodyKind::Function,
+                                                    id}) == addresses.end())
+      addresses.push_back({.kind = MirBodyKind::Function, .owner = id});
+  for (const auto id : program.assumedPointerTargets().lambdas)
+    if (std::ranges::find(addresses, MirBodyAddress{MirBodyKind::Lambda, id}) ==
+        addresses.end())
+      addresses.push_back({.kind = MirBodyKind::Lambda, .owner = id});
+}
+
 namespace {
 
 [[nodiscard]] MirEffectTraits finishInstructionEffects(
@@ -1595,7 +1634,10 @@ summaryForAddress(const MirProgram &program, MirBodyAddress address) {
   }
   case MirBodyKind::Lambda: {
     const MirLambdaInstance *instance = program.findLambda(address.owner);
-    return instance == nullptr ? nullptr : &instance->effectSummary;
+    return instance != nullptr &&
+                   instance->definitionKind == MirDefinitionKind::Source
+               ? &instance->effectSummary
+               : nullptr;
   }
   case MirBodyKind::Module:
   case MirBodyKind::FieldInitializers:
@@ -1966,8 +2008,7 @@ exactWholeObjectVirtualTarget(const MirProgram &program, const MirBody &body,
     // member lookup. This proof does not remap a different override's borrow,
     // callable, field-publication or result contract onto the original call.
     if (!final || final->id != selected->id || final->pureVirtual ||
-        final->definitionKind != MirDefinitionKind::Source ||
-        (target && target != final))
+        !program.definedFunction(*final) || (target && target != final))
       return nullptr;
     target = final;
   }
@@ -1998,41 +2039,6 @@ exactWholeObjectVirtualTarget(const MirProgram &program, const MirBody &body,
     traits.reorderable = false;
   }
   return traits;
-}
-
-// Every function and lambda whose pointer the program forms: what a function
-// pointer can call. A pointer holds no captures, so nothing else can be one.
-void addressTakenTargets(const MirProgram &program,
-                         std::vector<MirBodyAddress> &addresses) {
-  const auto scan = [&](const MirBody &body) {
-    for (const auto &block : body.blocks)
-      for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone)
-          continue;
-        if (instruction.functionPointerFunctionTarget)
-          addresses.push_back(
-              {.kind = MirBodyKind::Function,
-               .owner = static_cast<std::size_t>(
-                   *instruction.functionPointerFunctionTarget)});
-        if (instruction.functionPointerLambdaTarget)
-          addresses.push_back({.kind = MirBodyKind::Lambda,
-                               .owner = static_cast<std::size_t>(
-                                   *instruction.functionPointerLambdaTarget)});
-      }
-  };
-  for (const auto &instance : program.functionInstances())
-    scan(instance.body);
-  for (const auto &instance : program.constructorInstances())
-    scan(instance.body);
-  for (const auto &instance : program.destructorInstances())
-    scan(instance.body);
-  for (const auto &instance : program.lambdaInstances())
-    scan(instance.body);
-  // Those whose address omitted code of an edited application takes.
-  for (const auto id : program.assumedPointerTargets().functions)
-    if (std::ranges::find(addresses, MirBodyAddress{MirBodyKind::Function,
-                                                    id}) == addresses.end())
-      addresses.push_back({.kind = MirBodyKind::Function, .owner = id});
 }
 
 [[nodiscard]] ExactTargets exactTargets(
@@ -2079,21 +2085,15 @@ void addressTakenTargets(const MirProgram &program,
     // Whatever the pointer selects runs here, with all of its effects.
     if (pointerTargets) {
       if (!*pointerTargets)
-        addressTakenTargets(program, pointerTargets->emplace());
+        mir_detail::addressTakenTargets(program, pointerTargets->emplace());
       result.addresses = **pointerTargets;
     } else {
-      addressTakenTargets(program, result.addresses);
+      mir_detail::addressTakenTargets(program, result.addresses);
     }
-    // Omitted lambdas have no bodyless declaration carrying their effects.
-    // Keep known edges, but never infer a closed set from the partial MIR.
-    const auto &assumed = program.assumedPointerTargets();
+    // Keep the known edges of an edited program, but never infer a closed set
+    // from them.
     result.boundary =
-        result.addresses.empty() || assumed.missingLambda ||
-        std::ranges::any_of(assumed.lambdas, [&](auto id) {
-          return std::ranges::find(result.addresses,
-                                   MirBodyAddress{MirBodyKind::Lambda, id}) ==
-                 result.addresses.end();
-        });
+        result.addresses.empty() || program.assumedPointerTargets().omitted;
   } else if (instruction.kind == MirInstructionKind::Call &&
              (instruction.intrinsic != IntrinsicKind::None ||
               instruction.synchronization.kind !=
@@ -3102,7 +3102,8 @@ deriveMirProgramEffectSummaries(const MirProgram &program) {
          .body = &instance.body,
          .parameterCount = instance.parameterTypes.size(),
          .hasReceiver = !instance.captureTypes.empty(),
-         .exactDefinition = true});
+         .exactDefinition =
+             instance.definitionKind == MirDefinitionKind::Source});
   }
 
   for (const auto &storage : program.threadLocalStorage())

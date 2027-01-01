@@ -134,6 +134,8 @@ struct LlvmBaseDefinitions {
   std::map<std::pair<MirBodyKind, std::size_t>, std::string> bodies;
   // Mutable storage. Everything else in a module may be duplicated.
   std::set<std::string> state;
+  // The symbols of static storage that a package's object defines too.
+  std::map<SymbolId, std::string> shared;
   std::vector<LlvmStorage> storage;
   // The polymorphic classes whose objects the program allocates. Only their
   // dispatch tables have a cleanup.
@@ -142,19 +144,40 @@ struct LlvmBaseDefinitions {
   bool runsTasks = false;
 };
 
-// Emit only the replaced bodies, and the bodies `base` does not define.
+// Emit only the replaced bodies, and the bodies `base` does not define. The
+// first object has failure tables, and each other one a single body: a later
+// edit can replace that and keep the rest.
 struct LlvmReplacement {
   const LlvmBaseDefinitions *base = nullptr;
   std::set<std::pair<MirBodyKind, std::size_t>> bodies;
-  // `base`'s failure locations, and where its source lines have moved.
+  // `base`'s failure locations, whether its own table is out of date, and where
+  // source lines have moved since.
   const FailureTable *failures = nullptr;
+  bool movedBefore = false;
   std::vector<MovedSource> moved;
+  // The failures of earlier edits, by symbol, and the symbol for these.
+  std::vector<std::pair<std::string, const FailureTable *>> layers;
+  std::string layer;
+  // The symbols for bodies that `base` does not define.
+  std::map<std::pair<MirBodyKind, std::size_t>, std::string> names;
+  // Filled with the body that each object after the first defines.
+  std::vector<std::string> *symbols = nullptr;
   // The symbols of program storage, and those that `base` has for it.
   std::map<SymbolId, SymbolId> storage;
+  // Of those, what this defines: storage that `base` does not have, or has with
+  // other contents. The second overrides it. `data` is filled with the names.
+  std::set<SymbolId> defined;
+  std::set<std::string> *data = nullptr;
   // The polymorphic classes in `base` whose tables have a cleanup, or do not.
   std::set<HirClassInstanceId> owned;
   std::set<HirClassInstanceId> unowned;
+  // Filled with those that the replaced bodies allocate.
+  std::set<HirClassInstanceId> *allocated = nullptr;
   bool baseRunsTasks = false;
+  // The names of bodies that `base` checked but did not compile start with
+  // this. If the replaced bodies need any, compilation fails and lists them.
+  static constexpr std::string_view uncompiled = "gti.uncompiled.";
+  std::vector<std::string> *missing = nullptr;
 
   [[nodiscard]] bool emits(MirBodyAddress address) const {
     const std::pair key(address.kind, address.owner);

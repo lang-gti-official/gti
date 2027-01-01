@@ -1,0 +1,26 @@
+#define WIDE
+import std.string;
+
+#ifdef WIDE
+class Picked {
+  int64_t handle;
+
+public:
+  Picked(int64_t handle) : handle(handle) {}
+  std::string copy() { return std::string("path"); }
+#ifdef NARROW
+  int size() { return 1; }
+#else
+  int size() { return 4; }
+#endif
+};
+int width() { return 64; }
+#else
+int width() { return 32; }
+#endif
+int after() { return 0; }
+
+int main() {
+  mut Picked picked{1};
+  return int(picked.copy().size()) - picked.size() + width() - 64 + after();
+}

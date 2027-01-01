@@ -5395,8 +5395,7 @@ FunctionAbi Bodies::signature(MirBodyAddress address) {
   if (address.kind == MirBodyKind::Lambda) {
     const auto &target = *program.findLambda(address.owner);
     return session.abi().gti(target.returnType, target.parameterTypes,
-                             !target.body.failureRecords.empty(),
-                             !target.captureTypes.empty());
+                             target.mayRaise(), !target.captureTypes.empty());
   }
   const auto &body = *findMirBody(program, address);
   return session.abi().gti(body.returnType, {},
@@ -5860,8 +5859,12 @@ void Bodies::lower(const LlvmAdmissionPlan &admission) {
     noteInlineCallees(lambda.async);
   for (auto address : emitted)
     body(address);
-  if (session.options().replacement)
+  if (session.options().replacement) {
+    if (session.module().getNamedGlobal(asyncReportPlaceholder))
+      throw BackendUnsupportedError(
+          "edited body needs the program's await locations");
     return;
+  }
   for (const auto &binding : session.program().compiledScalarBindings()) {
     if (binding.imported)
       continue;

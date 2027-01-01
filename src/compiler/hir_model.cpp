@@ -1390,7 +1390,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
         (instance.source == nullptr) != instance.generatedDefault)
       result.errors.emplace_back(
           "constructor source identity disagrees with its generated status");
-    if (!instance.generatedDefault)
+    if (!instance.generatedDefault || instance.bodyOmitted)
       continue;
     const auto *owner =
         instance.owner != 0 && instance.owner <= program.classInstances().size()
@@ -1744,8 +1744,10 @@ verifyHirProgramPlans(const SemanticModel &semantics,
   // instance arguments. Every incoming context must agree; a target ID or
   // an inferred result type cannot supply a missing or conflicting context.
   std::vector<const HirBody *> contextNodes = constructionBodies;
+  // One that is only declared has no body, and its creator is not here.
   for (const auto &lambda : program.lambdaInstances())
-    contextNodes.push_back(&lambda.body);
+    if (lambda.source || !lambda.bodyOmitted)
+      contextNodes.push_back(&lambda.body);
   std::unordered_map<const HirBody *, std::vector<const HirBody *>>
       contextEdges;
   std::unordered_map<const HirBody *, std::size_t> incomingContexts;

@@ -48,6 +48,8 @@ struct Node {
   bool conditionalEffects = false;
   bool consumerCallback = false;
   bool requiresSourceForCallbackStorage = false;
+  bool callsThroughPointer = false;
+  std::set<SymbolId> initializes;
 };
 
 bool sourceBody(const MirProgram &program, MirBodyAddress address) {
@@ -60,6 +62,9 @@ bool sourceBody(const MirProgram &program, MirBodyAddress address) {
            MirDefinitionKind::Source;
   case MirBodyKind::Destructor:
     return program.findDestructorInstance(address.owner)->definitionKind ==
+           MirDefinitionKind::Source;
+  case MirBodyKind::Lambda:
+    return program.findLambda(address.owner)->definitionKind ==
            MirDefinitionKind::Source;
   default:
     return true;
@@ -217,6 +222,22 @@ std::set<MirInstructionId> inertDrops(const MirBody &body) {
   return result;
 }
 
+// A checked definition that this program does not hold.
+bool importedBody(const MirProgram &program, MirBodyAddress body) {
+  switch (body.kind) {
+  case MirBodyKind::Function:
+    return program.checkedPackageDefinition(body.owner);
+  case MirBodyKind::Constructor:
+    return program.packageConstructor(body.owner) != nullptr;
+  case MirBodyKind::Destructor:
+    return program.packageDestructor(body.owner);
+  case MirBodyKind::Lambda:
+    return program.packageLambda(body.owner);
+  default:
+    return false;
+  }
+}
+
 bool certifiedDirectCall(const MirProgram &program,
                          const MirInstruction &instruction) {
   return instruction.kind == MirInstructionKind::Call &&
@@ -262,16 +283,6 @@ bool representedForStorageExport(const MirInstruction &instruction) {
 bool unknownSourceInvocation(const MirProgram &program, const MirBody &body,
                              const MirInstruction &instruction,
                              const MirInvocationTargets &targets) {
-  if (targets.boundary &&
-      instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke &&
-      !program.assumedPointerTargets().empty()) {
-    // The ordinary call graph keeps its boundary. For ambient storage only,
-    // absent dependency lambdas can contribute the verified empty set.
-    // Named targets must still be present, and all visible edges are visited.
-    const auto &assumed = program.assumedPointerTargets();
-    return assumed.incomplete || !assumed.pointerLambdasStorageFree ||
-           (!assumed.missingLambda && assumed.lambdas.empty());
-  }
   if (!targets.boundary || certifiedDirectCall(program, instruction))
     return false;
   if (instruction.nativeCalleeType || instruction.nativeCallbackAdapter)
@@ -304,10 +315,21 @@ bool unknownSourceInvocation(const MirProgram &program, const MirBody &body,
   // unproven Construct must not hide a possible GTI persistent write.
   if (instruction.kind == MirInstructionKind::InitializeBase)
     return false;
-  // A package exports no constructor that touches persistent storage.
+  // What a constructor defined elsewhere touches is known.
   if (instruction.kind == MirInstructionKind::Construct)
     return !instruction.constructorTarget ||
            !program.packageConstructor(*instruction.constructorTarget);
+  // So is what such a lambda does.
+  if (instruction.kind == MirInstructionKind::Call && instruction.lambdaTarget)
+    return !program.packageLambda(*instruction.lambdaTarget);
+  // So is what a virtual call on a whole object reaches.
+  if (instruction.kind == MirInstructionKind::Call &&
+      instruction.dispatch == CallDispatch::Virtual &&
+      !targets.addresses.empty() &&
+      std::ranges::all_of(targets.addresses, [&](const auto target) {
+        return importedBody(program, target);
+      }))
+    return false;
   return instruction.kind == MirInstructionKind::Call &&
          instruction.intrinsic == IntrinsicKind::None &&
          instruction.synchronization.kind == SynchronizationOperationKind::None;
@@ -381,6 +403,8 @@ void requireClassInventory(
   }
   const auto local = [&](std::size_t index) {
     const auto &node = nodes[index];
+    if (node.address.owner == 0 && node.body->blocks.empty())
+      return false; // Not of the program.
     // A checked package definition is a leaf the producer has closed.
     if (node.address.kind == MirBodyKind::Function &&
         program.checkedPackageDefinition(node.address.owner))
@@ -449,48 +473,6 @@ void requireClassInventory(
       nodes[index].requiresClassInventory = true;
 }
 
-std::optional<std::vector<MirBodyAddress>>
-storageFreePointerClosure(const MirProgram &program,
-                          const std::vector<Node> &nodes,
-                          const std::map<AddressKey, std::size_t> &indices) {
-  std::vector<bool> visited(nodes.size());
-  std::vector<std::size_t> pending;
-  const auto enqueue = [&](std::size_t index) {
-    if (!visited[index]) {
-      visited[index] = true;
-      pending.push_back(index);
-    }
-  };
-  for (const auto address : enumerateMirBodyAddresses(program)) {
-    const auto *body = findMirBody(program, address);
-    if (!body)
-      continue;
-    // Match indirect target discovery, including formations in unreachable
-    // blocks. Only tombstones have left the target inventory.
-    for (const auto &block : body->blocks)
-      for (const auto &instruction : block.instructions) {
-        if (instruction.tombstone || !instruction.functionPointerLambdaTarget)
-          continue;
-        const auto found = indices.find(
-            {MirBodyKind::Lambda, *instruction.functionPointerLambdaTarget});
-        if (found == indices.end())
-          return std::nullopt;
-        enqueue(found->second);
-      }
-  }
-  std::vector<MirBodyAddress> closure;
-  for (std::size_t next = 0; next < pending.size(); ++next) {
-    const auto &node = nodes[pending[next]];
-    if (node.unknown || node.conditionalEffects || !node.summary.empty())
-      return std::nullopt;
-    closure.push_back(node.address);
-    for (const auto &invocation : node.invocations)
-      for (const auto target : invocation.targets)
-        enqueue(target);
-  }
-  return closure;
-}
-
 enum class StorageExport { Closed, Application, NativePackage };
 
 // With `findings`, every rejected invocation is collected (the audit form);
@@ -506,10 +488,12 @@ MirVerificationResult analyzePersistentStorageEffects(
     persistent.push_back(step.symbol);
   for (const auto &storage : program.threadLocalStorage())
     persistent.push_back(storage.symbol);
+  for (const auto &storage : program.omittedStatics())
+    persistent.push_back(storage.symbol);
   std::sort(persistent.begin(), persistent.end());
   persistent.erase(std::unique(persistent.begin(), persistent.end()),
                    persistent.end());
-  if (persistent.empty() && !exports &&
+  if (persistent.empty() && !exports && program.lifecycleStorage().empty() &&
       std::ranges::none_of(program.checkedPackageDefinitions(),
                            [](const auto &row) { return !row.second.empty(); }))
     return {};
@@ -537,30 +521,124 @@ MirVerificationResult analyzePersistentStorageEffects(
   // A checked definition is a leaf in this graph. The producer already
   // closed its transitive accesses. Keep those accesses attached to the
   // invocation, so the usual CFG loan checker sees them at the call site.
-  for (const auto &[id, effects] : program.checkedPackageDefinitions()) {
-    if (effects.empty())
-      continue;
-    const auto *fn = program.findFunctionInstance(id);
-    MirBodyAddress address{MirBodyKind::Function, id};
-    if (!fn || fn->definitionKind != MirDefinitionKind::Declaration ||
-        program.importedWithoutAmbientStorage(id) ||
-        !indices.emplace(key(address), nodes.size()).second)
-      return mir_detail::verificationFailure(
-          program.module(), 0, "invalid package storage definition");
-    Node leaf{.address = address, .body = &fn->body};
-    for (auto [symbol, access] : effects) {
-      if (!symbol) {
+  std::vector<std::pair<MirBodyAddress, const std::vector<HirStorageAccess> *>>
+      imports;
+  // What the record of a body says that it accesses. The node of all calls
+  // through a pointer follows those of the imports.
+  std::vector<std::size_t> throughPointer;
+  const auto known = [&](Node &leaf,
+                         const std::vector<HirStorageAccess> &effects) {
+    for (const auto &effect : effects) {
+      if (effect.throughPointer) {
+        throughPointer.push_back(nodes.size());
+        continue;
+      }
+      if (!effect.symbol) {
         leaf.unknown = true;
         leaf.invocations.push_back({.unknown = true});
         continue;
       }
-      if (!isPersistent(symbol))
-        return mir_detail::verificationFailure(program.module(), 0,
-                                               "absent imported storage root");
-      leaf.direct.push_back({.symbol = symbol, .access = access});
+      if (!isPersistent(effect.symbol))
+        return false;
+      if (effect.initializer) {
+        const auto found = indices.find(
+            key({MirBodyKind::ThreadLocalInitializer, effect.symbol}));
+        if (found == indices.end())
+          return false;
+        leaf.invocations.push_back(
+            {.initializerGuard = effect.symbol, .targets = {found->second}});
+        continue;
+      }
+      MirPersistentStorageAccess row{.symbol = effect.symbol,
+                                     .access = effect.access,
+                                     .destructiveTransfer =
+                                         effect.destructiveTransfer};
+      for (const auto &part : effect.parts)
+        row.projections.push_back({.kind = part.kind,
+                                   .field = part.field,
+                                   .constantIndex = part.constantIndex});
+      mergeAccess(leaf.direct, std::move(row));
     }
     leaf.summary = leaf.direct;
+    return true;
+  };
+  for (const auto &[id, effects] : program.checkedPackageDefinitions()) {
+    if (effects.empty())
+      continue;
+    const auto *fn = program.findFunctionInstance(id);
+    if (!fn || fn->definitionKind != MirDefinitionKind::Declaration ||
+        program.importedWithoutAmbientStorage(id))
+      return mir_detail::verificationFailure(
+          program.module(), 0, "invalid package storage definition");
+    imports.push_back({{MirBodyKind::Function, id}, &effects});
+  }
+  for (const auto &[body, effects] : program.lifecycleStorage()) {
+    const auto [kind, id] = body;
+    if (!importedBody(program, {kind, id}))
+      return mir_detail::verificationFailure(
+          program.module(), 0, "invalid package storage definition");
+    imports.push_back({{kind, id}, &effects});
+  }
+  const MirBody noBody;
+  for (const auto &storage : program.omittedStatics())
+    if (storage.initializer)
+      imports.push_back({{MirBodyKind::ThreadLocalInitializer, storage.symbol},
+                         &*storage.initializer});
+  // One initializer can be the first to use another's storage.
+  std::ranges::stable_partition(imports, [](const auto &row) {
+    return row.first.kind == MirBodyKind::ThreadLocalInitializer;
+  });
+  for (std::size_t at = 0; at < imports.size(); ++at)
+    if (imports[at].first.kind == MirBodyKind::ThreadLocalInitializer)
+      indices.emplace(key(imports[at].first), nodes.size() + at);
+  for (const auto &[address, effects] : imports) {
+    if (const auto [at, unique] = indices.emplace(key(address), nodes.size());
+        !unique && at->second != nodes.size())
+      return mir_detail::verificationFailure(
+          program.module(), 0, "invalid package storage definition");
+    const bool omitted = address.kind == MirBodyKind::ThreadLocalInitializer;
+    Node leaf{.address = address,
+              .body = omitted ? &noBody : findMirBody(program, address)};
+    if (!known(leaf, *effects))
+      return mir_detail::verificationFailure(program.module(), 0,
+                                             "absent imported storage root");
     nodes.push_back(std::move(leaf));
+  }
+  // A call through a pointer can access whatever any address-taken body can:
+  // those of this program, and those that an edited one omits. The record of an
+  // application's body says only that it makes such a call, because the next
+  // build can have other targets. It says the same of the thread-local storage
+  // that it may initialize, because a check asks whether that is new.
+  const bool symbolic = exports && exportKind == StorageExport::Application;
+  const std::size_t pointerCall = nodes.size();
+  {
+    Node call{.body = &noBody};
+    const auto &assumed = program.assumedPointerTargets();
+    if (!known(call, assumed.storage))
+      return mir_detail::verificationFailure(program.module(), 0,
+                                             "absent imported storage root");
+    std::vector<MirBodyAddress> targets;
+    mir_detail::addressTakenTargets(program, targets);
+    // One without a body or accesses here is a native function, or a definition
+    // that is known to have none.
+    const auto silent = [&](MirBodyAddress address) {
+      const auto *function = address.kind == MirBodyKind::Function
+                                 ? program.findFunctionInstance(address.owner)
+                                 : nullptr;
+      if (address.kind == MirBodyKind::Lambda)
+        return program.packageLambda(address.owner) != nullptr;
+      return function && (function->linkage == LanguageLinkage::C ||
+                          program.checkedPackageDefinition(function->id) ||
+                          program.importedWithoutAmbientStorage(function->id));
+    };
+    Invocation any;
+    for (const auto address : targets)
+      if (const auto found = indices.find(key(address)); found != indices.end())
+        any.targets.push_back(found->second);
+      else if (!silent(address))
+        call.unknown = any.unknown = true;
+    call.invocations.push_back(std::move(any));
+    nodes.push_back(std::move(call));
   }
   // A package or an incremental build can introduce implementations that
   // were absent here. Propagate that proof dependency through the same
@@ -568,9 +646,12 @@ MirVerificationResult analyzePersistentStorageEffects(
   const bool checkInventory = exports && exportKind != StorageExport::Closed;
   std::vector<std::pair<std::size_t, std::size_t>> adapterEdges;
   mir_detail::MirInvocationQueries invocations(program);
-  for (auto &node : nodes) {
-    if (node.address.kind == MirBodyKind::Function &&
-        program.checkedPackageDefinition(node.address.owner))
+  for (const auto index : throughPointer)
+    if (index != pointerCall)
+      nodes[index].invocations.push_back({.targets = {pointerCall}});
+  for (std::size_t index = 0; index < pointerCall; ++index) {
+    auto &node = nodes[index];
+    if (node.body == &noBody || importedBody(program, node.address))
       continue;
     // Without a persistent symbol place there can be no canonical direct
     // access to that storage. Calls are still closed below for every body.
@@ -676,12 +757,12 @@ MirVerificationResult analyzePersistentStorageEffects(
                 add(MirBodyKind::Lambda, *task->lambdaTarget);
             }
         }
-        const auto targets = invocations.targets(*node.body, instruction);
+        const bool invokesPointer =
+            instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke;
+        auto targets = invocations.targets(*node.body, instruction);
         // The producer's address-taken targets do not bound a consumer's
         // callback. Keep known edges and assume any ambient access here.
-        const bool consumerCallback =
-            nativePackage &&
-            instruction.intrinsic == IntrinsicKind::FunctionPointerInvoke;
+        const bool consumerCallback = nativePackage && invokesPointer;
         node.consumerCallback |= consumerCallback;
         Invocation invocation{
             .block = block.id,
@@ -691,8 +772,9 @@ MirVerificationResult analyzePersistentStorageEffects(
                     ? instruction.threadLocalStorage
                     : 0,
             .unknown = consumerCallback ||
-                       unknownSourceInvocation(program, *node.body, instruction,
-                                               targets) ||
+                       (!invokesPointer &&
+                        unknownSourceInvocation(program, *node.body,
+                                                instruction, targets)) ||
                        suspensionReports.contains(instruction.id)};
         const bool certified = certifiedDirectCall(program, instruction);
         if (certified &&
@@ -712,6 +794,10 @@ MirVerificationResult analyzePersistentStorageEffects(
         if (closedExport && !certified &&
             (targets.boundary || !representedForStorageExport(instruction)))
           invocation.unknown = true;
+        if (invokesPointer) {
+          invocation.targets.push_back(pointerCall);
+          targets.addresses.clear();
+        }
         for (const auto address : targets.addresses) {
           const auto found = indices.find(key(address));
           if (found != indices.end()) {
@@ -732,7 +818,12 @@ MirVerificationResult analyzePersistentStorageEffects(
   for (std::size_t caller = 0; caller < nodes.size(); ++caller)
     for (const auto &invocation : nodes[caller].invocations)
       for (const auto target : invocation.targets)
-        nodes[target].callers.push_back(caller);
+        if (symbolic && target == pointerCall)
+          nodes[caller].callsThroughPointer = true;
+        else if (symbolic && invocation.initializerGuard)
+          nodes[caller].initializes.insert(invocation.initializerGuard);
+        else
+          nodes[target].callers.push_back(caller);
   // One entry per distinct caller: a body with many invocations of the same
   // callee (a long sequence of formatted writes, say) must not be merged into
   // once per invocation on every closure step (issue #247).
@@ -762,6 +853,14 @@ MirVerificationResult analyzePersistentStorageEffects(
         nodes[caller].consumerCallback = true;
         changed = true;
       }
+      if (nodes[target].callsThroughPointer &&
+          !nodes[caller].callsThroughPointer) {
+        nodes[caller].callsThroughPointer = true;
+        changed = true;
+      }
+      if (caller != target)
+        for (const auto symbol : nodes[target].initializes)
+          changed |= nodes[caller].initializes.insert(symbol).second;
       // Recursive self-edges must not mutate a vector while iterating it.
       if (caller != target)
         for (const auto &access : nodes[target].summary)
@@ -776,11 +875,12 @@ MirVerificationResult analyzePersistentStorageEffects(
   const auto hasEffects = [&](const Invocation &invocation) {
     return invocation.unknown ||
            std::ranges::any_of(invocation.targets, [&](auto target) {
-             return nodes[target].unknown || !nodes[target].summary.empty();
+             return nodes[target].unknown || !nodes[target].summary.empty() ||
+                    nodes[target].callsThroughPointer;
            });
   };
   const auto emitSummaries = [&] {
-    if (!program.threadLocalStorage().empty()) {
+    if (!symbolic && !program.threadLocalStorage().empty()) {
       // The loan checker skips a ready TLS initializer at each invocation,
       // whereas an exported summary unions all paths. Seed only guards
       // whose target closure contributes a known or unknown effect.
@@ -804,19 +904,12 @@ MirVerificationResult analyzePersistentStorageEffects(
     if (checkInventory)
       requireClassInventory(nodes, adapterEdges, indices, program,
                             carrierAnalysis, wanted);
-    if (exportKind == StorageExport::Application && !wanted &&
-        program.assumedPointerTargets().empty())
-      exports->storageFreePointerClosure =
-          storageFreePointerClosure(program, nodes, indices);
     exports->functions.resize(program.functionInstances().size());
     exports->constructors.resize(program.constructorInstances().size());
     exports->destructors.resize(program.destructorInstances().size());
     if (checkInventory)
       exports->lambdas.resize(program.lambdaInstances().size());
     for (auto &node : nodes) {
-      if (wanted && !node.unknown && !node.conditionalEffects &&
-          node.summary.empty())
-        exports->storageFreeBodies.push_back(node.address);
       auto *rows =
           node.address.kind == MirBodyKind::Function ? &exports->functions
           : node.address.kind == MirBodyKind::Constructor
@@ -824,14 +917,22 @@ MirVerificationResult analyzePersistentStorageEffects(
           : node.address.kind == MirBodyKind::Lambda     ? &exports->lambdas
           : node.address.kind == MirBodyKind::Destructor ? &exports->destructors
                                                          : nullptr;
-      if (rows && node.address.owner && node.address.owner <= rows->size())
-        (*rows)[node.address.owner - 1] = {
-            .accesses = std::move(node.summary),
-            .unknown = node.unknown,
-            .requiresClassInventory = node.requiresClassInventory,
-            .conditionalEffects = node.conditionalEffects,
-            .requiresSourceForCallbackStorage =
-                node.requiresSourceForCallbackStorage};
+      auto *row =
+          rows && node.address.owner && node.address.owner <= rows->size()
+              ? &(*rows)[node.address.owner - 1]
+          : node.address.kind == MirBodyKind::ThreadLocalInitializer &&
+                  node.body != &noBody
+              ? &exports->threadLocals[node.address.owner]
+              : nullptr;
+      if (row)
+        *row = {.accesses = std::move(node.summary),
+                .unknown = node.unknown,
+                .requiresClassInventory = node.requiresClassInventory,
+                .conditionalEffects = node.conditionalEffects,
+                .callsThroughPointer = node.callsThroughPointer,
+                .initializes = std::move(node.initializes),
+                .requiresSourceForCallbackStorage =
+                    node.requiresSourceForCallbackStorage};
     }
   };
   if (exports && !nativePackage) {

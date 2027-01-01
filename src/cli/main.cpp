@@ -2863,6 +2863,8 @@ int reportBuildResult(const lang::driver::ExecutableBuildResult &result,
     }
     if (!result.cache.edit.empty())
       std::cerr << "; " << result.cache.edit;
+    if (!result.cache.redone.empty())
+      std::cerr << "; " << result.cache.redone;
     if (result.cache.codegenUnits)
       std::cerr << "; reused " << result.cache.reusedCodegenUnits << "/"
                 << result.cache.codegenUnits << " LLVM code generation units";
@@ -4043,6 +4045,11 @@ int runProjectAttempt(
   lang::driver::ProjectBuildOverrides overrides;
   overrides.automaticLibraries = options.command != ProjectCommand::Check &&
                                  !options.emitMir && !options.buildReport;
+  // The variable builds a package on this machine by itself first, as a fetched
+  // one is, so that tests of prebuilt packages need no registry.
+  overrides.editableLibrariesFromSource =
+      options.incremental.value_or(!options.codegenUnits) &&
+      !std::getenv("GTI_PREBUILD_LOCAL_PACKAGES");
   overrides.sourceOnlyLibraries = sourceOnlyLibraries;
   overrides.optimization = options.optimization;
   overrides.cppStandard = options.standard;

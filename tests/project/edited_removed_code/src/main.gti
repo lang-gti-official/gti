@@ -1,0 +1,15 @@
+T same<T>(T value) {
+  return value;
+}
+
+int left(int value) {
+  return value + 1;
+}
+
+int right(int value) {
+  return value + 2;
+}
+
+int main() {
+  return left(1) + right(2);
+}

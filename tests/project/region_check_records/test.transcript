@@ -47,10 +47,10 @@ stderr: region-check part record: accepted keep (
 stderr: region-check part record: accepted relay (
 stderr: region-check part record: accepted far (
 stderr: region-check reused: main (
-// Neither is the target of a function pointer. Another one brings all bodies
-// back.
+// Neither is the target of a function pointer. Another one brings back only the
+// bodies that lead to it.
 $ python3 edit.py "chosen{one_of}" "chosen{two_of}"
 $ gti build
 stderr: region-check part record: accepted pick (
 stderr: region-check part record: accepted two_of (
-!stderr: region-check reused: slots (
+stderr: region-check reused: slots (

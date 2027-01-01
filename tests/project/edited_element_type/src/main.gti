@@ -1,0 +1,8 @@
+import shapes;
+import std.io;
+
+int main() {
+  std::println(boxes(4));
+  std::println(kept(2));
+  return 0;
+}

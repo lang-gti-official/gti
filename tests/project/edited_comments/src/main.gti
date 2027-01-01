@@ -1,0 +1,7 @@
+import std;
+
+int divide(int a, int b) { return a / b; }
+int main(int argc, std::vector<std::string> argv) {
+  if (argc > 1) return divide(4, argc - 2);
+  return divide(4, argc);
+}

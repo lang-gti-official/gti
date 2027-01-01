@@ -1,4 +1,5 @@
 // A normal dependency and a same-package library build once and survive an application-only edit.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cd app
 $ gti run
 $ sh -c "test -f build/gti/dev/*/client-lib.gtilib && test -f build/gti/packages/arithmetic/dev/*/arithmetic.gtilib"

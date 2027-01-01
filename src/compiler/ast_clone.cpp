@@ -164,8 +164,15 @@ public:
       ++substitutions;
     } else {
       copy = cloneExpression(expression);
-      if (copy && substitutions == before && expression.writtenOrigin())
-        copy->setWrittenOrigin(expression.writtenOrigin());
+      if (copy && substitutions == before && expression.writtenOrigin()) {
+        if (options && options->span) {
+          auto origin = *expression.writtenOrigin();
+          options->span(origin);
+          copy->setWrittenOrigin(std::move(origin));
+        } else {
+          copy->setWrittenOrigin(expression.writtenOrigin());
+        }
+      }
     }
     if (copy) {
       result.expressions.emplace(&expression, copy.get());
@@ -193,13 +200,20 @@ public:
     return true;
   }
 
+  void copyExtent(const Stmt &statement, Stmt &copy) const {
+    if (!statement.extent())
+      return;
+    auto extent = *statement.extent();
+    if (options && options->span)
+      options->span(extent);
+    copy.setExtent(std::move(extent));
+  }
+
   [[nodiscard]] StmtPtr stmt(const Stmt &statement) {
     StmtPtr copy = cloneStatement(statement);
     if (copy) {
       copy->setInterfaceLambdaCount(statement.interfaceLambdaCount());
-      if (statement.extent()) {
-        copy->setExtent(*statement.extent());
-      }
+      copyExtent(statement, *copy);
       if (statement.documentationMarkdown()) {
         copy->setDocumentationMarkdown(*statement.documentationMarkdown());
       }
@@ -439,9 +453,7 @@ private:
         node.isRangeOwner(), node.isRangeIterator(), tok(node.mutKeyword()),
         node.isRangeElementOwner(), node.linkage(), node.nativeLinkName(),
         tok(node.threadLocalKeyword()));
-    if (node.extent()) {
-      copy->setExtent(*node.extent());
-    }
+    copyExtent(node, *copy);
     result.statements.emplace(&node, copy.get());
     return copy;
   }

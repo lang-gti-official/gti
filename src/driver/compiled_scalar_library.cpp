@@ -2322,11 +2322,14 @@ CompiledLibraryInputs prepareScalarConsumer(
         if (graph.isCompilerTrusted(unit.id) || unit.verifiedPackageBodies)
           code->dependencySources.insert(unit.id);
     }
+    for (const auto &[id, scope] : code->sourceScopes)
+      inputs.compilation.sourceGraph.markPrebuilt(id);
     inputs.compilation.packageCode = std::move(code);
     inputs.objects = std::move(packageObjects);
     inputs.dependencies = std::move(packageDependencies);
   }
   inputs.compilation.projectLibraryBundleDigest = hash(receipt);
+  inputs.packagesOnly = bundles.empty();
   std::move(admitted).bind(inputs);
   std::ranges::move(loaded.imports, std::back_inserter(inputs.imports));
   std::ranges::move(loaded.moduleImports,

@@ -29,4 +29,7 @@ export namespace kit {
   void replace_right() {
     replace();
   }
+  void replace_direct() {
+    slots.right += 1;
+  }
 }

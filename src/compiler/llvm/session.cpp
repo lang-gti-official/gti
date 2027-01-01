@@ -1436,6 +1436,100 @@ emitUnits(std::vector<CodegenUnit> &units, const LlvmBackendOptions &options,
   return artifact;
 }
 
+// Whatever a body uses that has no name in other objects goes with it.
+BackendArtifact emitReplacedBodies(llvm::Module &module,
+                                   const TargetInfo &target,
+                                   const LlvmBackendOptions &options,
+                                   std::span<llvm::GlobalValue *const> bodies) {
+  const PhaseTimeScope codegenTiming("llvm-codegen");
+  llvm::DenseSet<const llvm::GlobalValue *> shared(bodies.begin(),
+                                                   bodies.end());
+  llvm::SmallVector<const llvm::GlobalValue *> tables;
+  for (const auto &value : module.globals())
+    if (!value.isDeclaration() &&
+        (value.getName().starts_with(baseFailureArtifact) ||
+         value.hasAppendingLinkage())) {
+      shared.insert(&value);
+      tables.push_back(&value);
+    }
+  const auto closure = [&](llvm::ArrayRef<const llvm::GlobalValue *> roots) {
+    llvm::DenseSet<const llvm::GlobalValue *> result(roots.begin(),
+                                                     roots.end());
+    llvm::SmallPtrSet<const llvm::Constant *, 32> seen;
+    llvm::SmallVector<const llvm::Value *> pending;
+    const auto open = [&](const llvm::GlobalValue *value) {
+      if (const auto *function = llvm::dyn_cast<llvm::Function>(value)) {
+        for (const auto &operand : function->operands())
+          pending.push_back(operand);
+        for (const auto &block : *function)
+          for (const auto &instruction : block)
+            for (const auto &operand : instruction.operands())
+              pending.push_back(operand);
+      } else {
+        for (const auto &operand : value->operands())
+          pending.push_back(operand);
+      }
+    };
+    for (const auto *root : roots)
+      open(root);
+    while (!pending.empty()) {
+      const auto *value = pending.pop_back_val();
+      if (const auto *global = llvm::dyn_cast<llvm::GlobalValue>(value)) {
+        if (!global->isDeclaration() && !shared.contains(global) &&
+            result.insert(global).second)
+          open(global);
+      } else if (const auto *constant = llvm::dyn_cast<llvm::Constant>(value);
+                 constant && seen.insert(constant).second) {
+        for (const auto &operand : constant->operands())
+          pending.push_back(operand);
+      }
+    }
+    return result;
+  };
+  std::vector<CodegenUnit> units(bodies.size() + 1);
+  for (std::size_t i = 0; i < units.size(); ++i) {
+    const auto own =
+        i == 0 ? closure(tables)
+               : closure(llvm::ArrayRef<const llvm::GlobalValue *>(
+                     static_cast<const llvm::GlobalValue *>(bodies[i - 1])));
+    llvm::ValueToValueMapTy map;
+    auto part =
+        llvm::CloneModule(module, map, [&](const llvm::GlobalValue *value) {
+          return own.contains(value);
+        });
+    prunePartitionDeclarations(*part);
+    llvm::raw_svector_ostream buffer(units[i].bitcode);
+    llvm::WriteBitcodeToFile(*part, buffer);
+  }
+  const auto emit = [&](unsigned i) {
+    auto &unit = units[i];
+    try {
+      const PhaseTimeScope timing("llvm-codegen-unit", std::to_string(i));
+      llvm::LLVMContext context;
+      context.setDiagnosticHandler(std::make_unique<Diagnostics>(
+          unit.diagnostics, unit.diagnosticError));
+      auto part = llvm::parseBitcodeFile(
+          llvm::MemoryBufferRef(
+              llvm::StringRef(unit.bitcode.data(), unit.bitcode.size()),
+              "body"),
+          context);
+      if (!part)
+        throw std::runtime_error(llvm::toString(part.takeError()));
+      if (loweredProgramSealValidation()) {
+        std::string error;
+        llvm::raw_string_ostream stream(error);
+        if (llvm::verifyModule(**part, &stream))
+          throw std::logic_error("invalid edited body: " + error);
+      }
+      unit.object = emitMachineObject(**part, *makeMachine(target, options));
+    } catch (...) {
+      unit.failure = std::current_exception();
+    }
+  };
+  return emitUnits(units, options, emit,
+                   [&](unsigned i) { return units[i].bitcode.size(); });
+}
+
 // Partitioning and bitcode serialization take place on the owning thread.
 BackendArtifact emitObjectUnits(
     llvm::Module &module, const TargetInfo &target, LlvmBackendOptions options,
@@ -1852,9 +1946,10 @@ void Session::publishBaseDefinitions() {
       continue;
     base.bodies.emplace(std::pair(address.kind, address.owner),
                         function->getName().str());
+    function->setLinkage(llvm::GlobalValue::WeakAnyLinkage);
+    // The system calls this one.
     if (address.kind == MirBodyKind::HostedStartup)
       continue;
-    function->setLinkage(llvm::GlobalValue::WeakAnyLinkage);
     function->setVisibility(llvm::GlobalValue::HiddenVisibility);
     function->setDSOLocal(true);
   }
@@ -1870,17 +1965,23 @@ void Session::publishBaseDefinitions() {
         global.getName().starts_with("llvm."))
       continue;
     if (global.hasLocalLinkage()) {
-      global.setLinkage(llvm::GlobalValue::ExternalLinkage);
+      // An edit can give a function's own storage other contents.
+      global.setLinkage(global.getName().starts_with("__gti_native_v1_g")
+                            ? llvm::GlobalValue::WeakAnyLinkage
+                            : llvm::GlobalValue::ExternalLinkage);
       global.setVisibility(llvm::GlobalValue::HiddenVisibility);
       global.setDSOLocal(true);
     }
     base.state.insert(global.getName().str());
   }
+  base.shared = program().compiledModuleStorage();
 }
 
 void Session::linkReplacement() {
   const auto &edit = *options_.replacement;
   llvm::SmallPtrSet<const llvm::GlobalValue *, 8> replaced;
+  // The names of bodies that the base does not have.
+  std::vector<std::string> added;
   std::size_t expected = 0;
   for (const auto &key : edit.bodies)
     expected += edit.base->bodies.contains(key);
@@ -1890,10 +1991,16 @@ void Session::linkReplacement() {
       function->setLinkage(llvm::GlobalValue::ExternalLinkage);
     } else if (edit.base->bodies.contains(key)) {
       function->setLinkage(llvm::GlobalValue::ExternalLinkage);
-      function->setVisibility(llvm::GlobalValue::HiddenVisibility);
-      function->setDSOLocal(true);
+      if (address.kind != MirBodyKind::HostedStartup) {
+        function->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        function->setDSOLocal(true);
+      }
       replaced.insert(function);
       expected -= edit.bodies.contains(key);
+    } else if (const auto name = edit.names.find(key);
+               name != edit.names.end()) {
+      function->setName(name->second);
+      added.push_back(function->getName().str());
     }
   }
   if (expected != 0)
@@ -1905,7 +2012,7 @@ void Session::linkReplacement() {
       value.setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::None);
     } else if (!value.isDeclaration() && !replaced.contains(&value) &&
                !value.hasAppendingLinkage() &&
-               value.getName() != baseFailureArtifact) {
+               !value.getName().starts_with(baseFailureArtifact)) {
       value.setVisibility(llvm::GlobalValue::DefaultVisibility);
       value.setLinkage(llvm::GlobalValue::InternalLinkage);
     }
@@ -1920,7 +2027,31 @@ void Session::linkReplacement() {
   builder.registerLoopAnalyses(loops);
   builder.crossRegisterProxies(loops, functions, cgscc, analyses);
   llvm::GlobalDCEPass().run(module_, analyses);
+  bool missing = false;
+  for (const auto &function : module_)
+    if (function.isDeclaration() &&
+        function.getName().starts_with(LlvmReplacement::uncompiled)) {
+      missing = true;
+      if (edit.missing)
+        edit.missing->push_back(function.getName().str());
+    }
+  if (missing)
+    throw BackendUnsupportedError("edited body needs code that the last build "
+                                  "did not compile");
+  auto &symbols = *edit.symbols;
+  symbols.clear();
+  for (const auto *function : replaced)
+    symbols.push_back(function->getName().str());
+  for (const auto &name : added)
+    if (auto *function = module_.getFunction(name);
+        function && !function->isDeclaration()) {
+      function->setLinkage(llvm::GlobalValue::ExternalLinkage);
+      function->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      function->setDSOLocal(true);
+      symbols.push_back(name);
+    }
   std::vector<std::pair<llvm::GlobalVariable *, std::string>> storage;
+  llvm::SmallPtrSet<const llvm::GlobalVariable *, 4> defined;
   for (auto &global : module_.globals())
     for (const llvm::StringRef prefix :
          {"__gti_native_v1_g", "__gti_native_tls_"}) {
@@ -1935,8 +2066,18 @@ void Session::linkReplacement() {
           continue;
         throw BackendUnsupportedError("edited body needs new program storage");
       }
-      storage.emplace_back(&global,
-                           (prefix + llvm::Twine(found->second) + rest).str());
+      // Only the last build may have known that a package's object has it too.
+      if (edit.defined.contains(id))
+        defined.insert(&global);
+      const auto shared = edit.base->shared.find(found->second);
+      if (shared == edit.base->shared.end())
+        storage.emplace_back(
+            &global, (prefix + llvm::Twine(found->second) + rest).str());
+      else if (rest.consume_front("_"))
+        storage.emplace_back(&global,
+                             sharedThreadLocalSymbol(shared->second, rest));
+      else
+        storage.emplace_back(&global, shared->second);
     }
   for (const auto &row : storage)
     row.first->setName("");
@@ -1949,6 +2090,15 @@ void Session::linkReplacement() {
     // Each copy of a callback has its own.
     if (global.getName().ends_with(".owner"))
       continue;
+    if (defined.contains(&global)) {
+      global.setLinkage(llvm::GlobalValue::ExternalLinkage);
+      global.setVisibility(llvm::GlobalValue::HiddenVisibility);
+      global.setDSOLocal(true);
+      symbols.push_back(global.getName().str());
+      if (edit.data)
+        edit.data->insert(symbols.back());
+      continue;
+    }
     if (edit.base->state.contains(global.getName().str())) {
       global.setInitializer(nullptr);
       global.setLinkage(llvm::GlobalValue::ExternalLinkage);
@@ -1956,6 +2106,7 @@ void Session::linkReplacement() {
     }
     throw BackendUnsupportedError("edited body needs new program storage");
   }
+  std::ranges::sort(symbols);
 }
 
 // Optimize the program in units. An application's own functions have units
@@ -2476,6 +2627,15 @@ BackendArtifact Session::emitModule(std::string *inspection) {
       *inspection = text;
     if (options_.textualIr)
       return {BackendArtifactKind::Source, std::move(text), ".ll"};
+  }
+  if (options_.replacement) {
+    if (diagnosticError_)
+      throw std::runtime_error("LLVM module preparation diagnostic: " +
+                               diagnostics_.back());
+    std::vector<llvm::GlobalValue *> bodies;
+    for (const auto &name : *options_.replacement->symbols)
+      bodies.push_back(module_.getNamedValue(name));
+    return emitReplacedBodies(module_, program().target(), options_, bodies);
   }
   if (options_.codegen.units > 1) {
     if (diagnosticError_)

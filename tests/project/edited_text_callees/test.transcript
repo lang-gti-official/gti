@@ -1,0 +1,17 @@
+// An edited function calls others that take text. What their bodies do with it is on record, so that none of them is done again.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 16
+$ python3 edit.py src/main.gti "+ extra;" "+ extra + 1;"
+$ gti run --verbose
+? 17
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// Its callers rely on whether it can fail.
+$ python3 edit.py src/main.gti "return text.size(); }" "return text.size() + 1; }"
+$ gti run --verbose
+? 18
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build

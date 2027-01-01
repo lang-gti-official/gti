@@ -1,0 +1,53 @@
+// Space and comments in a function are not its code, so an edit of them
+// redoes nothing but code that reads its own line. What a failure reports
+// still moves.
+env GTI_EDIT_COMPARE=1
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run
+? 70
+stdout: 12 3 7
+stderr: main.gti:6
+$ python3 edit.py src/main.gti "return first / b;" "// One.|  return first /|      b; // Two."
+$ gti run --verbose
+? 70
+stdout: 14 3 7
+stderr: main.gti:7
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: function where: the line number that it reads changed
+// Nor does one after the line that a function reads, or on it.
+$ python3 edit.py src/main.gti "return at.line()" "// Here.|  return at.line()"
+$ python3 edit.py src/main.gti "::current();" "::current(); // Now."
+$ gti run --verbose
+? 70
+stdout: 14 3 7
+stderr: redid 0 and
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "int before = 1;" "int before =|      1;"
+$ gti run --verbose
+? 70
+stdout: 15 3 7
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+// A lambda and a constructor's initializers are the same.
+$ python3 edit.py src/main.gti "{ return x + more; }" "{|    /* Sum. */ return x + more;|  }"
+$ python3 edit.py src/main.gti ": x(v)," ": x(v), // First."
+$ python3 edit.py src/main.gti "Point point{3};" "// Start.||  Point point{3};"
+$ gti run --verbose
+? 70
+stdout: 15 3 7
+stderr: redid 0 and
+stderr: equal a whole build
+// The warning in the first of them moves.
+$ python3 edit.py src/main.gti "  mut int first" "  // Zero.|  mut int first"
+$ gti run --verbose
+? 70
+stdout: 16 3 7
+stderr: main.gti:6:3: warning
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build

@@ -1,0 +1,14 @@
+// The destructor of a class that stores a reference is reused like any other.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 42
+$ python3 edit.py src/main.gti "return 2;" "return 3;"
+$ gti run --verbose
+? 43
+stderr: redid 1 and reused 4 functions; 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "this.target = this.before;" "this.target = this.before + 1;"
+$ gti run --verbose
+? 53
+stderr: 0 redone needlessly;
+stderr: equal a whole build

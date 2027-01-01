@@ -5,6 +5,7 @@
 #include "gti/source_graph.h"
 #include "gti/work_census.h"
 #include "hir_mir_reuse.h"
+#include "mir_body_answers.h"
 #include "mir_carrier_flow.h"
 #include "mir_lowering_rounds.h"
 #include "mir_lowering_schedule.h"
@@ -256,12 +257,26 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
   std::erase_if(program.packageDestructors_, [&](const auto &row) {
     return row.first > program.destructors.size();
   });
+  std::erase_if(program.packageLambdas_, [&](const auto &row) {
+    return row.first > program.lambdas.size();
+  });
+  const auto callables = [&](MirBodyKind kind) {
+    return kind == MirBodyKind::Function      ? program.functions.size()
+           : kind == MirBodyKind::Constructor ? program.constructors.size()
+           : kind == MirBodyKind::Destructor  ? program.destructors.size()
+                                              : program.lambdas.size();
+  };
+  std::erase_if(program.lifecycleStorage_, [&](const auto &row) {
+    const auto &[kind, owner] = row.first;
+    return owner > callables(kind);
+  });
   std::erase_if(program.regionRelations_, [&](const auto &row) {
     const auto &[kind, owner] = row.first;
-    return owner > (kind == MirBodyKind::Function ? program.functions.size()
-                    : kind == MirBodyKind::Constructor
-                        ? program.constructors.size()
-                        : program.destructors.size());
+    return owner > callables(kind);
+  });
+  std::erase_if(program.failureFreeImports_, [&](const auto &row) {
+    const auto &[kind, owner] = row;
+    return owner > callables(kind);
   });
   std::erase_if(program.noAmbientStorageImports_,
                 [&](auto id) { return id > program.functions.size(); });
@@ -269,6 +284,7 @@ MirLowerer::takeReachablePrefix(MirProgram &&program,
   // exactly the assumptions projected onto its retained instance tables.
   program.hiddenImplementations_ = reachable.hiddenImplementations();
   program.assumedPointerTargets_ = reachable.assumedPointerTargets();
+  program.omittedStatics_ = reachable.omittedStatics();
 
   // The hosted wrapper's domain and native-thread startup depend on the final
   // set of bodies. Reconstruct it against that exact domain and metadata.
@@ -530,6 +546,24 @@ MirLowerer::lowerProgram(const HirProgram &source,
 
   result.program.hiddenImplementations_ = source.hiddenImplementations();
   result.program.assumedPointerTargets_ = source.assumedPointerTargets();
+  result.program.omittedStatics_ = source.omittedStatics();
+  // The body is in the last build, and this program is only a part of the
+  // application.
+  const auto importOmission = [&](const HirPackageEntry &entry) {
+    if (!entry.record || !entry.record->application)
+      return;
+    result.program.omitsApplicationDefinitions_ = true;
+    result.program.omitsThreadStart_ |= entry.record->startsThreads;
+  };
+  const auto importFailures = [&](MirBodyKind kind, std::size_t id,
+                                  const HirPackageEntry &entry,
+                                  std::vector<bool> &effects) {
+    importOmission(entry);
+    if (entry.mayRaise)
+      return;
+    result.program.failureFreeImports_.emplace(kind, id);
+    effects[id - 1] = false;
+  };
   const auto &functions = source.functionInstances();
   result.program.functions.reserve(functions.size());
   for (const HirFunctionInstance &instance : functions) {
@@ -540,8 +574,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
       const auto &entry = source.packageEntries().at(instance.id);
       const auto &effects = entry.storage;
       result.program.checkedPackageDefinitions_.emplace(instance.id, effects);
-      if (entry.record && entry.record->application)
-        result.program.omitsApplicationDefinitions_ = true;
+      importFailures(MirBodyKind::Function, instance.id, entry,
+                     definedFailureEffects.functions);
       if (!entry.retention.empty())
         result.program.packageRetentions_.emplace(instance.id, entry.retention);
       if (entry.relations)
@@ -573,7 +607,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
                                    .callableType = parameter.callableType,
                                    .access = parameter.access,
                                    .boundary = parameter.boundary,
-                                   .ownedTransport = parameter.ownedTransport};
+                                   .ownedTransport = parameter.ownedTransport,
+                                   .once = parameter.once};
       lowered.signatures.reserve(parameter.signatures.size());
       for (const HirCallableSignature &signature : parameter.signatures) {
         lowered.signatures.push_back(
@@ -650,6 +685,8 @@ MirLowerer::lowerProgram(const HirProgram &source,
                  : instance.source->body() != nullptr
                      ? MirFunctionInstance::DefinitionKind::Source
                      : MirFunctionInstance::DefinitionKind::Declaration,
+             .mayRaiseDefinedFailure =
+                 definedFailureEffects.functions[instance.id - 1],
              .asyncCompletionTarget = instance.asyncCompletionTarget},
          {}});
   }
@@ -687,6 +724,12 @@ MirLowerer::lowerProgram(const HirProgram &source,
         instance.bodyOmitted && entry != source.packageConstructors().end()) {
       result.program.packageConstructors_.emplace(instance.id,
                                                   entry->second.retention);
+      if (!entry->second.storage.empty())
+        result.program.lifecycleStorage_.emplace(
+            std::pair(MirBodyKind::Constructor, std::size_t{instance.id}),
+            entry->second.storage);
+      importFailures(MirBodyKind::Constructor, instance.id, entry->second,
+                     definedFailureEffects.constructors);
       if (entry->second.relations)
         result.program.recordRegionRelations(
             {MirBodyKind::Constructor, instance.id}, *entry->second.relations);
@@ -738,12 +781,16 @@ MirLowerer::lowerProgram(const HirProgram &source,
         instance.bodyOmitted && entry != source.packageDestructors().end()) {
       result.program.packageDestructors_.emplace(instance.id,
                                                  entry->second.retention);
+      if (!entry->second.storage.empty())
+        result.program.lifecycleStorage_.emplace(
+            std::pair(MirBodyKind::Destructor, std::size_t{instance.id}),
+            entry->second.storage);
+      importFailures(MirBodyKind::Destructor, instance.id, entry->second,
+                     definedFailureEffects.destructors);
       if (entry->second.relations)
         result.program.recordRegionRelations(
             {MirBodyKind::Destructor, instance.id}, *entry->second.relations);
     }
-    // An omitted destructor body is empty, which already lowers to the
-    // bodyless skeleton; only its definition kind changes.
     result.program.destructors.push_back({
         .codegenAttributes = instance.codegenAttributes,
         .id = instance.id,
@@ -766,8 +813,30 @@ MirLowerer::lowerProgram(const HirProgram &source,
 
   result.program.lambdas.reserve(source.lambdaInstances().size());
   for (const HirLambda &instance : source.lambdaInstances()) {
+    const auto entry = source.packageLambdas().find(instance.id);
+    const bool imported =
+        instance.bodyOmitted && entry != source.packageLambdas().end();
+    if (imported) {
+      result.program.packageLambdas_.emplace(instance.id,
+                                             entry->second.retention);
+      importOmission(entry->second);
+      if (!entry->second.storage.empty())
+        result.program.lifecycleStorage_.emplace(
+            std::pair(MirBodyKind::Lambda, std::size_t{instance.id}),
+            entry->second.storage);
+      if (!entry->second.mayRaise)
+        result.program.failureFreeImports_.emplace(MirBodyKind::Lambda,
+                                                   instance.id);
+      if (entry->second.relations)
+        result.program.recordRegionRelations({MirBodyKind::Lambda, instance.id},
+                                             *entry->second.relations);
+    }
     MirLambdaInstance lowered{
         .id = instance.id,
+        .definitionKind = instance.bodyOmitted ? MirDefinitionKind::Declaration
+                                               : MirDefinitionKind::Source,
+        .importedMayRaise =
+            instance.bodyOmitted && (!imported || entry->second.mayRaise),
         .declaration = instance.declaration,
         .type = instance.type,
         .returnType = instance.returnType,
@@ -967,8 +1036,19 @@ MirLowerer::lowerProgram(const HirProgram &source,
   // thread mutates this table, after all readers have joined.
   std::vector<mir_detail::MirFunctionSummary> summaries;
   summaries.reserve(result.program.functions.size());
-  for (const auto &function : result.program.functions)
-    summaries.push_back({.contract = function});
+  for (const auto &function : result.program.functions) {
+    auto &summary = summaries.emplace_back(
+        mir_detail::MirFunctionSummary{.contract = function});
+    if (const auto answers = mir_detail::BodyAnswers::read(
+            result.program.checkedPackageRetention(function.id))) {
+      summary.copiedReferenceParameter = answers->copied;
+      for (const auto input : answers->owned)
+        if (input == 0)
+          summary.ownedContents.receiver = true;
+        else
+          summary.ownedContents.parameters.push_back(input - 1);
+    }
+  }
   struct Completion {
     MirBody body;
     bool valid = true;
@@ -1043,7 +1123,9 @@ MirLowerer::lowerProgram(const HirProgram &source,
         if (recursive && *dest != slot.body)
           stable = false;
         *dest = std::move(slot.body);
-        if (group[i].kind == MirBodyKind::Function) {
+        // The record of an omitted body has its summary; the body is empty.
+        if (group[i].kind == MirBodyKind::Function &&
+            result.program.checkedPackageRetention(group[i].owner).empty()) {
           const auto index = group[i].owner - 1;
           auto &summary = summaries[index];
           if (recursive && summary.ownedContents != slot.inputs.owned)

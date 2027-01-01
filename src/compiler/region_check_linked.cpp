@@ -36,6 +36,8 @@ bool omitted(const HirProgram &hir, MirBodyAddress address) {
     return is(hir.findConstructorInstance(address.owner));
   case MirBodyKind::Destructor:
     return is(hir.findDestructorInstance(address.owner));
+  case MirBodyKind::Lambda:
+    return is(hir.findLambda(address.owner));
   default:
     return false;
   }
@@ -481,7 +483,8 @@ std::string recordRegionRows(FrontendResult &result,
         body.row.determined &&
         (address.kind == MirBodyKind::Function ||
          address.kind == MirBodyKind::Constructor ||
-         address.kind == MirBodyKind::Destructor))
+         address.kind == MirBodyKind::Destructor ||
+         address.kind == MirBodyKind::Lambda))
       result.mir.recordRegionRelations(address, body.row);
     out << (part ? "region-check part record: " : "region-check record: ")
         << verdicts[static_cast<std::size_t>(body.verdict)] << ' '

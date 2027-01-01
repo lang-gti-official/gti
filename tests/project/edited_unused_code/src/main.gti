@@ -1,0 +1,29 @@
+import std.format;
+
+int shared(int value) { return value + 1; }
+// Nothing calls these, but a build checks them.
+int alone(int value) {
+  auto next = [](int from) -> int { return shared(from); };
+  return next(value) * 2;
+}
+class Unused {
+  int value;
+
+public:
+  Unused(int value) : value(shared(value)) {}
+  int twice() { return this.value * 2; }
+};
+// Its constructor is not written.
+struct Pair {
+  int first;
+  int second;
+};
+int unusedPair(int value) {
+  Pair pair{.first = value, .second = shared(value)};
+  return pair.first + pair.second;
+}
+
+int main() {
+  std::println("used {}", shared(1));
+  return 0;
+}

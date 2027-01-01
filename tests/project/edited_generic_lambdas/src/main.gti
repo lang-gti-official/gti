@@ -1,0 +1,36 @@
+import std.io;
+
+int most<T>(T bound) {
+  auto plain = [](int x) -> int { return x + 1; };
+  auto typed = [](T& x) -> int { return 5; };
+  auto holds = [bound](int x) -> int {
+    T keep = bound;
+    return x + 1;
+  };
+  return plain(1) + typed(bound) + holds(1);
+}
+
+int apply<F>(F call) {
+  auto twice = [](int x) -> int { return x * 2; };
+  return twice(call(3));
+}
+
+class Box<T> {
+public:
+  T held;
+  Box(T held) : held(held) {}
+  int score() {
+    auto more = [](int x) -> int { return x + 10; };
+    return more(1);
+  }
+};
+
+int main() {
+  auto one = [](int x) -> int { return x + 1; };
+  auto two = [](int x) -> int { return x + 2; };
+  int sum = most(3) + most(4u64);
+  std::println(sum);
+  std::println(apply(one) + apply(two));
+  std::println(Box<int>(1).score() + Box<uint64_t>(2u64).score());
+  return 0;
+}

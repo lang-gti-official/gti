@@ -1,0 +1,83 @@
+import std.io;
+import std.string;
+
+int apply<F>(F call) {
+  return call(3);
+}
+
+int measure<F>(F call) {
+  int size = call();
+  return size + 1;
+}
+
+int twice<F>(mut F call) {
+  int first = call(1);
+  int second = call(2);
+  return first + second;
+}
+
+class Handler<F> {
+public:
+  F call;
+  Handler(F call) : call(std::move(call)) {}
+  int run() {
+    return this.call(10);
+  }
+};
+
+int handle<F>(F call) {
+  mut auto handler = Handler<F>(std::move(call));
+  return handler.run();
+}
+
+int nested<T>(T base) {
+  auto add = [base](int x) -> int { T keep = base; return x + 100; };
+  return apply(add);
+}
+
+int borrowed() {
+  int count = 7;
+  auto reads = [&count](int x) -> int { return x + count; };
+  return apply(reads);
+}
+
+int changes() {
+  mut int total = 0;
+  auto adds = [mut& total](int x) -> int { total += x; return total; };
+  int sum = twice(std::move(adds));
+  return sum;
+}
+
+int owned() {
+  auto text = std::string("a longer text that is not kept in place");
+  auto size = [text = std::move(text)]() -> int { return int(text.size()); };
+  return measure(std::move(size));
+}
+
+int outer() {
+  auto one = [](int x) -> int { return x + 1; };
+  auto two = [one](int x) -> int { return one(x) * 2; };
+  return apply(two);
+}
+
+int object() {
+  auto keeps = [](int x) -> int { return x - 1; };
+  return handle(std::move(keeps));
+}
+
+int inferred() {
+  auto guesses = [](x) { return x + 5; };
+  int known = guesses(1);
+  return known + apply(guesses);
+}
+
+int main() {
+  std::println(nested(1) + nested(2u64));
+  std::println(borrowed());
+  std::println(changes());
+  std::println(owned());
+  std::println(outer());
+  std::println(object());
+  std::println(inferred());
+  return 0;
+}

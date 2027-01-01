@@ -134,13 +134,9 @@ public:
     } else {
       const auto found = locals->numbers.find(value);
       const auto *record = model->database().findSymbol(value);
-      const auto local = [](SymbolKind kind) {
-        return kind == SymbolKind::LocalVariable ||
-               kind == SymbolKind::Parameter ||
-               kind == SymbolKind::LambdaCapture;
-      };
       if (found == locals->numbers.end() && value &&
-          (!record || local(record->kind)))
+          (!record || StagedLocals::local(record->kind) ||
+           StagedLocals::function(record->kind)))
         throw BadArchive{};
       number(found == locals->numbers.end() ? 2 * value
                                             : 2 * found->second + 1);
@@ -544,11 +540,12 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
          textStaticSymbols, pendingImmutableData, hostedStartupPlan,
          hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
          integralEnums, classes, classesByType, noAmbientStorageImports,
-         checkedPackageDefinitions, omitsApplicationDefinitions,
-         hiddenImplementations, assumedPointerTargets, packageRetentions,
-         packageConstructors, regionRelations, packageDestructors, functions,
-         nativeCallbacks, threadTasks, constructors, destructors, lambdas] =
-      program;
+         failureFreeImports, checkedPackageDefinitions,
+         omitsApplicationDefinitions, omitsThreadStart, hiddenImplementations,
+         assumedPointerTargets, omittedStatics, packageRetentions,
+         packageConstructors, regionRelations, packageDestructors,
+         packageLambdas, lifecycleStorage, functions, nativeCallbacks,
+         threadTasks, constructors, destructors, lambdas] = program;
   static_cast<void>(classesByType);
   // Neither provisional HIR facts nor a body that lacks a part of its source
   // is part of a staged program.
@@ -557,9 +554,12 @@ void StagedProgramCodec::contents(Program &program, A &archive) {
   // A staged payload must never confer checked package provenance or
   // stand for a partial application.
   if (!checkedPackageDefinitions.empty() || omitsApplicationDefinitions ||
-      !hiddenImplementations.empty() || !assumedPointerTargets.empty() ||
+      omitsThreadStart ||
+      hiddenImplementations != HirProgram::HiddenImplementations{} ||
+      !assumedPointerTargets.empty() || !omittedStatics.empty() ||
       !packageRetentions.empty() || !packageConstructors.empty() ||
-      !packageDestructors.empty())
+      !packageDestructors.empty() || !packageLambdas.empty() ||
+      !lifecycleStorage.empty() || !failureFreeImports.empty())
     throw BadArchive{};
   archive.fields(foreignStorage, nativeObjectLayout, valid, sourceDebugProfile,
                  executionProfile, programKind, embeddingPlan,

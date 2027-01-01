@@ -3,6 +3,8 @@
 #include "compilation_pipeline.h"
 #include "gti/application_functions.h"
 #include "gti/mir_printer.h"
+#include "program_data.h"
+#include "verified_units.h"
 
 #include <algorithm>
 #include <cctype>
@@ -78,7 +80,8 @@ canonicalMirText(std::string text, const PersistentInstanceIdentities &ids,
                                                    "failure-site",
                                                    "failure-sites",
                                                    "root",
-                                                   "constructor-initializer"};
+                                                   "constructor-initializer",
+                                                   "designated-fields"};
   std::map<std::string, std::map<std::string, std::size_t>> seen;
   const auto hirId = [&](char kind, const std::string &digits) {
     auto &order = seen[std::string(1, kind)];
@@ -274,15 +277,34 @@ std::string diagnosticText(const std::vector<Diagnostic> &diagnostics) {
 
 } // namespace
 
-void compareAcceptedEdit(
+void compareRefusedEdit(const CompilationRequest &request,
+                        CompilationInputs whole,
+                        const CheckedPackageEntries &application,
+                        const std::vector<Diagnostic> &diagnostics,
+                        ProgressObserver *progress) {
+  whole.sourceGraph.setLambdaNames(application.lambdaNames);
+  const auto all =
+      detail::analyzeForArtifact(request, std::move(whole), progress);
+  if (all.canGenerateCode())
+    editDiffers("whether the program has errors");
+  if (diagnosticText(diagnostics) != diagnosticText(all.diagnostics))
+    editDiffers("the diagnostics of a program with errors");
+  std::fprintf(stderr, "gti edit compare: the errors equal a whole build's\n");
+}
+
+FrontendResult compareAcceptedEdit(
     const CompilationRequest &request, const CompilationInputs &whole,
     std::shared_ptr<const CheckedPackageEntries> application,
     const LlvmReplacement &replacement, const ProgramData &recorded,
     const FunctionAt &functionAt, const std::vector<Diagnostic> &diagnostics,
-    ProgressObserver *progress) {
+    const PackageSourceChoice &packageSources, ProgressObserver *progress) {
+  auto unedited = whole;
+  unedited.sourceGraph.setLambdaNames(application->lambdaNames);
   auto part = detail::analyzeForArtifact(request, whole, progress,
                                          std::move(application));
-  auto all = detail::analyzeForArtifact(request, whole, progress);
+  if (unedited.unitQueries)
+    unedited.unitQueries->packageSources = packageSources;
+  auto all = detail::analyzeForArtifact(request, std::move(unedited), progress);
   if (!all.canGenerateCode() || !part.canGenerateCode())
     editDiffers("whether code can be generated");
   if (part.testCases != all.testCases)
@@ -293,60 +315,113 @@ void compareAcceptedEdit(
   // body, also one that the whole program no longer reaches.
   std::string extra;
   {
-    const auto partIds = persistentInstanceIdentities(part.semantics, part.hir);
-    const auto allIds = persistentInstanceIdentities(all.semantics, all.hir);
     const auto partInventory = applicationInventory(
-        part.semantics, part.sourceGraph, part.hir, part.mir, partIds,
+        part.semantics, part.hir, part.mir,
         part.reusedDiagnosticInventory ? InventoryProof::MatchedDemandClosure
                                        : InventoryProof::Unverified);
-    const auto allInventory = applicationInventory(
-        all.semantics, all.sourceGraph, all.hir, all.mir, allIds);
+    const auto allInventory =
+        applicationInventory(all.semantics, all.hir, all.mir);
     if (partInventory.has_value() != allInventory.has_value())
       editDiffers("whether a dynamic call inventory forms");
     // The edited program also assumes what omitted code may still create;
     // only those assumptions may be extra.
     std::set<std::pair<std::string, std::string>> assumed;
     const auto shapes = applicationClassShapes(part.semantics, part.hir);
-    for (const auto &[view, hidden] : part.hir.hiddenImplementations())
+    for (const auto &[view, hidden] : part.hir.hiddenImplementations().views)
       for (const auto &row : hidden)
         assumed.emplace(shapes.at(view - 1), row.first);
-    // Every function whose address the whole program takes is one the edit
-    // knew an indirect call may reach: taken in it, or assumed.
-    const auto partTargets =
-        indirectTargets(part.sourceGraph, part.hir, part.mir, partIds);
-    const auto allTargets =
-        indirectTargets(all.sourceGraph, all.hir, all.mir, allIds);
-    if (!partTargets || !allTargets)
-      editDiffers("whether indirect call targets can be named");
-    for (const auto &function : allTargets->pointerFunctions)
-      if (!partTargets->pointerFunctions.contains(function) &&
-          !part.hir.assumedPointerTargets().recorded.contains(function))
-        editDiffers("the indirect call target " + function);
     // What the last complete build recorded of each view. Without a record
     // the edit cannot use a view's implementations: a function whose check
     // depends on them has no facts and is compiled with its users.
-    const std::map<std::string, std::map<std::string, bool>> *recorded =
-        nullptr;
+    const std::map<std::string, ImplementationSet> *recorded = nullptr;
     for (const auto &unit : part.sourceGraph.sourceUnits())
       for (const auto &entries : unit.packageEntries)
         if (entries && entries->application)
           recorded = &entries->implementations;
+    // Nothing is known to be free of borrows if it holds a view without an
+    // implementation. An unreached body can create the only one, in this edit
+    // or in an earlier one, which the record keeps.
+    const auto lacksImplementation = [&](const ImplementationFacts &facts) {
+      std::set<std::string> seen = facts.holds;
+      std::vector<std::string> pending(seen.begin(), seen.end());
+      while (!pending.empty()) {
+        const auto view = std::move(pending.back());
+        pending.pop_back();
+        const auto whole = allInventory->implementations.find(view);
+        if (whole == allInventory->implementations.end() ||
+            whole->second.empty())
+          return true;
+        if (const auto edited = partInventory->implementations.find(view);
+            edited != partInventory->implementations.end())
+          for (const auto &[_, row] : edited->second)
+            for (const auto &held : row.holds)
+              if (seen.insert(held).second)
+                pending.push_back(held);
+      }
+      return false;
+    };
+    // Nor is a cleanup known to be private if one of the views that it destroys
+    // had an implementation whose cleanup is not. An edit that drops the last
+    // use of that implementation still assumes it.
+    const auto assumesCleanup = [&](const ImplementationFacts &facts) {
+      std::set<std::string> seen = facts.destroys;
+      std::vector<std::string> pending(seen.begin(), seen.end());
+      while (!pending.empty()) {
+        const auto view = std::move(pending.back());
+        pending.pop_back();
+        const auto whole = allInventory->implementations.find(view);
+        const auto edited = partInventory->implementations.find(view);
+        if (edited != partInventory->implementations.end())
+          for (const auto &[type, row] : edited->second)
+            if (!row.privateCleanup && assumed.contains({view, type}) &&
+                (whole == allInventory->implementations.end() ||
+                 !whole->second.contains(type)))
+              return true;
+        if (whole != allInventory->implementations.end())
+          for (const auto &[_, row] : whole->second)
+            for (const auto &destroyed : row.destroys)
+              if (seen.insert(destroyed).second)
+                pending.push_back(destroyed);
+      }
+      return false;
+    };
+    // `now` is the edit's.
+    const auto sameFacts = [&](const ImplementationFacts &whole,
+                               const ImplementationFacts &now) {
+      const bool holds = whole.borrowFree == now.borrowFree
+                             ? whole.holds == now.holds
+                             : now.borrowFree && lacksImplementation(now);
+      const bool destroys = whole.privateCleanup == now.privateCleanup
+                                ? whole.destroys == now.destroys
+                                : whole.privateCleanup && assumesCleanup(whole);
+      return holds && destroys;
+    };
     if (partInventory)
       for (const auto &[view, entries] : partInventory->implementations) {
         const auto found = allInventory->implementations.find(view);
         if (found == allInventory->implementations.end()) {
-          extra = "the presence of view " + view;
+          if (!recorded || !recorded->contains(view))
+            extra = "the presence of view " + view;
           continue;
         }
         const bool known = recorded && recorded->contains(view);
-        for (const auto &[type, borrowFree] : found->second)
+        for (const auto &[type, facts] : found->second)
           if (const auto same = entries.find(type); same == entries.end()) {
             if (known)
               editDiffers("the edit lacks implementation " + type +
                           " of view " + view);
-          } else if (same->second != borrowFree)
-            editDiffers("whether implementation " + type + " of view " + view +
-                        " can carry a checked borrow");
+          } else if (!sameFacts(facts, same->second)) {
+            editDiffers("what the checks take from implementation " + type +
+                        " of view " + view);
+          }
+        const auto cleanup = [&](const ApplicationInventory &inventory) {
+          const auto known = inventory.cleanups.find(view);
+          return known == inventory.cleanups.end() ? std::string()
+                                                   : known->second;
+        };
+        if (cleanup(*partInventory) != cleanup(*allInventory) &&
+            !assumesCleanup({.destroys = {view}}))
+          editDiffers("what the cleanup of view " + view + " does");
         for (const auto &row : entries)
           if (!found->second.contains(row.first) &&
               !assumed.contains({view, row.first}))
@@ -359,20 +434,32 @@ void compareAcceptedEdit(
   // A lambda's identity counts it among those its creator's body forms,
   // which an omitted creator does not; name it by its source and parameters.
   // A lambda checked in an imported package has no record in this model; its
-  // instance still names its source.
-  const auto semanticLambda = [](const FrontendResult &result) {
+  // instance still names its source. One that the edit only declared has the
+  // source of the whole program's lambda with that identity.
+  const auto wholeIds = persistentInstanceIdentities(all.semantics, all.hir);
+  const auto placeOf = [](const Lambda &lambda) {
+    return std::string(lambda.bracket().source.text()) + ":" +
+           std::to_string(lambda.bracket().position);
+  };
+  std::map<std::string, std::string> places;
+  for (const auto &lambda : all.hir.lambdaInstances())
+    if (lambda.source)
+      places.emplace(wholeIds.lambdas[lambda.id - 1], placeOf(*lambda.source));
+  const auto semanticLambda = [&](const FrontendResult &result) {
     auto sources = std::make_shared<std::map<std::size_t, std::string>>();
     for (const auto &lambda : result.hir.lambdaInstances())
-      if (lambda.source)
-        sources->emplace(lambda.type.lambdaId,
-                         std::string(lambda.source->bracket().source.text()) +
-                             ":" +
-                             std::to_string(lambda.source->bracket().position));
-    return [&result, sources](std::size_t id) -> std::string {
+      if (lambda.source) {
+        sources->emplace(lambda.type.lambdaId, placeOf(*lambda.source));
+      } else if (const auto *info = result.hir.lambdaCheck(lambda.id);
+                 info && info->kept) {
+        if (const auto place = places.find(info->kept->identity);
+            place != places.end())
+          sources->emplace(lambda.type.lambdaId, place->second);
+      }
+    return [&result, &placeOf, sources](std::size_t id) -> std::string {
       if (const auto *info = result.semantics.findLambda(LambdaId(id));
           info && info->declaration)
-        return std::string(info->declaration->bracket().source.text()) + ":" +
-               std::to_string(info->declaration->bracket().position);
+        return placeOf(*info->declaration);
       if (const auto found = sources->find(id); found != sources->end())
         return found->second;
       return "unknown lambda " + std::to_string(id);
@@ -408,11 +495,11 @@ void compareAcceptedEdit(
       return key + ")";
     };
     for (const auto &lambda : result.hir.lambdaInstances())
-      if (lambda.source && lambda.id <= ids.lambdas.size())
+      if ((lambda.source || lambda.bodyOmitted) &&
+          lambda.id <= ids.lambdas.size())
         ids.lambdas[lambda.id - 1] = typeKey(typeKey, lambda.type);
     return ids;
   };
-  const auto wholeIds = persistentInstanceIdentities(all.semantics, all.hir);
   const auto partIds = named(part);
   const auto allIds = named(all);
   const auto table = [](const PersistentInstanceIdentities &ids,
@@ -437,6 +524,9 @@ void compareAcceptedEdit(
   std::size_t compared = 0;
   std::size_t unreached = 0;
   for (const auto &[kind, owner] : replacement.bodies) {
+    // The program has one of each, and the checks above cover their bodies.
+    if (kind == MirBodyKind::Module || kind == MirBodyKind::HostedStartup)
+      continue;
     const auto *partNames = table(partIds, kind);
     const auto *allNames = table(allIds, kind);
     if (!partNames || !owner || owner > partNames->size() ||
@@ -496,7 +586,9 @@ void compareAcceptedEdit(
   options.storage = &storage;
   options.storageOnly = true;
   LlvmBackend backend(options);
-  if (!generateArtifact(request, std::move(all), backend, progress).succeeded())
+  FrontendResult result;
+  if (!generateArtifact(request, std::move(all), backend, progress, &result)
+           .succeeded())
     editDiffers("whether static storage can be described");
   data.describe(storage, wholeIds);
   if (const auto reason = recorded.differs(data); !reason.empty())
@@ -510,6 +602,59 @@ void compareAcceptedEdit(
                  "gti edit compare: %zu edited bodies a whole build does not "
                  "reach\n",
                  unreached);
+  return result;
+}
+
+BodyTexts bodyTexts(const FrontendResult &whole) {
+  const auto ids = persistentInstanceIdentities(whole.semantics, whole.hir);
+  // Every instance of generic code has the same number for a lambda in it, so
+  // a type names where that is written: the function, and which lambda of it.
+  // A call names the instance.
+  std::map<std::size_t, std::string> lambdas;
+  for (const auto &lambda : whole.hir.lambdaInstances()) {
+    std::string name;
+    if (lambda.source)
+      name = lambda.source->bracket().source.text();
+    if (const auto *info = whole.hir.lambdaCheck(lambda.id);
+        info && info->lexicalFunction)
+      name += " " + std::string(info->lexicalFunction->name().lexeme);
+    lambdas.emplace(
+        lambda.type.lambdaId,
+        name + " " + std::to_string(ids.lambdaNumbers[lambda.id - 1].second));
+  }
+  const auto lambdaName = [&](std::size_t id) {
+    const auto found = lambdas.find(id);
+    return found == lambdas.end() ? "unknown lambda" : found->second;
+  };
+  BodyTexts result;
+  for (const auto address : enumerateMirBodyAddresses(whole.mir)) {
+    const std::vector<std::string> *names = nullptr;
+    switch (address.kind) {
+    case MirBodyKind::Function:
+      names = &ids.functions;
+      break;
+    case MirBodyKind::Constructor:
+      names = &ids.constructors;
+      break;
+    case MirBodyKind::Destructor:
+      names = &ids.destructors;
+      break;
+    case MirBodyKind::Lambda:
+      names = &ids.lambdas;
+      break;
+    default:
+      break;
+    }
+    const auto *body = findMirBody(whole.mir, address);
+    if (!names || !body || !address.owner || address.owner > names->size() ||
+        (*names)[address.owner - 1].empty())
+      continue;
+    result.emplace(
+        std::pair(unsigned(address.kind), (*names)[address.owner - 1]),
+        canonicalMirText(MirPrinter().print(withoutPlaces(*body)), ids,
+                         lambdaName));
+  }
+  return result;
 }
 
 } // namespace lang::driver::detail

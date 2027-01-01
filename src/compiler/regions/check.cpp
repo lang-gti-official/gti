@@ -541,8 +541,10 @@ private:
       const auto *source = hir.findDestructorInstance(instance.id);
       defined(instance, source && source->bodyOmitted);
     }
-    for (const MirLambdaInstance &instance : program.lambdaInstances())
-      count(instance.body);
+    for (const MirLambdaInstance &instance : program.lambdaInstances()) {
+      const auto *source = hir.findLambda(instance.id);
+      defined(instance, source && source->bodyOmitted);
+    }
     if (const MirBody *startup = program.hostedStartup())
       count(*startup, "startup");
   }

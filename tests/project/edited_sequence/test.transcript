@@ -1,0 +1,64 @@
+// Many edits with no complete build between them. Each build starts from what
+// the last one left, and does again only what that one edit changed.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 23
+$ python3 edit.py src/main.gti "value + 1; }" "value + 2; }"
+$ gti run --verbose
+? 25
+stderr: redid 1 and
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "value * 2; };" "value * 3; };"
+$ gti run --verbose
+? 32
+stderr: compiled only 1 edited function
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "this.total + by; }" "this.total + by + 1; }"
+$ gti run --verbose
+? 35
+stderr: redid 1 and
+stderr: equal a whole build
+// One that an earlier edit has already changed.
+$ python3 edit.py src/main.gti "value + 2; }" "value + 3; }"
+$ gti run --verbose
+? 37
+stderr: redid 1 and
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "return one; }" "return other; }"
+$ gti run --verbose
+? 38
+stderr: compiled only 1 edited function
+stderr: equal a whole build
+// Every function below this moves. Nothing is done again.
+$ python3 edit.py src/main.gti "int divide" "// One more line.@@int divide"
+$ gti run --verbose
+? 38
+stderr: redid 0 and
+stderr: equal a whole build
+// The first use of a function that no build has compiled.
+$ python3 edit.py src/main.gti "sum = 0;" "sum = divide(4, 2);"
+$ gti run --verbose
+? 40
+stderr: compiled only 2 edited functions
+stderr: equal a whole build
+// Code from an earlier edit reports the line it is on now.
+$ python3 edit.py src/main.gti "divide(4, 2)" "divide(4, 0)"
+$ gti run
+? 70
+stderr: src/main.gti:30: runtime error[GTI-R0002]
+$ python3 edit.py src/main.gti "int divide" "// And another.@@int divide"
+$ gti run --verbose
+? 70
+stderr: redid 0 and
+stderr: src/main.gti:31: runtime error[GTI-R0002]
+$ python3 edit.py src/main.gti "divide(4, 0)" "divide(4, 4)"
+$ gti run --verbose
+? 39
+stderr: compiled only 1 edited function
+stderr: equal a whole build
+// Back to what the complete build had.
+$ python3 edit.py src/main.gti "value + 3; }" "value + 1; }"
+$ gti run --verbose
+? 35
+stderr: redid 1 and
+stderr: equal a whole build

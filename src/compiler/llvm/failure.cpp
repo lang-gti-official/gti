@@ -15,7 +15,7 @@ llvm::GlobalVariable *global(Session &session, llvm::Constant *value,
                                   name);
 }
 llvm::GlobalVariable *artifactTable(Session &session, const FailureTable &table,
-                                    std::span<const MovedSource> moved) {
+                                    const std::vector<MovedSource> &moved) {
   auto &c = session.context();
   auto *i16 = llvm::Type::getInt16Ty(c);
   auto *i32 = llvm::Type::getInt32Ty(c);
@@ -27,15 +27,8 @@ llvm::GlobalVariable *artifactTable(Session &session, const FailureTable &table,
                   "gti.failure.bytes");
   };
   std::vector<llvm::Constant *> sites;
-  for (auto site : table.sites) {
-    for (const auto &source : moved)
-      if (source.logicalSource == site.logicalSource &&
-          site.start >= source.start && site.end <= source.end) {
-        site.line += static_cast<int>(source.lines);
-        site.start += static_cast<std::size_t>(source.bytes);
-        site.end += static_cast<std::size_t>(source.bytes);
-        break;
-      }
+  for (const auto &recorded : table.sites) {
+    const auto site = movedFailureSite(recorded, moved);
     std::vector<llvm::Constant *> outcomes;
     for (auto outcome : site.outcomes)
       outcomes.push_back(llvm::ConstantStruct::get(
@@ -76,13 +69,19 @@ Failures::Failures(Session &session) : session(session) {
   if (session.procedural())
     return;
   auto *i8 = llvm::Type::getInt8Ty(session.context());
-  if (const auto *edit = session.options().replacement;
-      edit && !edit->moved.empty()) {
-    auto *base = artifactTable(session, *edit->failures, edit->moved);
-    base->setName(baseFailureArtifact);
-    base->setLinkage(llvm::GlobalValue::ExternalLinkage);
-    base->setVisibility(llvm::GlobalValue::HiddenVisibility);
-    base->setDSOLocal(true);
+  const auto publish = [](llvm::GlobalVariable *table, llvm::StringRef name) {
+    table->setName(name);
+    table->setLinkage(llvm::GlobalValue::ExternalLinkage);
+    table->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    table->setDSOLocal(true);
+  };
+  const auto *edit = session.options().replacement;
+  if (edit) {
+    if (edit->movedBefore || !edit->moved.empty())
+      publish(artifactTable(session, *edit->failures, edit->moved),
+              baseFailureArtifact);
+    for (const auto &[name, table] : edit->layers)
+      publish(artifactTable(session, *table, edit->moved), name);
   }
   const auto &metadata = session.program().mir().failureMetadata();
   auto *artifact = artifactTable(session,
@@ -96,10 +95,12 @@ Failures::Failures(Session &session) : session(session) {
     artifact->setVisibility(llvm::GlobalValue::HiddenVisibility);
     artifact->setDSOLocal(true);
   }
+  if (edit)
+    publish(artifact, edit->layer);
   artifact_ = artifact;
   containment_ = !session.program().mir().threadTaskAdapters().empty();
   // An edit shares the base's functions, so their rules for a failed cleanup.
-  if (const auto *edit = session.options().replacement) {
+  if (edit) {
     if (containment_ && !edit->baseRunsTasks)
       throw BackendUnsupportedError(
           "edited body is the first to run a task on a thread");

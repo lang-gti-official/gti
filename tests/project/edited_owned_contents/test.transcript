@@ -1,0 +1,32 @@
+// An edited method that lends what its object owns takes that from the record
+// of the function that it calls.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 3
+stdout: 11
+$ python3 edit.py src/main.gti "count = 2u64;" "count = 4u64;"
+$ gti run --verbose
+stdout: 5
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// A `using` around lambdas does not make an edit do them again.
+$ python3 edit.py src/main.gti "return add(2) + pick(3);" "return add(3) + pick(3);"
+$ gti run --verbose
+stdout: 12
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// Another one does the lambda that has its name, and only that.
+$ python3 edit.py src/main.gti "using panel::none;" "using other::none;"
+$ gti run --verbose
+stdout: 17
+stderr: redid 2 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "using other::none;" "using namespace panel;"
+$ gti run --verbose
+stdout: 12
+stderr: gti edit compare:
+$ gti run --no-cache
+stdout: 12

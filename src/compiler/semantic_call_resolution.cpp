@@ -4230,6 +4230,9 @@ auto SemanticVisitor::Impl::exactMovedReturnParameter(
       function.bodyDeclaration()->body() == nullptr) {
     return std::nullopt;
   }
+  if (!semanticModel.hasAnalyzedFunctionBody(*function.bodyDeclaration()))
+    if (const auto *row = recordedBody(*function.bodyDeclaration()))
+      return row->movedParameter;
   std::vector<const ExprPtr *> returns;
   collectBorrowReturnExpressions(function.bodyDeclaration()->body().get(),
                                  returns);
@@ -4317,7 +4320,7 @@ auto SemanticVisitor::Impl::discoverOwnedCallableContracts() -> void {
   for (const auto &[_, function] : semanticModel.functions) {
     if (function.declaration == nullptr || function.ownerClass != 0 ||
         function.bodyDeclaration()->body() == nullptr ||
-        !finalizesFunction(function)) {
+        !infersOwnedCallables(function)) {
       continue;
     }
     const ReturnStmt *soleReturn =
@@ -4378,7 +4381,7 @@ auto SemanticVisitor::Impl::discoverOwnedCallableContracts() -> void {
 auto SemanticVisitor::Impl::discoverOwnedCallableValueParameters() -> void {
   for (auto &[_, function] : semanticModel.functions) {
     if (function.declaration == nullptr ||
-        !function.bodyDeclaration()->body() || !finalizesFunction(function))
+        !function.bodyDeclaration()->body() || !infersOwnedCallables(function))
       continue;
     for (std::size_t index = 0; index < function.parameterTypes.size();
          ++index) {
@@ -5218,8 +5221,7 @@ auto SemanticVisitor::Impl::validateConfinedCallableArguments(
     if (target == nullptr && instanceBaseModel != nullptr)
       target = instanceBaseModel->findFunction(candidate.id);
     if (target != nullptr) {
-      ensureBodyAnalyzed(*target);
-      (void)requireBody(target->bodyDeclaration());
+      requireBodyFacts(*target);
     }
   }
   bool valid = true;
@@ -8758,8 +8760,7 @@ auto SemanticVisitor::Impl::recordResolvedCall(
   // body; requireBody is the readiness contract for a deferred or held-back
   // trusted body, and records a need where this context cannot complete it.
   if (declarationInfo != nullptr) {
-    ensureBodyAnalyzed(*declarationInfo);
-    (void)requireBody(declarationInfo->bodyDeclaration());
+    requireBodyFacts(*declarationInfo);
   }
   // Restoration authority is a checked-body fact, not part of the sealed
   // overload signature. Refresh it after an on-demand body, and materialize

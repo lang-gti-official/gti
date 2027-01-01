@@ -1,0 +1,26 @@
+import std.io;
+import std.vector;
+
+// An edit decides whether the code that runs before and around `main` can
+// fail.
+int size(int wanted) {
+  return wanted;
+}
+struct Table {
+  int rows;
+  Table(int wanted) : rows(wanted + 1) {}
+};
+int start = size(4);
+Table table = Table(2);
+
+int other(int value) {
+  mut std::vector<int> all{};
+  all.push_back(value);
+  return all[0u64] + 1;
+}
+
+int main() {
+  int seen = start + table.rows;
+  std::println(seen + other(0));
+  return 0;
+}

@@ -1,4 +1,5 @@
 #include "application_records.h"
+#include "edit_comparison.h"
 
 #include "compiled_module_archive.h"
 #include "gti/driver/project_records.h"
@@ -8,6 +9,7 @@
 #include "gti/ast.h"
 #include "gti/driver/artifact.h"
 #include "gti/instance_identities.h"
+#include "gti/instance_requests.h"
 #include "gti/lexer.h"
 #include "gti/mir.h"
 
@@ -24,7 +26,16 @@
 namespace lang::driver::detail {
 namespace {
 
-constexpr std::string_view schema = "gti-application-records-20";
+constexpr std::string_view schema = "gti-application-records-62";
+
+std::map<std::string, CheckedBodies>
+checkedBodies(const FrontendResult &built) {
+  const DeclarationNames names(built.semantics, built.program,
+                               built.semantics.analysisSeal().target);
+  return built.semantics.checkedBodies([&](const FunctionInfo &function) {
+    return writeCallables(function, names);
+  });
+}
 
 std::optional<std::string> generatedTestSelector(const FunctionDecl *source) {
   if (source) {
@@ -120,6 +131,10 @@ void functionsIn(const StmtList &items, bool generic, Visit visit) {
         visit(*function, generic || !function->genericParameters().empty());
     } else if (const auto *space = stmtAs<NamespaceDecl>(item.get())) {
       functionsIn(space->declarations(), generic, visit);
+    } else if (const auto *choice = stmtAs<ConditionalStmt>(item.get())) {
+      // Nothing was checked of the other branches.
+      for (const auto &branch : choice->branches())
+        functionsIn(branch.statements, generic, visit);
     } else if (const auto *owner = stmtAs<ClassDecl>(item.get())) {
       functionsIn(owner->members(),
                   generic || !owner->genericParameters().empty() ||
@@ -127,51 +142,6 @@ void functionsIn(const StmtList &items, bool generic, Visit visit) {
                   visit);
     }
   }
-}
-
-// What the lambdas a function defines can do, in no particular order. Empty
-// if one is not known.
-std::string ownedLambdaFacts(const std::vector<HirLambdaId> &lambdas,
-                             const ApplicationBodies &bodies) {
-  std::multiset<std::string> rows;
-  for (const auto id : lambdas) {
-    const auto found = bodies.lambdas.find(id);
-    if (found == bodies.lambdas.end() || found->second.empty())
-      return {};
-    rows.insert(found->second);
-  }
-  std::string result;
-  for (const auto &row : rows)
-    result += row;
-  return result;
-}
-
-// Track each address-taken lambda separately, including the application's.
-// Moving an effect between task and pointer adapters can preserve the union
-// for their owner while changing what an omitted indirect call reaches.
-// An erased callback in a dependency can still reach application code.
-// Its persistent identity selects the adapter, not the effects of that code.
-// Keep unavailable or ambiguous evidence distinct from a proven empty set.
-std::map<std::string, std::string>
-adapterStorage(const IndirectTargets &targets,
-               const PersistentInstanceIdentities &ids,
-               const ApplicationBodies &bodies) {
-  std::map<std::string, std::string> result;
-  if (targets.pointerLambdas.empty() && targets.addressTakenLambdas.empty())
-    return result;
-  for (std::size_t index = 0; index < ids.lambdas.size(); ++index) {
-    const auto &name = ids.lambdas[index];
-    if (!targets.pointerLambdas.contains(name) &&
-        !targets.addressTakenLambdas.contains(name))
-      continue;
-    const auto [row, unique] = result.try_emplace(name);
-    const auto found = bodies.lambdas.find(index + 1);
-    if (!unique || found == bodies.lambdas.end())
-      row->second.clear();
-    else
-      row->second = found->second;
-  }
-  return result;
 }
 
 // Callers know whether a function can fail.
@@ -186,9 +156,26 @@ bool raises(const MirProgram &mir, MirBodyKind kind, std::size_t id) {
     return check(mir.findConstructorInstance(id));
   case MirBodyKind::Destructor:
     return check(mir.findDestructorInstance(id));
+  case MirBodyKind::Lambda: {
+    const auto *lambda = mir.findLambda(id);
+    return lambda && lambda->mayRaise();
+  }
+  case MirBodyKind::FieldInitializers: {
+    const auto *type = mir.findClassInstance(id);
+    return type && !type->fieldInitializers.failureRecords.empty();
+  }
   default:
     return false;
   }
+}
+
+std::string uncompiledName(const std::pair<unsigned, std::string> &body) {
+  return std::string(LlvmReplacement::uncompiled) + std::to_string(body.first) +
+         "." + body.second;
+}
+
+bool isUncompiled(std::string_view symbol) {
+  return symbol.starts_with(LlvmReplacement::uncompiled);
 }
 
 std::string digest(std::string_view bytes) {
@@ -199,9 +186,12 @@ std::string digest(std::string_view bytes) {
 
 std::string embeddedIn(const SourceUnit &unit) {
   std::string result;
-  for (const auto &file : unit.embeddedFiles)
-    result += std::to_string(file.keyword.position) + ' ' +
-              std::to_string(file.digest) + '\n';
+  std::map<std::size_t, std::size_t> storage;
+  for (const auto &file : unit.embeddedFiles) {
+    const auto index =
+        storage.try_emplace(file.storageOffset, storage.size()).first->second;
+    result += std::to_string(index) + ' ' + std::to_string(file.digest) + '\n';
+  }
   return result;
 }
 
@@ -215,13 +205,16 @@ std::string signatureAt(const SourceText &source, std::size_t position) {
   return position < function.end ? function.signature : std::string();
 }
 
-// Names that code can use without writing them.
-bool implicitlyNamed(std::string_view name) {
+// Whether code can use a function without writing its name. The language only
+// calls members so.
+bool implicitlyNamed(std::string_view name, bool member) {
+  if (!member)
+    return name == "main";
   static const std::set<std::string_view> names{
-      "main",          "begin",   "end",    "begin_mut", "end_mut", "cbegin",
-      "cend",          "size",    "empty",  "get",       "get_mut", "visit",
-      "visit_fields",  "as_span", "invoke", "make",      "share",   "transfer",
-      "default_value", "next",    "test"};
+      "begin", "end",          "begin_mut",     "end_mut", "cbegin",
+      "cend",  "size",         "empty",         "get",     "get_mut",
+      "visit", "visit_fields", "as_span",       "invoke",  "make",
+      "share", "transfer",     "default_value", "next",    "test"};
   return names.contains(name);
 }
 
@@ -247,12 +240,20 @@ bool contains(std::string_view text, std::string_view word,
   return false;
 }
 
-// Warnings about a body that only its own code decides.
+// Warnings about program storage and configuration. Every build decides them
+// all again.
+bool decidedAgain(const Diagnostic &diagnostic) {
+  return diagnostic.group == "global-destructor" ||
+         diagnostic.group == "configuration";
+}
+
+// Warnings that only the code they are about decides, and those above.
 bool isRecordable(const Diagnostic &diagnostic) {
+  static const std::set<std::string_view> groups{
+      "unreachable-code", "unused-mut", "unused-unsafe", "macro-build-output",
+      "checked-literal-overload"};
   return diagnostic.severity == DiagnosticSeverity::Warning &&
-         (diagnostic.group == "unreachable-code" ||
-          diagnostic.group == "unused-mut" ||
-          diagnostic.group == "unused-unsafe");
+         (decidedAgain(diagnostic) || groups.contains(diagnostic.group));
 }
 
 // `write` and `read` agree because both follow this.
@@ -286,137 +287,190 @@ void eachPart(Row &row, Span span, Text text, Number number, Count count) {
     number(tag);
 }
 
-std::size_t linesBefore(std::string_view text, std::size_t end) {
-  return static_cast<std::size_t>(
-      std::ranges::count(text.substr(0, end), '\n'));
-}
-
 using SourceName = std::pair<std::string, std::size_t>;
+// The target of a call to a function that is not the application's.
+constexpr std::string_view elsewhere = "-";
 using DirectCalls = std::map<std::string, std::map<std::size_t, SourceName>>;
-DirectCalls directCalls(const FrontendResult &built, const SourceUnit &entry) {
+DirectCalls directCalls(const FrontendResult &built) {
   // A written direct call in a non-template body has one resolved target.
   // Never infer a negative dependency from missing HIR (unreachable code),
   // dispatch, a macro expansion or the body of a generic instance.
   DirectCalls calls;
-  for (const auto &caller : built.hir.functionInstances()) {
-    if (caller.owner || !caller.source ||
-        !separateApplicationBody(*caller.source) ||
-        !caller.typeArguments.empty() || !caller.valueArguments.empty())
-      continue;
-    const auto &extent = caller.source->body()->extent();
-    const auto *unit = built.sourceGraph.findUnit(caller.sourceUnit);
-    if (!extent || !unit || unit->role != SourceUnitRole::Application ||
-        unit->packageIdentity != entry.packageIdentity)
-      continue;
-    for (const auto &value : caller.body.values) {
+  const auto &hir = built.hir;
+  const auto plain = [&](const auto &row) {
+    return row.typeArguments.empty() && row.valueArguments.empty();
+  };
+  const auto plainOwner = [&](std::optional<HirClassInstanceId> owner) {
+    return !owner || plain(hir.classInstances()[*owner - 1]);
+  };
+  std::set<std::string> own;
+  for (const auto &unit : built.sourceGraph.sourceUnits())
+    if (built.sourceGraph.isEditable(unit))
+      own.insert(unit.path.string());
+  const auto inspect = [&](const HirBody &body,
+                           const std::optional<SourceSpan> &extent) {
+    if (!extent || !own.contains(extent->source))
+      return;
+    for (const auto &value : body.values) {
       if (value.kind != HirValueKind::Call || !value.functionTarget ||
-          value.dispatch != CallDispatch::Static || value.receiver)
+          value.dispatch != CallDispatch::Static)
         continue;
       const auto &name = value.writtenUse;
-      const auto &target =
-          built.hir.functionInstances()[*value.functionTarget - 1];
+      const auto &target = hir.functionInstances()[*value.functionTarget - 1];
       if (!name || name->source.text() != extent->source ||
           name->position < extent->start || name->position >= extent->end ||
-          target.owner || !target.source ||
-          !separateApplicationBody(*target.source) ||
+          !target.source || target.source->name().generated ||
           name->lexeme != target.source->name().lexeme)
         continue;
       const auto &to = target.source->name();
-      const SourceName resolved(to.source.text(), to.position);
+      // Its body can be elsewhere.
+      if (own.contains(to.source.text()) && !target.source->body())
+        continue;
+      const SourceName resolved =
+          own.contains(to.source.text())
+              ? SourceName(to.source.text(), to.position)
+              : SourceName(elsewhere, 0);
       auto [row, unique] =
           calls[extent->source].emplace(name->position, resolved);
       if (!unique && row->second != resolved)
         row->second = {};
     }
-  }
+  };
+  for (const auto &caller : hir.functionInstances())
+    if (caller.source && plainApplicationBody(*caller.source) &&
+        plain(caller) && plainOwner(caller.owner))
+      inspect(caller.body, caller.source->body()->extent());
+  for (const auto &caller : hir.constructorInstances())
+    if (caller.source && caller.source->body() && plain(caller) &&
+        plainOwner(caller.owner))
+      inspect(caller.body, caller.source->body()->extent());
+  for (const auto &caller : hir.destructorInstances())
+    if (caller.source && caller.source->body() && plainOwner(caller.owner))
+      inspect(caller.body, caller.source->body()->extent());
+  // One that takes any type can be lowered again without its function.
+  for (const auto &caller : hir.lambdaInstances())
+    if (const auto *info = caller.source ? hir.lambdaCheck(caller.id) : nullptr;
+        info && info->lexicalFunction &&
+        std::ranges::count(info->inferredParameters, true) == 0 &&
+        !surroundings(info->type) &&
+        plainApplicationBody(*info->lexicalFunction))
+      inspect(caller.body, info->lexicalFunction->body()->extent());
   return calls;
 }
 
-// A macro or other implicit call can depend on a callee whose name does not
-// occur at the call in the original source. Such an edge requires a full build
-// when the callee's facts change. Generated test wrappers are rebuilt anyway.
-std::set<std::string> opaqueCallees(const HirProgram &hir) {
-  std::set<std::string> result;
-  const auto inspect = [&](const HirBody &body) {
-    for (const auto &value : body.values) {
-      const bool item = value.kind == HirValueKind::FunctionItem;
-      if ((!item && value.kind != HirValueKind::Call) || !value.functionTarget)
-        continue;
-      const auto &target = hir.functionInstances()[*value.functionTarget - 1];
-      if (!target.source)
-        continue;
-      if (const auto &name = value.writtenUse) {
-        if (name->lexeme == target.source->name().lexeme)
-          continue;
-        // A specialized call through a function-item parameter gets
-        // regenerated. Its item selection is a separate use above.
-        if (!item && name->functionItemParameter)
-          continue;
-      }
-      result.insert(target.source->name().lexeme);
-    }
-  };
-  for (const auto &caller : hir.functionInstances())
-    if (!generatedTestSelector(caller.source))
-      inspect(caller.body);
-  for (const auto &caller : hir.constructorInstances())
-    inspect(caller.body);
-  for (const auto &caller : hir.destructorInstances())
-    inspect(caller.body);
-  for (const auto &caller : hir.lambdaInstances())
-    inspect(caller.body);
-  for (const auto &caller : hir.classInstances()) {
-    inspect(caller.fieldInitializers);
-    inspect(caller.staticFieldInitializers);
+// Empty if it has none.
+std::string identityOf(const PersistentInstanceIdentities &ids,
+                       MirBodyAddress address) {
+  const std::vector<std::string> *names = nullptr;
+  switch (address.kind) {
+  case MirBodyKind::Function:
+    names = &ids.functions;
+    break;
+  case MirBodyKind::Constructor:
+    names = &ids.constructors;
+    break;
+  case MirBodyKind::Destructor:
+    names = &ids.destructors;
+    break;
+  case MirBodyKind::Lambda:
+    names = &ids.lambdas;
+    break;
+  case MirBodyKind::FieldInitializers:
+  case MirBodyKind::StaticFieldInitializers:
+    names = &ids.classes;
+    break;
+  default:
+    break;
   }
-  for (const auto &storage : hir.threadLocalStorage())
-    inspect(storage.initializer);
-  inspect(hir.module());
-  return result;
+  return names && address.owner && address.owner <= names->size()
+             ? (*names)[address.owner - 1]
+             : std::string();
 }
 
-// Bind the location read to a written token in an independently replaceable
-// body. Defaults may use the containing call's location instead of their own.
-const HirWrittenUse *sourceObserver(const HirFunctionInstance &function,
-                                    const MirInstruction &instruction,
-                                    const SourceLocationLiteral &location,
-                                    const FrontendResult &built) {
-  if (!function.source || function.owner ||
-      !separateApplicationBody(*function.source) ||
-      !function.typeArguments.empty() || !function.valueArguments.empty())
-    return nullptr;
-  const auto &extent = function.source->body()->extent();
-  const auto *text = built.sources.find(location.file);
-  if (!extent || !text ||
-      !validApplicationExtent(*function.source, location.file, *text, 0))
-    return nullptr;
-  const auto anchor = [&](const HirValue &value) -> const HirWrittenUse * {
-    const auto &at = value.writtenUse;
-    if (!at || at->source.text() != location.file ||
-        at->callPosition < extent->start || at->callPosition >= extent->end ||
-        at->callLine <= 0 ||
-        static_cast<std::uint32_t>(at->callLine) != location.line)
-      return nullptr;
-    return &*at;
-  };
-  if (!instruction.hirValue)
-    return nullptr;
-  const auto *value = function.body.findValue(instruction.hirValue);
-  if (!value || value->sourceLocation != instruction.sourceLocation)
-    return nullptr;
-  const HirWrittenUse *result = nullptr;
-  bool defaultArgument = false;
-  for (const auto &user : function.body.values) {
-    if (std::ranges::find(user.defaultArguments, value->id) ==
-        user.defaultArguments.end())
-      continue;
-    const auto *token = anchor(user);
-    if (!token || (result && result != token))
-      return nullptr;
-    result = token;
-    defaultArgument = true;
+// The last byte of a line that starts at one. Nothing if there is none.
+void writeLambda(Writer &out, const CheckedLambda &row) {
+  const auto &written = row.written;
+  out.text(written.digest);
+  out.compact(written.names.size());
+  for (const auto &name : written.names)
+    out.text(name);
+  out.compact(written.ownerless.size());
+  for (const bool ownerless : written.ownerless)
+    out.compact(ownerless ? 1U : 0U);
+  out.text(written.path);
+  out.compact(written.start);
+  out.compact(written.end);
+  out.compact(static_cast<std::size_t>(written.line));
+  out.compact(written.tokens.size());
+  for (const auto &token : written.tokens) {
+    out.compact(token.start);
+    out.compact(token.size);
+    out.compact(static_cast<std::size_t>(token.line));
   }
-  return defaultArgument ? result : anchor(*value);
+  out.compact(written.callLines.size());
+  for (const int line : written.callLines)
+    out.compact(static_cast<std::size_t>(line));
+  out.compact((written.nested ? 1U : 0U) | (row.capturedText ? 2U : 0U) |
+              (row.rawAccessFree ? 4U : 0U) |
+              (row.requiresCThreadRuntime ? 8U : 0U) | (row.placed ? 16U : 0U));
+  out.compact(row.result);
+  out.compact(row.given.size());
+  for (const auto type : row.given)
+    out.compact(type);
+  out.compact(row.call);
+  out.compact(row.inferred.size());
+  for (const bool inferred : row.inferred)
+    out.compact(inferred);
+  out.compact(row.modes.size());
+  for (const auto mode : row.modes)
+    out.compact(static_cast<std::size_t>(mode));
+  out.compact(row.classTypes);
+  out.compact(row.classValues);
+  out.compact(static_cast<std::size_t>(row.capability));
+  out.compact(static_cast<std::size_t>(row.returnBorrowOrigin));
+  out.compact(row.returnBorrowParameter);
+  out.compact(static_cast<std::size_t>(row.returnBorrowAccess));
+}
+
+CheckedLambda readLambda(Reader &in) {
+  CheckedLambda row;
+  auto &written = row.written;
+  written.digest = in.text();
+  for (auto count = in.compact(); count != 0; --count)
+    written.names.insert(in.text());
+  for (auto count = in.compact(); count != 0; --count)
+    written.ownerless.push_back(in.compact() != 0);
+  written.path = in.text();
+  written.start = in.compact();
+  written.end = in.compact();
+  written.line = static_cast<int>(in.compact());
+  for (auto count = in.compact(); count != 0; --count) {
+    const auto start = in.compact(), size = in.compact();
+    written.tokens.push_back({start, size, static_cast<int>(in.compact())});
+  }
+  for (auto count = in.compact(); count != 0; --count)
+    written.callLines.push_back(static_cast<int>(in.compact()));
+  const auto flags = in.compact();
+  written.nested = (flags & 1) != 0;
+  row.capturedText = (flags & 2) != 0;
+  row.rawAccessFree = (flags & 4) != 0;
+  row.requiresCThreadRuntime = (flags & 8) != 0;
+  row.placed = (flags & 16) != 0;
+  row.result = static_cast<InstanceRequestTable::Index>(in.compact());
+  for (auto count = in.compact(); count != 0; --count)
+    row.given.push_back(static_cast<InstanceRequestTable::Index>(in.compact()));
+  row.call = static_cast<InstanceRequestTable::Index>(in.compact());
+  for (auto count = in.compact(); count != 0; --count)
+    row.inferred.push_back(in.compact() != 0);
+  for (auto count = in.compact(); count != 0; --count)
+    row.modes.push_back(static_cast<LambdaCaptureMode>(in.compact()));
+  row.classTypes = in.compact();
+  row.classValues = in.compact();
+  row.capability = static_cast<CallableInvocationCapability>(in.compact());
+  row.returnBorrowOrigin = static_cast<BorrowOriginKind>(in.compact());
+  row.returnBorrowParameter = in.compact();
+  row.returnBorrowAccess = static_cast<AccessMode>(in.compact());
+  return row;
 }
 
 } // namespace
@@ -429,52 +483,73 @@ void ApplicationRecords::save(
     const std::optional<std::string> &writtenEntry) const {
   if (file_.empty())
     return;
+  ApplicationRecords record(file_, producer_, testSuite_, currentMacroInputs_);
+  if (!record.capture(built, definitions, testCases, writtenEntry) ||
+      !std::ranges::all_of(warnings, isRecordable))
+    return;
+  record.warnings_ = warnings;
+  record.objects_ = objects;
+  record.write();
+  if (compareEdits())
+    record.writeCode(built);
+  else
+    record.dropCode();
+}
+
+bool ApplicationRecords::leftUncompiled(const BodyName &name) const {
+  const auto found = bodies_.find(name);
+  return found != bodies_.end() && isUncompiled(found->second.symbol);
+}
+
+bool ApplicationRecords::capture(
+    const FrontendResult &built, const LlvmBaseDefinitions &definitions,
+    const std::vector<std::string> &testCases,
+    const std::optional<std::string> &writtenEntry) {
   const auto &graph = built.sourceGraph;
   const auto *entry = graph.findUnit(graph.entryUnit());
-  if (!entry || !std::ranges::all_of(warnings, isRecordable) ||
-      (testSuite_ && !writtenEntry))
-    return;
-  std::map<std::string, std::size_t> lastUnboundLines;
-  std::map<std::string, std::set<std::pair<std::size_t, std::size_t>>>
-      sourceObservers;
+  if (!entry || (testSuite_ && !writtenEntry))
+    return false;
+  const auto ids = persistentInstanceIdentities(built.semantics, built.hir);
+  // By file, the lines that code reads as a number.
+  std::map<std::string, std::set<std::pair<std::size_t, BodyName>>> lineReaders;
   for (const auto address : enumerateMirBodyAddresses(built.mir)) {
     const auto *body = findMirBody(built.mir, address);
     if (!body)
       continue;
-    const HirFunctionInstance *function =
-        address.kind == MirBodyKind::Function
-            ? &built.hir.functionInstances().at(address.owner - 1)
-            : nullptr;
     for (const auto &block : body->blocks)
       for (const auto &instruction : block.instructions)
-        if (const auto &at = instruction.sourceLocation) {
-          const auto *token =
-              function ? sourceObserver(*function, instruction, *at, built)
-                       : nullptr;
-          if (token) {
-            // Moving a written call changes its line. Its file and function
-            // stay put, and zero is the backend's unavailable column.
-            switch (instruction.intrinsic) {
-            case IntrinsicKind::SourceLine:
-              sourceObservers[at->file].emplace(
-                  token->callPosition, function->source->name().position);
-              continue;
-            case IntrinsicKind::SourceFileName:
-            case IntrinsicKind::SourceFunctionName:
-              continue;
-            case IntrinsicKind::SourceColumn:
-              if (at->column == 0)
-                continue;
-              break;
-            default:
-              break;
-            }
-          }
-          auto &last = lastUnboundLines[at->file];
-          last = std::max<std::size_t>(last, at->line);
-        }
+        // Moving code changes neither its file nor its function, and zero is
+        // the backend's unavailable column.
+        if (const auto &at = instruction.sourceLocation;
+            at && instruction.intrinsic != IntrinsicKind::SourceFileName &&
+            instruction.intrinsic != IntrinsicKind::SourceFunctionName &&
+            (instruction.intrinsic != IntrinsicKind::SourceColumn ||
+             at->column != 0))
+          lineReaders[at->file].emplace(
+              at->line,
+              BodyName(unsigned(address.kind), identityOf(ids, address)));
   }
-  const auto ids = persistentInstanceIdentities(built.semantics, built.hir);
+  // By file, the declarations whose lines code reads.
+  std::map<std::string, std::set<std::pair<std::size_t, BodyName>>>
+      declarationReaders;
+  const auto readsDeclarations = [&](MirBodyKind kind, const auto &instances,
+                                     const std::vector<std::string> &names) {
+    for (const auto &instance : instances)
+      for (const auto &value : instance.body.values)
+        if (value.declarationQuery && value.declarationQuery->line) {
+          const auto &[path, position] = *value.declarationQuery->line;
+          declarationReaders[path].emplace(
+              position, BodyName(unsigned(kind), names.at(instance.id - 1)));
+        }
+  };
+  readsDeclarations(MirBodyKind::Function, built.hir.functionInstances(),
+                    ids.functions);
+  readsDeclarations(MirBodyKind::Constructor, built.hir.constructorInstances(),
+                    ids.constructors);
+  readsDeclarations(MirBodyKind::Destructor, built.hir.destructorInstances(),
+                    ids.destructors);
+  readsDeclarations(MirBodyKind::Lambda, built.hir.lambdaInstances(),
+                    ids.lambdas);
   const auto recorded = applicationBodies(built.semantics, graph, built.hir,
                                           built.mir, nullptr, &ids);
   // A complete program without a separate diagnostic HIR uses the same
@@ -482,60 +557,15 @@ void ApplicationRecords::save(
   std::optional<ApplicationInventory> completeInventory;
   if (!built.hadSeparateDiagnosticHir && !recorded.inventory)
     completeInventory =
-        applicationInventory(built.semantics, graph, built.hir, built.mir, ids);
+        applicationInventory(built.semantics, built.hir, built.mir);
   const auto &inventory =
       recorded.inventory ? recorded.inventory : completeInventory;
-  auto indirect = indirectTargets(graph, built.hir, built.mir, ids);
-  if (indirect)
-    for (auto &[owner, facts] : indirect->lambdaOwners)
-      facts = ownedLambdaFacts(indirect->ownedLambdas[owner], recorded);
-  // The diagnostic program verifies every application function, including
-  // formations trimmed from the executable prefix. Such formations need a
-  // separate receipt with guarded owners and a zero-storage closure.
-  const DiagnosticPointerReceipt *diagnostic = nullptr;
-  if (built.omittedPointerFormations && indirect && built.diagnosticPointers) {
-    const auto &receipt = *built.diagnosticPointers;
-    const auto retainedOwnerProved = [&](const std::string &id) {
-      if (!indirect->addressTakenLambdas.contains(id))
-        return false;
-      const auto lambda = std::ranges::find(ids.lambdas, id);
-      if (lambda == ids.lambdas.end() ||
-          std::ranges::find(std::next(lambda), ids.lambdas.end(), id) !=
-              ids.lambdas.end())
-        return false;
-      const auto index =
-          static_cast<HirLambdaId>(lambda - ids.lambdas.begin() + 1);
-      std::size_t owners = 0;
-      for (const auto &[owner, lambdas] : indirect->ownedLambdas) {
-        if (std::ranges::find(lambdas, index) == lambdas.end())
-          continue;
-        const auto facts = indirect->lambdaOwners.find(owner);
-        if (facts == indirect->lambdaOwners.end() || facts->second.empty())
-          return false;
-        ++owners;
-      }
-      return owners == 1;
-    };
-    if (receipt.storageFreeClosure && !receipt.lambdas.empty() &&
-        std::ranges::includes(indirect->pointerFunctions, receipt.functions) &&
-        std::ranges::includes(receipt.lambdas, indirect->addressTakenLambdas) &&
-        std::ranges::all_of(receipt.lambdas, [&](const auto &id) {
-          const BodyName key{unsigned(MirBodyKind::Lambda), id};
-          return receipt.storageFreeClosure->contains(key) &&
-                 (receipt.applicationOwners.contains(key)
-                      ? retainedOwnerProved(id)
-                      : receipt.indirect.pointerLambdas.contains(id));
-        }))
-      diagnostic = &receipt;
-  }
-  if (built.omittedPointerFormations && !diagnostic)
-    indirect.reset();
   const auto &functions = recorded.functions;
   std::map<const FunctionDecl *, const HirFunctionInstance *> bound;
   for (const auto &row : built.hir.functionInstances())
     if (const auto found = functions.find(row.id);
         row.source && found != functions.end() &&
-        !found->second.contract.empty() && found->second.mayRaiseDefinedFailure)
+        !found->second.contract.empty())
       bound.emplace(row.source, &row);
   // If a native definition lacks comparable facts, replacement() would
   // always require its callers (or a full build for the program entry).
@@ -547,109 +577,96 @@ void ApplicationRecords::save(
                                    ? Recheck::Callers
                                    : Recheck::Program;
   std::map<std::string, std::vector<Body>> bodies;
-  functionsIn(
-      built.program.declarations(), false,
-      [&](const FunctionDecl &function, bool generic) {
-        const auto *info = built.semantics.findFunction(function);
-        if (!info || generic || function.isConstexpr() || function.isMacro() ||
-            function.isProceduralMacro() || function.name().generated ||
-            info->definition || info->bodyDeclaration() != &function ||
-            !built.semantics.hasAnalyzedFunctionBody(function))
-          return;
-        auto checked = compiled_module::checkedFunction(*info);
-        if (!checked)
-          return;
-        if (const auto row = bound.find(&function); row != bound.end())
-          checked->nativeEntry =
-              compiled_module::checkedFunctionSuffices(*info, *row->second);
-        bodies[function.body()->extent()->source].push_back(
-            {.name = function.name().position,
-             .checked = std::move(*checked),
-             .recheck = unrecorded.contains(&function)
-                            ? unrecorded.at(&function)
-                            : Recheck::Compare});
-      });
-  auto calls = directCalls(built, *entry);
+  functionsIn(built.program.declarations(), false,
+              [&](const FunctionDecl &function, bool generic) {
+                const auto *info = built.semantics.findFunction(function);
+                if (!info || generic || function.isMacro() ||
+                    function.isProceduralMacro() || function.name().generated ||
+                    info->definition || info->bodyDeclaration() != &function ||
+                    !built.semantics.hasAnalyzedFunctionBody(function))
+                  return;
+                auto checked = compiled_module::checkedFunction(*info);
+                if (!checked)
+                  return;
+                if (const auto row = bound.find(&function); row != bound.end())
+                  checked->nativeEntry =
+                      compiled_module::checkedFunctionSuffices(*info,
+                                                               *row->second);
+                bodies[function.body()->extent()->source].push_back(
+                    {.name = function.name().position,
+                     .checked = std::move(*checked),
+                     .recheck = unrecorded.contains(&function)
+                                    ? unrecorded.at(&function)
+                                    : Recheck::Compare,
+                     .constant = function.isConstexpr()});
+              });
+  auto checks = checkedBodies(built);
+  const auto statics = built.semantics.declaredStatics();
+  auto calls = directCalls(built);
+  std::map<std::string, std::set<std::pair<std::size_t, SourceName>>> constants,
+      lineConstants;
+  if (built.constantUses) {
+    for (const auto &[at, function] : built.constantUses->functions)
+      constants[at.first].emplace(at.second, function);
+    for (const auto &[at, declaration] : built.constantUses->lines)
+      lineConstants[at.first].emplace(at.second, declaration);
+  }
   std::map<std::string, SourceText> parsed;
-  Writer out;
-  out.text(schema);
-  out.text(producer_);
-  out.text(renderMacroHostInputs(observedMacroInputs(graph)));
-  out.number(testCases.size());
-  for (const auto &name : testCases)
-    out.text(name);
-  const auto opaque = opaqueCallees(built.hir);
-  out.number(opaque.size());
-  for (const auto &name : opaque)
-    out.text(name);
-  out.number(graph.sourceUnits().size());
+  macroInputs_ = observedMacroInputs(graph);
+  testCases_ = testCases;
   for (const auto &unit : graph.sourceUnits()) {
     const auto path = unit.path.string();
     const auto *source = built.failureMetadata.findSource(unit.id);
-    out.text(path);
     const auto *written =
         unit.id == entry->id && writtenEntry ? &*writtenEntry : nullptr;
-    out.number(written ? sourceTextDigest(*written) : unit.sourceDigest);
-    out.text(embeddedIn(unit));
-    out.text(source ? source->logicalName : "");
-    out.number(lastUnboundLines[path]);
-    const auto &observers = sourceObservers[path];
-    out.number(observers.size());
-    for (const auto &[token, observer] : observers) {
-      out.number(token);
-      out.number(observer);
-    }
-    const auto *text = written ? written : built.sources.find(path);
-    const bool own = text && unit.role == SourceUnitRole::Application &&
-                     unit.packageIdentity == entry->packageIdentity;
-    out.text(own ? *text : "");
-    out.number(own ? unit.proceduralSourceGroups.size() : 0);
-    if (own)
-      for (const auto offset : unit.proceduralSourceGroups)
-        out.number(offset);
-    auto &found = bodies[path];
-    if (!own)
-      found.clear();
-    out.number(found.size());
-    for (const auto &body : found) {
-      out.number(body.name);
-      out.number(body.checked.requiresCThreadRuntime);
-      // Retired ownerless text parameters (L-OWN-02 phase 4): none.
-      out.number(0);
-      out.text(body.checked.borrowContract);
-      out.number(body.checked.nativeEntry);
-      out.number(static_cast<unsigned>(body.recheck));
-    }
-    const auto parsedUnit =
-        own ? readSource(*text, path, unit.proceduralSourceGroups)
-            : std::nullopt;
-    out.number(parsedUnit.has_value());
-    if (parsedUnit)
-      parsed.emplace(path, *parsedUnit);
-    if (parsedUnit) {
-      std::map<std::string, std::vector<FunctionUse>> uses;
-      const auto &sites = calls[path];
-      for (const auto &token : parsedUnit->tokens) {
-        if (token.kind != TokenKind::IDENTIFIER ||
-            token.position < parsedUnit->moduleEnd)
-          continue;
-        const auto target = sites.find(token.position);
-        uses[token.lexeme].push_back({token.position, target == sites.end()
-                                                          ? SourceName{}
-                                                          : target->second});
-      }
-      out.number(uses.size());
-      for (const auto &[name, rows] : uses) {
-        out.text(name);
-        out.number(rows.size());
-        for (const auto &row : rows) {
-          out.number(row.position);
-          out.text(row.target.first);
-          if (!row.target.first.empty())
-            out.number(row.target.second);
+    auto &row = units_.emplace_back();
+    row.path = path;
+    row.digest = written ? sourceTextDigest(*written) : unit.sourceDigest;
+    row.embedded = embeddedIn(unit);
+    row.logicalName = source ? source->logicalName : "";
+    row.checks = std::move(checks[path]);
+    row.constants = std::move(constants[path]);
+    row.lineConstants = std::move(lineConstants[path]);
+    if (const auto own = statics.find(path); own != statics.end())
+      for (auto [symbol, variable] : own->second) {
+        if (!built.semantics.isRecordedStatic(symbol)) {
+          const auto found = recorded.statics.find(symbol);
+          if (found == recorded.statics.end())
+            continue;
+          variable.text = found->second.text;
+          variable.initializer = found->second.initializer;
         }
+        row.statics.push_back(std::move(variable));
       }
+    const auto *text = written ? written : built.sources.find(path);
+    if (!text || !graph.isEditable(unit))
+      continue;
+    row.text = *text;
+    for (const auto &[line, reader] : lineReaders[path]) {
+      const auto end = endOfLine(row.text, line);
+      if (!end)
+        return false;
+      row.lineReaders.emplace(*end, reader);
     }
+    row.declarationReaders = std::move(declarationReaders[path]);
+    row.proceduralSourceGroups = unit.proceduralSourceGroups;
+    row.bodies = std::move(bodies[path]);
+    const auto parsedUnit =
+        readSource(*text, path, unit.proceduralSourceGroups);
+    if (!parsedUnit)
+      continue;
+    row.indexedUses = true;
+    const auto &sites = calls[path];
+    for (const auto &token : parsedUnit->tokens) {
+      if (token.kind != TokenKind::IDENTIFIER ||
+          token.position < parsedUnit->moduleEnd)
+        continue;
+      const auto target = sites.find(token.position);
+      row.functionUses[token.lexeme].push_back(
+          {token.position,
+           target == sites.end() ? SourceName{} : target->second});
+    }
+    parsed.emplace(path, *parsedUnit);
   }
   const auto name = [&](MirBodyKind kind, std::size_t owner) -> std::string {
     const auto *rows = kind == MirBodyKind::Function      ? &ids.functions
@@ -663,9 +680,32 @@ void ApplicationRecords::save(
     return rows && owner && owner <= rows->size() ? (*rows)[owner - 1]
                                                   : std::string();
   };
-  std::vector<std::pair<std::string, const ApplicationFunction *>> rows;
-  std::map<BodyName, Defined> named;
-  for (const auto &[address, symbol] : definitions.bodies) {
+  // Only an application's own functions can be edited.
+  const auto editable = [&](CodeSources code) {
+    std::erase_if(code, [&](const SourceName &name) {
+      return !parsed.contains(name.first);
+    });
+    return code;
+  };
+  // Checking a program demands more than its native code does. A body that was
+  // only checked has a name to ask for its code by.
+  auto symbols = definitions.bodies;
+  const auto checkedOnly = [&](MirBodyKind kind, const auto &instances) {
+    for (const auto &row : instances) {
+      if constexpr (requires { row.definitionKind; })
+        if (row.definitionKind != MirDefinitionKind::Source)
+          continue;
+      const std::pair address(kind, std::size_t{row.id});
+      auto identity = name(kind, row.id);
+      if (!identity.empty() && !symbols.contains(address))
+        symbols.emplace(address, uncompiledName({unsigned(kind), identity}));
+    }
+  };
+  checkedOnly(MirBodyKind::Function, built.mir.functionInstances());
+  checkedOnly(MirBodyKind::Constructor, built.mir.constructorInstances());
+  checkedOnly(MirBodyKind::Destructor, built.mir.destructorInstances());
+  checkedOnly(MirBodyKind::Lambda, built.mir.lambdaInstances());
+  for (const auto &[address, symbol] : symbols) {
     auto identity = name(address.first, address.second);
     if (identity.empty())
       continue;
@@ -676,52 +716,222 @@ void ApplicationRecords::save(
         row.source = {source->name().source.text(), source->name().position};
     };
     const auto established = [&](const auto &facts) {
-      if (const auto found = facts.find(address.second); found != facts.end())
-        row.facts = found->second;
+      if (const auto found = facts.find(address.second); found != facts.end()) {
+        row.lifecycle = found->second;
+        row.lifecycle.code = editable(std::move(row.lifecycle.code));
+      }
     };
     if (address.first == MirBodyKind::Function) {
       const auto &function = built.hir.functionInstances()[address.second - 1];
       row.testSelector = generatedTestSelector(function.source);
+      if (row.testSelector && isUncompiled(symbol))
+        continue;
       if (!row.testSelector)
         from(built.hir.functionInstances());
       if (const auto found = functions.find(address.second);
-          found != functions.end())
-        rows.emplace_back(identity, &found->second);
+          found != functions.end()) {
+        Function known{found->second, symbol};
+        known.code = editable(std::move(known.code));
+        functions_.emplace(identity, std::move(known));
+      }
     } else if (address.first == MirBodyKind::Constructor) {
       from(built.hir.constructorInstances());
       established(recorded.constructors);
     } else if (address.first == MirBodyKind::Destructor) {
       from(built.hir.destructorInstances());
       established(recorded.destructors);
+    } else if (address.first == MirBodyKind::Lambda) {
+      established(recorded.lambdas);
     }
-    named.emplace(BodyName(unsigned(address.first), std::move(identity)),
-                  std::move(row));
+    bodies_.emplace(BodyName(unsigned(address.first), std::move(identity)),
+                    std::move(row));
   }
-  // A dependency adapter may reach application code through a generic
-  // instance. Reuse only with a proof for the entire invocation closure,
-  // including cleanup. Its replacement bodies are checked again below.
-  std::set<BodyName> closure;
-  if (!built.omittedPointerFormations && indirect &&
-      !indirect->addressTakenLambdas.empty() &&
-      std::ranges::includes(indirect->pointerLambdas,
-                            indirect->addressTakenLambdas)) {
-    for (const auto &[kind, owner] : recorded.storageFreePointerClosure) {
-      BodyName key(unsigned(kind), name(kind, owner));
-      if (key.second.empty() || !closure.insert(key).second) {
-        closure.clear();
-        break;
+  for (const auto &checked : built.applicationChecked) {
+    Defined row{.symbol = uncompiledName(checked.name),
+                .raises = checked.mayRaise,
+                .source = checked.source,
+                .lifecycle = checked.lifecycle};
+    row.lifecycle.code = editable(std::move(row.lifecycle.code));
+    if (!bodies_.emplace(checked.name, std::move(row)).second ||
+        !checked.function)
+      continue;
+    Function known{*checked.function, uncompiledName(checked.name)};
+    known.code = editable(std::move(known.code));
+    functions_.emplace(checked.name.second, std::move(known));
+  }
+  data_ = programData(
+      built, ids, [&](const std::string &path, std::size_t position) {
+        const auto found = parsed.find(path);
+        return found == parsed.end() ? std::string()
+                                     : signatureAt(found->second, position);
+      });
+  data_.describe(definitions.storage, ids);
+  for (const auto &[address, symbol] : definitions.bodies)
+    if (address.first == MirBodyKind::Module)
+      initializerSymbol_ = symbol;
+    else if (address.first == MirBodyKind::HostedStartup)
+      startupSymbol_ = symbol;
+  base_.state = definitions.state;
+  base_.shared = definitions.shared;
+  for (const auto &row : built.mir.classInstances())
+    if (row.polymorphic && !ids.classes[row.id - 1].empty())
+      polymorphic_.emplace(ids.classes[row.id - 1],
+                           definitions.owned.contains(row.id));
+  inventory_ = inventory;
+  // The full executable inventory is also the checked diagnostic inventory
+  // when there was no separate diagnostic HIR.
+  diagnosticInventory_ =
+      built.hadSeparateDiagnosticHir ? built.diagnosticInventory : inventory;
+  diagnosticSuffixPresent_ = built.hadSeparateDiagnosticHir;
+  if (built.applicationDemands && built.applicationDemands->complete &&
+      validApplicationDemandGraph(*built.applicationDemands))
+    demandGraph_ = built.applicationDemands;
+  demandGraphTooLarge_ = !demandGraph_ && built.applicationDemandsTooLarge;
+  startsThreads_ = built.mir.requiresCThreadRuntime();
+  packageSources_ = built.packageSources;
+  runsTasks_ = definitions.runsTasks;
+  const auto &failures = built.failureMetadata;
+  failures_ = {.identity = failures.artifactIdentity(),
+               .canonical = failures.descriptorBytes(),
+               .sites = failures.sites()};
+  if (built.applicationUses)
+    uses_ = *built.applicationUses;
+  // No edit replaces the row of a body without a name.
+  for (auto &row : uses_.rows)
+    if (row.name.second.empty())
+      opaqueCallees_.merge(std::exchange(row.unwritten, {}));
+  return true;
+}
+
+void ApplicationRecords::write() const {
+  Writer out;
+  out.text(schema);
+  out.text(producer_);
+  out.text(renderMacroHostInputs(macroInputs_));
+  out.number(testCases_.size());
+  for (const auto &name : testCases_)
+    out.text(name);
+  out.number(opaqueCallees_.size());
+  for (const auto &name : opaqueCallees_)
+    out.text(name);
+  out.number(units_.size());
+  for (const auto &unit : units_) {
+    out.text(unit.path);
+    out.number(unit.digest);
+    out.text(unit.embedded);
+    out.text(unit.logicalName);
+    out.number(unit.lineReaders.size());
+    for (const auto &[line, reader] : unit.lineReaders) {
+      out.number(line);
+      out.number(reader.first);
+      out.text(reader.second);
+    }
+    out.number(unit.checks.size());
+    for (const auto &[position, checked] : unit.checks) {
+      out.number(position);
+      out.number(checked.complete);
+      out.number(checked.requiresCThreadRuntime);
+      out.number(checked.proceduralOnly);
+      out.number(checked.movedParameter ? *checked.movedParameter + 1 : 0);
+      out.number(checked.publishedText.size());
+      for (const auto &[parameter, field] : checked.publishedText) {
+        out.number(parameter);
+        out.text(field);
+      }
+      out.number(checked.callables.size());
+      for (const auto &entry : checked.callables)
+        out.text(entry);
+    }
+    for (const auto *rows : {&unit.constants, &unit.lineConstants}) {
+      out.number(rows->size());
+      for (const auto &[at, used] : *rows) {
+        out.number(at);
+        out.text(used.first);
+        out.number(used.second);
+      }
+    }
+    out.number(unit.declarationReaders.size());
+    for (const auto &[position, reader] : unit.declarationReaders) {
+      out.number(position);
+      out.number(reader.first);
+      out.text(reader.second);
+    }
+    out.number(unit.statics.size());
+    for (const auto &variable : unit.statics) {
+      out.number(variable.start);
+      out.number(variable.end);
+      out.number(static_cast<std::uint64_t>(variable.line));
+      out.text(variable.name);
+      out.text(variable.qualifiedName);
+      out.text(variable.function);
+      out.number(variable.threadLocal);
+      out.number(variable.text);
+      out.number(variable.initializer.size());
+      for (const auto &use : variable.initializer)
+        out.text(use);
+    }
+    out.text(unit.text);
+    out.number(unit.proceduralSourceGroups.size());
+    for (const auto offset : unit.proceduralSourceGroups)
+      out.number(offset);
+    out.number(unit.bodies.size());
+    for (const auto &body : unit.bodies) {
+      out.number(body.name);
+      out.number(body.checked.requiresCThreadRuntime);
+      out.text(body.checked.borrowContract);
+      out.number(body.checked.nativeEntry);
+      out.number(static_cast<unsigned>(body.recheck));
+      out.number(body.constant);
+    }
+    out.number(unit.indexedUses);
+    if (!unit.indexedUses)
+      continue;
+    out.number(unit.functionUses.size());
+    for (const auto &[name, rows] : unit.functionUses) {
+      out.text(name);
+      out.number(rows.size());
+      for (const auto &row : rows) {
+        out.number(row.position);
+        out.text(row.target.first);
+        if (!row.target.first.empty())
+          out.number(row.target.second);
       }
     }
   }
-  out.number(closure.size());
-  for (const auto &[kind, identity] : closure) {
-    out.number(kind);
-    out.text(identity);
-  }
-  out.number(named.size());
-  for (const auto &[body, row] : named) {
+  const auto writeBody = [&](const BodyName &body) {
     out.number(body.first);
     out.text(body.second);
+  };
+  const auto writeCode = [&](const CodeSources &code) {
+    out.number(code.size());
+    for (const auto &[path, position] : code) {
+      out.text(path);
+      out.number(position);
+    }
+  };
+  // Many bodies use the same storage.
+  std::map<std::string_view, std::size_t> storageRows;
+  for (const auto &[body, row] : bodies_)
+    for (const auto &use : row.lifecycle.storage)
+      storageRows.emplace(use, 0);
+  for (const auto &[identity, row] : functions_)
+    for (const auto &use : row.storage)
+      storageRows.emplace(use, 0);
+  out.number(storageRows.size());
+  for (std::size_t next = 0; auto &[use, index] : storageRows) {
+    out.text(use);
+    index = next++;
+  }
+  const auto writeStorage = [&](const std::set<std::string> &uses) {
+    out.compact(uses.size());
+    for (const auto &use : uses)
+      out.compact(storageRows.at(use));
+  };
+  out.text(initializerSymbol_);
+  out.text(startupSymbol_);
+  out.number(bodies_.size());
+  for (const auto &[body, row] : bodies_) {
+    writeBody(body);
     out.text(row.symbol);
     out.number(row.raises);
     out.text(row.source.first);
@@ -729,101 +939,92 @@ void ApplicationRecords::save(
     out.number(row.testSelector.has_value());
     if (row.testSelector)
       out.text(*row.testSelector);
-    out.text(row.facts);
-  }
-  out.number(rows.size());
-  for (const auto &[identity, row] : rows) {
-    out.text(identity);
-    out.text(row->facts);
-    out.text(row->contract);
-    out.number(row->mayRaiseDefinedFailure);
-    out.number(row->storage.size());
-    for (const auto &[symbol, write] : row->storage) {
-      out.text(symbol);
-      out.number(write);
+    out.text(row.lifecycle.facts);
+    out.text(row.lifecycle.contract);
+    out.text(row.lifecycle.refusal);
+    writeStorage(row.lifecycle.storage);
+    if (!row.lifecycle.contract.empty()) {
+      out.text(row.lifecycle.retention);
+      writeCode(row.lifecycle.code);
+      out.text(encodeRegionRelations(row.lifecycle.relations));
     }
-    out.text(row->retention);
-    out.text(encodeRegionRelations(row->relations));
   }
-  auto data = programData(
-      built, ids, [&](const std::string &path, std::size_t position) {
-        const auto found = parsed.find(path);
-        return found == parsed.end() ? std::string()
-                                     : signatureAt(found->second, position);
-      });
-  data.describe(definitions.storage, ids);
-  out.number(data.storage.size());
-  for (const auto &datum : data.storage) {
+  out.number(functions_.size());
+  for (const auto &[identity, row] : functions_) {
+    out.text(identity);
+    out.text(row.facts);
+    out.text(row.contract);
+    out.text(row.refusal);
+    out.number(row.mayRaiseDefinedFailure);
+    writeStorage(row.storage);
+    out.text(row.retention);
+    writeCode(row.code);
+    out.number(row.once.size());
+    for (const auto index : row.once)
+      out.number(index);
+    out.text(encodeRegionRelations(row.relations));
+  }
+  out.number(data_.storage.size());
+  for (const auto &datum : data_.storage) {
     out.text(datum.file);
     out.text(datum.function);
     out.text(datum.name);
     out.text(datum.facts);
     out.number(datum.symbol);
   }
-  out.text(data.initializers);
-  out.number(data.dispatch.size());
-  for (const auto &[type, table] : data.dispatch) {
+  out.text(data_.initializers);
+  out.number(data_.dispatch.size());
+  for (const auto &[type, table] : data_.dispatch) {
     out.text(type);
     out.text(table);
   }
-  out.number(definitions.state.size());
-  for (const auto &symbol : definitions.state)
+  out.number(base_.state.size());
+  for (const auto &symbol : base_.state)
     out.text(symbol);
-  std::map<std::string, bool> polymorphic;
-  for (const auto &row : built.mir.classInstances())
-    if (row.polymorphic && !ids.classes[row.id - 1].empty())
-      polymorphic.emplace(ids.classes[row.id - 1],
-                          definitions.owned.contains(row.id));
-  out.number(polymorphic.size());
-  for (const auto &[identity, owned] : polymorphic) {
+  out.number(base_.shared.size());
+  for (const auto &[datum, symbol] : base_.shared) {
+    out.number(datum);
+    out.text(symbol);
+  }
+  out.number(polymorphic_.size());
+  for (const auto &[identity, owned] : polymorphic_) {
     out.text(identity);
     out.number(owned);
   }
-  out.number(inventory.has_value());
-  if (inventory) {
-    out.number(inventory->pointerTargets.size());
-    for (const auto &target : inventory->pointerTargets)
-      out.text(target);
-    out.number(inventory->implementations.size());
-    for (const auto &[view, entries] : inventory->implementations) {
-      out.text(view);
-      out.number(entries.size());
-      for (const auto &[type, empty] : entries) {
-        out.text(type);
-        out.number(empty);
-      }
-    }
-  }
-  // The full executable inventory is also the checked diagnostic inventory
-  // when there was no separate diagnostic HIR.
-  const auto &diagnosticInventory =
-      built.hadSeparateDiagnosticHir ? built.diagnosticInventory : inventory;
-  out.number(built.hadSeparateDiagnosticHir);
-  out.number(diagnosticInventory.has_value());
-  if (diagnosticInventory) {
-    out.number(diagnosticInventory->pointerTargets.size());
-    for (const auto &target : diagnosticInventory->pointerTargets)
-      out.text(target);
-    out.number(diagnosticInventory->implementations.size());
-    for (const auto &[view, entries] : diagnosticInventory->implementations) {
-      out.text(view);
-      out.number(entries.size());
-      for (const auto &[type, empty] : entries) {
-        out.text(type);
-        out.number(empty);
-      }
-    }
-  }
-  const ApplicationDemandGraph *demandGraph =
-      built.applicationDemands && built.applicationDemands->complete &&
-              validApplicationDemandGraph(*built.applicationDemands)
-          ? &*built.applicationDemands
-          : nullptr;
-  out.number(demandGraph ? 1 : built.applicationDemandsTooLarge ? 2 : 0);
-  if (demandGraph) {
+  const auto writeInventory =
+      [&](const std::optional<ApplicationInventory> &inventory) {
+        out.number(inventory.has_value());
+        if (!inventory)
+          return;
+        out.number(inventory->implementations.size());
+        for (const auto &[view, entries] : inventory->implementations) {
+          out.text(view);
+          out.number(entries.size());
+          for (const auto &[type, facts] : entries) {
+            out.text(type);
+            out.number((facts.borrowFree ? 1U : 0U) |
+                       (facts.privateCleanup ? 2U : 0U));
+            for (const auto *views : {&facts.holds, &facts.destroys}) {
+              out.compact(views->size());
+              for (const auto &used : *views)
+                out.text(used);
+            }
+          }
+        }
+        out.compact(inventory->cleanups.size());
+        for (const auto &[view, cleanup] : inventory->cleanups) {
+          out.text(view);
+          out.text(cleanup);
+        }
+      };
+  writeInventory(inventory_);
+  out.number(diagnosticSuffixPresent_);
+  writeInventory(diagnosticInventory_);
+  out.number(demandGraph_ ? 1 : demandGraphTooLarge_ ? 2 : 0);
+  if (demandGraph_) {
     // Thousands of declarations share each source path.
     std::map<std::string_view, std::size_t> paths;
-    for (const auto &root : demandGraph->roots)
+    for (const auto &root : demandGraph_->roots)
       if (root.source)
         paths.emplace(root.source->source, 0);
     out.number(paths.size());
@@ -832,8 +1033,8 @@ void ApplicationRecords::save(
       out.text(path);
       index = nextPath++;
     }
-    out.number(demandGraph->roots.size());
-    for (const auto &root : demandGraph->roots) {
+    out.number(demandGraph_->roots.size());
+    for (const auto &root : demandGraph_->roots) {
       out.number(static_cast<unsigned>(root.kind));
       out.number(static_cast<unsigned>(root.phase));
       out.number(root.source.has_value());
@@ -844,98 +1045,138 @@ void ApplicationRecords::save(
         out.number(static_cast<std::uint64_t>(root.source->line));
       }
     }
-    out.number(demandGraph->nodes.size());
-    for (const auto &node : demandGraph->nodes) {
+    out.number(demandGraph_->nodes.size());
+    for (const auto &node : demandGraph_->nodes) {
       out.number(static_cast<unsigned>(node.kind));
       out.text(node.identity);
       out.number((node.unresolvedOwner ? 1U : 0U) | (node.fixedBody ? 2U : 0U));
       out.text(node.shape);
     }
-    out.number(demandGraph->edges.size());
-    for (const auto &edge : demandGraph->edges) {
+    out.number(demandGraph_->edges.size());
+    for (const auto &edge : demandGraph_->edges) {
       out.compact(edge.from);
       out.compact(edge.to);
       out.compact(static_cast<unsigned>(edge.phase));
     }
   }
-  out.number(indirect.has_value());
-  if (indirect) {
-    for (const auto *names :
-         {&indirect->pointerFunctions, &indirect->adapterFunctions,
-          &indirect->pointerLambdas, &indirect->addressTakenLambdas}) {
-      out.number(names->size());
-      for (const auto &name : *names)
-        out.text(name);
-    }
-    const auto effects = adapterStorage(*indirect, ids, recorded);
-    out.number(effects.size());
-    for (const auto &[name, facts] : effects) {
-      out.text(name);
-      out.text(facts);
-    }
-    out.number(indirect->lambdaOwners.size());
-    for (const auto &[owner, facts] : indirect->lambdaOwners) {
-      out.text(owner);
-      out.text(facts);
-    }
+  out.number(startsThreads_);
+  out.number(static_cast<unsigned>(packageSources_.all));
+  out.number(packageSources_.functions.size());
+  for (const auto &[path, position] : packageSources_.functions) {
+    out.text(path);
+    out.number(position);
   }
-  out.number(diagnostic != nullptr);
-  if (diagnostic) {
-    const auto body = [&](const BodyName &name) {
-      out.number(name.first);
-      out.text(name.second);
+  out.number(runsTasks_);
+  const auto writeFailures = [&](const FailureTable &table) {
+    const auto raw = [](const auto &bytes) {
+      return std::string_view(reinterpret_cast<const char *>(bytes.data()),
+                              bytes.size());
     };
-    for (const auto *names : {&diagnostic->functions, &diagnostic->lambdas,
-                              &diagnostic->indirect.adapterFunctions,
-                              &diagnostic->indirect.pointerLambdas}) {
-      out.number(names->size());
-      for (const auto &name : *names)
-        out.text(name);
-    }
-    for (const auto *formations :
-         {&diagnostic->formations, &diagnostic->adapterFormations}) {
-      out.number(formations->size());
-      for (const auto &[target, formers] : *formations) {
-        body(target);
-        out.number(formers.size());
-        for (const auto &former : formers)
-          body(former);
+    out.text(raw(table.identity.bytes));
+    out.text(raw(table.canonical));
+    out.number(table.sites.size());
+    for (const auto &site : table.sites) {
+      out.number(site.id);
+      out.text(site.logicalSource);
+      out.number(static_cast<std::uint64_t>(site.line));
+      out.number(site.start);
+      out.number(site.end);
+      out.number(site.outcomes.size());
+      for (const auto outcome : site.outcomes) {
+        out.number(static_cast<std::uint64_t>(outcome.code));
+        out.number(static_cast<std::uint64_t>(outcome.detail));
       }
     }
-    out.number(diagnostic->storageFreeClosure->size());
-    for (const auto &name : *diagnostic->storageFreeClosure)
-      body(name);
-    out.number(diagnostic->applicationOwners.size());
-    for (const auto &[name, owner] : diagnostic->applicationOwners) {
-      body(name);
-      out.text(owner.first);
-      out.number(owner.second);
-    }
-  }
-  out.number(built.mir.requiresCThreadRuntime());
-  out.number(definitions.runsTasks);
-  const auto &failures = built.failureMetadata;
-  const auto raw = [](const auto &bytes) {
-    return std::string_view(reinterpret_cast<const char *>(bytes.data()),
-                            bytes.size());
   };
-  out.text(raw(failures.artifactIdentity().bytes));
-  out.text(raw(failures.descriptorBytes()));
-  out.number(failures.sites().size());
-  for (const auto &site : failures.sites()) {
-    out.number(site.id);
-    out.text(site.logicalSource);
-    out.number(static_cast<std::uint64_t>(site.line));
-    out.number(site.start);
-    out.number(site.end);
-    out.number(site.outcomes.size());
-    for (const auto outcome : site.outcomes) {
-      out.number(static_cast<std::uint64_t>(outcome.code));
-      out.number(static_cast<std::uint64_t>(outcome.detail));
+  writeFailures(failures_);
+  out.number(failuresMoved_);
+  out.number(nextLayer_);
+  out.number(layers_.size());
+  for (const auto &[symbol, table] : layers_) {
+    out.text(symbol);
+    writeFailures(table);
+  }
+  out.number(overlays_.size());
+  for (const auto &[symbol, overlay] : overlays_) {
+    out.text(symbol);
+    out.text(overlay.layer);
+    out.text(overlay.object);
+  }
+  std::map<std::string_view, std::size_t> places;
+  for (const auto &row : uses_.rows) {
+    places.emplace(row.place.first, 0);
+    for (const auto *methods : {&row.dispatches, &row.overrides})
+      for (const auto &method : *methods)
+        places.emplace(method.first, 0);
+  }
+  out.number(places.size());
+  std::size_t nextPlace = 0;
+  for (auto &[path, index] : places) {
+    out.text(path);
+    index = nextPlace++;
+  }
+  out.number(uses_.views.size());
+  for (const auto &view : uses_.views)
+    out.text(view);
+  out.compact(uses_.cleanups.size());
+  for (const auto &[view, cleanup] : uses_.cleanups) {
+    out.compact(view);
+    out.compact(cleanup.isPrivate ? 1U : 0U);
+    for (const auto *rows : {&cleanup.destructors, &cleanup.views}) {
+      out.compact(rows->size());
+      for (const auto row : *rows)
+        out.compact(row);
     }
   }
-  out.number(warnings.size());
-  for (const auto &row : warnings) {
+  out.number(uses_.requests.size());
+  for (InstanceRequestTable::Index i = 1; i <= uses_.requests.size(); ++i)
+    out.text(uses_.requests.at(i));
+  out.number(uses_.rows.size());
+  for (const auto &row : uses_.rows) {
+    out.compact(row.request);
+    out.compact(row.name.first);
+    out.text(row.name.second);
+    out.compact(places.at(row.place.first));
+    out.compact(row.place.second);
+    out.compact((row.instance ? 1U : 0U) | (row.pointers ? 2U : 0U) |
+                (row.destructors ? 4U : 0U) | (row.async ? 8U : 0U) |
+                (row.leavesOut ? 16U : 0U) |
+                (row.unwritten.empty() ? 0U : 32U));
+    if (!row.unwritten.empty()) {
+      out.compact(row.unwritten.size());
+      for (const auto &name : row.unwritten)
+        out.text(name);
+    }
+    out.compact(row.creator ? *row.creator + std::size_t{1} : 0);
+    if (row.creator) {
+      out.compact(row.order);
+      out.compact(row.number);
+      out.number(row.code);
+      out.compact(row.checked ? 1U : 0U);
+      if (row.checked)
+        writeLambda(out, *row.checked);
+    }
+    out.compact(row.uses.size());
+    for (const auto used : row.uses)
+      out.compact(used);
+    out.compact(row.formed.size());
+    for (const auto target : row.formed)
+      out.compact(target);
+    for (const auto *views : {&row.holds, &row.destroys}) {
+      out.compact(views->size());
+      for (const auto view : *views)
+        out.compact(view);
+    }
+    for (const auto *methods : {&row.dispatches, &row.overrides}) {
+      out.compact(methods->size());
+      for (const auto &[path, position] : *methods) {
+        out.compact(places.at(path));
+        out.compact(position);
+      }
+    }
+  }
+  out.number(warnings_.size());
+  for (const auto &row : warnings_) {
     const auto text = [&](const std::string &value) { out.text(value); };
     const auto number = [&](auto value) {
       out.number(static_cast<std::uint64_t>(value));
@@ -950,8 +1191,8 @@ void ApplicationRecords::save(
         },
         text, number, [&](const auto &rows) { number(rows.size()); });
   }
-  out.number(objects.size());
-  for (const auto &object : objects)
+  out.number(objects_.size());
+  for (const auto &object : objects_)
     out.text(object);
   std::error_code error;
   std::filesystem::create_directories(file_.parent_path(), error);
@@ -966,7 +1207,7 @@ void ApplicationRecords::save(
 bool ApplicationRecords::read() {
   std::ifstream input(file_, std::ios::binary);
   if (!input)
-    return false;
+    return miss("no earlier build left a record");
   const std::string contents{std::istreambuf_iterator<char>(input), {}};
   ProjectRecords::read(contents);
   const auto size =
@@ -993,10 +1234,48 @@ bool ApplicationRecords::read() {
     unit.digest = in.number();
     unit.embedded = in.text();
     unit.logicalName = in.text();
-    unit.lastUnboundSourceLine = in.number();
     for (auto count = in.number(); count != 0; --count) {
-      const auto token = in.number();
-      unit.sourceObservers.emplace_back(token, in.number());
+      const auto line = in.number();
+      const auto kind = static_cast<unsigned>(in.number());
+      unit.lineReaders.emplace(line, BodyName(kind, in.text()));
+    }
+    for (auto count = in.number(); count != 0; --count) {
+      auto &checked = unit.checks[in.number()];
+      checked.complete = in.number() != 0;
+      checked.requiresCThreadRuntime = in.number() != 0;
+      checked.proceduralOnly = in.number() != 0;
+      if (const auto moved = in.number(); moved != 0)
+        checked.movedParameter = moved - 1;
+      for (auto rows = in.number(); rows != 0; --rows) {
+        const auto parameter = static_cast<std::size_t>(in.number());
+        checked.publishedText.emplace_back(parameter, in.text());
+      }
+      for (auto rows = in.number(); rows != 0; --rows)
+        checked.callables.push_back(in.text());
+    }
+    for (auto *rows : {&unit.constants, &unit.lineConstants})
+      for (auto count = in.number(); count != 0; --count) {
+        const auto at = static_cast<std::size_t>(in.number());
+        auto path = in.text();
+        rows->emplace(at, SourceName(std::move(path), in.number()));
+      }
+    for (auto count = in.number(); count != 0; --count) {
+      const auto position = static_cast<std::size_t>(in.number());
+      const auto kind = static_cast<unsigned>(in.number());
+      unit.declarationReaders.emplace(position, BodyName(kind, in.text()));
+    }
+    for (auto count = in.number(); count != 0; --count) {
+      auto &variable = unit.statics.emplace_back();
+      variable.start = in.number();
+      variable.end = in.number();
+      variable.line = static_cast<int>(in.number());
+      variable.name = in.text();
+      variable.qualifiedName = in.text();
+      variable.function = in.text();
+      variable.threadLocal = in.number() != 0;
+      variable.text = in.number() != 0;
+      for (auto uses = in.number(); uses != 0; --uses)
+        variable.initializer.insert(in.text());
     }
     unit.text = in.text();
     const auto selectedCount = in.number();
@@ -1017,15 +1296,13 @@ bool ApplicationRecords::read() {
       body.name = in.number();
       auto &checked = body.checked;
       checked.requiresCThreadRuntime = in.number() != 0;
-      // Retired ownerless text parameters, read and discarded.
-      for (auto retired = in.number(); retired != 0; --retired)
-        (void)in.number();
       checked.borrowContract = in.text();
       checked.nativeEntry = in.number() != 0;
       const auto value = in.number();
       if (value > static_cast<unsigned>(Recheck::Program))
         return miss("the last build is damaged");
       body.recheck = static_cast<Recheck>(value);
+      body.constant = in.number() != 0;
     }
     unit.indexedUses = in.number() != 0;
     if (unit.indexedUses)
@@ -1039,11 +1316,21 @@ bool ApplicationRecords::read() {
         }
       }
   }
-  for (auto count = in.number(); count != 0; --count) {
-    const auto kind = static_cast<unsigned>(in.number());
-    if (!pointerClosure_.emplace(kind, in.text()).second)
-      return miss("duplicate callback dependency");
-  }
+  const auto readCode = [&](CodeSources &code) {
+    for (auto size = in.number(); size != 0; --size) {
+      auto path = in.text();
+      code.emplace(std::move(path), in.number());
+    }
+  };
+  std::vector<std::string> storageRows;
+  for (auto count = in.number(); count != 0; --count)
+    storageRows.push_back(in.text());
+  const auto readStorage = [&](std::set<std::string> &uses) {
+    for (auto count = in.compact(); count != 0; --count)
+      uses.insert(storageRows.at(in.compact()));
+  };
+  initializerSymbol_ = in.text();
+  startupSymbol_ = in.text();
   for (auto count = in.number(); count != 0; --count) {
     const auto kind = static_cast<unsigned>(in.number());
     auto &row = bodies_[BodyName(kind, in.text())];
@@ -1053,19 +1340,28 @@ bool ApplicationRecords::read() {
     row.source.second = in.number();
     if (in.number())
       row.testSelector = in.text();
-    row.facts = in.text();
+    row.lifecycle.facts = in.text();
+    row.lifecycle.contract = in.text();
+    row.lifecycle.refusal = in.text();
+    readStorage(row.lifecycle.storage);
+    if (!row.lifecycle.contract.empty()) {
+      row.lifecycle.retention = in.text();
+      readCode(row.lifecycle.code);
+      row.lifecycle.relations = decodeRegionRelations(in.text());
+    }
   }
   for (auto count = in.number(); count != 0; --count) {
     const auto identity = in.text();
     Function row;
     row.facts = in.text();
     row.contract = in.text();
+    row.refusal = in.text();
     row.mayRaiseDefinedFailure = in.number() != 0;
-    for (auto uses = in.number(); uses != 0; --uses) {
-      const auto symbol = in.text();
-      row.storage.emplace(symbol, in.number() != 0);
-    }
+    readStorage(row.storage);
     row.retention = in.text();
+    readCode(row.code);
+    for (auto size = in.number(); size != 0; --size)
+      row.once.insert(in.number());
     row.relations = decodeRegionRelations(in.text());
     row.symbol = bodies_.at({unsigned(MirBodyKind::Function), identity}).symbol;
     functions_.emplace(identity, std::move(row));
@@ -1086,19 +1382,31 @@ bool ApplicationRecords::read() {
   for (auto count = in.number(); count != 0; --count)
     base_.state.insert(in.text());
   for (auto count = in.number(); count != 0; --count) {
+    const auto datum = in.number();
+    base_.shared.emplace(datum, in.text());
+  }
+  for (auto count = in.number(); count != 0; --count) {
     const auto identity = in.text();
     polymorphic_.emplace(identity, in.number() != 0);
   }
   if (in.number()) {
     inventory_.emplace();
-    for (auto count = in.number(); count != 0; --count)
-      inventory_->pointerTargets.insert(in.text());
     for (auto count = in.number(); count != 0; --count) {
       auto &entries = inventory_->implementations[in.text()];
       for (auto size = in.number(); size != 0; --size) {
         const auto type = in.text();
-        entries.emplace(type, in.number() != 0);
+        const auto facts = in.number();
+        auto &row = entries[type];
+        row.borrowFree = (facts & 1) != 0;
+        row.privateCleanup = (facts & 2) != 0;
+        for (auto *views : {&row.holds, &row.destroys})
+          for (auto count = in.compact(); count != 0; --count)
+            views->insert(in.text());
       }
+    }
+    for (auto count = in.compact(); count != 0; --count) {
+      auto view = in.text();
+      inventory_->cleanups.emplace(std::move(view), in.text());
     }
   }
   const auto diagnosticSuffixPresent = in.number();
@@ -1107,14 +1415,22 @@ bool ApplicationRecords::read() {
   diagnosticSuffixPresent_ = diagnosticSuffixPresent != 0;
   if (in.number()) {
     diagnosticInventory_.emplace();
-    for (auto count = in.number(); count != 0; --count)
-      diagnosticInventory_->pointerTargets.insert(in.text());
     for (auto count = in.number(); count != 0; --count) {
       auto &entries = diagnosticInventory_->implementations[in.text()];
       for (auto size = in.number(); size != 0; --size) {
         const auto type = in.text();
-        entries.emplace(type, in.number() != 0);
+        const auto facts = in.number();
+        auto &row = entries[type];
+        row.borrowFree = (facts & 1) != 0;
+        row.privateCleanup = (facts & 2) != 0;
+        for (auto *views : {&row.holds, &row.destroys})
+          for (auto count = in.compact(); count != 0; --count)
+            views->insert(in.text());
       }
+    }
+    for (auto count = in.compact(); count != 0; --count) {
+      auto view = in.text();
+      diagnosticInventory_->cleanups.emplace(std::move(view), in.text());
     }
   }
   const auto demandGraphPresent = in.number();
@@ -1156,8 +1472,8 @@ bool ApplicationRecords::read() {
     graph.roots.reserve(roots);
     for (std::size_t i = 0; i < roots; ++i) {
       HirDemandTrace::Root root{
-          static_cast<HirDemandTrace::Root::Kind>(small(static_cast<unsigned>(
-              HirDemandTrace::Root::Kind::EditedDeclaration))),
+          static_cast<HirDemandTrace::Root::Kind>(small(
+              static_cast<unsigned>(HirDemandTrace::Root::Kind::Requested))),
           std::nullopt,
           static_cast<HirDemandTrace::Phase>(
               small(static_cast<unsigned>(HirDemandTrace::Phase::Diagnostic)))};
@@ -1201,87 +1517,124 @@ bool ApplicationRecords::read() {
     if (!validApplicationDemandGraph(graph))
       return miss("invalid application demand graph");
   }
-  if (in.number()) {
-    indirect_.emplace();
-    for (auto *names :
-         {&indirect_->pointerFunctions, &indirect_->adapterFunctions,
-          &indirect_->pointerLambdas, &indirect_->addressTakenLambdas})
-      for (auto count = in.number(); count != 0; --count)
-        names->insert(in.text());
-    for (auto count = in.number(); count != 0; --count) {
-      const auto name = in.text();
-      adapterStorage_.emplace(name, in.text());
-    }
-    for (auto count = in.number(); count != 0; --count) {
-      auto owner = in.text();
-      indirect_->lambdaOwners.emplace(std::move(owner), in.text());
-    }
-  }
-  if (in.number()) {
-    auto &diagnostic = diagnosticPointers_.emplace();
-    const auto body = [&]() -> BodyName {
-      const auto kind = in.number();
-      auto name = in.text();
-      if (kind > std::numeric_limits<unsigned>::max() || name.empty())
-        throw std::invalid_argument("invalid diagnostic callback body");
-      return {static_cast<unsigned>(kind), std::move(name)};
-    };
-    for (auto *names : {&diagnostic.functions, &diagnostic.lambdas,
-                        &diagnostic.indirect.adapterFunctions,
-                        &diagnostic.indirect.pointerLambdas})
-      for (auto count = in.number(); count; --count)
-        if (!names->insert(in.text()).second)
-          return miss("duplicate diagnostic callback target");
-    for (auto *formations :
-         {&diagnostic.formations, &diagnostic.adapterFormations})
-      for (auto count = in.number(); count; --count) {
-        auto [it, inserted] = formations->try_emplace(body());
-        if (!inserted)
-          return miss("duplicate diagnostic callback target formations");
-        for (auto size = in.number(); size; --size)
-          if (!it->second.insert(body()).second)
-            return miss("duplicate diagnostic callback formation");
-      }
-    auto &closure = diagnostic.storageFreeClosure.emplace();
-    for (auto count = in.number(); count; --count)
-      if (!closure.insert(body()).second)
-        return miss("duplicate diagnostic callback dependency");
-    for (auto count = in.number(); count; --count) {
-      auto name = body();
-      auto path = in.text();
-      const auto position = in.number();
-      if (!diagnostic.applicationOwners
-               .emplace(std::move(name), SourceName(std::move(path), position))
-               .second)
-        return miss("duplicate diagnostic callback owner");
-    }
-    if (diagnostic.lambdas.empty() ||
-        !std::ranges::all_of(diagnostic.lambdas, [&](const auto &id) {
-          return closure.contains({unsigned(MirBodyKind::Lambda), id});
-        }))
-      return miss("incomplete diagnostic callback closure");
-  }
   startsThreads_ = in.number() != 0;
-  runsTasks_ = in.number() != 0;
-  const auto identity = in.text();
-  if (identity.size() != failures_.identity.bytes.size())
-    return false;
-  std::ranges::copy(identity, failures_.identity.bytes.begin());
-  const auto canonical = in.text();
-  failures_.canonical.assign(canonical.begin(), canonical.end());
-  failures_.sites.resize(in.number());
-  for (auto &site : failures_.sites) {
-    site.id = static_cast<FailureSiteId>(in.number());
-    site.logicalSource = in.text();
-    site.line = static_cast<int>(in.number());
-    site.start = in.number();
-    site.end = in.number();
-    site.outcomes.resize(in.number());
-    for (auto &outcome : site.outcomes) {
-      outcome.code = static_cast<DefinedFailureCode>(in.number());
-      outcome.detail = static_cast<DefinedFailureDetail>(in.number());
-    }
+  const auto allSources = in.number();
+  if (allSources >
+      static_cast<unsigned>(PackageSourceChoice::All::InNewAnalysis))
+    return miss("the last build is damaged");
+  packageSources_.all = static_cast<PackageSourceChoice::All>(allSources);
+  for (auto count = in.number(); count != 0; --count) {
+    auto path = in.text();
+    packageSources_.functions.emplace(std::move(path), in.number());
   }
+  runsTasks_ = in.number() != 0;
+  const auto readFailures = [&](FailureTable &table) {
+    const auto identity = in.text();
+    if (identity.size() != table.identity.bytes.size())
+      throw std::invalid_argument("invalid failure table");
+    std::ranges::copy(identity, table.identity.bytes.begin());
+    const auto canonical = in.text();
+    table.canonical.assign(canonical.begin(), canonical.end());
+    table.sites.resize(in.number());
+    for (auto &site : table.sites) {
+      site.id = static_cast<FailureSiteId>(in.number());
+      site.logicalSource = in.text();
+      site.line = static_cast<int>(in.number());
+      site.start = in.number();
+      site.end = in.number();
+      site.outcomes.resize(in.number());
+      for (auto &outcome : site.outcomes) {
+        outcome.code = static_cast<DefinedFailureCode>(in.number());
+        outcome.detail = static_cast<DefinedFailureDetail>(in.number());
+      }
+    }
+  };
+  readFailures(failures_);
+  failuresMoved_ = in.number() != 0;
+  nextLayer_ = in.number();
+  for (auto count = in.number(); count != 0; --count) {
+    auto symbol = in.text();
+    readFailures(layers_[std::move(symbol)]);
+  }
+  for (auto count = in.number(); count != 0; --count) {
+    auto &overlay = overlays_[in.text()];
+    overlay.layer = in.text();
+    overlay.object = in.text();
+    if (!layers_.contains(overlay.layer))
+      return miss("the last build is damaged");
+  }
+  std::vector<std::string> places(in.number());
+  for (auto &path : places)
+    path = in.text();
+  uses_.views.resize(in.number());
+  for (auto &view : uses_.views)
+    view = in.text();
+  for (auto count = in.compact(); count != 0; --count) {
+    auto &cleanup = uses_.cleanups[static_cast<UseIndex>(in.compact())];
+    cleanup.isPrivate = in.compact() != 0;
+    for (auto *rows : {&cleanup.destructors, &cleanup.views})
+      for (auto left = in.compact(); left != 0; --left)
+        rows->insert(static_cast<UseIndex>(in.compact()));
+  }
+  for (InstanceRequestTable::Index i = 1, count = in.number(); i <= count; ++i)
+    if (uses_.requests.add(in.text()) != i)
+      return miss("the last build is damaged");
+  uses_.rows.resize(in.number());
+  users_.resize(uses_.rows.size());
+  for (std::size_t i = 0; i < uses_.rows.size(); ++i) {
+    auto &row = uses_.rows[i];
+    row.request = static_cast<InstanceRequestTable::Index>(in.compact());
+    row.name.first = static_cast<unsigned>(in.compact());
+    row.name.second = in.text();
+    row.place.first = places.at(in.compact());
+    row.place.second = in.compact();
+    const auto flags = in.compact();
+    row.instance = (flags & 1) != 0;
+    row.pointers = (flags & 2) != 0;
+    row.destructors = (flags & 4) != 0;
+    row.leavesOut = (flags & 16) != 0;
+    row.async = (flags & 8) != 0;
+    if ((flags & 32) != 0)
+      for (auto count = in.compact(); count != 0; --count)
+        row.unwritten.insert(in.text());
+    if (const auto creator = in.compact()) {
+      row.creator = static_cast<ApplicationUseGraph::Index>(creator - 1);
+      row.order = in.compact();
+      row.number = in.compact();
+      row.code = in.number();
+      if (in.compact())
+        row.checked = std::make_shared<const CheckedLambda>(readLambda(in));
+    }
+    row.uses.resize(in.compact());
+    for (auto &used : row.uses) {
+      used = static_cast<ApplicationUseGraph::Index>(in.compact());
+      users_.at(used).push_back(static_cast<ApplicationUseGraph::Index>(i));
+    }
+    row.formed.resize(in.compact());
+    for (auto &target : row.formed) {
+      target = static_cast<ApplicationUseGraph::Index>(in.compact());
+      if (target >= uses_.rows.size())
+        return miss("the last build is damaged");
+    }
+    for (auto *views : {&row.holds, &row.destroys}) {
+      views->resize(in.compact());
+      for (auto &view : *views) {
+        view = static_cast<ApplicationUseGraph::Index>(in.compact());
+        if (view >= uses_.views.size())
+          return miss("the last build is damaged");
+      }
+    }
+    for (auto *methods : {&row.dispatches, &row.overrides})
+      for (auto count = in.compact(); count != 0; --count) {
+        const auto &path = places.at(in.compact());
+        methods->emplace(path, in.compact());
+      }
+    if (!row.name.second.empty())
+      useRows_.emplace(row.name, i);
+  }
+  for (const auto &row : uses_.rows)
+    if (row.creator && *row.creator >= uses_.rows.size())
+      return miss("the last build is damaged");
   warnings_.resize(in.number());
   for (auto &row : warnings_) {
     row.severity = DiagnosticSeverity::Warning;
@@ -1318,43 +1671,206 @@ const SourceText *ApplicationRecords::read(const std::string &path) {
 
 // A function must be compiled again.
 bool ApplicationRecords::edit(const std::string &path,
-                              const SourceFunction &function) {
-  if (function.macro || ((function.constructor || function.destructor) &&
-                         (function.generic || function.constant)))
-    return miss("a macro or a generic constructor changed");
+                              const SourceFunction &function, Cause cause) {
+  if (function.macro ||
+      ((function.constructor || function.destructor) && function.constant))
+    return miss("a macro or a constexpr constructor changed");
   if (!edited_.emplace(path, function.position).second)
     return true;
   pending_.emplace_back(path, function.position);
-  // What an object's constructor stores can depend on what a getter returns.
-  if (function.method)
-    for (const auto &unit : units_)
-      if (!unit.text.empty() &&
-          contains(*sources_->find(unit.path), function.name))
-        if (const auto *source = read(unit.path);
-            !source ||
-            std::ranges::any_of(
-                source->functions, [&](const auto &constructor) {
-                  return constructor.initializerUses.contains(function.name);
-                }))
-          return miss("a constructor's initializer uses an edited function");
-  return (!function.generic && !function.constant) || affect(function);
+  causes_.emplace(SourceName(path, function.position), std::move(cause));
+  return !function.constant || redoConstants(path, function);
+}
+
+// Whether a macro of the application may run a function. What the program of
+// one uses is in no record, so its names and those of the constexpr functions
+// between them say it.
+bool ApplicationRecords::reachesMacro(const std::string &path,
+                                      const SourceFunction &function) {
+  const auto written = [](const SourceFunction &user) {
+    return !user.unnamed && !user.constructor && !user.destructor &&
+           !implicitlyNamed(user.name, user.method);
+  };
+  std::vector<std::pair<const Unit *, const SourceText *>> texts;
+  bool macros = false;
+  for (const auto &unit : units_)
+    if (const auto *source = unit.text.empty() ? nullptr : read(unit.path)) {
+      texts.emplace_back(&unit, source);
+      macros |= std::ranges::any_of(source->functions, &SourceFunction::macro);
+    }
+  if (!macros)
+    return false;
+  std::set<SourceName> seen{{path, function.position}};
+  std::vector<std::pair<SourceName, const SourceFunction *>> found{
+      {{path, function.position}, &function}};
+  while (!found.empty()) {
+    const auto [now, callee] = found.back();
+    found.pop_back();
+    if (!written(*callee))
+      return true;
+    for (const auto &[unit, source] : texts) {
+      // The calls that the last build resolved to other functions.
+      std::set<std::size_t> others;
+      if (const auto uses = unit->functionUses.find(callee->name);
+          uses != unit->functionUses.end() && !redeclared_)
+        for (const auto &use : uses->second)
+          if (!use.target.first.empty() && placeNow(use.target) != now)
+            if (const auto at = movedTo({unit->path, use.position}))
+              others.insert(at->second);
+      for (const auto &token : source->tokens) {
+        if (token.kind != TokenKind::IDENTIFIER ||
+            token.lexeme != callee->name || others.contains(token.position))
+          continue;
+        const auto next = std::ranges::upper_bound(
+            source->functions, token.position, {}, &SourceFunction::start);
+        if (next == source->functions.begin())
+          continue;
+        const auto &user = *std::prev(next);
+        if (token.position < user.body || token.position >= user.end)
+          continue;
+        if (user.macro)
+          return true;
+        if (user.constant && seen.emplace(unit->path, user.position).second)
+          found.emplace_back(SourceName(unit->path, user.position), &user);
+      }
+    }
+  }
+  return false;
+}
+
+// Whatever works out a constant by running a function must do it again. What
+// only calls it as the program runs relies on what its code does, as with any
+// other function.
+bool ApplicationRecords::redoConstants(const std::string &path,
+                                       const SourceFunction &function) {
+  if (reachesMacro(path, function))
+    return miss("a macro may use an edited constexpr function");
+  const SourceName now(path, function.position);
+  const Cause cause{
+      "relies on a constant that '" + function.name + "' works out", true};
+  for (const auto &unit : units_)
+    for (const auto &[at, target] : unit.constants)
+      if (placeNow(target) == now && !redoConstant(unit, at, cause))
+        return false;
+  return true;
+}
+
+// The code of `unit` that works out a constant at this place.
+bool ApplicationRecords::redoConstant(const Unit &unit, std::size_t at,
+                                      const Cause &cause) {
+  if (unit.text.empty()) {
+    // Generic code of a dependency, for a type of the application.
+    const auto *text = sources_->find(unit.path);
+    const auto source = text ? readSource(*text, unit.path) : std::nullopt;
+    const auto *user = source ? source->around(at) : nullptr;
+    if (!user || !user->generic)
+      return miss("a declaration relies on a constant that an edited "
+                  "function works out");
+    return redoInstances({unit.path, user->position}, cause);
+  }
+  // Nothing if the edits changed or removed the code that it is in.
+  const auto place = movedTo({unit.path, at});
+  if (!place)
+    return true;
+  const auto *source = read(unit.path);
+  if (!source)
+    return miss("a file has errors");
+  const auto *user = source->around(place->second);
+  if (!user)
+    return miss("a declaration relies on a constant that an edited "
+                "function works out");
+  // Its lambdas that do not work it out can stay.
+  for (const auto &row : uses_.rows)
+    if (row.name.first == unsigned(MirBodyKind::Lambda) && row.checked &&
+        row.checked->written.path == unit.path) {
+      const auto &written = row.checked->written;
+      const auto creator = placeNow(outermost(row)->place);
+      if (place->second == user->position
+              ? creator == SourceName(unit.path, user->position)
+              : written.start <= at && at < written.end)
+        staleLambdas_.emplace(row.name, cause);
+    }
+  return edit(unit.path, *user, cause);
+}
+
+// What asks a type for the line that it, or a part of it, is declared on.
+bool ApplicationRecords::redoLineReaders() {
+  const Cause cause{"the line number that it reads changed"};
+  const auto isMoved = [&](const SourceName &declaration) {
+    if (!changedUnits_.contains(declaration.first))
+      return false;
+    const auto unit = std::ranges::find(units_, declaration.first, &Unit::path);
+    const auto *text = sources_->find(declaration.first);
+    const auto place = movedTo(declaration);
+    return unit == units_.end() || !text || !place ||
+           lineAt(unit->text, declaration.second) !=
+               lineAt(*text, place->second);
+  };
+  for (const auto &unit : units_) {
+    for (const auto &[position, reader] : unit.declarationReaders) {
+      if (!isMoved({unit.path, position}))
+        continue;
+      const auto row = useRows_.find(reader);
+      if (row == useRows_.end())
+        return miss("code that reads the line of a declaration that moved has "
+                    "no name");
+      if (!redo(row->second, cause))
+        return false;
+    }
+    for (const auto &[at, declaration] : unit.lineConstants)
+      if (isMoved(declaration) && !redoConstant(unit, at, cause))
+        return false;
+  }
+  return true;
+}
+
+bool ApplicationRecords::isOpaque(const std::string &name) const {
+  return opaqueCallees_.contains(name) ||
+         std::ranges::any_of(uses_.rows, [&](const auto &row) {
+           return row.unwritten.contains(name);
+         });
 }
 
 // Whatever uses a function must be compiled again.
 bool ApplicationRecords::affect(const SourceFunction &function,
-                                const std::string &path) {
+                                const Cause &cause, const std::string &path) {
   const auto &name = function.name;
   if (affected_.contains(name))
     return true;
+  // Its declaration is as it was, so that each name still means what it did.
+  const bool exact = !path.empty() && !redeclared_;
+  const bool unwritten =
+      function.unnamed || implicitlyNamed(name, function.method);
   if (function.constructor || function.destructor || function.macro ||
-      function.unnamed || implicitlyNamed(name))
+      (!exact && unwritten))
     return miss("functions that use an edited function cannot be found");
-  if (opaqueCallees_.contains(name))
+  if (!exact && isOpaque(name))
     return miss("a generated or implicit call uses an edited function");
-  const bool exact = !path.empty() && !function.method && !redeclared_;
+  affectedNames_.emplace(name, cause);
   if (exact) {
-    if (!propagated_.emplace(path, function.position).second)
+    const SourceName now(path, function.position);
+    if (!propagated_.insert(now).second)
       return true;
+    // The record has every body that the last build lowered, and what each one
+    // calls, also without writing its name. The names below are for the rest.
+    for (UseIndex at = 0; at < uses_.rows.size(); ++at)
+      if (const auto &row = uses_.rows[at]; row.place.first == path &&
+                                            placeNow(row.place) == now &&
+                                            !redoUsers(at, cause))
+        return false;
+    if (unwritten || isOpaque(name))
+      for (const auto &unit : units_) {
+        const auto *source = unit.text.empty() ? nullptr : read(unit.path);
+        if (!source && !unit.text.empty())
+          return miss("a file has errors");
+        // The check of generic code itself is not lowered.
+        for (std::size_t at = 0; source && at < source->functions.size(); ++at)
+          if (const auto &user = source->functions[at];
+              user.generic &&
+              !edit(unit.path, user,
+                    {"can use '" + name + "' without writing its name", false}))
+            return false;
+      }
   } else {
     affected_.insert(name);
   }
@@ -1364,16 +1880,19 @@ bool ApplicationRecords::affect(const SourceFunction &function,
       continue;
     if (unit.text.empty()) {
       // Only code that takes any type can use an application's method.
-      if (function.method && contains(*text, name, true))
+      if (!exact && function.method && contains(*text, name, true))
         return miss("a dependency may use '" + name + "'");
       continue;
     }
-    const bool replay = unit.indexedUses && !changedUnits_.contains(unit.path);
+    // What an edited file still has is as it was, but may have moved. The rest
+    // is in functions that are edited themselves.
+    const bool replay = unit.indexedUses;
     const auto recorded = unit.functionUses.find(name);
     if (replay ? recorded == unit.functionUses.end() : !contains(*text, name))
       continue;
 
-    const auto use = [&](const SourceText &source, std::size_t position) {
+    const auto use = [&](const SourceText &source, std::size_t position,
+                         bool call) {
       const auto next = std::ranges::upper_bound(source.functions, position, {},
                                                  &SourceFunction::start);
       const auto *user =
@@ -1382,10 +1901,16 @@ bool ApplicationRecords::affect(const SourceFunction &function,
         return true;
       if (!user || position < user->body || position >= user->end)
         return miss("a declaration uses an edited function");
-      if (position < user->block)
-        return !user->initializerUses.contains(name) ||
-               miss("a constructor's initializer uses an edited function");
-      return edit(unit.path, *user);
+      // The users of a constructor work out what it keeps from this.
+      if (position < user->block) {
+        if (!user->initializerUses.contains(name))
+          return true;
+        pendingUsers_.emplace_back(SourceName(unit.path, user->position),
+                                   cause);
+      }
+      return edit(unit.path, *user,
+                  call ? cause
+                       : Cause{"mentions the name '" + name + "'", false});
     };
     if (!replay) {
       const auto *source = read(unit.path);
@@ -1394,7 +1919,7 @@ bool ApplicationRecords::affect(const SourceFunction &function,
       for (const auto &token : source->tokens)
         if (token.kind == TokenKind::IDENTIFIER && token.lexeme == name &&
             token.position >= source->moduleEnd &&
-            !use(*source, token.position))
+            !use(*source, token.position, false))
           return false;
       continue;
     }
@@ -1414,7 +1939,8 @@ bool ApplicationRecords::affect(const SourceFunction &function,
       const auto *source = read(unit.path);
       if (!source)
         return miss("a file has errors");
-      if (!use(*source, row.position))
+      const auto now = movedTo({unit.path, row.position});
+      if (now && !use(*source, now->second, exact && !file.empty()))
         return false;
     }
   }
@@ -1435,64 +1961,85 @@ bool ApplicationRecords::redeclare(const SourceFunction &function) {
           (text->find("method_list") != std::string::npos ||
            text->find("operator_list") != std::string::npos))
         return miss("a class that the program may inspect changed");
-  return affect(function);
+  return affect(function,
+                {"the declaration of '" + function.name + "' changed", true});
 }
 
 void ApplicationRecords::restore(const Unit &unit, const Body &body,
                                  std::size_t position) {
   const SourceName name(unit.path, position);
   checked_.emplace(name, body.checked);
+  if (body.constant)
+    constants_.insert(name);
   if (body.recheck != Recheck::Compare)
     unrecorded_.emplace(name, body.recheck);
 }
 
-bool ApplicationRecords::findEdits(const Unit &unit, const std::string &after) {
+std::optional<SourceChange>
+ApplicationRecords::findEdits(const Unit &unit, const std::string &after) {
   const auto before =
       readSource(unit.text, unit.path, unit.proceduralSourceGroups);
   const auto *now = read(unit.path);
   if (!before || !now)
-    return miss("a file has errors");
+    return miss("a file has errors"), std::nullopt;
   auto change = compareSources(*before, unit.text, *now, after);
   if (!change)
-    return miss("code outside functions changed");
-  if (change->initializers)
-    return miss("what a constructor initializes changed");
+    return miss("code outside functions changed"), std::nullopt;
+  for (const auto position : change->initializers)
+    pendingUsers_.emplace_back(
+        SourceName(unit.path, position),
+        Cause{"what a constructor that it uses initializes changed", true});
   if (testSuite_ && (!change->added.empty() || !change->removed.empty()))
-    return miss("a declaration in the test suite changed");
+    return miss("a declaration in the test suite changed"), std::nullopt;
   for (const auto &body : unit.bodies)
     if (const auto found = change->kept.find(body.name);
         found != change->kept.end())
       restore(unit, body, found->second);
+  // The entry of a test suite is written after the end of its source.
+  if (testSuite_)
+    change->moved.push_back(
+        {.start = unit.text.size(),
+         .end = std::numeric_limits<std::size_t>::max(),
+         .lines = std::ranges::count(after, '\n') -
+                  std::ranges::count(unit.text, '\n'),
+         .bytes = static_cast<std::ptrdiff_t>(after.size()) -
+                  static_cast<std::ptrdiff_t>(unit.text.size())});
   for (auto &row : change->moved) {
     row.logicalSource = unit.logicalName;
-    // Code that asks for its line has it built in.
-    if (row.lines != 0 &&
-        unit.lastUnboundSourceLine > linesBefore(unit.text, row.start))
-      return miss("code that reads its own line number moved");
     if (row.lines != 0)
       moved_.push_back(row);
   }
-  for (const auto &[token, observer] : unit.sourceObservers) {
-    const bool moved = std::ranges::any_of(change->moved, [&](const auto &row) {
-      return row.lines != 0 && row.start <= token && token < row.end;
-    });
-    if (!moved)
-      continue;
-    const auto current = change->kept.find(observer);
-    if (current == change->kept.end() || !now->find(current->second))
-      return miss("a function that reads its own line number cannot be found");
-    change->edited.push_back(current->second);
+  // Code that asks for its line has it built in. It can be anywhere on it.
+  for (const auto &[end, reader] : unit.lineReaders) {
+    const auto before =
+        end == 0 ? std::string::npos : unit.text.rfind('\n', end - 1);
+    const auto start = before == std::string::npos ? 0 : before + 1;
+    if (std::ranges::any_of(change->moved, [&](const auto &row) {
+          return row.lines != 0 && row.start <= end && start < row.end;
+        }))
+      movedReaders_.insert(reader);
   }
+  for (const auto position : change->respaced)
+    respaced_.emplace(unit.path, position);
   kept_[unit.path] = std::move(change->kept);
   remains_[unit.path] = std::move(change->moved);
-  for (const auto position : change->edited)
-    if (!edit(unit.path, *now->find(position)))
+  return change;
+}
+
+// Asks where the users of each edit are now, in any file.
+bool ApplicationRecords::redoEdits(const std::string &path,
+                                   const SourceChange &change) {
+  const auto *now = read(path);
+  for (const auto position : change.edited)
+    if (!edit(path, *now->find(position)))
       return false;
-  for (const auto &function : change->added)
-    if (!redeclare(function) || !edit(unit.path, function))
+  for (const auto &function : change.added) {
+    added_.emplace(path, function.position);
+    if (!redeclare(function) || !edit(path, function))
       return false;
-  for (const auto &function : change->removed) {
-    removed_.emplace(unit.path, function.position);
+  }
+  for (const auto &function : change.removed) {
+    removed_.emplace(path, function.position);
     if (!redeclare(function))
       return false;
   }
@@ -1503,7 +2050,8 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
   if (file_.empty())
     return false;
   try {
-    if (!inputs.sourceValid || !inputs.diagnostics.empty() || !read())
+    if (!inputs.sourceValid ||
+        !std::ranges::all_of(inputs.diagnostics, isRecordable) || !read())
       return false;
   } catch (const std::exception &) {
     return miss("the last build is damaged");
@@ -1529,7 +2077,7 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
         unit.proceduralSourceGroups != units[i].proceduralSourceGroups)
       return miss("a procedural source input selection changed");
     if (embeddedIn(units[i]) != unit.embedded)
-      return miss("an embedded file changed or moved");
+      return miss("an embedded file changed");
     const auto *text = inputs.sources.find(unit.path);
     if (units[i].sourceDigest == unit.digest &&
         (!testSuite_ || unit.text.empty() || (text && *text == unit.text))) {
@@ -1542,18 +2090,36 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
       changed.emplace_back(i, text);
     }
   }
-  for (const auto &[i, text] : changed)
-    if (!findEdits(units_[i], *text))
+  std::vector<SourceChange> edits;
+  for (const auto &[i, text] : changed) {
+    auto found = findEdits(units_[i], *text);
+    if (!found)
       return false;
-  if (!edited_.empty())
-    return expandPending();
-  // Something must be compiled, if only to say where the source has moved.
-  for (const auto &unit : units)
-    if (const auto *source = unit.entry ? read(unit.path.string()) : nullptr)
-      for (const auto &function : source->functions)
-        if (function.name == "main" && !function.method)
-          return edit(unit.path.string(), function) && expandPending();
-  return miss("the program's entry cannot be found");
+    edits.push_back(std::move(*found));
+  }
+  for (std::size_t i = 0; i < changed.size(); ++i)
+    if (!redoEdits(units_[changed[i].first].path, edits[i]))
+      return false;
+  for (const auto &reader : movedReaders_) {
+    const auto row = useRows_.find(reader);
+    if (row == useRows_.end())
+      return miss("code that reads its own line number moved");
+    if (!redo(row->second, {"the line number that it reads changed"}))
+      return false;
+  }
+  if (!redoLineReaders())
+    return false;
+  // The last build lists the line of each await.
+  for (const auto &row : uses_.rows)
+    if (const auto file = remains_.find(row.place.first);
+        row.async && file != remains_.end() &&
+        (respaced_.contains(row.place) ||
+         std::ranges::any_of(file->second, [&](const MovedSource &part) {
+           return part.lines != 0 && part.start <= row.place.second &&
+                  row.place.second < part.end;
+         })))
+      return miss("an async function moved");
+  return expandPending();
 }
 
 // Close over known misses before spending a frontend pass discovering each
@@ -1561,27 +2127,214 @@ bool ApplicationRecords::load(const CompilationInputs &inputs) {
 // On the last widening step, close the remaining caller graph in one
 // worklist traversal. edit() queues each source body at most once.
 bool ApplicationRecords::expandPending(bool closeCallers) {
-  while (!pending_.empty()) {
-    auto name = std::move(pending_.back());
-    pending_.pop_back();
-    const auto found = unrecorded_.find(name);
-    if (found == unrecorded_.end() && !closeCallers)
+  while (!pending_.empty() || !pendingUsers_.empty()) {
+    if (!pendingUsers_.empty()) {
+      const auto [name, cause] = std::move(pendingUsers_.back());
+      pendingUsers_.pop_back();
+      for (UseIndex at = 0; at < uses_.rows.size(); ++at)
+        if (const auto &row = uses_.rows[at]; row.place.first == name.first &&
+                                              placeNow(row.place) == name &&
+                                              !redoUsers(at, cause))
+          return false;
       continue;
-    if (found != unrecorded_.end() && found->second == Recheck::Program)
-      return miss("the entry has no reusable facts");
+    }
+    const auto name = std::move(pending_.back());
+    pending_.pop_back();
     const auto &[path, position] = name;
     const auto *source = read(path);
     const auto *function = source ? source->find(position) : nullptr;
     if (!function)
       return miss("an edited function cannot be found");
+    if (function->generic && !redoInstances(name, causes_.at(name)))
+      return false;
+    const auto found = unrecorded_.find(name);
+    if (found == unrecorded_.end() && !closeCallers)
+      continue;
+    if (found != unrecorded_.end() && found->second == Recheck::Program)
+      return miss("the entry has no reusable facts");
     // Only the entry itself is a terminal caller. The final pass still
     // compares its recorded failure contract and every dispatch target.
     if (closeCallers && function->name == "main" && !function->method)
       continue;
-    if (!affect(*function, path))
-      return false;
+    const Cause cause =
+        closeCallers
+            ? Cause{"calls into the closure of an edit that spread too far",
+                    false}
+            : Cause{"uses '" + function->name +
+                        "', whose facts were not recorded",
+                    false};
+    for (UseIndex at = 0; at < uses_.rows.size(); ++at)
+      if (const auto &row = uses_.rows[at]; row.place.first == path &&
+                                            placeNow(row.place) == name &&
+                                            !redoUsers(at, cause))
+        return false;
   }
   return true;
+}
+
+bool ApplicationRecords::wasEdited(const std::string &path, std::size_t at) {
+  if (edited_.contains({path, at}))
+    return true;
+  const auto first = edited_.lower_bound({path, 0});
+  if (first == edited_.end() || first->first != path)
+    return false;
+  const auto *source = read(path);
+  return source && std::ranges::any_of(
+                       source->functions, [&](const SourceFunction &function) {
+                         return function.body <= at && at < function.end &&
+                                edited_.contains({path, function.position});
+                       });
+}
+
+const ApplicationRecords::Cause *
+ApplicationRecords::mentions(const std::set<std::string> &names) const {
+  for (const auto &[name, cause] : affectedNames_)
+    if (names.contains(name))
+      return &cause;
+  return nullptr;
+}
+
+std::set<ApplicationRecords::UseIndex>
+ApplicationRecords::lineReadingLambdas() const {
+  std::set<UseIndex> result;
+  for (const auto &unit : units_)
+    for (const auto &[line, reader] : unit.lineReaders)
+      if (const auto row = useRows_.find(reader); row != useRows_.end())
+        for (auto at = std::optional(row->second);
+             at && uses_.rows[*at].name.first == unsigned(MirBodyKind::Lambda);
+             at = uses_.rows[*at].creator)
+          result.insert(*at);
+  return result;
+}
+
+std::set<ApplicationRecords::UseIndex>
+ApplicationRecords::keepableLambdas() const {
+  const auto isLambda = [&](UseIndex at) {
+    return uses_.rows[at].name.first == unsigned(MirBodyKind::Lambda);
+  };
+  // One in another is only made by lowering the other.
+  std::set<UseIndex> lowered;
+  const auto lower = [&](std::optional<UseIndex> at) {
+    while (at && isLambda(*at) && lowered.insert(*at).second)
+      at = uses_.rows[*at].creator;
+  };
+  const auto lowerNamed = [&](const std::string &identity) {
+    if (const auto row =
+            useRows_.find({unsigned(MirBodyKind::Lambda), identity});
+        row != useRows_.end())
+      lower(row->second);
+  };
+  for (const auto &[name, cause] : staleLambdas_)
+    lowerNamed(name.second);
+  for (UseIndex at = 0; at < uses_.rows.size(); ++at)
+    if (const auto &row = uses_.rows[at];
+        isLambda(at) &&
+        (row.async || (row.checked && mentions(row.checked->written.names))))
+      lower(at);
+  std::set<UseIndex> result;
+  for (UseIndex at = 0; at < uses_.rows.size(); ++at) {
+    const auto &row = uses_.rows[at];
+    if (!isLambda(at) || !row.checked || !row.creator || lowered.contains(at))
+      continue;
+    const auto body = bodies_.find(row.name);
+    if (body == bodies_.end() || body->second.lifecycle.contract.empty())
+      continue;
+    const auto *creator = outermost(row);
+    if (const auto place = placeNow(creator->place);
+        place && (edited_.contains(*place) ||
+                  (creator->instance && stale_.contains(creator->name))))
+      result.insert(at);
+  }
+  return result;
+}
+
+// An edited function no longer has the lambdas that its last build had in them.
+bool ApplicationRecords::isKeptLambda(const BodyName &body) const {
+  auto row = useRows_.find(body);
+  if (row == useRows_.end())
+    return false;
+  for (auto at = std::optional(row->second); at; at = uses_.rows[*at].creator)
+    if (keptLambdas_.contains(uses_.rows[*at].name))
+      return true;
+  return false;
+}
+
+bool ApplicationRecords::matchLambdas(const FrontendResult &built,
+                                      const PersistentInstanceIdentities &ids,
+                                      PackageInstanceKeys &keys) {
+  keptLambdas_.clear();
+  keptText_.clear();
+  bool same = true;
+  const auto regiven = regivenLambdas(built.mir);
+  auto declared = declaredLambdas();
+  for (const auto &row : built.hir.lambdaInstances()) {
+    if (!row.bodyOmitted)
+      continue;
+    const auto *info = built.hir.lambdaCheck(row.id);
+    const auto &kept = *info->kept;
+    const BodyName name(unsigned(MirBodyKind::Lambda), kept.identity);
+    if (!row.source) {
+      if (ids.lambdas[row.id - 1] == kept.identity &&
+          keys.lambda(row.id) == kept.contract)
+        declared.erase(useRows_.at(name));
+      continue;
+    }
+    if (ids.lambdas[row.id - 1] != kept.identity ||
+        keys.lambda(row.id) != kept.contract || regiven.contains(row.id) ||
+        !keptLambdas_.insert(name).second) {
+      staleLambdas_.emplace(name, Cause{"what it captures changed"});
+      same = false;
+      continue;
+    }
+    const auto &then = kept.written;
+    const auto &now = *info->written;
+    const auto unit = std::ranges::find(units_, then.path, &Unit::path);
+    // What follows a token moves with it.
+    std::map<std::size_t, MovedSource> tokens;
+    for (std::size_t at = 0; at < then.tokens.size(); ++at) {
+      const auto &from = then.tokens[at], &to = now.tokens.at(at);
+      tokens.emplace(
+          from.start,
+          MovedSource{.logicalSource = unit == units_.end() ? std::string()
+                                                            : unit->logicalName,
+                      .start = from.start,
+                      .end = then.end,
+                      .lines = to.line - from.line,
+                      .bytes = static_cast<std::ptrdiff_t>(to.start) -
+                               static_cast<std::ptrdiff_t>(from.start)});
+    }
+    auto &parts = keptText_[then.path];
+    const auto first = parts.size();
+    for (auto &[start, part] : tokens) {
+      if (parts.size() != first) {
+        if (parts.back().lines == part.lines &&
+            parts.back().bytes == part.bytes)
+          continue;
+        parts.back().end = start;
+      }
+      parts.push_back(std::move(part));
+    }
+  }
+  for (const auto at : declared)
+    undeclarable_.insert(uses_.rows[at].name);
+  return same && declared.empty();
+}
+
+std::shared_ptr<const LambdaNames> ApplicationRecords::lambdaNames() const {
+  std::map<std::string_view, std::map<std::size_t, LambdaNames::Row>> bodies;
+  for (const auto &row : uses_.rows)
+    if (row.creator && row.order)
+      if (const auto &creator = uses_.rows[*row.creator].name;
+          demandKind(creator.first) ||
+          creator.first == unsigned(MirBodyKind::Lambda))
+        bodies[creator.second].emplace(row.order,
+                                       LambdaNames::Row{row.code, row.number});
+  auto result = std::make_shared<LambdaNames>();
+  for (const auto &[body, rows] : bodies)
+    if (!body.empty())
+      for (const auto &[order, row] : rows)
+        result->bodies[std::string(body)].push_back(row);
+  return result;
 }
 
 std::shared_ptr<const CheckedPackageEntries>
@@ -1590,9 +2343,90 @@ ApplicationRecords::entries() const {
   result->scope = applicationScope;
   result->application = true;
   result->edited = edited_;
-  result->applicationRootsStable = !redeclared_ && removed_.empty();
+  auto requested = std::make_shared<ApplicationInstanceRequests>();
+  for (const auto &[name, cause] : stale_)
+    if (const auto at = useRows_.find(name); at != useRows_.end())
+      if (const auto &row = uses_.rows[at->second]; row.request)
+        if (auto place = placeNow(row.place))
+          requested->rows.push_back(
+              {std::move(*place),
+               requested->table.adopt(uses_.requests, row.request)});
+  result->requested = std::move(requested);
+  result->lambdaNames = lambdaNames();
+  const auto keepable = keepableLambdas();
+  const auto readsLine = lineReadingLambdas();
+  const auto partial = leavingOut();
+  const auto exported = [&](const Defined &row) {
+    const auto &lifecycle = row.lifecycle;
+    if (!row.raises)
+      result->unfailing.insert(lifecycle.contract);
+    result->symbols.insert(lifecycle.contract);
+    result->definitions.emplace(lifecycle.contract, row.symbol);
+    if (!lifecycle.storage.empty())
+      result->accesses.emplace(lifecycle.contract, lifecycle.storage);
+    if (!lifecycle.retention.empty())
+      result->retentions.emplace(lifecycle.contract, lifecycle.retention);
+    result->relations.emplace(lifecycle.contract, lifecycle.relations);
+  };
+  auto lambdas = std::make_shared<ApplicationLambdas>();
+  lambdas->results = uses_.requests;
+  const auto recorded = [&](UseIndex at) {
+    const auto &row = uses_.rows[at];
+    const auto &body = bodies_.at(row.name);
+    auto checked = *row.checked;
+    checked.code = row.code;
+    checked.identity = row.name.second;
+    checked.contract = body.lifecycle.contract;
+    checked.readsLine = readsLine.contains(at);
+    checked.leavesOut = partial.contains(at);
+    exported(body);
+    return std::make_shared<const CheckedLambda>(std::move(checked));
+  };
+  for (const auto at : keepable)
+    lambdas->functions[*placeNow(outermost(uses_.rows[at])->place)].push_back(
+        recorded(at));
+  for (const auto at : declaredLambdas()) {
+    auto row = std::make_shared<CheckedLambda>(*recorded(at));
+    const auto *creator = outermost(uses_.rows[at]);
+    const auto add = [&](const SourceName &place) {
+      if (auto now = ownUnit(place.first) ? placeNow(place) : std::nullopt)
+        row->sources.insert(*std::move(now));
+    };
+    add(creator->place);
+    if (const auto body = bodies_.find(creator->name); body != bodies_.end())
+      std::ranges::for_each(body->second.lifecycle.code, add);
+    if (creator->name.first == unsigned(MirBodyKind::Function))
+      if (const auto function = functions_.find(creator->name.second);
+          function != functions_.end())
+        std::ranges::for_each(function->second.code, add);
+    lambdas->declared.push_back(std::move(row));
+  }
+  for (auto &[place, rows] : lambdas->functions)
+    std::ranges::stable_sort(rows, {}, [](const auto &row) {
+      return std::tie(row->written.path, row->written.start);
+    });
+  result->lambdas = std::move(lambdas);
+  result->startsThreads = startsThreads_;
+  result->inventoryKnown = inventory_.has_value();
   if (inventory_)
     result->implementations = inventory_->implementations;
+  for (const auto &[view, cleanup] : uses_.cleanups) {
+    auto &row = result->viewCleanups[uses_.views[view]];
+    for (const auto at : cleanup.destructors) {
+      const auto &name = uses_.rows[at].name;
+      const auto body = bodies_.find(name);
+      // A package has only destructors that do nothing outside the object.
+      // Unknown if it is empty.
+      row.known &= !name.second.empty();
+      row.destructors.emplace(name.second,
+                              body == bodies_.end() ? "complete"
+                              : stale_.contains(name)
+                                  ? std::string()
+                                  : body->second.lifecycle.retention);
+    }
+    for (const auto nested : cleanup.views)
+      row.views.insert(uses_.views[nested]);
+  }
   result->diagnosticInventoryKnown = diagnosticInventory_.has_value();
   result->diagnosticSuffixPresent = diagnosticSuffixPresent_;
   if (diagnosticInventory_)
@@ -1600,194 +2434,91 @@ ApplicationRecords::entries() const {
   if (demandGraph_)
     result->applicationDemands =
         std::make_shared<const ApplicationDemandGraph>(*demandGraph_);
-  if (indirect_) {
-    result->pointerFunctions = indirect_->pointerFunctions;
-    result->addressTakenLambdas = indirect_->addressTakenLambdas;
-    result->pointerLambdasStorageFree =
-        !pointerClosure_.empty() &&
-        std::ranges::all_of(indirect_->addressTakenLambdas,
-                            [&](const auto &id) {
-                              return pointerClosure_.contains(
-                                  {unsigned(MirBodyKind::Lambda), id});
-                            });
-  }
-  if (diagnosticPointers_) {
-    result->addressTakenLambdas.insert(diagnosticPointers_->lambdas.begin(),
-                                       diagnosticPointers_->lambdas.end());
-    result->pointerLambdasStorageFree =
-        std::ranges::all_of(result->addressTakenLambdas, [&](const auto &id) {
-          return diagnosticPointers_->storageFreeClosure->contains(
-              {unsigned(MirBodyKind::Lambda), id});
-        });
+  for (const auto &target : pointerTargets()) {
+    result->pointerTargets.emplace(target, storageOf(target));
   }
   std::map<std::string, CheckedPackageFunctions> checked;
   for (const auto &unit : units_)
     if (!unit.text.empty())
       checked[unit.path];
+  // A constant may run a constexpr function, which takes its body.
   for (const auto &[name, row] : checked_)
-    if (!edited_.contains(name))
+    if (!edited_.contains(name) && !constants_.contains(name))
       checked[name.first].emplace(name.second, row);
   for (auto &[path, rows] : checked)
     result->checked.emplace(
         path, std::make_shared<const CheckedPackageFunctions>(std::move(rows)));
+  for (const auto &unit : units_)
+    if (auto rows = checksNow(unit);
+        std::erase_if(rows,
+                      [](const auto &row) { return !row.second.complete; }),
+        !rows.empty())
+      result->bodies.emplace(
+          unit.path, std::make_shared<const CheckedBodies>(std::move(rows)));
+  for (const auto &unit : units_)
+    if (auto rows = staticsNow(unit); !rows.empty())
+      result->statics.emplace(unit.path, std::move(rows));
   for (const auto &[identity, row] : functions_) {
     if (row.contract.empty() ||
+        stale_.contains({unsigned(MirBodyKind::Function), identity}) ||
         bodies_.at({unsigned(MirBodyKind::Function), identity}).testSelector)
       continue;
-    if (!row.mayRaiseDefinedFailure) {
+    if (!row.mayRaiseDefinedFailure)
       result->unfailing.insert(row.contract);
-      continue;
-    }
     result->symbols.insert(row.contract);
     result->definitions.emplace(row.contract, row.symbol);
     if (!row.storage.empty())
-      result->storage.emplace(row.contract, row.storage);
+      result->accesses.emplace(row.contract, row.storage);
     if (!row.retention.empty())
       result->retentions.emplace(row.contract, row.retention);
+    if (!row.once.empty())
+      result->once.emplace(row.contract, row.once);
     result->relations.emplace(row.contract, row.relations);
   }
-  return result;
-}
-
-bool ApplicationRecords::checkDiagnosticPointers(
-    const FrontendResult &built, const std::set<BodyName> &compiled,
-    const std::set<BodyName> &reverifiedFormers) {
-  if (!diagnosticPointers_)
-    return true;
-  const auto reject = [](int reason, const BodyName &body) {
-    if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
-        trace && std::string_view(trace) == "1")
-      std::fprintf(stderr, "gti diagnostic pointer miss: %d (%u:%s)\n", reason,
-                   body.first, body.second.c_str());
-    return false;
-  };
-  if (!built.diagnosticPointers)
-    return reject(1, {});
-  const auto &before = *diagnosticPointers_;
-  const auto &current = *built.diagnosticPointers;
-  if (!std::ranges::includes(before.functions, current.functions) ||
-      !std::ranges::includes(before.lambdas, current.lambdas) ||
-      !std::ranges::includes(before.indirect.adapterFunctions,
-                             current.indirect.adapterFunctions) ||
-      !std::ranges::includes(before.indirect.pointerLambdas,
-                             current.indirect.pointerLambdas))
-    return reject(2, {});
-  const auto covers = [](const auto &recorded, const auto &observed) {
-    return std::ranges::all_of(observed, [&](const auto &entry) {
-      const auto prior = recorded.find(entry.first);
-      return prior != recorded.end() &&
-             std::ranges::includes(prior->second, entry.second);
-    });
-  };
-  if (!covers(before.formations, current.formations) ||
-      !covers(before.adapterFormations, current.adapterFormations))
-    return reject(3, {});
-
-  // Omitted diagnostic code still contributes its old formations. Require a
-  // full build if an inventoried application's formation site changed or was
-  // affected, unless its replacement established the same executable
-  // contracts and diagnostic target edges.
-  const auto untouched = [&](const BodyName &body) {
-    const auto owner = before.applicationOwners.find(body);
-    if (owner == before.applicationOwners.end())
-      return true; // Receipt construction established immutable ownership.
-    const auto &[path, oldPosition] = owner->second;
-    if (oldPosition == std::numeric_limits<std::size_t>::max())
-      return !changedUnits_.contains(path) && affected_.empty() &&
-             !std::ranges::any_of(
-                 edited_, [&](const auto &edit) { return edit.first == path; });
-    auto position = oldPosition;
-    if (const auto unit = kept_.find(path); unit != kept_.end()) {
-      const auto kept = unit->second.find(oldPosition);
-      if (kept == unit->second.end())
-        return false;
-      position = kept->second;
-    } else if (changedUnits_.contains(path)) {
-      return false;
-    }
-    if (!affected_.empty()) {
-      const auto *source = read(path);
-      const auto *function = source ? source->find(position) : nullptr;
-      if (!function || affected_.contains(function->name))
-        return false;
-    }
-    return !edited_.contains({path, position}) &&
-           !propagated_.contains({path, position});
-  };
-  const auto keepsFormations = [&](const auto &recorded, const auto &observed,
-                                   bool allowReverified) {
-    for (const auto &[target, formers] : recorded) {
-      if (current.ambiguousBodies.contains(target))
-        return false;
-      const auto currentTarget = observed.find(target);
-      for (const auto &former : formers) {
-        const bool replacing = compiled.contains(former);
-        const bool observedAgain = currentTarget != observed.end() &&
-                                   currentTarget->second.contains(former);
-        const bool reverified = allowReverified && replacing &&
-                                current.visibleBodies.contains(former) &&
-                                reverifiedFormers.contains(former);
-        if (current.ambiguousBodies.contains(former) ||
-            (!untouched(former) && !reverified) ||
-            (replacing && !observedAgain))
-          return false;
-      }
-    }
-    return true;
-  };
-  if (!keepsFormations(before.formations, current.formations, true) ||
-      !keepsFormations(before.adapterFormations, current.adapterFormations,
-                       false))
-    return reject(4, {});
-  for (const auto &[target, formers] : before.adapterFormations)
-    if (compiled.contains(target) || !untouched(target))
-      return reject(5, target);
-  for (const auto &id : before.lambdas) {
-    const BodyName key{unsigned(MirBodyKind::Lambda), id};
-    // An application-owned target can disappear from the diagnostic view;
-    // its unchanged owner is the witness for the omitted formation. The
-    // executable owner checks apply independently to present replacements.
-    if (before.applicationOwners.contains(key) && !untouched(key))
-      return reject(6, key);
+  for (UseIndex at = 0; at < uses_.rows.size(); ++at) {
+    const auto &row = uses_.rows[at];
+    if (!demandKind(row.name.first) || row.instance ||
+        stale_.contains(row.name))
+      continue;
+    const auto place = placeNow(row.place);
+    auto uses = storageOf(row.name);
+    if (partial.contains(at))
+      uses.emplace(ApplicationStorageNames::anyStorage);
+    if (place && !edited_.contains(*place))
+      result->storageAt.emplace(*place, std::move(uses));
   }
-  // Every body that this build replaces must be proved again. Another one
-  // still runs as recorded, and so do the calls and cleanups it makes: this
-  // partial program may see it without seeing all that it can reach.
-  for (const auto &body : *before.storageFreeClosure)
-    if (current.ambiguousBodies.contains(body) ||
-        (!current.storageFreeBodies.contains(body) &&
-         (compiled.contains(body) || !untouched(body))))
-      return reject(7, body);
-  return true;
+  for (const auto &[name, row] : bodies_) {
+    if (!row.lifecycle.contract.empty() && !stale_.contains(name) &&
+        name.first != unsigned(MirBodyKind::Lambda))
+      exported(row);
+  }
+  return result;
 }
 
 std::optional<LlvmReplacement>
 ApplicationRecords::replacement(const FrontendResult &built,
                                 bool closeCallers) {
   widened_ = false;
-  if (built.diagnosticDemandProofMissing)
-    return miss(demandGraphTooLarge_ || built.applicationDemandsTooLarge
-                    ? "the program uses more functions and types than the "
-                      "record of a build can hold"
-                    : "the diagnostic demand closure changed or lacks "
-                      "provenance"),
+  if (built.diagnosticInventoryMissing)
+    return miss("what its uncalled functions create is not known"),
            std::nullopt;
   if (testSuite_ && built.testCases != testCases_)
     return miss("the test catalog changed"), std::nullopt;
   if (!std::ranges::includes(macroInputs_,
                              observedMacroInputs(built.sourceGraph)))
     return miss("a procedural macro file input changed"), std::nullopt;
-  if (built.reusedDiagnosticInventory &&
-      (!diagnosticInventory_ || !built.diagnosticInventory ||
-       !diagnosticInventory_->covers(*built.diagnosticInventory)))
-    return miss("the diagnostic dynamic call targets changed"), std::nullopt;
   const auto &hir = built.hir;
   const auto ids = persistentInstanceIdentities(built.semantics, hir);
   base_.bodies.clear();
-  LlvmReplacement result{
-      .base = &base_, .failures = &failures_, .moved = moved_};
+  LlvmReplacement result{.base = &base_,
+                         .failures = &failures_,
+                         .movedBefore = failuresMoved_,
+                         .moved = moved_,
+                         .layer = "__gti_failure_artifact." +
+                                  std::to_string(nextLayer_)};
+  for (const auto &[symbol, table] : layers_)
+    result.layers.emplace_back(symbol, &table);
   std::set<BodyName> compiled;
-  std::vector<ApplicationBodies::Body> replacedDependencies;
   std::map<std::pair<MirBodyKind, std::size_t>, bool> raised;
   const auto match = [&](MirBodyKind kind, std::size_t owner,
                          const std::vector<std::string> &names, bool changed) {
@@ -1797,50 +2528,62 @@ ApplicationRecords::replacement(const FrontendResult &built,
       return;
     BodyName name(unsigned(kind), names[owner - 1]);
     if (const auto found = bodies_.find(name); found != bodies_.end()) {
-      base_.bodies.emplace(std::pair(kind, owner), found->second.symbol);
+      if (!isUncompiled(found->second.symbol))
+        base_.bodies.emplace(std::pair(kind, owner), found->second.symbol);
       raised.emplace(std::pair(kind, owner), found->second.raises);
     }
-    if (changed && pointerClosure_.contains(name))
-      replacedDependencies.emplace_back(kind, owner);
+    if (!base_.bodies.contains({kind, owner}))
+      result.names.emplace(std::pair(kind, owner), addedSymbol(name));
     if (changed)
       compiled.insert(std::move(name));
   };
-  // Within an edited function, if not one.
   const auto wasEdited = [&](const auto *declaration) {
-    if (!declaration)
-      return false;
-    const std::string path = declaration->name().source.text();
-    const auto at = declaration->name().position;
-    if (edited_.contains({path, at}))
-      return true;
-    const auto first = edited_.lower_bound({path, 0});
-    if (first == edited_.end() || first->first != path)
-      return false;
-    const auto *source = read(path);
-    return source &&
-           std::ranges::any_of(
-               source->functions, [&](const SourceFunction &function) {
-                 return function.body <= at && at < function.end &&
-                        edited_.contains({path, function.position});
-               });
+    return declaration &&
+           this->wasEdited(std::string(declaration->name().source.text()),
+                           declaration->name().position);
   };
-  // A lambda is named by its position in its function, and so are the
-  // instances that name it. Those that name a function call it as it was.
-  std::vector<bool> codeClass(hir.classInstances().size() + 1);
+  // An instance has the code in it that its types name.
+  PackageInstanceKeys keys(built.semantics, hir, true);
+  if (!matchLambdas(built, ids, keys)) {
+    // The functions around the others are redone.
+    if (!undeclarable_.empty())
+      for (const auto &[name, cause] : std::map(stale_))
+        if (const auto row = useRows_.find(name);
+            row != useRows_.end() && uses_.rows[row->second].request &&
+            !redoCreators(row->second))
+          return std::nullopt;
+    widened_ = true;
+    return std::nullopt;
+  }
+  for (const auto &[path, parts] : keptText_)
+    for (const auto &part : parts)
+      if (part.lines != 0)
+        result.moved.push_back(part);
+  keys.ignoreKeptLambdas();
+  const auto edits = [&](const std::optional<CodeSources> &code) {
+    return !code || std::ranges::any_of(*code, [&](const SourceName &name) {
+      return this->wasEdited(name.first, name.second);
+    });
+  };
+  const auto isStale = [&](MirBodyKind kind,
+                           const std::vector<std::string> &names,
+                           std::size_t owner) {
+    return owner && owner <= names.size() &&
+           stale_.contains({unsigned(kind), names[owner - 1]});
+  };
   for (const auto &row : hir.classInstances()) {
-    codeClass[row.id] = namesCode(row.typeArguments);
+    const bool changed = edits(applicationCode(keys, row));
     for (const auto kind :
          {MirBodyKind::FieldInitializers, MirBodyKind::StaticFieldInitializers})
-      match(kind, row.id, ids.classes, codeClass[row.id]);
+      match(kind, row.id, ids.classes,
+            changed || isStale(kind, ids.classes, row.id));
   }
   ApplicationBodyIds edited;
   std::set<HirFunctionInstanceId> generatedTests;
   for (const auto &row : hir.functionInstances()) {
     if (row.bodyOmitted)
       continue;
-    bool changed = (row.owner && codeClass[*row.owner]) ||
-                   namesCode(row.typeArguments) ||
-                   namesCode(row.parameterTypes);
+    bool changed = edits(applicationCode(keys, hir, row));
     if (const auto selector = generatedTestSelector(row.source)) {
       const auto base = bodies_.find(
           {unsigned(MirBodyKind::Function), ids.functions[row.id - 1]});
@@ -1851,45 +2594,117 @@ ApplicationRecords::replacement(const FrontendResult &built,
       generatedTests.insert(row.id);
       changed = true;
       edited.functions.insert(row.id);
-    } else if (wasEdited(row.source)) {
+    } else if (wasEdited(row.source) ||
+               isStale(MirBodyKind::Function, ids.functions, row.id)) {
       changed = true;
       edited.functions.insert(row.id);
     }
     match(MirBodyKind::Function, row.id, ids.functions, changed);
   }
   for (const auto &row : hir.constructorInstances()) {
-    const bool changed = wasEdited(row.source);
+    if (row.bodyOmitted)
+      continue;
+    const bool changed =
+        wasEdited(row.source) ||
+        isStale(MirBodyKind::Constructor, ids.constructors, row.id);
     if (changed)
       edited.constructors.insert(row.id);
     match(MirBodyKind::Constructor, row.id, ids.constructors,
-          changed || codeClass[row.owner] || namesCode(row.typeArguments) ||
-              namesCode(row.parameterTypes));
+          changed || edits(applicationCode(keys, hir, row)));
   }
   for (const auto &row : hir.destructorInstances()) {
-    const bool changed = wasEdited(row.source);
+    if (row.bodyOmitted)
+      continue;
+    const bool changed =
+        wasEdited(row.source) ||
+        isStale(MirBodyKind::Destructor, ids.destructors, row.id);
     if (changed)
       edited.destructors.insert(row.id);
     match(MirBodyKind::Destructor, row.id, ids.destructors,
-          changed || codeClass[row.owner]);
+          changed || edits(applicationCode(
+                         keys, hir.classInstances()[row.owner - 1])));
   }
-  for (const auto &row : hir.lambdaInstances())
-    match(MirBodyKind::Lambda, row.id, ids.lambdas, true);
+  // A lambda's creator lowers it again.
+  std::set<HirLambdaId> staleLambdas;
+  const auto creates = [&](const HirBody &body) {
+    for (const auto &value : body.values)
+      if (value.kind == HirValueKind::Lambda && value.lambdaTarget &&
+          !hir.lambdaInstances()[*value.lambdaTarget - 1].bodyOmitted)
+        staleLambdas.insert(*value.lambdaTarget);
+  };
+  for (const auto id : edited.functions)
+    creates(hir.functionInstances()[id - 1].body);
+  for (const auto id : edited.constructors)
+    creates(hir.constructorInstances()[id - 1].body);
+  for (const auto id : edited.destructors)
+    creates(hir.destructorInstances()[id - 1].body);
+  for (std::size_t before = 0; before != staleLambdas.size();) {
+    before = staleLambdas.size();
+    for (const auto id : std::vector(staleLambdas.begin(), staleLambdas.end()))
+      creates(hir.lambdaInstances()[id - 1].body);
+  }
+  for (const auto &row : hir.lambdaInstances()) {
+    const std::vector<SemanticType> own{row.type};
+    const std::vector<SemanticType> *const lists[]{&own};
+    match(MirBodyKind::Lambda, row.id, ids.lambdas,
+          !row.bodyOmitted &&
+              (staleLambdas.contains(row.id) || edits(keys.sourcesOf(lists))));
+  }
 
   for (const auto &row : built.mir.classInstances())
     if (const auto found = polymorphic_.find(ids.classes[row.id - 1]);
         row.polymorphic && found != polymorphic_.end())
       (found->second ? result.owned : result.unowned).insert(row.id);
   result.baseRunsTasks = runsTasks_;
-  if (built.mir.requiresCThreadRuntime() && !startsThreads_)
+  // The code that initializes the program and that starts it. Its callers are
+  // in no record, so both are redone together.
+  const auto redoStart = [&] {
+    const auto &plan = built.mir.hostedStartupPlan();
+    if (!plan || startupSymbol_.empty())
+      return false;
+    const auto redone = [&](MirBodyKind kind, std::size_t owner,
+                            const std::string &symbol) {
+      if (symbol.empty())
+        return;
+      base_.bodies.emplace(std::pair(kind, owner), symbol);
+      result.bodies.emplace(kind, owner);
+    };
+    redone(MirBodyKind::Module, 0, initializerSymbol_);
+    redone(MirBodyKind::HostedStartup, plan->entry, startupSymbol_);
+    return true;
+  };
+  if (built.mir.requiresCThreadRuntime() && !startsThreads_ && !redoStart())
     return miss("the program's entry changed"), std::nullopt;
+
+  // An instance that names a lambda is gone with it. The program was asked for
+  // all others.
+  const std::set<std::string_view> lambdas(ids.lambdas.begin(),
+                                           ids.lambdas.end());
+  std::set<BodyName> gone;
+  for (const auto &[name, cause] : stale_) {
+    if (!bodies_.contains(name) || compiled.contains(name))
+      continue;
+    const auto row = useRows_.find(name);
+    const auto request =
+        row == useRows_.end() ? 0 : uses_.rows[row->second].request;
+    if (!request || std::ranges::all_of(uses_.requests.closures(request),
+                                        [&](const auto &lambda) {
+                                          return lambdas.contains(lambda);
+                                        })) {
+      return miss("a generic instance that uses an edited function was not "
+                  "found again"),
+             std::nullopt;
+    }
+    gone.insert(name);
+  }
 
   // Everything that an edited function was compiled to must be replaced.
   for (const auto &[name, row] : bodies_) {
-    if (compiled.contains(name))
+    if (compiled.contains(name) || gone.contains(name))
       continue;
     if (row.testSelector)
       return miss("the generated test entry or case changed"), std::nullopt;
-    if (row.source.first.empty())
+    if (row.source.first.empty() || isUncompiled(row.symbol))
       continue;
     const auto &path = row.source.first;
     auto position = row.source.second;
@@ -1916,9 +2731,9 @@ ApplicationRecords::replacement(const FrontendResult &built,
   }
 
   // What other functions' checks have read of each must still hold.
-  const auto before = edited_.size();
+  const auto before = edited_.size() + stale_.size();
   bool holds = true;
-  const auto affectUsers = [&](const FunctionDecl &declaration) {
+  const auto affectUsers = [&](const FunctionDecl &declaration, bool known) {
     const std::string path = declaration.name().source.text();
     const auto *source = read(path);
     const auto *function =
@@ -1929,30 +2744,105 @@ ApplicationRecords::replacement(const FrontendResult &built,
         propagated_.contains({path, function->position}))
       return true;
     holds = false;
-    return affect(*function, path);
+    return affect(*function,
+                  known ? Cause{"what '" + function->name + "' does changed"}
+                        : Cause{"uses '" + function->name +
+                                    "', whose facts are not known",
+                                false},
+                  path);
   };
+  // Whose address the program takes: in the bodies that it omits, and in those
+  // that it lowered.
+  auto targets = pointerTargets();
+  auto wanted = edited;
+  for (const auto &row : built.applicationUses->rows)
+    for (const auto target : row.formed) {
+      const auto &name = built.applicationUses->rows[target].name;
+      targets.insert(name);
+      if (name.first == unsigned(MirBodyKind::Function))
+        if (const auto id = std::ranges::find(ids.functions, name.second);
+            id != ids.functions.end())
+          wanted.functions.insert(id - ids.functions.begin() + 1);
+    }
   const auto now = applicationBodies(
-      built.semantics, built.sourceGraph, hir, built.mir, &edited,
+      built.semantics, built.sourceGraph, hir, built.mir, &wanted,
       inventory_ ? &ids : nullptr,
       built.reusedDiagnosticInventory ? InventoryProof::MatchedDemandClosure
                                       : InventoryProof::Unverified);
-  // Unchanged bodies retain their verified edges. All replacements on
-  // those paths must still contribute no storage, including changed lambda
-  // specializations, even when their persistent identity stayed the same.
-  if (!std::ranges::all_of(replacedDependencies, [&](const auto &body) {
-        return now.storageFreeBodies.contains(body);
-      }))
-    return miss("an indirect callback dependency changed storage effects"),
-           std::nullopt;
-  if (inventory_ && (!now.inventory || !inventory_->covers(*now.inventory)))
-    return miss("the dynamic call targets could not be proved unchanged"),
-           std::nullopt;
-  // Omitted indirect calls were proved against the recorded targets.
-  const auto targets = indirectTargets(built.sourceGraph, hir, built.mir, ids);
-  if (!indirect_ || !targets || !indirect_->covers(*targets))
-    return miss("the indirect call targets could not be proved unchanged"),
-           std::nullopt;
-  std::set<BodyName> reverifiedFormers;
+  // What implements the interfaces that omitted code uses.
+  bool omitted = false;
+  const auto worsen = [&](std::optional<ApplicationInventory> &known,
+                          const std::optional<ApplicationInventory> &found) {
+    const auto changes = known && found ? known->worsen(*found) : std::nullopt;
+    if (!changes)
+      return miss("the dynamic call targets could not be proved unchanged");
+    omitted |= changes->omitted;
+    if (changes->holds.empty() && changes->destroys.empty())
+      return true;
+    holds = false;
+    return redoViewUsers(
+        *changes, {"what an implementation of an interface does changed"});
+  };
+  if (inventory_ && !worsen(inventory_, now.inventory))
+    return std::nullopt;
+  if (built.reusedDiagnosticInventory
+          ? !worsen(diagnosticInventory_, built.diagnosticInventory)
+          : diagnosticInventory_ && now.inventory &&
+                !worsen(diagnosticInventory_, now.inventory))
+    return std::nullopt;
+  // The code that initializes the program changes only with which of those that
+  // it calls can fail.
+  for (const auto &[key, before] : raised)
+    if (raises(built.mir, key.first, key.second) != before)
+      if (const auto *names =
+              key.first == MirBodyKind::Function      ? &ids.functions
+              : key.first == MirBodyKind::Constructor ? &ids.constructors
+              : key.first == MirBodyKind::Destructor  ? &ids.destructors
+              : key.first == MirBodyKind::Lambda      ? &ids.lambdas
+                                                      : nullptr;
+          names &&
+          initializesWith({unsigned(key.first), (*names)[key.second - 1]}) &&
+          !redoStart())
+        return miss("the program's initialization uses an edited function"),
+               std::nullopt;
+  // The bodies that call through a pointer were checked against what the
+  // targets then used.
+  {
+    std::set<std::string> before, after;
+    for (const auto &target : pointerTargets(true)) {
+      const auto uses = storageOf(target);
+      before.insert(uses.begin(), uses.end());
+    }
+    std::map<BodyName, std::set<std::string>> changed;
+    for (const auto &[id, facts] : now.functions)
+      changed.emplace(
+          BodyName(unsigned(MirBodyKind::Function), ids.functions[id - 1]),
+          facts.storage);
+    for (const auto id : edited.functions)
+      changed.emplace(
+          BodyName(unsigned(MirBodyKind::Function), ids.functions[id - 1]),
+          std::set{std::string(ApplicationStorageNames::anyStorage)});
+    for (const auto &[id, facts] : now.lambdas)
+      changed.emplace(
+          BodyName(unsigned(MirBodyKind::Lambda), ids.lambdas[id - 1]),
+          facts.storage);
+    for (const auto &target : targets) {
+      const auto found = changed.find(target);
+      const auto uses =
+          found == changed.end() ? storageOf(target) : found->second;
+      after.insert(uses.begin(), uses.end());
+    }
+    after.erase(std::string(ApplicationStorageNames::pointerStorage));
+    const bool any =
+        before.contains(std::string(ApplicationStorageNames::anyStorage));
+    if (!any && !std::ranges::includes(before, after)) {
+      holds = false;
+      if (!redoPointerCalls(
+              {"what code called through a pointer does changed"}))
+        return std::nullopt;
+    }
+  }
+  const auto checks = checkedBodies(built);
   for (const auto id : edited.functions) {
     const auto &row = hir.functionInstances()[id - 1];
     if (ids.functions[id - 1].empty())
@@ -1966,106 +2856,176 @@ ApplicationRecords::replacement(const FrontendResult &built,
     const bool entry = row.entryKind != ProgramEntryKind::None;
     const auto was = functions_.find(ids.functions[id - 1]);
     const auto is = now.functions.find(id);
-    // Nothing calls the entry.
-    bool same = recorded && was != functions_.end() &&
-                is != now.functions.end() &&
-                sameApplicationFacts(was->second, is->second, entry);
-    if (entry && !same)
-      return miss("the program's entry changed"), std::nullopt;
+    // Of what its native code and checks do, for the bodies that rely on it.
+    const std::pair key(MirBodyKind::Function, std::size_t{id});
+    const auto fails = raised.find(key);
+    const bool sameFailure =
+        fails == raised.end() ||
+        raises(built.mir, key.first, key.second) == fails->second;
+    bool same =
+        !recorded ||
+        (was != functions_.end() && is != now.functions.end() && sameFailure &&
+         // Nothing calls the entry.
+         (entry || was->second.contract == is->second.contract) &&
+         sameApplicationFacts(was->second, is->second, entry));
+    const bool sameBody = same;
+    if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+        !same && recorded && was != functions_.end() &&
+        is != now.functions.end() && trace && std::string_view(trace) == "1")
+      std::fprintf(stderr, "gti facts of %s changed\n  from: %s\n  to: %s\n",
+                   ids.functions[id - 1].c_str(), was->second.facts.c_str(),
+                   is->second.facts.c_str());
+    if (entry && (!same || !recorded)) {
+      if (!recorded || !redoStart())
+        return miss("the program's entry changed"), std::nullopt;
+      continue;
+    }
     const auto *info = built.semantics.findFunction(*row.source);
-    if (!entry && recorded && row.typeArguments.empty() &&
-        !generatedTests.contains(id)) {
+    // Of its declaration, for every check that names it.
+    bool sameCheck = true;
+    const auto *own = ownUnit(name.first) ? read(name.first) : nullptr;
+    const auto *declared = own ? own->find(name.second) : nullptr;
+    // One that is new to the program has no users that an edit left alone.
+    const auto *checkedThen = declared ? checkBefore(name) : nullptr;
+    const CheckedBody *checkedNow = nullptr;
+    if (const auto unit = checks.find(name.first); unit != checks.end())
+      if (const auto body = unit->second.find(name.second);
+          body != unit->second.end())
+        checkedNow = &body->second;
+    if (!entry && checkedThen && checkedThen->complete && checkedNow &&
+        checkedNow->complete && !generatedTests.contains(id)) {
+      sameCheck = *checkedThen == *checkedNow;
+      same = same && sameCheck;
+    } else if (!entry && declared && declared->generic) {
+      sameCheck = !checkedThen && !checkedNow;
+    } else if (!entry && declared && !generatedTests.contains(id)) {
       const auto checked = checked_.find(name);
       auto after =
           info ? compiled_module::checkedFunction(*info) : std::nullopt;
       if (after && checked != checked_.end())
         after->nativeEntry = checked->second.nativeEntry;
-      same = same && after && checked != checked_.end() &&
-             info->callableParameters.empty() && *after == checked->second;
-      if (diagnosticPointers_ && same) {
-        const auto address = std::pair(MirBodyKind::Function, std::size_t{id});
-        const auto prior = raised.find(address);
-        const BodyName former{unsigned(address.first), ids.functions[id - 1]};
-        if (prior != raised.end() &&
-            raises(built.mir, address.first, address.second) == prior->second &&
-            diagnosticPointers_->applicationOwners.contains(former))
-          reverifiedFormers.insert(former);
-      }
+      sameCheck =
+          after && checked != checked_.end() && *after == checked->second;
+      same = same && sameCheck;
     }
     // Dispatch tables call a method as it was.
-    const std::pair key(MirBodyKind::Function, std::size_t{id});
-    if (const auto found = raised.find(key);
-        row.virtualMethod && found != raised.end() &&
-        raises(built.mir, key.first, key.second) != found->second)
+    if (row.virtualMethod && !sameFailure)
       return miss("what a virtual function can do changed"), std::nullopt;
-    // An indirect call or adapter in omitted code does not name its target,
-    // so no user can be recompiled: it was proved against the recorded
-    // effects, storage, retention and failures.
-    if ((indirect_->pointerFunctions.contains(ids.functions[id - 1]) ||
-         indirect_->adapterFunctions.contains(ids.functions[id - 1])) &&
-        (!same || (raised.contains(key) &&
-                   raises(built.mir, key.first, key.second) != raised.at(key))))
-      return miss("what a function called through a pointer can do changed"),
-             std::nullopt;
-    // So are the lambdas it defines. One it no longer forms cannot be
-    // reached.
-    const auto owner = name.first + ":" + std::to_string(name.second);
-    if (const auto was = indirect_->lambdaOwners.find(owner);
-        was != indirect_->lambdaOwners.end() &&
-        targets->lambdaOwners.contains(owner)) {
-      const auto facts = ownedLambdaFacts(targets->ownedLambdas.at(owner), now);
-      if (was->second.empty() || facts != was->second)
-        return miss("what a lambda called through a pointer can do changed"),
-               std::nullopt;
-    }
     if (!same && generatedTests.contains(id))
       return miss("what a generated test case can do changed"), std::nullopt;
-    if (!same && !affectUsers(*row.source))
+    if (!sameBody) {
+      holds = false;
+      const bool known = was != functions_.end() && is != now.functions.end();
+      const std::string called =
+          info ? info->qualifiedName : row.source->name().lexeme;
+      if (!redoUsers(
+              {unsigned(MirBodyKind::Function), ids.functions[id - 1]},
+              known ? Cause{"what '" + called + "' does changed"}
+                    : Cause{"uses '" + called + "', whose facts are not known",
+                            false}))
+        return std::nullopt;
+    }
+    if (!sameCheck &&
+        !affectUsers(*row.source, info && (checked_.contains(name) ||
+                                           (checkedThen && checkedNow))))
       return std::nullopt;
   }
-  const auto effects = adapterStorage(*targets, ids, now);
-  const auto matches = [&](const std::string &target) {
-    const auto before = adapterStorage_.find(target);
-    const auto after = effects.find(target);
-    return before != adapterStorage_.end() && after != effects.end() &&
-           !after->second.empty() && before->second == after->second;
-  };
-  if (!std::ranges::all_of(targets->pointerLambdas, matches) ||
-      !std::ranges::all_of(targets->addressTakenLambdas, matches))
-    return miss("a callback adapter's storage effects changed"), std::nullopt;
   const auto held = [&](const auto &editedIds, MirBodyKind kind,
                         const std::vector<std::string> &names,
-                        const auto &facts) {
+                        const auto &instances, const auto &facts) {
     return std::ranges::all_of(editedIds, [&](const auto id) {
       const auto was = bodies_.find({unsigned(kind), names[id - 1]});
       const auto is = facts.find(id);
-      return was != bodies_.end() && is != facts.end() &&
-             is->second == was->second.facts;
+      if (was == bodies_.end())
+        return true; // The program had no use of it.
+      const bool known = is != facts.end() && !is->second.facts.empty() &&
+                         !was->second.lifecycle.facts.empty();
+      if (known && is->second.facts == was->second.lifecycle.facts)
+        return true;
+      if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+          trace && std::string_view(trace) == "1")
+        std::fprintf(
+            stderr, "gti facts of %s (%s:%zu) changed\n  from: %s\n  to: %s\n",
+            names[id - 1].c_str(), was->second.source.first.c_str(),
+            was->second.source.second, was->second.lifecycle.facts.c_str(),
+            is == facts.end() ? "none" : is->second.facts.c_str());
+      holds = false;
+      const auto *owner = built.semantics.findClassType(
+          hir.classInstances()[instances[id - 1].owner - 1].declaration);
+      const std::string called =
+          std::string(kind == MirBodyKind::Constructor ? "the constructor"
+                                                       : "the destructor") +
+          " of '" + (owner ? owner->qualifiedName : std::string("?")) + "'";
+      return redoUsers(
+          {unsigned(kind), names[id - 1]},
+          known
+              ? Cause{"what " + called + " does changed"}
+              : Cause{"uses " + called + ", whose facts are not known", false});
     });
   };
   if (!held(edited.constructors, MirBodyKind::Constructor, ids.constructors,
-            now.constructors) ||
+            hir.constructorInstances(), now.constructors) ||
       !held(edited.destructors, MirBodyKind::Destructor, ids.destructors,
-            now.destructors))
-    return miss("what a constructor or destructor does changed"), std::nullopt;
+            hir.destructorInstances(), now.destructors))
+    return std::nullopt;
+  // What a lambda does, for the instances that call it.
+  for (const auto id : staleLambdas) {
+    const auto &identity = ids.lambdas[id - 1];
+    const auto was = bodies_.find({unsigned(MirBodyKind::Lambda), identity});
+    if (identity.empty() || was == bodies_.end())
+      continue;
+    const auto is = now.lambdas.find(id);
+    const bool known = is != now.lambdas.end() && !is->second.facts.empty() &&
+                       !was->second.lifecycle.facts.empty();
+    const std::pair key(MirBodyKind::Lambda, std::size_t{id});
+    if (known && is->second.facts == was->second.lifecycle.facts &&
+        raises(built.mir, key.first, key.second) == raised.at(key))
+      continue;
+    if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+        trace && std::string_view(trace) == "1")
+      std::fprintf(
+          stderr,
+          "gti facts of lambda %s (%s:%zu) changed\n  from: %s\n  to: %s\n",
+          identity.c_str(), was->second.source.first.c_str(),
+          was->second.source.second, was->second.lifecycle.facts.c_str(),
+          is == now.lambdas.end() ? "none" : is->second.facts.c_str());
+    holds = false;
+    if (!redoUsers(
+            was->first,
+            known ? Cause{"what a lambda that it calls does changed"}
+                  : Cause{"calls a lambda whose facts are not known", false}))
+      return std::nullopt;
+  }
   if (!holds) {
     if (!expandPending(closeCallers))
       return std::nullopt;
-    widened_ = edited_.size() != before;
+    widened_ = omitted || edited_.size() + stale_.size() != before;
+    // One that was left alone may rely on what changed.
+    const auto keepable = keepableLambdas();
+    for (const auto &name : keptLambdas_)
+      widened_ |= !keepable.contains(useRows_.at(name));
     if (widened_)
       return std::nullopt;
   }
-  if (!checkDiagnosticPointers(built, compiled, reverifiedFormers))
-    return miss("diagnostic callback inventory or storage effects changed"),
-           std::nullopt;
   // A body that is not compiled again must be called as it was.
   for (const auto &[key, before] : raised)
     if (!result.bodies.contains(key) &&
         raises(built.mir, key.first, key.second) != before)
       return miss("code that uses an edited function cannot be found"),
              std::nullopt;
-  if (!matchStorage(built, ids, result.storage))
+  const auto makesTasks = [&](MirBodyKind kind, const auto &instances) {
+    return std::ranges::any_of(instances, [&](const auto &row) {
+      return row.body.async && result.emits({.kind = kind, .owner = row.id});
+    });
+  };
+  if (makesTasks(MirBodyKind::Function, built.mir.functionInstances()) ||
+      makesTasks(MirBodyKind::Lambda, built.mir.lambdaInstances()))
+    return miss("an edited function is async"), std::nullopt;
+  if (!matchStorage(built, ids, result))
     return std::nullopt;
+  if (result.bodies.contains({MirBodyKind::Module, 0}))
+    data_.initializers = currentData_.initializers;
+  newInventory_ = now.inventory;
   return result;
 }
 
@@ -2073,20 +3033,22 @@ std::vector<Diagnostic>
 ApplicationRecords::warnings(std::vector<Diagnostic> found) const {
   std::vector<Diagnostic> result;
   for (auto row : warnings_) {
+    if (decidedAgain(row))
+      continue;
     // False if it was about an edited body.
     const auto place = [&](SourceSpan &span) {
-      const auto file = remains_.find(span.source);
-      if (file == remains_.end())
+      if (!remains_.contains(span.source))
         return true;
-      const auto found =
-          std::ranges::find_if(file->second, [&](const MovedSource &part) {
-            return part.start <= span.start && span.end <= part.end;
-          });
-      if (found == file->second.end())
+      // Its parts can have moved apart.
+      const auto *first = movedPart(span.source, span.start, span.start + 1);
+      const auto *last = span.end > span.start
+                             ? movedPart(span.source, span.end - 1, span.end)
+                             : first;
+      if (!first || !last)
         return false;
-      span.start += static_cast<std::size_t>(found->bytes);
-      span.end += static_cast<std::size_t>(found->bytes);
-      span.line += static_cast<int>(found->lines);
+      span.start += static_cast<std::size_t>(first->bytes);
+      span.end += static_cast<std::size_t>(last->bytes);
+      span.line += static_cast<int>(first->lines);
       return true;
     };
     bool kept = place(row.primary);
@@ -2120,11 +3082,24 @@ FunctionAt ApplicationRecords::functionAt() {
   };
 }
 
-// The edit defines no storage. It links to the recorded datum of the same
-// identity, and leaves alone those that it does not compile the function of.
+bool ApplicationRecords::definesStorage(const ProgramData::Datum &datum) {
+  if (datum.function.empty() || datum.threadLocal)
+    return false;
+  const auto *source = ownUnit(datum.file) ? read(datum.file) : nullptr;
+  if (!source)
+    return false;
+  const auto function = std::ranges::find(source->functions, datum.function,
+                                          &SourceFunction::signature);
+  return function != source->functions.end() &&
+         edited_.contains({datum.file, function->position});
+}
+
+// An edited program links to the recorded datum of the same identity, and
+// leaves alone those that it does not compile the function of. It defines only
+// what its edited functions declare.
 bool ApplicationRecords::matchStorage(const FrontendResult &built,
                                       const PersistentInstanceIdentities &ids,
-                                      std::map<SymbolId, SymbolId> &symbols) {
+                                      LlvmReplacement &result) {
   currentIds_ = ids;
   currentData_ = programData(built, ids, functionAt());
   if (!data_.sameDispatch(currentData_))
@@ -2135,15 +3110,29 @@ bool ApplicationRecords::matchStorage(const FrontendResult &built,
   for (std::size_t i = 0; i < data_.storage.size(); ++i)
     recorded[data_.storage[i].identity()].push_back(i);
   storageMatches_.clear();
+  removedStorage_.clear();
+  // Apart from the symbols of any program.
+  SymbolId next = SymbolId{1} << 40;
+  for (const auto &datum : data_.storage)
+    next = std::max(next, datum.symbol + 1);
   for (const auto &[identity, rows] : current) {
     const auto found = recorded.find(identity);
+    if (found == recorded.end() && rows.size() == 1 &&
+        definesStorage(currentData_.storage[rows.front()])) {
+      const auto symbol = currentData_.storage[rows.front()].symbol;
+      result.storage.emplace(symbol, next++);
+      result.defined.insert(symbol);
+      continue;
+    }
     if (found == recorded.end() || found->second.size() != rows.size())
       return miss("static storage was added or removed");
     // The backend's facts must agree pair by pair, so any pairing will do.
     for (std::size_t i = 0; i < rows.size(); ++i) {
+      const auto symbol = currentData_.storage[rows[i]].symbol;
       storageMatches_.emplace_back(rows[i], found->second[i]);
-      symbols.emplace(currentData_.storage[rows[i]].symbol,
-                      data_.storage[found->second[i]].symbol);
+      result.storage.emplace(symbol, data_.storage[found->second[i]].symbol);
+      if (redefined_.contains(identity))
+        result.defined.insert(symbol);
     }
   }
   for (const auto &[identity, rows] : recorded) {
@@ -2155,32 +3144,133 @@ bool ApplicationRecords::matchStorage(const FrontendResult &built,
     // its data was computed from is too, or this would be a whole build.
     if (unit == units_.end() || unit->text.empty())
       continue;
-    const auto *source = read(datum.file);
-    const auto function =
-        source ? std::ranges::find(source->functions, datum.function,
-                                   &SourceFunction::signature)
-               : decltype(source->functions.begin()){};
-    if (datum.function.empty() || !source ||
-        function == source->functions.end() ||
-        edited_.contains({datum.file, function->position}))
+    if (datum.function.empty() || !read(datum.file))
       return miss("static storage was added or removed");
+    // Nothing can name what only an edited or removed function declared.
+    const auto &functions = read(datum.file)->functions;
+    const auto function = std::ranges::find(functions, datum.function,
+                                            &SourceFunction::signature);
+    if (function == functions.end() ||
+        edited_.contains({datum.file, function->position}))
+      removedStorage_.insert(rows.begin(), rows.end());
   }
   return true;
 }
 
 bool ApplicationRecords::keepsStorage(const std::vector<LlvmStorage> &rows) {
   currentData_.describe(rows, currentIds_);
-  for (const auto &[now, before] : storageMatches_)
-    if (const auto &facts = currentData_.storage[now].facts;
-        facts.empty() || facts != data_.storage[before].facts)
+  bool same = true;
+  for (const auto &[now, before] : storageMatches_) {
+    const auto &datum = currentData_.storage[now];
+    if (datum.facts.empty())
       return miss("the type or contents of static storage changed");
+    if (datum.facts == data_.storage[before].facts ||
+        redefined_.contains(datum.identity()))
+      continue;
+    if (!definesStorage(datum))
+      return miss("the type or contents of static storage changed");
+    redefined_.insert(datum.identity());
+    same = false;
+  }
+  if (!same) {
+    widened_ = true;
+    return false;
+  }
   return true;
 }
 
+// The record's storage becomes what the edited program has.
+void ApplicationRecords::adoptStorage(const LlvmReplacement &replacement) {
+  if (replacement.defined.empty() && removedStorage_.empty())
+    return;
+  for (const auto &[now, before] : storageMatches_)
+    data_.storage[before].facts = currentData_.storage[now].facts;
+  for (const auto symbol : replacement.defined) {
+    const auto now = std::ranges::find(currentData_.storage, symbol,
+                                       &ProgramData::Datum::symbol);
+    if (redefined_.contains(now->identity()))
+      continue;
+    auto datum = *now;
+    datum.symbol = replacement.storage.at(symbol);
+    data_.storage.push_back(std::move(datum));
+  }
+  std::vector<ProgramData::Datum> kept;
+  for (std::size_t at = 0; at < data_.storage.size(); ++at)
+    if (!removedStorage_.contains(at))
+      kept.push_back(std::move(data_.storage[at]));
+  data_.storage = std::move(kept);
+  data_.initializers = ProgramData::unknownCode;
+  removedStorage_.clear();
+}
+
 bool ApplicationRecords::miss(std::string_view reason) {
+  if (const char *trace = std::getenv("GTI_TRACE_HIR_DEMANDS");
+      trace && std::string_view(trace) == "1")
+    std::fprintf(stderr, "gti edit miss: %.*s\n",
+                 static_cast<int>(reason.size()), reason.data());
+  redone_ = {};
   outcome_ = "compiled every function, because ";
   outcome_ += reason;
   return false;
+}
+
+// The last build found no error in any function, so one can only be in what the
+// edit redid, unless the edit changed what the others rely on. What a check
+// takes from a body that it calls is in the record of that body's check.
+bool ApplicationRecords::settles(const FrontendResult &built) {
+  if (!built.sourceValid || !built.syntaxValid || built.cancelled ||
+      !built.stoppedAtPrimaryCheck || built.hadSuppressedDiagnostics ||
+      !built.constantUses || built.constantUses->outOfOrder)
+    return false;
+  bool errors = false;
+  for (const auto &row : built.diagnostics) {
+    if (isRecordable(row))
+      continue;
+    const auto &file = row.primary.source;
+    const auto *source = ownUnit(file) ? read(file) : nullptr;
+    const auto *function = source ? source->around(row.primary.start) : nullptr;
+    if (row.severity != DiagnosticSeverity::Error ||
+        row.phase != DiagnosticPhase::Semantics || !function ||
+        !edited_.contains({file, function->position}))
+      return false;
+    errors = true;
+  }
+  if (!errors)
+    return false;
+  const auto checks = checkedBodies(built);
+  return std::ranges::all_of(edited_, [&](const SourceName &name) {
+    const auto *source = read(name.first);
+    const auto *function = source ? source->find(name.second) : nullptr;
+    if (!function)
+      return false;
+    // The users of a new one are redone too.
+    if (added_.contains(name))
+      return true;
+    const auto *then = checkBefore(name);
+    if (function->constructor || function->destructor)
+      return then != nullptr;
+    const CheckedBody *now = nullptr;
+    if (const auto unit = checks.find(name.first); unit != checks.end())
+      if (const auto row = unit->second.find(name.second);
+          row != unit->second.end())
+        now = &row->second;
+    if (!then && !now)
+      return function->generic;
+    return then && now && then->complete && now->complete && *then == *now;
+  });
+}
+
+std::vector<Diagnostic> ApplicationRecords::refuse(FrontendResult &&built) {
+  outcome_ = "checked only " + std::to_string(edited_.size()) +
+             (edited_.size() == 1 ? " edited function" : " edited functions") +
+             ", because the program has errors";
+  explainRefusal();
+  // A program with an error gets no advice on what it need not write.
+  std::erase_if(warnings_, [](const Diagnostic &row) {
+    return row.group == "unused-mut" || row.group == "unused-unsafe";
+  });
+  return warnings_.empty() ? std::move(built.diagnostics)
+                           : warnings(std::move(built.diagnostics));
 }
 
 bool ApplicationRecords::missForDiagnostics(const FrontendResult &frontend) {
@@ -2224,15 +3314,18 @@ bool ApplicationRecords::missForDiagnostics(const FrontendResult &frontend) {
       }
       if (!row.code.empty())
         examples += " " + bounded(row.code);
+      // What the compiler could not do names no user mistake. Keep its text.
+      constexpr std::size_t detailLimit = 400;
+      if (row.code == "GTI-B0001")
+        examples += ": " + row.message.substr(0, detailLimit);
       if (!row.group.empty())
         examples += " (" + bounded(row.group) + ")";
     }
     ++rejected;
   }
   if (!rejected) {
-    if (frontend.diagnosticDemandProofMissing)
-      return miss(
-          "the incremental analysis could not verify diagnostic demands");
+    if (frontend.diagnosticInventoryMissing)
+      return miss("what its uncalled functions create is not known");
     if (frontend.cancelled)
       return miss("the incremental analysis was cancelled");
     return miss("the incremental analysis could not generate code");
@@ -2246,11 +3339,54 @@ bool ApplicationRecords::missForDiagnostics(const FrontendResult &frontend) {
   return miss(reason);
 }
 
-std::vector<std::string> ApplicationRecords::link(std::string object) {
+bool ApplicationRecords::compileFirst(const std::vector<std::string> &names) {
+  const Cause cause{"the edit is the first to run it", false};
+  std::vector<UseIndex> pending;
+  for (const auto &name : names) {
+    const auto start = LlvmReplacement::uncompiled.size();
+    const auto split = name.find('.', start);
+    if (split == std::string::npos)
+      return miss("the last build is damaged");
+    const BodyName body(std::stoul(name.substr(start, split - start)),
+                        name.substr(split + 1));
+    const auto row = useRows_.find(body);
+    if (row == useRows_.end() || redone(uses_.rows[row->second]))
+      return miss("the code of a function cannot be found");
+    pending.push_back(row->second);
+  }
+  // Their code is the first to need that of what they use.
+  std::set<UseIndex> seen;
+  while (!pending.empty()) {
+    const auto at = pending.back();
+    pending.pop_back();
+    if (!seen.insert(at).second)
+      continue;
+    if (!redone(uses_.rows[at]) && !redo(at, cause))
+      return false;
+    for (const auto used : uses_.rows[at].uses)
+      if (const auto known = bodies_.find(uses_.rows[used].name);
+          known != bodies_.end() && isUncompiled(known->second.symbol))
+        pending.push_back(used);
+  }
+  return !names.empty() && expandPending();
+}
+
+std::vector<std::string>
+ApplicationRecords::link(std::vector<std::string> made,
+                         std::vector<std::string> symbols) {
+  newSymbols_ = std::move(symbols);
+  linked_ = true;
   outcome_ = "compiled only " + std::to_string(edited_.size()) +
              (edited_.size() == 1 ? " edited function" : " edited functions");
-  objects_.push_back(std::move(object));
-  return std::move(objects_);
+  auto result = objects_;
+  result.push_back(std::move(made.front()));
+  newObjects_.assign(std::make_move_iterator(std::next(made.begin())),
+                     std::make_move_iterator(made.end()));
+  for (const auto &[symbol, overlay] : overlays_)
+    if (!std::ranges::binary_search(newSymbols_, symbol))
+      result.push_back(overlay.object);
+  result.insert(result.end(), newObjects_.begin(), newObjects_.end());
+  return result;
 }
 
 } // namespace lang::driver::detail

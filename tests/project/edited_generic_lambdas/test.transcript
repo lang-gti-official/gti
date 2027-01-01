@@ -1,0 +1,38 @@
+// A lambda in generic code belongs to one instance of that code. An edit of
+// the code around it leaves it alone, as it does in other functions.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 18
+stdout: 18
+stdout: 22
+$ python3 edit.py src/main.gti "return plain(1) + typed(bound)" "return 1 + plain(1) + typed(bound)"
+$ gti run --verbose
+stdout: 20
+stderr: redid 2 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// Edited itself, it is redone in each instance.
+$ python3 edit.py src/main.gti "return 5;" "return 6;"
+$ gti run --verbose
+stdout: 22
+stderr: redid 4 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "return more(1);" "return more(2);"
+$ gti run --verbose
+stdout: 24
+stderr: redid 2 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// The arguments of these instances are lambdas themselves. What made them is
+// left alone.
+$ python3 edit.py src/main.gti "return twice(call(3));" "return twice(call(4));"
+$ gti run --verbose
+stdout: 22
+stderr: redid 2 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ gti run --no-cache
+stdout: 22
+stdout: 22
+stdout: 24

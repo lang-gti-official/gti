@@ -10,6 +10,7 @@
 #include "mir_storage_effects.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
+#include "silent_lifecycle.h"
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -128,33 +129,6 @@ PackageEntrySymbols projectPackageEntries(
       storage.emplace(name, std::move(effects));
     entries.functions.emplace(f.id, std::move(name));
   }
-  // A caller of a constructor or destructor sees only what it would infer
-  // from any source body of this kind: no storage, text or callable contract,
-  // no borrowed state, and the ordinary failure channel.
-  const auto silent = [&](const std::vector<MirStorageSummary> &rows,
-                          std::size_t id, HirClassInstanceId owner,
-                          const MirBody &body) {
-    const auto *type = mir.findClassInstance(owner);
-    return id && id <= rows.size() && !rows[id - 1].unknown &&
-           !rows[id - 1].requiresClassInventory &&
-           !rows[id - 1].requiresSourceForCallbackStorage && type &&
-           !type->traits.containsBorrowedState && !type->unionLayout &&
-           std::ranges::all_of(rows[id - 1].accesses,
-                               [&](const auto &access) {
-                                 return access.access == AccessMode::ReadOnly &&
-                                        !access.destructiveTransfer &&
-                                        constants.contains(access.symbol);
-                               }) &&
-           std::ranges::none_of(body.blocks, [](const auto &block) {
-             return std::ranges::any_of(
-                 block.instructions, [](const auto &instruction) {
-                   return instruction.functionPointerFunctionTarget ||
-                          instruction.functionPointerLambdaTarget ||
-                          instruction.nativeCallbackAdapter ||
-                          instruction.threadTaskAdapter;
-                 });
-           });
-  };
   for (const auto &c : mir.constructorInstances()) {
     auto name = keys.constructor(scope, c.id);
     if (name.empty() || mir.packageConstructor(c.id))
@@ -162,18 +136,10 @@ PackageEntrySymbols projectPackageEntries(
     if (!seen.insert(name).second)
       ambiguous.insert(name);
     if (c.definitionKind != MirDefinitionKind::Source ||
-        !c.mayRaiseDefinedFailure || c.dispatchState ||
-        !silent(summaries.constructors, c.id, c.owner, c.body) ||
-        std::ranges::any_of(c.parameterTypes,
-                            [](const auto &type) {
-                              return type.kind == SemanticType::Lambda ||
-                                     type.kind == SemanticType::FunctionItem;
-                            }) ||
-        // A constructor that stores a formal's text in a field, or builds a
-        // value that can carry text (its copy and move included): a client
-        // verifies text relays against its field initializers, so it stays
-        // a source body there.
-        mir_detail::constructorStoresTextInputs(mir, c))
+        !c.mayRaiseDefinedFailure ||
+        !mir_detail::silentConstructor(mir, summaries.constructors, c,
+                                       constants)
+             .empty())
       continue;
     const auto retention = carriers.packageConstructor(c.id);
     if (!retention)
@@ -189,8 +155,9 @@ PackageEntrySymbols projectPackageEntries(
     if (!seen.insert(name).second)
       ambiguous.insert(name);
     if (d.definitionKind == MirDefinitionKind::Source &&
-        d.mayRaiseDefinedFailure && !d.dispatchState &&
-        silent(summaries.destructors, d.id, d.owner, d.body) &&
+        d.mayRaiseDefinedFailure &&
+        mir_detail::silentDestructor(mir, summaries.destructors, d, constants)
+            .empty() &&
         carriers.packageDestructor(d.id))
       entries.destructors.emplace(d.id, std::move(name));
   }

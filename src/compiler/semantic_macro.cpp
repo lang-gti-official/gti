@@ -779,10 +779,11 @@ auto SemanticVisitor::Impl::executeProceduralMacro(
                   "While expanding this procedural invocation."},
                  {tokenSpan(definition.name()),
                   "The procedural definition is here."}};
-      sealed = SealedSyntaxExpression{
-          cloneExpr(*reused->sealed.expression, 0,
-                    {.token = remap, .capture = relocateCapture}),
-          std::move(syntax), std::move(trace)};
+      sealed = SealedSyntaxExpression{cloneExpr(*reused->sealed.expression, 0,
+                                                {.token = remap,
+                                                 .capture = relocateCapture,
+                                                 .span = relocateSpan}),
+                                      std::move(syntax), std::move(trace)};
       const auto warningsBegin = diagnostics.size();
       for (const auto &warning : reused->warnings)
         if (!repeatsBuildOutputWarning(diagnostics, warningsBegin, warning))

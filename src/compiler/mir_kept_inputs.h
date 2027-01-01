@@ -4,10 +4,13 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <unordered_map>
 
 namespace lang::mir_detail {
+
+struct BodyAnswers;
 
 // Whether a callee may keep what one of its inputs holds in storage that no
 // store summary names, such as storage it reaches through a raw pointer. Every
@@ -39,12 +42,22 @@ public:
   [[nodiscard]] bool functionKeeps(HirFunctionInstanceId function,
                                    std::size_t input, Routes routes,
                                    bool direct = false);
+  // The answer for a body of this program, for its record.
+  [[nodiscard]] bool keepsInput(MirBodyKind kind, std::size_t callee,
+                                std::size_t input, bool lent, bool direct,
+                                Routes routes);
+  // What destroying an implementation of `view` does to its owner's callers,
+  // as the record of a destructor says it.
+  [[nodiscard]] std::string cleanupRecord(HirClassInstanceId view);
   // `packageRetention`, and whether the stores it names are all there are.
   // Without that, a caller takes any of them for one that is not named. Nullopt
   // if a caller needs the body because there are others.
   [[nodiscard]] std::optional<std::string>
   packageRecord(const MirFunctionInstance &function,
                 const MirRetainingStoreEffects &effects);
+  // Whether `function` or what it calls puts text or a reference in storage
+  // whose layout does not show it (`ownedTextWriters`), for its record.
+  [[nodiscard]] bool writesOwnedText(HirFunctionInstanceId function);
   // The inputs of `call` that may lead to storage of `body`: those that name
   // it, and those that something in the body connected to it.
   [[nodiscard]] Routes routesTo(const MirBody &body, const MirInstruction &call,
@@ -97,6 +110,9 @@ private:
     const std::vector<SemanticType> *types = nullptr;
     const std::vector<HirBindingId> *bindings = nullptr;
   };
+  // What the record of an omitted body answers, if it does.
+  std::optional<bool> recorded(const Query &query, const std::string &record);
+  bool recordedLambda(const Query &query, const std::string &record);
   // The answer known without the body, or nullopt with `callee` set.
   std::optional<bool> resolve(const Query &query, Callee &callee);
   bool ask(const Query &query);
@@ -106,6 +122,7 @@ private:
   bool callKeeps(const MirInstruction &call, std::size_t input, How how);
   bool cleanupKeeps(const MirBody &body, const MirInstruction &instruction,
                     How how);
+  bool cleanupKeeps(const std::optional<MirCleanup> &cleanup, How how);
   // Whether a value of this type may lead to storage that can hold text.
   bool leads(const SemanticType &type);
   struct TypeHash {
@@ -123,7 +140,12 @@ private:
   std::vector<Query> pending;
   std::vector<Query> solving;
   const Query *current = nullptr;
+  std::optional<std::set<HirFunctionInstanceId>> ownedText;
   std::map<const MirBody *, Links> connected;
+  // Of omitted bodies. Null if the record has none.
+  std::map<std::pair<MirBodyKind, std::size_t>,
+           std::shared_ptr<const BodyAnswers>>
+      answered;
   std::map<HirFunctionInstanceId, std::vector<const MirFunctionInstance *>>
       dispatched;
 };

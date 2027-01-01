@@ -1,0 +1,54 @@
+// A lambda with inferred parameters is not done again when the function that it is written in is, as long as it is called with the same types.
+env GTI_EDIT_COMPARE=1
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run
+stdout: 5 10 8 84 5
+$ python3 edit.py src/main.gti "add(3) + extra" "add(3) + extra + 1"
+$ python3 edit.py src/main.gti "run(1) + extra" "run(1) + extra + 1"
+$ python3 edit.py src/main.gti "window.clicks + extra" "window.clicks + extra + 1"
+$ gti run --verbose
+stdout: 6 10 9 85 5
+stderr: redid 3 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// Nor are those for each of several types.
+$ python3 edit.py src/main.gti "twice(2.5) + extra" "twice(2.5) + extra + 1"
+$ gti run --verbose
+stdout: 6 11 9 85 5
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "call() + extra" "call() + extra + 1"
+$ gti run --verbose
+stdout: 6 11 9 85 6
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "int(value) + more; };@@  auto call" "int(value) + more + 1; };@@  auto call"
+$ gti run --verbose
+stdout: 6 11 9 85 7
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// Finding such a lambda in the last build does not check the whole library.
+$ python3 edit.py src/main.gti "run(1) + extra + 1" "run(1) + extra + 2"
+unset GTI_EDIT_COMPARE
+$ gti build --verbose
+stderr: analysed 2 function bodies
+env GTI_EDIT_COMPARE=1
+$ python3 edit.py src/main.gti "return add(3) + extra" "return add(3.5) + extra"
+$ gti run --verbose
+stdout: 6 11 10 85 7
+stderr: redid 2 and
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: lambda in direct:
+// A generic function that takes one is redone without the function that makes
+// it.
+$ python3 edit.py src/main.gti "  stored(event, window);" "  stored(event, window);@@  stored(event, window);"
+$ gti run --verbose
+stdout: 6 11 10 169 7
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build

@@ -1,0 +1,21 @@
+class Restore<lifetime a> {
+  int before;
+  mut int&<a> target;
+
+public:
+  Restore(mut int&<a> target) : before(target), target(target) {}
+  ~Restore() { this.target = this.before; }
+  void set(int value) mut { this.target = value; }
+};
+
+int during(mut int& value) {
+  mut Restore change{value};
+  change.set(9);
+  return 2;
+}
+
+int main() {
+  mut int value = 4;
+  int seen = during(value);
+  return value * 10 + seen;
+}

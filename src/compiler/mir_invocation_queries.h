@@ -3,6 +3,9 @@
 #include "gti/mir_effects.h"
 
 namespace lang::mir_detail {
+void addressTakenTargets(const MirProgram &program,
+                         std::vector<MirBodyAddress> &addresses);
+
 // One traversal of an immutable MIR program. Each invocation still resolves
 // its own effects and boundaries. Only the program-wide scan for function
 // pointers is shared. Keep this local to a single analysis and thread.

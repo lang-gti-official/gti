@@ -12,6 +12,7 @@
 
 namespace lang {
 
+class ConstructorDecl;
 class FunctionDecl;
 
 // ---- Body readiness ------------------------------------------------------
@@ -207,8 +208,29 @@ public:
     ++needsRecorded;
     if (!openAttempts.empty())
       openAttempts.back()->needs.push_back(&declaration);
-    else
+    else {
       recordedNeeds.push_back(&declaration);
+    }
+  }
+  // A constructor body that was left alone because an earlier build checked it,
+  // and whose own facts the evaluator reads after all. Only the request can
+  // meet this, by repeating the analysis with the body required, so forks share
+  // one record.
+  void needConstructor(const ConstructorDecl &declaration) {
+    constructorNeeds->insert(&declaration);
+  }
+  [[nodiscard]] const std::unordered_set<const ConstructorDecl *> &
+  neededConstructors() const {
+    return *constructorNeeds;
+  }
+  // The ones that an earlier round of this request needed.
+  void requireConstructors(
+      const std::unordered_set<const ConstructorDecl *> &declarations) {
+    requiredConstructors = declarations;
+  }
+  [[nodiscard]] bool
+  constructorRequired(const ConstructorDecl &declaration) const {
+    return requiredConstructors.contains(&declaration);
   }
   // An attempt whose result may be discarded and repeated collects the needs
   // recorded while it is open, by any analyzer sharing this context.
@@ -344,6 +366,10 @@ private:
   std::unordered_map<const FunctionDecl *, Entry> entries;
   std::unordered_map<BodyKey, const FunctionDecl *, BodyKeyHash> keys;
   std::vector<const FunctionDecl *> recordedNeeds;
+  std::unordered_set<const ConstructorDecl *> requiredConstructors;
+  std::shared_ptr<std::unordered_set<const ConstructorDecl *>>
+      constructorNeeds =
+          std::make_shared<std::unordered_set<const ConstructorDecl *>>();
   std::vector<const FunctionDecl *> trackedCompileTime;
   std::vector<AttemptNeeds *> openAttempts;
   std::size_t resolvingAttempts = 0;

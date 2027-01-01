@@ -1,0 +1,32 @@
+// A constructor that can also run at compile time is an ordinary function
+// until a constant runs it.
+env GTI_EDIT_COMPARE=1
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run
+stdout: 7
+stdout: 7
+$ python3 edit.py src/main.gti "size.area() + 1" "size.area() + 2"
+$ gti run --verbose
+stdout: 8
+stdout: 7
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 constructors.py
+!stdout: constructor
+stdout: done
+// A constant that an edit adds runs the constructor.
+$ python3 edit.py src/main.gti "{ return 7; }" "{ constexpr Size size{2, 4}; static_assert(size.area() == 8); return size.area(); }"
+$ gti run --verbose
+stdout: 8
+stdout: 8
+stderr: 0 redone needlessly
+stderr: equal a whole build
+// The record does not say what a constant ran, so a change of its own code
+// compiles everything.
+$ python3 edit.py src/main.gti "this.height = 0;" "this.height = 1;"
+$ python3 edit.py src/main.gti "size{2, 4}; static_assert(size.area() == 8)" "size{2, -4}; static_assert(size.area() == 2)"
+$ gti run --verbose
+stdout: 8
+stdout: 2
+stderr: a macro or a constexpr constructor changed

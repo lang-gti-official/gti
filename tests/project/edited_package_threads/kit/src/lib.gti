@@ -1,0 +1,9 @@
+export module kit;
+
+export namespace kit {
+  thread_local mut int calls = 0;
+
+  void note(int by) {
+    calls += by;
+  }
+}

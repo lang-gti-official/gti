@@ -1,3 +1,4 @@
+#include "gti/application_functions.h"
 #include "semantic_analyzer_impl.h"
 
 #include <array>
@@ -1062,7 +1063,9 @@ auto SemanticVisitor::Impl::recordProgramSelectedConstructorEffect(
     const ProgramEffectOwner effect{.kind = ProgramEffectOwnerKind::Constructor,
                                     .id = constructor->id};
     if (!classInfo(constructedType.classId).genericParameters.empty() ||
-        !constructor->genericParameters.empty())
+        !constructor->genericParameters.empty() ||
+        (leavesLifecycleBody(*constructor->declaration) &&
+         !recordedStorage(constructor->declaration->name())))
       recordConcreteProgramEffect(effect, constructedType, types, values, span);
     else
       addProgramEffectEdge(effect, span);
@@ -1200,7 +1203,9 @@ auto SemanticVisitor::Impl::recordProgramCleanupEffects(
   if (includeDirectDestructor && hasSourceDestructorBody(owner)) {
     const ProgramEffectOwner effect{.kind = ProgramEffectOwnerKind::Destructor,
                                     .id = owner.id};
-    if (!owner.genericParameters.empty())
+    if (!owner.genericParameters.empty() ||
+        (leavesLifecycleBody(*owner.destructor->declaration) &&
+         !recordedStorage(owner.destructor->declaration->name())))
       recordConcreteProgramEffect(effect, type, {}, {}, span);
     else
       addProgramEffectEdge(effect, span);
@@ -2366,6 +2371,57 @@ void SemanticVisitor::Impl::needInitializerBody(ProgramEffectOwner owner) {
     initializerBodyNeeds.push_back(body);
 }
 
+// What the last build says of the storage that the body uses, if it compiled
+// it and an edit did not change it. The standard library's own storage is
+// initialized before any other. A package that was built by itself says what
+// its functions do, to an edited build as to a whole one.
+auto SemanticVisitor::Impl::recordedStorage(const Token &name) const
+    -> const std::set<std::string> * {
+  const auto *last = sourceGraph ? sourceGraph->recordedApplication() : nullptr;
+  if (!last || name.generated || name.expansion != 0 ||
+      unitChecked(sourceUnitFor(name)))
+    return nullptr;
+  const auto uses =
+      last->storageAt.find({std::string(name.source.text()), name.position});
+  return uses == last->storageAt.end() ? nullptr : &uses->second;
+}
+
+// The same of one that is not checked again.
+auto SemanticVisitor::Impl::recordedStorage(ProgramEffectOwner owner) const
+    -> const std::set<std::string> * {
+  if (const auto summary = programEffects.find(owner);
+      summary != programEffects.end()) {
+    const auto *last =
+        sourceGraph ? sourceGraph->recordedApplication() : nullptr;
+    if (!last || summary->second.recorded.empty())
+      return nullptr;
+    const auto uses = last->accesses.find(summary->second.recorded);
+    return uses == last->accesses.end() ? nullptr : &uses->second;
+  }
+  if (owner.kind == ProgramEffectOwnerKind::Function) {
+    const auto *function = semanticModel.findFunction(owner.id);
+    const auto *body = function ? function->bodyDeclaration() : nullptr;
+    return body && !analyzedBodies.contains(body)
+               ? recordedStorage(body->name())
+               : nullptr;
+  }
+  if (owner.kind == ProgramEffectOwnerKind::Constructor) {
+    const auto *constructor = programConstructor(owner.id);
+    return constructor && constructor->declaration &&
+                   leavesLifecycleBody(*constructor->declaration)
+               ? recordedStorage(constructor->declaration->name())
+               : nullptr;
+  }
+  if (owner.kind == ProgramEffectOwnerKind::Destructor) {
+    const auto &destructor = classInfo(owner.id).destructor;
+    return destructor && destructor->declaration &&
+                   leavesLifecycleBody(*destructor->declaration)
+               ? recordedStorage(destructor->declaration->name())
+               : nullptr;
+  }
+  return nullptr;
+}
+
 auto SemanticVisitor::Impl::validateProgramInitializationEffects(
     const ProgramInitializationPlan &plan) -> void {
   std::unordered_map<SymbolId, ProgramInitializationStepId> stepForSymbol;
@@ -2373,6 +2429,7 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
     if (!step.threadLocal)
       stepForSymbol.emplace(step.symbol, step.id);
   }
+  std::optional<ApplicationStorageNames> names;
   for (const ProgramInitializationStep &initializer : plan.steps) {
     if (initializer.threadLocal ||
         initializer.role == ProgramInitializationStepRole::DataOnly ||
@@ -2387,6 +2444,18 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
         continue;
       }
     }
+    // Whether all of it is initialized before this.
+    const auto initialized = [&](const std::set<std::string> &uses) {
+      if (!names)
+        names.emplace(semanticModel, *sourceGraph);
+      const auto accesses = names->read(uses);
+      return accesses && std::ranges::all_of(*accesses, [&](const auto &use) {
+               const auto step = stepForSymbol.find(use.symbol);
+               return use.symbol != 0 && (isThreadLocalStorage(use.symbol) ||
+                                          (step != stepForSymbol.end() &&
+                                           step->second < initializer.id));
+             });
+    };
     std::unordered_set<ProgramEffectOwner, ProgramEffectOwnerHash> visiting;
     std::unordered_set<ProgramEffectOwner, ProgramEffectOwnerHash> visited;
     const std::function<bool(ProgramEffectOwner, std::optional<SourceSpan>)>
@@ -2399,6 +2468,20 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
           initializerEffectOwners.insert(owner);
           needInitializerBody(owner);
           const auto found = programEffects.find(owner);
+          if (const auto *uses = recordedStorage(owner);
+              uses && !initialized(*uses)) {
+            if (owner.kind == ProgramEffectOwnerKind::Function) {
+              initializerBodyNeeds.push_back(
+                  semanticModel.findFunction(owner.id)->bodyDeclaration());
+              return true;
+            }
+            const ProgramUnknownEffect unknown{
+                .span = firstEdge.value_or(initializer.declarationSpan),
+                .reason = "a body that was not checked again"};
+            reportProgramInitializationAccess(initializer, unknown.span,
+                                              nullptr, &unknown);
+            return true;
+          }
           if (found != programEffects.end()) {
             const ProgramEffectSummary &summary = found->second;
             if (!summary.unknown.empty()) {
@@ -11984,6 +12067,7 @@ auto SemanticVisitor::Impl::runRawResultQuery(
                                        sources, RawPointerAuditMode::Warn,
                                        false, TrustedBodyAnalysis::Complete,
                                        sourceDebugProfile, compileLimits);
+  worker->readsRecords = readsRecords;
   // Every snapshot of the sealed catalog is identical, and the instance
   // analysis below asserts the worker's catalog unchanged on exit, so a
   // snapshot released by an earlier query is the same as a fresh one.

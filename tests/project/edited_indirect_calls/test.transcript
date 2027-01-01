@@ -66,7 +66,7 @@ $ gti run
 $ python3 edit.py src/glue.gti "return value + 0;" "state::other = state::other + 1;@@    return value;"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a lambda called through a pointer can do changed
+stderr: compiled every function, because an edited function has errors
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // The function that defines that lambda, edited without changing it.
 $ cp base.gti src/main.gti
@@ -90,7 +90,7 @@ $ gti run
 $ python3 edit.py src/targets.gti "  state::fourth = state::fourth + 1;" "  state::other = state::other + 1;"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a function called through a pointer can do changed
+stderr: compiled every function, because an edited function has errors
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
 // A target edited without changing what it can do.
 $ cp base.gti src/main.gti
@@ -119,10 +119,11 @@ $ gti build --verbose
 // the driver compares indirect targets. The complete build confirms it.
 stderr: compiled every function, because an edited function has errors or other warnings
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
-// With no persistent loan the missing named target still forces a rebuild.
+// With no persistent loan there is nothing to reject.
 $ python3 edit.py "mut int& held = state::fourth;" "mut int held = 0;"
 $ gti build --verbose
-stderr: compiled every function, because the indirect call targets could not be proved unchanged
+stderr: compiled only
+stderr: gti edit compare:
 // The same call with the target present: only omitted code takes its address,
 // so the edited program must assume it.
 $ cp base.gti src/main.gti
@@ -158,4 +159,5 @@ $ gti run
 $ python3 edit.py "int via_global() { return lib::global_fn(0); }" "int via_global() { return through(state::Fn(helper)); }"
 $ gti run --verbose
 ? 113
-stderr: compiled every function, because the indirect call targets could not be proved unchanged
+stderr: compiled only
+stderr: gti edit compare:

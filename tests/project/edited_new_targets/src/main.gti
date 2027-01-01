@@ -1,0 +1,56 @@
+import std.functional;
+import std.io;
+import std.memory;
+import std.string;
+import std.vector;
+
+// An element is one type for each function that draws it, behind an interface.
+interface Element { int draw(int at); };
+struct Boxed<F> : public Element {
+  mut F run;
+  Boxed(F run) : run(std::move(run)) {}
+  int draw(int at) override { return this.run(at); }
+};
+class Page {
+  mut std::vector<std::unique_ptr<Element>> parts{};
+public:
+  Page() = default;
+  void add<F>(F run) mut {
+    this.parts.push_back(std::upcast_unique<Element, Boxed<F>>(std::make_unique<Boxed<F>>(std::move(run))));
+  }
+  int draw() {
+    mut int total = 0;
+    for (mut uint64_t at = 0; at < this.parts.size(); at++) total += this.parts[at]->draw(int(at));
+    return total;
+  }
+};
+
+// Its cleanup leaves a borrow in storage that it does not own.
+class Report : public Element {
+  mut std::vector<std::string_view>& log;
+  std::string_view text;
+public:
+  Report(mut std::vector<std::string_view>& log, std::string_view text) : log(log), text(text) {}
+  ~Report() { this.log.push_back(this.text); }
+  int draw(int at) override { return 100; }
+};
+
+int ask(std::function_ref<int(int)> call) { return call(5); }
+int direct() {
+  auto run = [](int value) -> int { return value; };
+  std::function_ref<int(int)> call{run};
+  return ask(call);
+}
+
+int first(mut Page& page) {
+  page.add([](int at) { return at + 1; });
+  return 0;
+}
+int second(mut Page& page) { return 0; }
+int third() { return 0; }
+
+int main() {
+  mut Page page{};
+  int extra = first(page) + second(page) + third() + direct();
+  return page.draw() + extra;
+}

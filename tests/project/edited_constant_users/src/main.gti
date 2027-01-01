@@ -1,0 +1,59 @@
+import "library.gti";
+import "sizes.gti";
+import std.vector;
+
+struct Holder {
+  int field = size();
+  Holder() {}
+};
+
+int by_default(int value = size()) { return value; }
+int start = size();
+
+// Calls it as the program runs.
+int calls() { return size() + 1; }
+
+// Only share its name.
+int local() {
+  int size = 4;
+  return size;
+}
+int parameter(int size) { return size; }
+int method() {
+  std::vector<int> none{};
+  return int(none.size());
+}
+
+// Work out a constant with it.
+int constant() {
+  constexpr int held = twice();
+  return held;
+}
+int branch() {
+  if constexpr (size() == 3) {
+    return 0;
+  } else {
+    return 1;
+  }
+}
+int kept<T>(T value) {
+  constexpr int held = size();
+  return held;
+}
+int lambdas() {
+  auto uses = [](int x) {
+    constexpr int held = twice();
+    return x + held;
+  };
+  auto other = [](int x) { return x * 2; };
+  return uses(0) + other(0);
+}
+
+int expanded() { return digit!({42}) + spare(); }
+
+int main() {
+  Holder held{};
+  int always = held.field - start + by_default() - calls() + local() +
+               parameter(1) + method() + expanded();
+  return always + constant() + branch() + kept(1) + lambdas();
+}

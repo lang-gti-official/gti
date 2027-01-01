@@ -1,0 +1,36 @@
+export module kit;
+import std.functional;
+
+export namespace kit {
+  // A package that hands out a function pointer is compiled with its user.
+  std::function_ptr<int(int)> doubler() {
+    return std::function_ptr<int(int)>([](int value) -> int { return value * 2; });
+  }
+
+  class Counter {
+    mut int total = 0;
+  public:
+    Counter(int start) {
+      total = start + 1;
+    }
+    void add(int value) mut {
+      total += value;
+    }
+    int get() {
+      return total;
+    }
+  };
+
+  int scale(int value) {
+    return value + 10;
+  }
+  int scaled_twice(int value) {
+    return scale(scale(value));
+  }
+  int divide(int value, int by) {
+    return value;
+  }
+  T choose<T>(T left, T right) {
+    return left;
+  }
+}

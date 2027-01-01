@@ -9,17 +9,15 @@ $ gti run --verbose
 ? 15
 stderr: compiled only 1 edited function
 stderr: gti edit compare:
-// An illegal edit gets its own diagnostic and a bounded fallback reason.
-unset GTI_EDIT_COMPARE
+// An illegal edit gets its own diagnostic, and only that function is checked.
 $ python3 edit.py "return scale::twice(int(label.size())) + one();" "return missing_name();"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because an edited function has errors or other warnings
-stderr: incremental analysis only, error GTI-S2001
+stderr: checked only 1 edited function, because the program has errors
+stderr: the errors equal a whole build's
 stderr: error[GTI-S2001]
 $ python3 edit.py Prism! Prism!!
 $ python3 edit.py "return missing_name();" "return scale::twice(int(label.size())) + one();"
-env GTI_EDIT_COMPARE=1
 $ gti run --verbose
 ? 17
 stderr: compiled only 1 edited function

@@ -5,9 +5,46 @@
 #include "gti/semantic_analyzer.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <iostream>
+#include <set>
 #include <string>
 #include <string_view>
+
+namespace {
+
+// What a graph says, whatever its order.
+std::set<std::string> described(const lang::ApplicationDemandGraph &graph) {
+  const auto vertex = [&](std::size_t at) {
+    if (at < graph.roots.size()) {
+      const auto &root = graph.roots[at];
+      return "root " + std::to_string(unsigned(root.kind)) +
+             (root.source ? "@" + std::to_string(root.source->start) + "-" +
+                                std::to_string(root.source->end)
+                          : "");
+    }
+    const auto &node = graph.nodes[at - graph.roots.size()];
+    return std::to_string(unsigned(node.kind)) + " " + node.identity + " " +
+           node.shape;
+  };
+  std::set<std::string> rows;
+  for (const auto &edge : graph.edges)
+    rows.insert(vertex(edge.from) + " -> " + vertex(edge.to) + " " +
+                std::to_string(unsigned(edge.phase)));
+  return rows;
+}
+
+// The graph of the last build after an edit that moves no code.
+std::optional<std::set<std::string>>
+updated(lang::ApplicationDemandGraph graph,
+        const lang::ApplicationDemandGraph &edited) {
+  if (!updateApplicationDemands(
+          graph, &edited, [](const auto &span) { return std::optional(span); }))
+    return std::nullopt;
+  return described(graph);
+}
+
+} // namespace
 
 GTI_UNIT_TEST(hir_demand_trace) {
   using namespace lang;
@@ -226,41 +263,8 @@ int main() {
         << "The stable graph lost the closed partial application's root.\n";
     return 1;
   }
-  const std::set<std::pair<std::string, std::size_t>> editedNames{
-      {editedDeclaration.source.text(), editedDeclaration.position}};
-  if (!applicationDemandClosureMatches(*graph, *observed, editedNames)) {
-    std::cerr << "Identical rechecked body demands did not match.\n";
-    return 1;
-  }
-  auto repeatedDemand = *observed;
-  const auto editedNode =
-      std::ranges::find_if(repeatedDemand.nodes, [&](const auto &node) {
-        return node.kind == Kind::Function &&
-               node.identity == ids.functions.at(diagnostic - 1);
-      });
-  if (editedNode == repeatedDemand.nodes.end())
-    return 1;
-  const auto editedIndex = static_cast<ApplicationDemandGraph::Index>(
-      repeatedDemand.roots.size() +
-      (editedNode - repeatedDemand.nodes.begin()));
-  const auto edge =
-      std::ranges::find_if(repeatedDemand.edges, [&](const auto &row) {
-        return row.from == editedIndex;
-      });
-  if (edge == repeatedDemand.edges.end())
-    return 1;
-  const auto extra = *edge;
-  repeatedDemand.edges.insert(edge, extra);
-  if (!validApplicationDemandGraph(repeatedDemand) ||
-      !applicationDemandClosureMatches(*graph, repeatedDemand, editedNames)) {
-    std::cerr << "A repeated demand edge changed the inventory.\n";
-    return 1;
-  }
-  auto unresolved = *observed;
-  unresolved.nodes[editedIndex - unresolved.roots.size()].unresolvedOwner =
-      true;
-  if (applicationDemandClosureMatches(*graph, unresolved, editedNames)) {
-    std::cerr << "An unresolved edited owner was admitted.\n";
+  if (updated(*graph, *observed) != described(*graph)) {
+    std::cerr << "Rechecking a body without an edit changed its demands.\n";
     return 1;
   }
   observed->complete = true;
@@ -271,8 +275,9 @@ int main() {
   return 0;
 }
 
-// A rechecked call can change while both original inventories stay equal.
-GTI_UNIT_TEST(application_demand_overlay) {
+// The demands of the bodies that an edit lowers again replace those of the last
+// build, as if the whole program had been lowered.
+GTI_UNIT_TEST(application_demand_update) {
   using namespace lang;
   using Graph = ApplicationDemandGraph;
   using Kind = Graph::Kind;
@@ -282,133 +287,94 @@ GTI_UNIT_TEST(application_demand_overlay) {
   constexpr Phase diag = Phase::Diagnostic;
   const SourceSpan mainSpan{"overlay.gti", 10, 30};
   const SourceSpan diagnosticSpan{"overlay.gti", 40, 60};
-  const std::set<std::pair<std::string, std::size_t>> edited{
-      {"overlay.gti", 15}, {"overlay.gti", 45}};
-
-  const Graph producer{
-      .roots = {{Root::Kind::Program, {}, exec},
-                {Root::Kind::ModuleStorage, {}, exec},
-                {Root::Kind::Declaration, diagnosticSpan, diag}},
-      .nodes = {{.kind = Kind::Function, .identity = "main"},
-                {.kind = Kind::Function, .identity = "unchecked"},
-                {.kind = Kind::Class,
-                 .identity = "live",
-                 .shape = "live-shape"},
-                {.kind = Kind::Class,
-                 .identity = "diagnostic",
-                 .shape = "diagnostic-shape"}},
-      .edges = {{0, 3, exec}, {3, 5, exec}, {2, 4, diag}, {4, 6, diag}},
-      .complete = true};
+  const std::vector<Root> roots{
+      {Root::Kind::Program, {}, exec},
+      {Root::Kind::ModuleStorage, {}, exec},
+      {Root::Kind::Declaration, mainSpan, diag},
+      {Root::Kind::Declaration, diagnosticSpan, diag}};
+  const std::vector<Graph::Node> nodes{
+      {.kind = Kind::Function, .identity = "main"},
+      {.kind = Kind::Function, .identity = "unchecked"},
+      {.kind = Kind::Class, .identity = "live", .shape = "live-shape"},
+      {.kind = Kind::Class, .identity = "diagnostic", .shape = "shape"}};
+  const Graph producer{.roots = roots,
+                       .nodes = nodes,
+                       .edges = {{0, 4, exec},
+                                 {4, 6, exec},
+                                 {2, 4, diag},
+                                 {3, 5, diag},
+                                 {5, 7, diag}},
+                       .complete = true};
+  // `main` calls a function that is new, twice. An edited program reaches each
+  // edited body from a root of its own, also one that nothing calls.
   Graph observed{
       .roots = {{Root::Kind::Program, {}, exec},
                 {Root::Kind::EditedDeclaration, mainSpan, exec},
                 {Root::Kind::EditedDeclaration, diagnosticSpan, exec},
                 {Root::Kind::ModuleStorage, {}, exec}},
-      .nodes = producer.nodes,
+      .nodes = nodes,
       .edges = {{0, 4, exec},
                 {1, 4, exec},
                 {2, 5, exec},
                 {4, 6, exec},
                 {5, 7, exec}}};
-  // The new call and its duplicate introduce no new class. The diagnostic
-  // class is in the observed executable prefix only because of edited seeding.
   observed.nodes.push_back({.kind = Kind::Function, .identity = "new-callee"});
   observed.edges.insert(observed.edges.end(),
                         {{4, 8, exec}, {4, 8, exec}, {8, 6, exec}});
-  if (!applicationDemandClosureMatches(producer, observed, edited)) {
-    std::cerr << "An added rechecked call changed no class inventory.\n";
+  auto whole = producer;
+  whole.nodes.push_back({.kind = Kind::Function, .identity = "new-callee"});
+  whole.edges.insert(whole.edges.end(), {{4, 8, exec}, {8, 6, exec}});
+  if (!validApplicationDemandGraph(producer) ||
+      !validApplicationDemandGraph(observed) ||
+      updated(producer, observed) != described(whole)) {
+    std::cerr << "A new call was not recorded as a whole build does.\n";
     return 1;
   }
 
+  // Nothing demands the class any more.
   auto removed = observed;
-  removed.nodes.erase(removed.nodes.begin() + 3);
   std::erase_if(removed.edges, [](const auto &edge) { return edge.to == 7; });
-  for (auto &edge : removed.edges) {
-    if (edge.from > 7)
-      --edge.from;
-    if (edge.to > 7)
-      --edge.to;
-  }
-  if (!validApplicationDemandGraph(removed) ||
-      applicationDemandClosureMatches(producer, removed, edited)) {
-    std::cerr << "The overlay hid the last diagnostic class demand.\n";
+  auto without = whole;
+  std::erase_if(without.edges, [](const auto &edge) { return edge.to == 7; });
+  if (updated(producer, removed) != described(without)) {
+    std::cerr << "The update kept a demand that is gone.\n";
     return 1;
   }
 
-  auto changedPhase = observed;
-  changedPhase.edges.push_back({4, 7, exec});
-  if (!validApplicationDemandGraph(changedPhase) ||
-      applicationDemandClosureMatches(producer, changedPhase, edited)) {
-    std::cerr << "The overlay moved a diagnostic type into the executable.\n";
+  // The program itself now demands what only a check did.
+  auto shared = observed;
+  shared.edges.push_back({4, 7, exec});
+  auto both = whole;
+  both.edges.push_back({4, 7, exec});
+  if (updated(producer, shared) != described(both)) {
+    std::cerr << "The update lost the phase of a demand.\n";
     return 1;
   }
 
-  auto changedModule = observed;
-  changedModule.edges.push_back({3, 7, exec});
-  if (!validApplicationDemandGraph(changedModule) ||
-      applicationDemandClosureMatches(producer, changedModule, edited)) {
-    std::cerr << "The overlay ignored a new module-storage demand.\n";
-    return 1;
-  }
-
-  auto newDiagnosticRoot = observed;
-  const auto rootIndex =
-      static_cast<Graph::Index>(newDiagnosticRoot.roots.size());
-  newDiagnosticRoot.roots.push_back(
-      {Root::Kind::Declaration, SourceSpan{"overlay.gti", 70, 90}, diag});
-  for (auto &edge : newDiagnosticRoot.edges) {
-    if (edge.from >= rootIndex)
-      ++edge.from;
-    ++edge.to;
-  }
-  const auto classIndex = static_cast<Graph::Index>(
-      newDiagnosticRoot.roots.size() + newDiagnosticRoot.nodes.size());
-  newDiagnosticRoot.nodes.push_back({.kind = Kind::Class,
-                                     .identity = "new-diagnostic",
-                                     .shape = "new-layout"});
-  newDiagnosticRoot.edges.push_back({rootIndex, classIndex, diag});
-  if (!validApplicationDemandGraph(newDiagnosticRoot) ||
-      applicationDemandClosureMatches(producer, newDiagnosticRoot, edited)) {
-    std::cerr << "The overlay ignored a new real diagnostic declaration.\n";
-    return 1;
-  }
-
-  auto producerStorage = producer;
-  const auto producerStorageIndex = static_cast<Graph::Index>(
-      producerStorage.roots.size() + producerStorage.nodes.size());
-  producerStorage.nodes.push_back(
-      {.kind = Kind::Function, .identity = "storage-helper"});
-  producerStorage.edges.insert(producerStorage.edges.begin(),
-                               {1, producerStorageIndex, exec});
-  auto observedStorage = observed;
-  const auto observedStorageIndex = static_cast<Graph::Index>(
-      observedStorage.roots.size() + observedStorage.nodes.size());
-  observedStorage.nodes.push_back(
-      {.kind = Kind::Function, .identity = "storage-helper"});
-  observedStorage.edges.push_back({3, observedStorageIndex, exec});
-  observedStorage.edges.push_back({observedStorageIndex, 7, exec});
-  if (!validApplicationDemandGraph(producerStorage) ||
-      !validApplicationDemandGraph(observedStorage) ||
-      applicationDemandClosureMatches(producerStorage, observedStorage,
-                                      edited)) {
-    std::cerr << "The overlay ignored a new transitive storage demand.\n";
-    return 1;
-  }
-
-  auto changedShape = observed;
-  changedShape.nodes[2].shape = "other-layout";
-  if (!validApplicationDemandGraph(changedShape) ||
-      applicationDemandClosureMatches(producer, changedShape, edited)) {
-    std::cerr << "The overlay ignored a concrete class shape change.\n";
+  // Code moves without being lowered again.
+  auto moved = producer;
+  auto expected = producer;
+  for (auto &root : expected.roots)
+    if (root.source) {
+      root.source->start += 7;
+      root.source->end += 7;
+    }
+  if (!updateApplicationDemands(moved, nullptr,
+                                [](SourceSpan span) {
+                                  span.start += 7;
+                                  span.end += 7;
+                                  return std::optional(span);
+                                }) ||
+      described(moved) != described(expected)) {
+    std::cerr << "Moved declarations kept their old places.\n";
     return 1;
   }
   return 0;
 }
 
-// An unchanged application binding may keep only an already executable
-// producer subtree. A diagnostic-only helper cannot become executable behind
-// a signature-only body without revisiting its class demands.
-GTI_UNIT_TEST(application_demand_bound_stop) {
+// An edited program has no body for a function of the last build that did not
+// change, and knows nothing of its demands. Those of the last build remain.
+GTI_UNIT_TEST(application_demand_bound_body) {
   using namespace lang;
   using Graph = ApplicationDemandGraph;
   using Kind = Graph::Kind;
@@ -416,19 +382,16 @@ GTI_UNIT_TEST(application_demand_bound_stop) {
   using Root = HirDemandTrace::Root;
   constexpr Phase exec = Phase::Executable;
   constexpr Phase diag = Phase::Diagnostic;
-  const SourceSpan mainSpan{"bound_stop.gti", 10, 30};
-  const SourceSpan helperSpan{"bound_stop.gti", 40, 60};
-  const std::set<std::pair<std::string, std::size_t>> edited{
-      {"bound_stop.gti", 15}};
-  const Graph producer{.roots = {{Root::Kind::Program, {}, exec},
-                                 {Root::Kind::ModuleStorage, {}, exec}},
-                       .nodes = {{.kind = Kind::Function, .identity = "main"},
-                                 {.kind = Kind::Function, .identity = "helper"},
-                                 {.kind = Kind::Class,
-                                  .identity = "Names",
-                                  .shape = "names-shape"}},
-                       .edges = {{0, 2, exec}, {2, 3, exec}, {3, 4, exec}},
-                       .complete = true};
+  const SourceSpan mainSpan{"bound.gti", 10, 30};
+  const Graph producer{
+      .roots = {{Root::Kind::Program, {}, exec},
+                {Root::Kind::ModuleStorage, {}, exec},
+                {Root::Kind::Declaration, mainSpan, diag}},
+      .nodes = {{.kind = Kind::Function, .identity = "main"},
+                {.kind = Kind::Function, .identity = "helper"},
+                {.kind = Kind::Class, .identity = "Names", .shape = "shape"}},
+      .edges = {{0, 3, exec}, {3, 4, exec}, {4, 5, exec}, {2, 3, diag}},
+      .complete = true};
   Graph observed{.roots = {{Root::Kind::Program, {}, exec},
                            {Root::Kind::EditedDeclaration, mainSpan, exec},
                            {Root::Kind::ModuleStorage, {}, exec}},
@@ -438,35 +401,14 @@ GTI_UNIT_TEST(application_demand_bound_stop) {
                             .unresolvedOwner = true,
                             .boundUnchangedApplicationBody = true}},
                  .edges = {{0, 3, exec}, {1, 3, exec}, {3, 4, exec}}};
-  if (!validApplicationDemandGraph(producer) ||
-      !validApplicationDemandGraph(observed) ||
-      !applicationDemandClosureMatches(producer, observed, edited)) {
-    std::cerr << "A previously executable bound helper was not retained.\n";
+  if (!validApplicationDemandGraph(observed) ||
+      updated(producer, observed) != described(producer)) {
+    std::cerr << "The demands of a body that did not change were lost.\n";
     return 1;
   }
-  auto unbound = observed;
-  unbound.nodes[1].boundUnchangedApplicationBody = false;
-  if (applicationDemandClosureMatches(producer, unbound, edited)) {
-    std::cerr << "An unauthenticated omitted body was admitted.\n";
-    return 1;
-  }
-
-  auto diagnosticProducer = producer;
-  diagnosticProducer.roots.push_back(
-      {Root::Kind::Declaration, helperSpan, diag});
-  diagnosticProducer.edges = {{0, 3, exec}, {2, 4, diag}, {4, 5, diag}};
-  if (!validApplicationDemandGraph(diagnosticProducer) ||
-      applicationDemandClosureMatches(diagnosticProducer, observed, edited)) {
-    std::cerr << "A diagnostic-only helper became executable.\n";
-    return 1;
-  }
-  auto mixedProducer = producer;
-  mixedProducer.roots.push_back({Root::Kind::Declaration, helperSpan, diag});
-  mixedProducer.edges = {
-      {0, 3, exec}, {3, 4, exec}, {4, 5, exec}, {2, 4, diag}, {4, 5, diag}};
-  if (!validApplicationDemandGraph(mixedProducer) ||
-      applicationDemandClosureMatches(mixedProducer, observed, edited)) {
-    std::cerr << "A diagnostic dependency escaped an omitted helper.\n";
+  observed.nodes[1].identity = "other";
+  if (updated(producer, observed)) {
+    std::cerr << "A body that the last build did not have was admitted.\n";
     return 1;
   }
   return 0;
@@ -707,8 +649,7 @@ GTI_UNIT_TEST(hir_demand_trace_size) {
   return 0;
 }
 
-// An edited function may keep calling a body that no edit can change, but only
-// one that was already executable, and the program must reach the same ones.
+// Nothing is known of a body that no edit can change, and nothing has to be.
 GTI_UNIT_TEST(application_demand_fixed_body) {
   using namespace lang;
   using Graph = ApplicationDemandGraph;
@@ -717,7 +658,6 @@ GTI_UNIT_TEST(application_demand_fixed_body) {
   using Root = HirDemandTrace::Root;
   constexpr Phase exec = Phase::Executable;
   constexpr Phase diag = Phase::Diagnostic;
-  const std::set<std::pair<std::string, std::size_t>> edited{{"fixed.gti", 15}};
   const auto fixed = [](std::string identity) {
     return Graph::Node{.kind = Kind::Function,
                        .identity = std::move(identity),
@@ -744,29 +684,16 @@ GTI_UNIT_TEST(application_demand_fixed_body) {
                 fixed("package"),
                 {.kind = Kind::Class, .identity = "Shared", .shape = "shape"}},
       .edges = {{0, 3, exec}, {1, 3, exec}, {3, 4, exec}, {4, 5, exec}}};
-  const auto matches = [&](const Graph &current) {
-    return validApplicationDemandGraph(producer) &&
-           validApplicationDemandGraph(current) &&
-           applicationDemandClosureMatches(producer, current, edited);
-  };
-  if (!matches(observed)) {
-    std::cerr << "A retained dependency body was refused.\n";
+  const auto demands = updated(producer, observed);
+  if (!validApplicationDemandGraph(producer) ||
+      !validApplicationDemandGraph(observed) || !demands ||
+      !std::ranges::includes(*demands, described(producer))) {
+    std::cerr << "The demands of a dependency's body were lost.\n";
     return 1;
   }
-  auto unknown = observed;
-  unknown.nodes[1].identity = "other";
-  auto diagnostic = observed;
-  diagnostic.nodes[1].identity = "diagnostic";
-  diagnostic.edges.pop_back();
-  auto unexplained = observed;
-  unexplained.nodes[1].fixedBody = false;
-  // The type is still demanded, but by the edited function itself.
-  auto removed = observed;
-  removed.nodes.erase(removed.nodes.begin() + 1);
-  removed.edges = {{0, 3, exec}, {1, 3, exec}, {3, 4, exec}};
-  if (matches(unknown) || matches(diagnostic) || matches(unexplained) ||
-      !validApplicationDemandGraph(removed) || matches(removed)) {
-    std::cerr << "Another set of dependency bodies was admitted.\n";
+  observed.nodes[1].identity = "other";
+  if (!updated(producer, observed)) {
+    std::cerr << "A call of another dependency was refused.\n";
     return 1;
   }
   auto invalid = observed;

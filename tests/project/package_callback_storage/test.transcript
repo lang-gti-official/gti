@@ -1,4 +1,5 @@
 // A storage-free call site still reuses compiled functions that invoke a callback.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cp src/main.gti shared-reader.gti
 $ cp unborrowed.gti src/main.gti
 $ gti run --incremental --verbose

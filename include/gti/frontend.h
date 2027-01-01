@@ -27,9 +27,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace lang {
@@ -54,6 +56,18 @@ struct EditedLookupRange {
   // An exact spelling fix may retire a completed local-name diagnostic only
   // if the corrected use resolves to this declaration in a clean body.
   std::optional<SourceSpan> requiredLocal;
+};
+
+// Which functions of packages that were built by themselves a program compiles
+// from source, because what the packages say of them is not exact enough.
+struct PackageSourceChoice {
+  // All, and when the build turned to them. An analysis that follows another
+  // knows the constants that the first worked out, and code can hold their
+  // values instead of reading them.
+  enum class All { No, First, InSameAnalysis, InNewAnalysis };
+  All all = All::No;
+  // Otherwise these, each by its file and place in it.
+  std::set<std::pair<std::string, std::size_t>> functions;
 };
 
 struct FrontendOptions {
@@ -214,6 +228,9 @@ struct FrontendOptions {
   // rejection first. The caller must repeat the ordinary route if a
   // preferred attempt fails or has diagnostics.
   bool preferPackageSources = false;
+  // For a comparison with an edited build: what the build before the edit took
+  // from source.
+  std::optional<PackageSourceChoice> packageSources;
   bool recordWrittenUses = false;
   // Bounded (`Reachable`) analysis, and the bucketing of a trusted prefix
   // preamble, defer trusted constexpr definitions like other trusted bodies;
@@ -313,12 +330,17 @@ struct FrontendResult {
   bool preferredPackageSources = false;
   // The ordinary complete build rejected package effects and tried source.
   bool retriedPackageSources = false;
+  PackageSourceChoice packageSources;
   // Whether a distinct diagnostic HIR was checked before executable trim.
-  // This is independent of whether pointer formations were omitted.
   bool hadSeparateDiagnosticHir = false;
-  // A reachable prefix cannot certify call targets lost from diagnostic MIR.
-  bool omittedPointerFormations = false;
-  std::optional<DiagnosticPointerReceipt> diagnosticPointers;
+  // Of a complete program that is recorded, before executable trimming.
+  std::optional<ApplicationUseGraph> applicationUses;
+  std::shared_ptr<const ConstantUses> constantUses;
+  // The bodies that only the diagnostics of that program needed.
+  std::vector<ApplicationCheckedBody> applicationChecked;
+  // See HirLoweringResult.
+  std::vector<HirFunctionInstanceId> recheckedFunctions;
+  std::vector<HirConstructorInstanceId> recheckedConstructors;
   // Complete, borrow-checked application view inventory before executable
   // prefix trimming. An edited program's partial inventory is not a seal.
   std::optional<ApplicationInventory> diagnosticInventory;
@@ -327,12 +349,10 @@ struct FrontendResult {
   std::optional<ApplicationDemandGraph> applicationDemands;
   // The graph was requested but exceeds what a record may hold.
   bool applicationDemandsTooLarge = false;
-  // A partial edit admitted the producer's diagnostic implementations after
-  // matching every rechecked body's stable demand closure.
+  // A partial edit assumed the producer's diagnostic implementations.
   bool reusedDiagnosticInventory = false;
-  // A recorded diagnostic suffix exists, but its changed demand closure did
-  // not qualify for partial reuse. The driver must retry the full source.
-  bool diagnosticDemandProofMissing = false;
+  // The producer did not record them. The driver must retry the full source.
+  bool diagnosticInventoryMissing = false;
 
   [[nodiscard]] bool
   needsLibraryBodyConfirmation(std::size_t omittedBodies) const {

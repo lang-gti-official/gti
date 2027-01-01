@@ -1,0 +1,13 @@
+import std.source_location;
+
+int pad() { return 0; }
+int unused() {
+  int found = 0;
+  std::source_location location = std::source_location::current();
+  return found + int32_t(location.line());
+}
+
+int main() {
+  if (pad() != 0) return 99;
+  return 3;
+}

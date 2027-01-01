@@ -1,0 +1,16 @@
+// Code that embeds a file and only moves is reused.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 47
+$ python3 edit.py "value + 1" "value + 1000 - 998"
+$ gti run --verbose
+? 48
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py "bytes.size() * 10u64" "bytes.size() * 5u64 * 3u64"
+$ gti run --verbose
+? 68
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build

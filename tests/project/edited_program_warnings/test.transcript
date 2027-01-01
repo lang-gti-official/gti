@@ -1,0 +1,37 @@
+// A program with warnings that are not about one body's code is edited as any
+// other. Each build reports them all.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 2 3 4 5
+stderr: warning[GTI-S2075]
+stderr: warning[GTI-S2143]
+$ python3 edit.py src/main.gti "return 5;" "return 6;"
+$ gti run --verbose
+stdout: 2 3 4 6
+stderr: warning[GTI-S2075]
+stderr: warning[GTI-S2143]
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// Now the destructor of `quiet` does something too.
+$ python3 edit.py src/main.gti "~Quiet() { }" "~Quiet() { gone = 1; }"
+$ gti run --verbose
+stdout: 2 3 4 6
+stderr: 'quiet'
+stderr: 'everywhere'
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "return 6;" "return 7;"
+$ gti run --verbose
+stdout: 2 3 4 7
+stderr: 'quiet'
+stderr: 'everywhere'
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "~Quiet() { gone = 1; }" "~Quiet() { }"
+$ gti run --verbose
+stdout: 2 3 4 7
+!stderr: 'quiet'
+stderr: 'everywhere'
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:

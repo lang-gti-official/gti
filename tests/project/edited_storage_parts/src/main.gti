@@ -1,0 +1,32 @@
+struct Half {
+  mut int left = 1;
+  mut int right = 2;
+  Half() {}
+};
+
+struct Pair {
+  mut Half a{};
+  mut Half b{};
+  Pair() {}
+};
+
+thread_local mut Pair pair{};
+
+void grow() {
+  pair.a.right += 4;
+}
+
+int step(int by) {
+  grow();
+  return by + 1;
+}
+
+int twice(int by) {
+  return step(by) + step(by);
+}
+
+int main() {
+  int& kept = pair.a.left;
+  int total = twice(3);
+  return total + kept + pair.a.right;
+}

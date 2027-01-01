@@ -1,0 +1,14 @@
+import kit;
+import std.functional;
+
+int use_counter() {
+  mut kit::Counter counter{1};
+  counter.add(2);
+  return counter.get();
+}
+
+int main() {
+  auto f = kit::doubler();
+  return f(3) + use_counter() + kit::scaled_twice(1) + kit::divide(4, 0) +
+         kit::choose(5, 6);
+}

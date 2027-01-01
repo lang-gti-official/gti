@@ -1,0 +1,21 @@
+export module callables.parts;
+
+export int read<F>(int value, F change) { return change(value); }
+
+export void each<F>(int count, mut F visit) {
+  for (mut int i = 0; i < count; ++i) {
+    visit(i);
+  }
+}
+
+export int finish<F>(int value, F change) { return std::move(change)(value); }
+
+export int forward<F>(int value, F change) { return finish(value, std::move(change)); }
+
+export class Box {
+  int held;
+
+public:
+  Box(int held) : held(held) {}
+  int with<F>(F change) { return change(this.held); }
+};

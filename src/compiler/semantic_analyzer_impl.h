@@ -43,6 +43,7 @@
 #include <unordered_set>
 
 namespace lang {
+class DeclarationNames;
 
 // Diagnostic text spelling lives in its own translation unit
 // (semantic_spelling.cpp); the analyzer consumes it unqualified.
@@ -274,6 +275,9 @@ public:
     std::vector<ProgramStorageEffectUse> uses;
     std::vector<ProgramEffectEdge> edges;
     std::vector<ProgramUnknownEffect> unknown;
+    // The contract of a lambda that is not checked again. The last build says
+    // what it does.
+    std::string recorded;
   };
 
   struct ProgramConcreteEffectQuery {
@@ -372,6 +376,7 @@ public:
 
   bool suggestEnumSwitchCases = false;
   std::unordered_set<const FunctionDecl *> requiredFunctionBodies;
+  std::unordered_set<const ConstructorDecl *> requiredConstructorBodies;
   // Bodies late demand completes for HIR, which could not bind them.
   std::unordered_set<const FunctionDecl *> lateDemandRoots;
   // Cooperative cancellation of check(program) (see SemanticVisitor). Safe
@@ -401,6 +406,14 @@ public:
   }
   // Workers share the request's StagedConstantResults, which carries it.
   std::shared_ptr<HirConstantInstances> constantInstances;
+  std::shared_ptr<ConstantUses> constantUses;
+  struct ConstantRuns {
+    std::vector<const FunctionDecl *> functions;
+    // The declarations whose lines they read.
+    std::vector<ConstantUses::Place> lines;
+  };
+  void noteConstantUses(const ConstantRuns &, const Token &callSite);
+  void noteOutOfOrder(const FunctionDecl *callee) const;
   [[nodiscard]] std::vector<GenericBody> genericBodies() const {
     std::vector<GenericBody> found;
     for (const SourceUnit &unit : sourceGraph->sourceUnits())
@@ -642,6 +655,12 @@ public:
   };
   // Set once the complete request (body phase and finalization) is done.
   bool lateDemandReady = false;
+  [[nodiscard]] std::unordered_set<const ConstructorDecl *>
+  unmetConstructorDemandList() const {
+    return requestSession.bodyContext == nullptr
+               ? std::unordered_set<const ConstructorDecl *>{}
+               : requestSession.bodyContext->neededConstructors();
+  }
   // Needs left for the request (see SemanticVisitor::unmetBodyDemands).
   [[nodiscard]] std::vector<const FunctionDecl *> unmetBodyDemandList() const {
     auto needs = requestSession.bodyContext == nullptr
@@ -655,6 +674,10 @@ public:
   // main reaches.
   std::vector<const FunctionDecl *> initializerBodyNeeds;
   void needInitializerBody(ProgramEffectOwner owner);
+  [[nodiscard]] const std::set<std::string> *
+  recordedStorage(ProgramEffectOwner owner) const;
+  [[nodiscard]] const std::set<std::string> *
+  recordedStorage(const Token &name) const;
   // A late batch broke an equivalence condition after analysing; the
   // analysis must be repeated with lateDemandedBodies required.
   bool lateDemandFailed = false;
@@ -705,11 +728,21 @@ public:
   // A deferred checked package definition the application binds to its
   // native entry: reaching it is no reason to analyse it or its callees.
   [[nodiscard]] bool boundPackageBody(const FunctionDecl &declaration) const;
+  [[nodiscard]] const CheckedBody *
+  recordedBody(const FunctionDecl &declaration) const;
+  [[nodiscard]] const CheckedBody *recordedCheck(const Token &name) const;
+  [[nodiscard]] bool bindRecordedFacts(const FunctionDecl &declaration);
+  void requireBodyFacts(const FunctionInfo &function);
   // Whether the toolchain or a package's own build checked the declaration
   // `name` names.
   [[nodiscard]] bool declarationChecked(const Token &name) const;
   // The same, of a whole unit.
   [[nodiscard]] bool unitChecked(SourceUnitId id) const;
+  // Whether a constructor or destructor body that was checked before is left
+  // alone until a concrete analysis needs it.
+  [[nodiscard]] bool leavesLifecycleBody(const ConstructorDecl &stmt) const;
+  [[nodiscard]] bool leavesLifecycleBody(const DestructorDecl &stmt) const;
+  [[nodiscard]] bool lifecycleChecked(const Token &name) const;
   // check() for an adopted preamble.
   [[nodiscard]] bool checkResumed(const Program &program);
   // The registration passes over `declarations`, honouring registrationFloor
@@ -747,6 +780,9 @@ public:
   reachConsultedPreambleBodies(const std::unordered_set<FunctionId> &consulted);
 
   bool analyzeLateDemand(std::span<const FunctionDecl *const> roots);
+
+  // See SemanticInstanceProvider::declareLambda.
+  DeclaredLambda declareLambda(LambdaInfo info) override;
   void finalizeLateDemand(const LateFinalizationScope &scope);
   void drainDemandedDeferredBodies();
   // A deferred trusted body that no analysis has demanded yet.
@@ -757,6 +793,7 @@ public:
                                    bool pending) const;
   // Finalization covers every analysed body, or one late batch.
   [[nodiscard]] bool finalizesFunction(const FunctionInfo &function) const;
+  [[nodiscard]] bool infersOwnedCallables(const FunctionInfo &function) const;
   [[nodiscard]] bool finalizesCall(const Call *call) const;
 
   struct InstanceReuseProbe {
@@ -846,7 +883,8 @@ public:
       for (const FunctionId id : consulted) {
         const FunctionInfo *function = semanticModel.findFunction(id);
         if (function != nullptr && pendingDeferredBody(function->declaration) &&
-            !boundPackageBody(*function->declaration))
+            !boundPackageBody(*function->declaration) &&
+            !recordedBody(*function->declaration))
           demanded.push_back(function->declaration);
       }
       std::vector<const FunctionDecl *> heldBack;
@@ -1009,6 +1047,28 @@ public:
     return result;
   }
 
+  // The next analysis of an instance is one of its default arguments only.
+  bool defaultArgumentsOnly = false;
+  template <typename Analyze>
+  [[nodiscard]] std::optional<SemanticInstanceAnalysis>
+  analyzeInstanceDefaults(Analyze analyze) {
+    if (!lateDemandReady || bodyPhaseActive || instanceAnalysisActive)
+      return std::nullopt;
+    auto result = withLateDemand([&] {
+      defaultArgumentsOnly = true;
+      return analyze();
+    });
+    reserveInstanceRange(result.model);
+    return result;
+  }
+
+  [[nodiscard]] FunctionInfo concreteSignature(const FunctionInfo &function);
+  [[nodiscard]] std::optional<FunctionInfo> functionInstanceSignature(
+      FunctionId functionId,
+      const std::vector<SemanticType> &classTypeArguments,
+      const std::vector<CompileTimeValue> &classValueArguments,
+      const std::vector<SemanticType> &functionTypeArguments,
+      const std::vector<CompileTimeValue> &functionValueArguments) override;
   [[nodiscard]] SemanticInstanceAnalysis analyzeFunctionInstance(
       FunctionId functionId,
       const std::vector<SemanticType> &classTypeArguments,
@@ -2482,6 +2542,7 @@ private:
       bool nativeObjectLayout = false;
       // Of the closure it executed, for a closure that replays it.
       std::shared_ptr<const StagedEffects> effects;
+      std::shared_ptr<const ConstantRuns> runs;
     };
     // The effects of the closures being prepared now, outermost first.
     // Recorded only while macro proofs are saved.
@@ -2552,6 +2613,7 @@ private:
     // so tests can prove a program means the same with and without them.
     bool enabled = true;
     std::shared_ptr<HirConstantInstances> instances;
+    std::shared_ptr<ConstantUses> uses;
     std::shared_ptr<MirVerificationCache> proceduralVerificationCache;
     unsigned proceduralBodyJobs = 1;
     std::shared_ptr<FailureMetadataBuilder::Session> failureSources;
@@ -5274,6 +5336,11 @@ private:
   callArgumentMatches(const SemanticType &parameter,
                       const SemanticType &argument, const ExprPtr &expression,
                       bool allowValueAssignment = false) const;
+  [[nodiscard]] bool
+  callArgumentMatches(const SemanticType &parameter,
+                      const SemanticType &argument, const Expr *expression,
+                      const std::optional<CallableArgumentPlace> &place,
+                      bool allowValueAssignment) const;
 
   enum class CallArgumentMatchKind {
     Mismatch,
@@ -7124,6 +7191,10 @@ private:
   [[nodiscard]] std::optional<std::uint64_t>
   metaDeclarationLine(const SemanticType &type, std::uint64_t kind,
                       std::uint64_t index) const;
+  // The name that it is the line of.
+  [[nodiscard]] const Token *metaDeclarationName(const SemanticType &type,
+                                                 std::uint64_t kind,
+                                                 std::uint64_t index) const;
   [[nodiscard]] std::string metaDeclarationFile(const SemanticType &type) const;
   // std::meta::construct: the call constructs `T` through its designated
   // constructor from the call's arguments.
@@ -7283,6 +7354,27 @@ private:
   [[nodiscard]] const MacroLookupContext *
   macroContext(const Token &token) const;
   [[nodiscard]] std::string localSymbolKey(const Token &token) const;
+  struct PortableExpansions {
+    std::map<std::uint32_t, std::size_t> fresh;
+    std::vector<int> &callLines;
+  };
+  // What `macroContext` says, by names that another build has too. Nothing if
+  // some of it has none.
+  [[nodiscard]] std::optional<std::string>
+  portableContext(std::uint32_t expansion, PortableExpansions &) const;
+  // The lambda as another build would find it. Nothing if it could not tell.
+  [[nodiscard]] std::shared_ptr<const WrittenLambda>
+  writtenLambda(const Lambda &, const std::vector<LambdaCaptureInfo> &,
+                const ScopeStack &enclosing) const;
+  // Of the whole program, which every worker of this analyzer shares.
+  mutable std::shared_ptr<const DeclarationNames> declarationNames;
+  [[nodiscard]] const DeclarationNames *namedDeclarations() const;
+  // Those whose callable parameters a record states.
+  std::unordered_set<const FunctionDecl *> boundCallables;
+  void bindRecordedCallables();
+  void declareRecordedStatics();
+  // Names the function that is analyzed, for the storage that it declares.
+  [[nodiscard]] std::string staticOwnerName();
   struct MacroLocalScopeRange {
     std::size_t begin = 0;
     std::size_t end = 0;
@@ -8998,6 +9090,8 @@ private:
     std::vector<const Expr *> suppressedProjectedPlaceReads;
     ProgramEffectOwner currentProgramEffectOwner;
     std::vector<CThreadCallUse> cThreadCallUses;
+    // How many lambdas were bound to a record that needs the thread runtime.
+    std::size_t keptThreadLambdas = 0;
     std::vector<RawBorrowCallUse> rawBorrowCallUses;
     std::shared_ptr<RawResultQueryState> rawResultQueries;
     // See openReanalyses() and InstanceAnalysisScope.
@@ -9058,6 +9152,14 @@ private:
     struct SourceLambdaIdentity {
       LambdaId id = 0;
       const Lambda *declaration = nullptr;
+      // The lambda of the last build that this is, and those that its further
+      // specializations are.
+      std::shared_ptr<const CheckedLambda> kept;
+      struct Specialization {
+        std::shared_ptr<const CheckedLambda> lambda;
+        std::optional<LambdaSurroundings> around;
+      };
+      std::vector<Specialization> specializations;
     };
     // The enclosing generic arguments remain part of SemanticType. This
     // registry identifies the lexical lambda, including constexpr copies,
@@ -9065,6 +9167,8 @@ private:
     std::map<std::tuple<std::string, std::size_t, std::uint32_t>,
              SourceLambdaIdentity>
         sourceLambdaIdentities;
+    // The types of those of the last build's lambdas that this one has.
+    std::map<std::string, SemanticType, std::less<>> keptClosures;
     std::size_t nextPlaceSelectionId = 1;
     std::vector<SemanticType> invalidOrdinaryLayouts;
     // ---- Trusted prefix preamble (see SemanticPreamble) -----------------
@@ -9094,6 +9198,13 @@ private:
     std::vector<bool> unionShapes;
     std::vector<std::uint8_t> unionStates;
   };
+  // The last build's check of this lambda, and what its body returns.
+  [[nodiscard]] std::pair<std::shared_ptr<const CheckedLambda>, SemanticType>
+  keptLambda(const Lambda &, const WrittenLambda &,
+             const std::vector<SemanticType> &openTypes,
+             const std::optional<LambdaSurroundings> &around,
+             bool specialization,
+             RequestSessionContext::SourceLambdaIdentity &);
   struct RequestSessionState : RequestSessionContext {
     SemanticModel semanticModel;
   } requestSession;
@@ -9738,6 +9849,9 @@ private:
   // code. Closed executable/library requests need every actual GTI call target.
   bool requireFunctionDefinitions = false;
   TrustedBodyAnalysis trustedBodies = TrustedBodyAnalysis::Complete;
+  // Whether what the last build recorded of a body stands for checking it. A
+  // worker that checks one instance takes this from the analysis it serves.
+  bool readsRecords = trustedBodies == TrustedBodyAnalysis::Reachable;
   SourceDebugProfile sourceDebugProfile = SourceDebugProfile::None;
   // The compilation's per-request limits (FrontendOptions::limits). Every
   // worker analyzer this one creates receives the same value.

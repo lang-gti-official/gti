@@ -1,4 +1,5 @@
-// A source-input macro with raw GSX prose remains a body-only edit.
+// A source-input macro with raw GSX prose remains a body-only edit. What another
+// file writes with it is as it was.
 env GTI_EDIT_COMPARE=1
 $ gti run
 ? 4

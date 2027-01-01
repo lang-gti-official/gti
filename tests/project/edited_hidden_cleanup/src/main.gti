@@ -1,0 +1,75 @@
+import std.format;
+import std.functional;
+import std.memory;
+import std.utility;
+
+struct Slot {
+  mut int used = 1;
+  Slot() = default;
+};
+
+// What its destructor writes is not known.
+class Guard {
+  mut Slot* slot = nullptr;
+
+public:
+  Guard() = default;
+  Guard(Guard&& other) = default;
+  int value() { return 3; }
+  ~Guard() {
+    if (this.slot != nullptr) unsafe { *this.slot = Slot(); }
+  }
+};
+
+using Tick = std::move_only_function<int(int)>;
+
+interface Worker {
+  int work();
+};
+
+// Its cleanup runs that of whatever its action holds.
+class Ticker : public Worker {
+  mut Tick tick;
+
+public:
+  Ticker(Tick tick) : tick(std::move(tick)) {}
+  int work() override { return 1; }
+};
+
+class Plain : public Worker {
+public:
+  Plain() = default;
+  int work() override { return 5; }
+};
+
+struct Props {
+  std::shared_ptr<int> size;
+  mut Tick tick;
+};
+
+int run(mut Tick tick) { return tick(2); }
+
+int menu(mut Props props) {
+  int size = *props.size;
+  return run(std::move(props.tick)) + size;
+}
+
+int own(std::unique_ptr<Worker> worker, int size) {
+  return worker->work() + size;
+}
+
+Tick make() {
+  return Tick([guard = Guard()](int value) -> int { return guard.value() + value; });
+}
+
+std::unique_ptr<Worker> worker() {
+  return std::upcast_unique<Worker, Ticker>(std::make_unique<Ticker>(make()));
+}
+
+int plain() { return 0; }
+
+int main() {
+  Props props = {.size = std::make_shared<int>(4), .tick = make()};
+  std::println("{} {} {}", menu(std::move(props)), own(worker(), 6), plain());
+  return 0;
+}

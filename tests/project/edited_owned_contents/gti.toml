@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "owned_contents"
+version = "1.0.0"

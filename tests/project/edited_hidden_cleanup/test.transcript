@@ -1,0 +1,32 @@
+// What cleanup of a value behind an interface does can be known only from
+// code that an edit leaves out.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 9 7 0
+$ python3 edit.py src/main.gti "return run(std::move(props.tick)) + size" "return size + run(std::move(props.tick))"
+$ gti run --verbose
+stdout: 9 7 0
+stderr: compiled only 1 edited function; redid 1 and
+stderr: ; 0 redone needlessly
+$ python3 edit.py src/main.gti "worker->work() + size" "size + worker->work()"
+$ gti run --verbose
+stdout: 9 7 0
+stderr: compiled only 1 edited function; redid 1 and
+stderr: ; 0 redone needlessly
+// One more implementation leaves it as it was.
+$ python3 edit.py src/main.gti "int plain() { return 0; }" "int plain() { return own(std::upcast_unique<Worker, Plain>(std::make_unique<Plain>()), 1); }"
+$ gti run --verbose
+stdout: 9 7 6
+!stderr: compiled every function
+// It now stays inside the object, also for a constructor that the compiler
+// makes and for a class that belongs to it.
+$ python3 edit.py src/main.gti "    if (this.slot != nullptr) unsafe { *this.slot = Slot(); }" ""
+$ gti run --verbose
+stdout: 9 7 6
+!stderr: compiled every function
+stderr: ; 0 redone needlessly
+$ python3 edit.py src/main.gti "size + worker->work()" "size - worker->work()"
+$ gti run --verbose
+stdout: 9 5 -4
+stderr: compiled only 1 edited function; redid 1 and
+stderr: ; 0 redone needlessly

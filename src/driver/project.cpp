@@ -1144,6 +1144,10 @@ std::optional<ProjectBuildPlan> makeCompiledBuildPlan(
                                 std::optional<std::string> alias) {
       const auto &name = producer.manifest.package().defaultLibrary;
       if (!name || !overrides.automaticLibraries ||
+          (overrides.editableLibrariesFromSource &&
+           overrides.optimization.value_or(profile.optimization) ==
+               OptimizationLevel::O0 &&
+           !producer.sourceIdentity()) ||
           overrides.debugInfo.value_or(profile.debugInfo) ||
           overrides.keepCpp.value_or(profile.keepCpp) ||
           std::find(overrides.sourceOnlyLibraries.begin(),

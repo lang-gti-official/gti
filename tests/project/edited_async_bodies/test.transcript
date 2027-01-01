@@ -1,18 +1,32 @@
-// An edited async function: an await, a parameter used after it, and a loop.
-// The comparison numbers the HIR values, statements and bindings in its frame
-// and await locations as the whole build does.
-env GTI_EDIT_COMPARE=1
+// A caller's frame has room for the task it awaits, and a failure lists where
+// each task waits. An edit of an async function, or one that moves it, compiles
+// the whole program.
 $ gti run --verbose
 ? 59
 !stderr: compiled only
 $ python3 edit.py main.gti "mut int t = 3;" "mut int t = 9;"
 $ gti run --verbose
 ? 89
-stderr: compiled only
-stderr: gti edit compare:
-stderr: equal a whole build
-$ python3 edit.py main.gti "return x + y;" "return x + y + n;"
+stderr: compiled every function, because an edited function is async
+$ python3 edit.py main.gti "mut int t = 0;" "mut int t = 1;"
+env GTI_EDIT_COMPARE=1
 $ gti run --verbose
-? 94
-stderr: compiled only
+? 90
+stderr: compiled only 1 edited function
+stderr: 0 redone needlessly;
 stderr: equal a whole build
+$ python3 edit.py main.gti "divide(b, 1)" "divide(b, b - b)"
+$ gti run --verbose
+? 70
+stderr: compiled every function, because an edited function is async
+stderr: awaited in 'whole' at main.gti:20
+$ python3 edit.py main.gti "import std.async;" "import std.async; // here"
+$ gti run --verbose
+? 70
+stderr: compiled only 0 edited functions
+stderr: awaited in 'whole' at main.gti:20
+$ python3 edit.py main.gti "int before" "// This moves them.~int before"
+$ gti run --verbose
+? 70
+stderr: compiled every function, because an async function moved
+stderr: awaited in 'whole' at main.gti:21

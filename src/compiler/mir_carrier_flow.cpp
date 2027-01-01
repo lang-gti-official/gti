@@ -8,9 +8,11 @@
 #include "gti/optimization/dataflow.h"
 #include "gti/source_graph.h"
 #include "gti/work_census.h"
+#include "mir_body_answers.h"
 #include "mir_flow_array.h"
 #include "mir_flow_map.h"
 #include "mir_function_summary.h"
+#include "mir_kept_inputs.h"
 #include "mir_text_contracts.h"
 #include "mir_verification_queries.h"
 #include <cstdlib>
@@ -20,6 +22,7 @@
 #include <llvm/Support/thread.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <exception>
@@ -354,16 +357,12 @@ struct DynamicCleanupSelections {
   bool complete = true;
   std::map<HirClassInstanceId, std::vector<HirClassInstanceId>> concrete;
   // Per view, implementations omitted application code may create although
-  // this program has no instance of them (persistent class shape, and
-  // whether it cannot carry a checked borrow). Only a partial program has
-  // them, so a view with any never has a known cleanup selection. Records
-  // come only from complete builds, which have none, so the class-inventory
-  // requirement of a recorded row never depends on them.
+  // this program has no instance of them. Only a partial program has them.
   const HirProgram::HiddenImplementations *hidden;
-  [[nodiscard]] const std::map<std::string, bool> *
+  [[nodiscard]] const ImplementationSet *
   hiddenOf(HirClassInstanceId view) const {
-    const auto found = hidden->find(view);
-    return found == hidden->end() ? nullptr : &found->second;
+    const auto found = hidden->views.find(view);
+    return found == hidden->views.end() ? nullptr : &found->second;
   }
 
   explicit DynamicCleanupSelections(const MirProgram &program)
@@ -392,14 +391,12 @@ struct DynamicCleanupSelections {
   }
   // Exact cleanup recipes of every selectable complete object, in the order
   // of concrete[view], or null when the selection is unknown. A passive
-  // object has no recipe.
+  // object has no recipe. Without the hidden ones.
   using Recipes = std::vector<std::optional<MirDropType>>;
   [[nodiscard]] const Recipes *recipes(const MirProgram &program,
                                        HirClassInstanceId view) const {
-    // A verified entry may hide a borrow-free implementation whose
-    // destructor still has effects. Never infer a private or exhaustive
-    // cleanup from just the visible implementations in that case.
-    if (partial || !complete || !program.findClassInstance(view))
+    if ((partial && !hidden->known) || !complete ||
+        !program.findClassInstance(view))
       return nullptr;
     const auto [cached, fresh] = recipeCache.try_emplace(view);
     if (fresh)
@@ -408,6 +405,25 @@ struct DynamicCleanupSelections {
           cached->second.push_back(mirUniqueCleanupType(
               program, program.findClassInstance(id)->type));
     return &cached->second;
+  }
+  // Whether the hidden implementations have a private cleanup. Never infer
+  // that from just the visible ones.
+  [[nodiscard]] bool hidePrivateCleanup(HirClassInstanceId view) const {
+    const auto *omitted = hiddenOf(view);
+    return !omitted || std::ranges::all_of(*omitted, [](const auto &row) {
+      return row.second.privateCleanup;
+    });
+  }
+  // What the cleanup of the hidden ones runs, or null if there are none.
+  [[nodiscard]] const HirProgram::HiddenImplementations::Cleanup *
+  hiddenCleanup(HirClassInstanceId view) const {
+    static const HirProgram::HiddenImplementations::Cleanup unknown{.known =
+                                                                        false};
+    const auto *omitted = hiddenOf(view);
+    if (!omitted || omitted->empty())
+      return nullptr;
+    const auto found = hidden->cleanups.find(view);
+    return found == hidden->cleanups.end() ? &unknown : &found->second;
   }
 
 private:
@@ -422,16 +438,28 @@ cleanupDestructorReach(const MirProgram &program,
   std::vector<HirDestructorInstanceId> result;
   std::set<HirClassInstanceId> views;
   const auto visit = [&](const auto &self, const MirDropType &step) -> void {
-    if (step.polymorphicCleanup && step.uniquePointeeClass &&
-        views.insert(*step.uniquePointeeClass).second)
-      if (const auto selected =
-              selections.recipes(program, *step.uniquePointeeClass))
+    std::vector<HirClassInstanceId> pending;
+    if (step.polymorphicCleanup && step.uniquePointeeClass)
+      pending.push_back(*step.uniquePointeeClass);
+    while (!pending.empty()) {
+      const auto view = pending.back();
+      pending.pop_back();
+      if (!views.insert(view).second)
+        continue;
+      if (const auto selected = selections.recipes(program, view))
         for (const auto &candidate : *selected)
           if (candidate) {
             const auto targets = mirDropDestructorTargets(*candidate);
             result.insert(result.end(), targets.begin(), targets.end());
             self(self, *candidate);
           }
+      if (const auto *hidden = selections.hiddenCleanup(view)) {
+        result.insert(result.end(), hidden->destructors.begin(),
+                      hidden->destructors.end());
+        pending.insert(pending.end(), hidden->views.begin(),
+                       hidden->views.end());
+      }
+    }
     for (const auto &child : step.aggregate)
       self(self, child);
   };
@@ -511,6 +539,8 @@ struct AnalysisContext {
   std::unordered_map<SemanticType, std::optional<MirDropType>,
                      StoreBorrowKeyHash>
       cleanupTypes;
+  // What `usedViews` adds because of a value of each type.
+  std::unordered_map<SemanticType, MirUsedViews, StoreBorrowKeyHash> heldViews;
   [[nodiscard]] const std::optional<MirDropType> &
   cleanupType(const SemanticType &type) {
     auto found = cleanupTypes.find(type);
@@ -531,6 +561,19 @@ struct AnalysisContext {
   std::size_t entries = 0;
   std::map<std::pair<const void *, std::size_t>, std::size_t> activations;
   std::vector<std::size_t> cutoffs;
+
+  // What is active, and its activations.
+  using CallStack =
+      std::pair<std::array<std::set<std::size_t>, 7>, decltype(activations)>;
+  void exchangeCallStack(CallStack &other) {
+    const std::array active{&activeConstructors,   &activeConstructorStores,
+                            &activeDestructors,    &activeStores,
+                            &activeLambdaStores,   &activeClosureResults,
+                            &activeDynamicCleanups};
+    for (std::size_t index = 0; index < active.size(); ++index)
+      active[index]->swap(other.first[index]);
+    activations.swap(other.second);
+  }
 
   // A summary that cuts off an activation entered before it began depends
   // on its enclosing call stack; one that only cuts off its own does not.
@@ -1441,8 +1484,8 @@ bool privateDynamicCleanup(HirClassInstanceId view, AnalysisContext &context) {
     return false;
   SummaryReads reads(context, true);
   const auto *selected = context.selections().recipes(*context.program, view);
-  bool admitted = selected != nullptr;
-  if (selected) {
+  bool admitted = selected && context.selections().hidePrivateCleanup(view);
+  if (admitted) {
     const auto &candidates = context.selections().concrete;
     const auto found = candidates.find(view);
     for (std::size_t index = 0; admitted && index < selected->size(); ++index) {
@@ -1462,8 +1505,11 @@ bool privateDynamicCleanup(HirClassInstanceId view, AnalysisContext &context) {
 // Whether a destructor writes only the object and its own storage.
 bool privateDestructor(HirDestructorInstanceId target,
                        AnalysisContext &context) {
-  if (context.program->packageDestructor(target))
-    return true; // The producer exports no other destructor.
+  if (const auto *record = context.program->packageDestructor(target)) {
+    // A package exports no other destructor.
+    const auto answers = mir_detail::BodyAnswers::read(*record);
+    return !answers || !answers->outside;
+  }
   if (const bool *cached = context.lookup(context.privateCleanups, target))
     return *cached;
   const auto *destructor = context.program->findDestructorInstance(target);
@@ -1514,8 +1560,12 @@ bool privateDestructor(HirDestructorInstanceId target,
 // Whether a constructor writes only the new object and its own storage.
 bool localConstructor(const MirConstructorInstance &constructor,
                       AnalysisContext &context) {
-  if (context.program->packageConstructor(constructor.id))
-    return true; // The producer exports no other constructor.
+  if (const auto *record =
+          context.program->packageConstructor(constructor.id)) {
+    // A package exports no other constructor.
+    const auto answers = mir_detail::BodyAnswers::read(*record);
+    return !answers || !answers->outside;
+  }
   if (const bool *cached =
           context.lookup(context.localConstructions, constructor.id))
     return *cached;
@@ -1746,7 +1796,7 @@ static bool computeHoldsNoBorrow(AnalysisContext &context,
         if (hidden) {
           if ((!usesClassInventory && !recordedSelection) ||
               std::ranges::any_of(*hidden, [](const auto &implementation) {
-                return !implementation.second;
+                return !implementation.second.borrowFree;
               }))
             return false;
           if (usesClassInventory)
@@ -2297,6 +2347,46 @@ bool holdsMutableBorrowReach(AnalysisContext &context,
 }
 
 using OuterTargets = AnalysisContext::OuterTargets;
+// Places that the record of an omitted body names.
+template <class Callable>
+OuterTargets
+recordedRoots(const Callable &callable,
+              const std::optional<std::vector<std::size_t>> &names) {
+  if (!names)
+    return std::nullopt;
+  std::vector<Root> roots;
+  for (const auto name : *names)
+    if (name == mir_detail::BodyAnswers::reach)
+      roots.push_back(callerReach);
+    else if (name & mir_detail::BodyAnswers::statics)
+      roots.push_back(
+          {MirPlaceRootKind::Symbol, name & ~mir_detail::BodyAnswers::statics});
+    else if (name & mir_detail::BodyAnswers::captures) {
+      if constexpr (std::is_same_v<Callable, MirLambdaInstance>) {
+        const auto index = name & ~mir_detail::BodyAnswers::captures;
+        if (index >= callable.captureSymbols.size())
+          return std::nullopt;
+        roots.push_back(
+            {MirPlaceRootKind::Symbol, callable.captureSymbols[index]});
+      } else {
+        return std::nullopt;
+      }
+    } else if (name == 0)
+      roots.push_back({MirPlaceRootKind::This, 0});
+    else if (name <= callable.parameterBindings.size())
+      roots.push_back(
+          {MirPlaceRootKind::Binding, callable.parameterBindings[name - 1]});
+    else
+      return std::nullopt;
+  std::ranges::sort(roots);
+  return roots;
+}
+template <class Callable>
+OuterTargets recordedTargets(const Callable &callable,
+                             const std::string &record) {
+  const auto answers = mir_detail::BodyAnswers::read(record);
+  return answers ? recordedRoots(callable, answers->targets) : std::nullopt;
+}
 OuterTargets outerTargets(const MirBody &body, AnalysisContext &context) {
   const auto flow =
       deriveFlow(body, context, false, {}, nullptr, FlowEffects::Complete);
@@ -2328,10 +2418,21 @@ OuterTargets cachedTargets(
   reads.remember(cache, id, result);
   return result;
 }
+OuterTargets lambdaCallTargets(const MirLambdaInstance *callee, HirLambdaId id,
+                               AnalysisContext &context) {
+  if (callee)
+    if (const auto *record = context.program->packageLambda(id))
+      return recordedTargets(*callee, *record);
+  return cachedTargets(callee, id, context.activeLambdaStores,
+                       context.lambdaTargets, context);
+}
 // A previous component's settled targets, else the cached derivation.
 OuterTargets functionCallTargets(const MirFunctionInstance *callee,
                                  HirFunctionInstanceId id,
                                  AnalysisContext &context) {
+  if (callee && context.program->checkedPackageDefinition(id))
+    return recordedTargets(*callee,
+                           context.program->checkedPackageRetention(id));
   if (id && id <= context.settledSummaries.size())
     if (const auto &settled = context.settledSummaries[id - 1].storeTargets)
       return *settled;
@@ -2363,6 +2464,11 @@ OuterTargets functionCallTargets(const MirFunctionInstance *callee,
 // with no loan of its own cannot be told apart, so it is never listed.
 std::vector<std::size_t> unkeptParameters(const MirFunctionInstance &function,
                                           AnalysisContext &context) {
+  if (context.program->checkedPackageDefinition(function.id)) {
+    const auto answers = mir_detail::BodyAnswers::read(
+        context.program->checkedPackageRetention(function.id));
+    return answers ? answers->unkept : std::vector<std::size_t>{};
+  }
   if (auto *shared = context.shared) {
     std::vector<std::size_t> result;
     {
@@ -2492,8 +2598,16 @@ std::optional<bool> closureResult(const MirLambdaInstance &lambda,
                                   HirLambdaId id, AnalysisContext &context) {
   if (lambda.capability != CallableInvocationCapability::Read ||
       lambda.returnType.kind == SemanticType::Reference ||
-      lambda.captureModes.size() != lambda.captureTypes.size() ||
-      !lambda.body.findBlock(lambda.body.entry))
+      lambda.captureModes.size() != lambda.captureTypes.size())
+    return std::nullopt;
+  if (const auto *record =
+          context.program ? context.program->packageLambda(id) : nullptr) {
+    const auto relays = mir_detail::recordPart(*record, "relays:");
+    return relays == "1"   ? std::optional(true)
+           : relays == "0" ? std::optional(false)
+                           : std::nullopt;
+  }
+  if (!lambda.body.findBlock(lambda.body.entry))
     return std::nullopt;
   if (const auto *cached = context.lookup(context.closureResults, id))
     return *cached;
@@ -2565,52 +2679,102 @@ std::optional<bool> closureResult(const MirLambdaInstance &lambda,
   reads.remember(context.closureResults, id, result);
   return result;
 }
-// Every destructor that cleanup of `recipe` may run, or nullopt.
-std::optional<std::vector<HirDestructorInstanceId>>
-cleanupDestructors(const MirDropType &recipe, AnalysisContext &context) {
+// Adds the views that `step` destroys. False if an owner does not name its.
+bool addDestroyedViews(const MirDropType &step, MirUsedViews &uses) {
+  bool known = true;
+  if (step.polymorphicCleanup) {
+    known = step.uniquePointeeClass.has_value();
+    if (known)
+      uses.destroys.insert(*step.uniquePointeeClass);
+  }
+  for (const auto &child : step.aggregate)
+    known &= addDestroyedViews(child, uses);
+  return known;
+}
+// Every destructor that cleanup of `recipe`, and of an implementation of each
+// of `views`, may run, or nullopt. Without what an owner of a view runs where
+// that is private whatever the owner holds: its caller sees nothing of it, and
+// it says nothing of what there is to hold.
+std::optional<MirCleanup> cleanupRuns(const MirDropType *recipe,
+                                      std::vector<HirClassInstanceId> views,
+                                      AnalysisContext &context) {
   // A polymorphic owner selects one complete object. Union the effects
   // of all possible selections, refusing to infer a bound from a partial set.
   const auto &program = *context.program;
+  const auto &selections = context.selections();
   std::set<HirClassInstanceId> visited;
-  const auto complete = [&](const auto &self, const MirDropType &step) -> bool {
-    if (step.polymorphicCleanup) {
-      if (!step.uniquePointeeClass)
-        return false;
-      const auto view = *step.uniquePointeeClass;
-      if (visited.insert(view).second) {
-        const auto &selections = context.selections();
-        const auto *choices = selections.recipes(program, view);
-        if (!choices || choices->empty())
-          return false;
-        const auto &owners = selections.concrete.at(view);
-        for (std::size_t i = 0; i < choices->size(); ++i) {
-          const auto &choice = (*choices)[i];
-          if (choice ? !self(self, *choice)
-                     : !passiveObject(
-                           program, program.findClassInstance(owners[i])->type))
-            return false;
-        }
-      }
-    }
-    return std::all_of(step.aggregate.begin(), step.aggregate.end(),
-                       [&](const auto &child) { return self(self, child); });
+  std::set<HirDestructorInstanceId> destructors;
+  MirCleanup result;
+  const auto runs = [&](const MirDropType &type) {
+    const auto targets = mirDropDestructorTargets(type);
+    destructors.insert(targets.begin(), targets.end());
+    MirUsedViews uses;
+    if (!addDestroyedViews(type, uses))
+      return false;
+    views.insert(views.end(), uses.destroys.begin(), uses.destroys.end());
+    return true;
   };
-  if (!complete(complete, recipe))
+  if (recipe && !runs(*recipe))
     return std::nullopt;
-  if (visited.empty())
-    return mirDropDestructorTargets(recipe);
-  return cleanupDestructorReach(program, context.selections(), recipe);
+  while (!views.empty()) {
+    const auto view = views.back();
+    views.pop_back();
+    if (privateDynamicCleanup(view, context) || !visited.insert(view).second)
+      continue;
+    const auto *choices = selections.recipes(program, view);
+    const auto *hidden = selections.hiddenCleanup(view);
+    if (!choices || (choices->empty() && !hidden))
+      return std::nullopt;
+    for (std::size_t i = 0; i < choices->size(); ++i)
+      if (const auto &choice = (*choices)[i];
+          choice
+              ? !runs(*choice)
+              : !passiveObject(
+                    program,
+                    program.findClassInstance(selections.concrete.at(view)[i])
+                        ->type))
+        return std::nullopt;
+    if (!hidden)
+      continue;
+    if (!hidden->known)
+      return std::nullopt;
+    destructors.insert(hidden->destructors.begin(), hidden->destructors.end());
+    result.omitted.insert(hidden->records.begin(), hidden->records.end());
+    views.insert(views.end(), hidden->views.begin(), hidden->views.end());
+  }
+  result.destructors.assign(destructors.begin(), destructors.end());
+  return result;
+}
+// Adds where a destructor that this program has no body of may leave a borrow.
+// False if that is unknown.
+bool recordedTargets(std::string_view record, std::vector<Root> &targets) {
+  const auto answers = mir_detail::BodyAnswers::read(record);
+  if (!answers || !answers->outside)
+    return true; // It is private.
+  if (!answers->targets)
+    return false;
+  for (const auto name : *answers->targets)
+    targets.push_back(name == mir_detail::BodyAnswers::reach
+                          ? callerReach
+                          : Root{MirPlaceRootKind::This, 0});
+  return true;
 }
 // Cleanup of `recipe`, as a set of targets its destructors see.
 OuterTargets cleanupTargets(const MirDropType &recipe,
                             AnalysisContext &context) {
-  const auto destructors = cleanupDestructors(recipe, context);
-  if (!destructors)
+  const auto cleanup = cleanupRuns(&recipe, {}, context);
+  if (!cleanup)
     return std::nullopt;
   std::vector<Root> targets;
-  for (const auto id : *destructors) {
-    if (context.program->packageDestructor(id))
-      continue; // The producer exports only private ones.
+  for (const auto record : cleanup->omitted)
+    if (!recordedTargets(record, targets))
+      return std::nullopt;
+  for (const auto id : cleanup->destructors) {
+    if (const auto *record = context.program->packageDestructor(id)) {
+      if (!recordedTargets(*record, targets))
+        return std::nullopt;
+      continue;
+    }
     const auto *destructor = context.program->findDestructorInstance(id);
     if (!destructor || destructor->definitionKind != MirDefinitionKind::Source)
       return std::nullopt;
@@ -3181,6 +3345,9 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         record(storage.symbol, &storage.type);
       for (const auto &storage : program->foreignStorageDeclarations())
         other.insert(storage.symbol);
+      for (const auto &storage : program->omittedStatics())
+        if (storage.text)
+          context.textStorage->insert(storage.symbol);
       for (const auto symbol : other)
         context.textStorage->erase(symbol);
       // Declared text from HIR, known before the storage places are lowered.
@@ -4160,9 +4327,12 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
         applyWrites(writes);
         if (modeled || symbolicSummary)
           return modeled;
-        auto targets =
-            cachedTargets(&target, target.id, context.activeConstructorStores,
-                          context.constructorTargets, context);
+        const auto *record = program->packageConstructor(target.id);
+        auto targets = record
+                           ? recordedTargets(target, *record)
+                           : cachedTargets(&target, target.id,
+                                           context.activeConstructorStores,
+                                           context.constructorTargets, context);
         // A base subobject's own stores need a complete summary.
         if (!targets || (object && std::find(targets->begin(), targets->end(),
                                              self) != targets->end()))
@@ -4766,8 +4936,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
             instruction.functionTarget) {
           const auto id = *instruction.functionTarget;
           const auto *callee = program->findFunctionInstance(id);
-          if (!program->checkedPackageDefinition(id) && call(callee) &&
-              callee->definitionKind == MirDefinitionKind::Source) {
+          if (callee && program->definedFunction(*callee) && call(callee)) {
             targets = functionCallTargets(callee, id, context);
             // A recursive call, while its group's targets are still being
             // derived, has not settled: it is unknown, not empty. Other
@@ -4782,8 +4951,7 @@ MirCarrierFlow deriveFlow(const MirBody &body, AnalysisContext &context,
           const auto id = *instruction.lambdaTarget;
           const auto *callee = program->findLambda(id);
           if (call(callee)) {
-            targets = cachedTargets(callee, id, context.activeLambdaStores,
-                                    context.lambdaTargets, context);
+            targets = lambdaCallTargets(callee, id, context);
             // A recursive closure call, while its targets are still being
             // derived, is unknown. Its receiver holds its captures: it lends
             // `mut` access through one that is a `mut` reference or holds
@@ -6907,12 +7075,14 @@ mir_detail::contextCleanupTypes(const MirProgram &program,
 namespace {
 template <class Callable>
 std::optional<std::string>
-retentionRecord(const Callable &function,
-                const MirRetainingStoreEffects &effects) {
+namedRetention(const Callable &function,
+               const MirRetainingStoreEffects &effects, bool statics) {
   bool named = true;
   const auto name = [&](Root root) {
     if (root.kind == MirPlaceRootKind::This && !root.packElement)
       return std::string("0");
+    if (statics && root.kind == MirPlaceRootKind::Symbol && !root.packElement)
+      return mir_detail::symbolMark + std::to_string(root.identity);
     const auto index =
         root.packElement || function.parameterBindings.size() !=
                                 function.parameterTypes.size()
@@ -6935,6 +7105,17 @@ retentionRecord(const Callable &function,
   return record == "complete" ? std::string() : record;
 }
 } // namespace
+
+std::optional<std::string>
+retentionRecord(const MirFunctionInstance &function,
+                const MirRetainingStoreEffects &effects, bool statics) {
+  return namedRetention(function, effects, statics);
+}
+std::optional<std::string>
+retentionRecord(const MirConstructorInstance &constructor,
+                const MirRetainingStoreEffects &effects, bool statics) {
+  return namedRetention(constructor, effects, statics);
+}
 
 std::optional<std::string>
 packageRetention(const MirProgram &program, const MirFunctionInstance &function,
@@ -7408,6 +7589,11 @@ MirRetainingStoreEffects importedEffects(const Callable &function,
   bool valid = true;
   const auto root = [&](std::istream &input) -> Root {
     std::size_t index = 0;
+    if (input.peek() == mir_detail::symbolMark) {
+      input.get();
+      valid = valid && bool(input >> index);
+      return {MirPlaceRootKind::Symbol, index};
+    }
     if (!(input >> index) || index > function.parameterBindings.size() ||
         (index == 0 && !hasReceiver(function))) {
       valid = false;
@@ -7430,7 +7616,8 @@ MirRetainingStoreEffects importedEffects(const Callable &function,
     // what each input may keep are the text contracts' records. That every
     // store is named is for KeptInputs.
     if (field == "n" || field.starts_with("t:") || field.starts_with("r:") ||
-        field.starts_with("k:") || field.starts_with("h:"))
+        field.starts_with("k:") || field.starts_with("h:") ||
+        field.starts_with("b:") || field.starts_with(mir_detail::ownedTextMark))
       continue;
     std::istringstream input(field);
     const auto first = root(input);
@@ -7441,6 +7628,9 @@ MirRetainingStoreEffects importedEffects(const Callable &function,
   }
   if (!valid)
     return {};
+  if (const auto answers = mir_detail::BodyAnswers::read(record))
+    result.returnedOriginsBesideOverrides =
+        recordedRoots(function, answers->returned);
   if (result.returnedOrigins)
     std::ranges::sort(*result.returnedOrigins);
   std::ranges::sort(result.effects);
@@ -7738,7 +7928,8 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
           if (instruction.kind == MirInstructionKind::Call &&
               instruction.lambdaTarget)
             if (const auto *lambda =
-                    context.program->findLambda(*instruction.lambdaTarget))
+                    context.program->findLambda(*instruction.lambdaTarget);
+                lambda && !context.program->packageLambda(lambda->id))
               self(self, lambda->body);
           if (instruction.constructorTarget)
             if (const auto *constructor =
@@ -7793,11 +7984,22 @@ void solveCallEffects(const MirBody &body, AnalysisContext &context,
     }
   }
 
+  // Every later query reads what a solve finds, so it does not see what the
+  // query that needed it is in the middle of. A destructor can call a function
+  // that destroys another such object. Solved while that destructor is active,
+  // the function would meet it, give up and stay unknown.
   struct ActiveSolve {
-    std::size_t &count;
-    explicit ActiveSolve(std::size_t &count) : count(++count) {}
-    ~ActiveSolve() { --count; }
-  } active(context.activeSolves);
+    AnalysisContext &context;
+    AnalysisContext::CallStack enclosing;
+    explicit ActiveSolve(AnalysisContext &context) : context(context) {
+      if (context.activeSolves++ == 0)
+        context.exchangeCallStack(enclosing);
+    }
+    ~ActiveSolve() {
+      if (--context.activeSolves == 0)
+        context.exchangeCallStack(enclosing);
+    }
+  } active(context);
   std::set<std::size_t> pending;
   for (const auto &[id, function] : functions)
     if (function)
@@ -8155,11 +8357,107 @@ MirCarrierFlow MirCarrierAnalysis::flow(const MirBody &body,
   return result;
 }
 
+namespace {
+// Follows `computeHoldsNoBorrow`, but stops at each view.
+void addHeldViews(AnalysisContext &context, const SemanticType &root,
+                  MirUsedViews &uses) {
+  // Worse implementations cannot change what already may hold a borrow.
+  bool usesClassInventory = false;
+  if (!holdsNoBorrow(context, root, true, true, &usesClassInventory))
+    return;
+  const auto &program = *context.program;
+  // Whether a derived object may stand in its place.
+  std::set<std::pair<const SemanticType *, bool>> visited;
+  std::vector<std::pair<const SemanticType *, bool>> pending{{&root, true}};
+  const auto add = [&](const SemanticType &type, bool inexact) {
+    if (visited.emplace(&type, inexact).second)
+      pending.emplace_back(&type, inexact);
+  };
+  while (!pending.empty()) {
+    const auto [type, inexact] = pending.back();
+    pending.pop_back();
+    if (isPassiveScalarValueType(*type))
+      continue;
+    if (type->kind == SemanticType::Lambda) {
+      if (const auto *closure = program.findLambdaForType(*type))
+        for (const auto &capture : closure->captureTypes)
+          add(capture, false);
+      continue;
+    }
+    if (type->kind == SemanticType::Enum) {
+      if (const auto *record = program.findPayloadEnum(*type))
+        for (const auto &variant : record->variants)
+          for (const auto &payload : variant.payloadTypes)
+            add(payload, false);
+      continue;
+    }
+    if (type->kind != SemanticType::Class) {
+      for (const auto &argument : type->arguments)
+        add(argument, type->kind != SemanticType::Array || inexact);
+      continue;
+    }
+    const auto *record =
+        findMirClassByType(program, *type, MirClassTypeMatch::First);
+    if (!record || record->compilerCapability ==
+                       CompilerCapabilityTypeKind::PolymorphicStorage)
+      continue;
+    if ((record->polymorphic || record->abstract) && inexact)
+      uses.holds.insert(record->id);
+    for (const auto &field : record->declaredFields)
+      add(field.type, false);
+    for (const auto &argument : type->arguments)
+      add(argument, true);
+    for (const auto *bases : {&record->bases, &record->structuralBases})
+      for (const auto &base : *bases)
+        if (const auto *parent = program.findClassInstance(base.instance))
+          add(parent->type, false);
+  }
+}
+
+} // namespace
+
+void MirCarrierAnalysis::usedViews(const SemanticType &type,
+                                   MirUsedViews &uses) {
+  auto &context = implementation->context;
+  const auto [known, fresh] = context.heldViews.try_emplace(type);
+  if (fresh)
+    addHeldViews(context, type, known->second);
+  uses.holds.insert(known->second.holds.begin(), known->second.holds.end());
+}
+
+MirViewCleanup MirCarrierAnalysis::viewCleanup(HirClassInstanceId view) {
+  auto &context = implementation->context;
+  const auto &program = *context.program;
+  MirViewCleanup result{.isPrivate = privateDynamicCleanup(view, context),
+                        .known = context.selections().complete};
+  const auto &concrete = context.selections().concrete;
+  if (const auto found = concrete.find(view); found != concrete.end())
+    for (const auto id : found->second) {
+      const auto &type = program.findClassInstance(id)->type;
+      const auto recipe = mirUniqueCleanupType(program, type);
+      if (!recipe) {
+        result.known &= passiveObject(program, type);
+        continue;
+      }
+      const auto targets = mirDropDestructorTargets(*recipe);
+      result.destructors.insert(result.destructors.end(), targets.begin(),
+                                targets.end());
+      MirUsedViews uses;
+      result.known &= addDestroyedViews(*recipe, uses);
+      result.views.merge(uses.destroys);
+    }
+  return result;
+}
+
+void MirCarrierAnalysis::usedViews(const MirDropType &recipe,
+                                   MirUsedViews &uses) {
+  (void)addDestroyedViews(recipe, uses);
+}
+
 std::optional<ApplicationInventory>
-applicationInventory(const SemanticModel &model, const SourceGraph &graph,
-                     const HirProgram &hir, const MirProgram &program,
-                     const PersistentInstanceIdentities &ids,
-                     InventoryProof proof) {
+applicationInventory(const SemanticModel &model, const HirProgram &hir,
+                     const MirProgram &program, InventoryProof proof,
+                     mir_detail::KeptInputs *kept) {
   const bool partial = omittedEntry(program);
   // A concrete implementation may itself contain a shared owner of another
   // view. The inventory includes that view and its hidden alternatives too.
@@ -8171,42 +8469,10 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
   if (!choices.complete)
     return std::nullopt;
   const auto shapes = applicationClassShapes(model, hir);
+  std::optional<MirCarrierAnalysis> carriers;
+  std::map<const MirBody *, MirCarrierFlow> flows;
+  std::optional<mir_detail::KeptInputs> own;
   ApplicationInventory result;
-  // The set of address-taken bodies is a whole-program input too; see
-  // indirectTargets. Admit only already known, dependency-defined lambda
-  // adapters in the edited fragment.
-  const auto *entry = graph.findUnit(graph.entryUnit());
-  if (!entry)
-    return std::nullopt;
-  for (const auto address : enumerateMirBodyAddresses(program)) {
-    const auto *body = findMirBody(program, address);
-    if (!body)
-      continue;
-    for (const auto &block : body->blocks)
-      for (const auto &inst : block.instructions) {
-        if (inst.tombstone)
-          continue;
-        if (!inst.functionPointerLambdaTarget)
-          continue;
-        const auto id = *inst.functionPointerLambdaTarget;
-        if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty())
-          return std::nullopt;
-        const auto *source = hir.lambdaInstances()[id - 1].source;
-        if (partial && (!source || source->bracket().generated ||
-                        source->bracket().expansion))
-          return std::nullopt;
-        // Indirect targets record the application's own lambdas by the
-        // function that defines them.
-        if (source &&
-            std::ranges::any_of(graph.sourceUnits(), [&](const auto &unit) {
-              return unit.role == SourceUnitRole::Application &&
-                     unit.packageIdentity == entry->packageIdentity &&
-                     unit.path.string() == source->bracket().source.text();
-            }))
-          continue;
-        result.pointerTargets.insert(ids.lambdas[id - 1]);
-      }
-  }
   for (const auto &view : program.classInstances()) {
     if (!view.abstract && !view.polymorphic)
       continue;
@@ -8224,112 +8490,39 @@ applicationInventory(const SemanticModel &model, const SourceGraph &graph,
         const auto *type = program.findClassInstance(id);
         if (!type)
           return std::nullopt;
-        entries.emplace(shapes[id - 1],
-                        holdsNoBorrow(context, type->type, false, true));
+        const auto recipe = mirUniqueCleanupType(program, type->type);
+        ImplementationFacts facts{
+            .borrowFree = holdsNoBorrow(context, type->type, false, true),
+            .privateCleanup = recipe ? privateCleanupEffects(*recipe, context)
+                                     : passiveObject(program, type->type)};
+        MirUsedViews uses;
+        if (facts.borrowFree)
+          addHeldViews(context, type->type, uses);
+        if (recipe)
+          (void)addDestroyedViews(*recipe, uses);
+        for (const auto &[ids, names] :
+             {std::pair(&uses.holds, &facts.holds),
+              std::pair(&uses.destroys, &facts.destroys)})
+          for (const auto used : *ids) {
+            if (!used || used > shapes.size() || shapes[used - 1].empty())
+              return std::nullopt;
+            names->insert(shapes[used - 1]);
+          }
+        entries.insert_or_assign(shapes[id - 1], std::move(facts));
       }
-  }
-  return result;
-}
-
-std::optional<IndirectTargets>
-indirectTargets(const SourceGraph &graph, const HirProgram &hir,
-                const MirProgram &program,
-                const PersistentInstanceIdentities &ids) {
-  IndirectTargets result;
-  const auto *entry = graph.findUnit(graph.entryUnit());
-  if (!entry)
-    return std::nullopt;
-  // The application function whose body defines a lambda: an edit replaces
-  // the lambda with it.
-  const auto owner =
-      [&](const HirLambda &lambda) -> std::optional<std::string> {
-    if (!lambda.source)
-      return std::nullopt;
-    const auto &bracket = lambda.source->bracket();
-    const auto path = bracket.source.text();
-    if (std::ranges::none_of(graph.sourceUnits(), [&](const auto &unit) {
-          return unit.role == SourceUnitRole::Application &&
-                 unit.packageIdentity == entry->packageIdentity &&
-                 unit.path.string() == path;
-        }))
-      return std::string();
-    const FunctionDecl *best = nullptr;
-    for (const auto &row : hir.functionInstances()) {
-      if (!row.source || !row.source->body())
-        continue;
-      const auto &extent = row.source->body()->extent();
-      if (extent && extent->source == path &&
-          extent->start <= bracket.position && bracket.position < extent->end &&
-          (!best || extent->start > best->body()->extent()->start))
-        best = row.source;
-    }
-    if (!best)
-      return std::nullopt;
-    return std::string(best->name().source.text()) + ":" +
-           std::to_string(best->name().position);
-  };
-  const auto function = [&](HirFunctionInstanceId id,
-                            std::set<std::string> &into) {
-    if (!id || id > ids.functions.size() || ids.functions[id - 1].empty())
-      return false;
-    into.insert(ids.functions[id - 1]);
-    return true;
-  };
-  const auto lambda = [&](HirLambdaId id) {
-    if (!id || id > ids.lambdas.size() || ids.lambdas[id - 1].empty() ||
-        id > hir.lambdaInstances().size())
-      return false;
-    const auto defined = owner(hir.lambdaInstances()[id - 1]);
-    if (!defined)
-      return false;
-    if (defined->empty()) {
-      result.pointerLambdas.insert(ids.lambdas[id - 1]);
-    } else {
-      result.lambdaOwners[*defined];
-      result.ownedLambdas[*defined].push_back(id);
-    }
-    return true;
-  };
-  // An edited program cannot analyse an indirect call while a recorded
-  // target has no instance in it.
-  const bool incomplete = program.assumedPointerTargets().incomplete;
-  for (const auto address : enumerateMirBodyAddresses(program)) {
-    const auto *body = findMirBody(program, address);
-    if (!body)
+    if (privateDynamicCleanup(view.id, context))
       continue;
-    for (const auto &block : body->blocks)
-      for (const auto &inst : block.instructions) {
-        if (inst.tombstone)
-          continue;
-        if (inst.intrinsic == IntrinsicKind::FunctionPointerInvoke) {
-          if (incomplete)
-            return std::nullopt;
-        }
-        if (inst.functionPointerFunctionTarget &&
-            !function(*inst.functionPointerFunctionTarget,
-                      result.pointerFunctions))
-          return std::nullopt;
-        if (const auto target = inst.functionPointerLambdaTarget) {
-          if (!lambda(*target))
-            return std::nullopt;
-          result.addressTakenLambdas.insert(ids.lambdas[*target - 1]);
-        }
-        if (inst.nativeCallbackAdapter) {
-          const auto *callback =
-              program.findNativeCallbackAdapter(*inst.nativeCallbackAdapter);
-          if (!callback || !function(callback->target, result.adapterFunctions))
-            return std::nullopt;
-        }
-        if (inst.threadTaskAdapter) {
-          const auto *task =
-              program.findThreadTaskAdapter(*inst.threadTaskAdapter);
-          if (!task ||
-              (task->functionTarget &&
-               !function(*task->functionTarget, result.adapterFunctions)) ||
-              (task->lambdaTarget && !lambda(*task->lambdaTarget)))
-            return std::nullopt;
-        }
-      }
+    if (!kept) {
+      carriers.emplace(program);
+      kept = &own.emplace(program, *carriers,
+                          [&](const MirBody &body) -> const auto & {
+                            const auto [flow, fresh] = flows.try_emplace(&body);
+                            if (fresh)
+                              flow->second = carriers->flow(body);
+                            return flow->second;
+                          });
+    }
+    result.cleanups.emplace(shapes[view.id - 1], kept->cleanupRecord(view.id));
   }
   return result;
 }
@@ -8421,8 +8614,7 @@ std::optional<std::vector<MirCarrierRoot>>
 MirCarrierAnalysis::functionTargets(HirFunctionInstanceId id) {
   auto &context = implementation->context;
   const auto *function = context.program->findFunctionInstance(id);
-  if (!function || context.program->checkedPackageDefinition(id) ||
-      function->definitionKind != MirDefinitionKind::Source)
+  if (!function || !context.program->definedFunction(*function))
     return std::nullopt;
   solveCallEffects(function->body, context, function);
   return functionCallTargets(function, id, context);
@@ -8434,6 +8626,8 @@ MirCarrierAnalysis::constructorTargets(HirConstructorInstanceId id) {
   const auto *constructor = context.program->findConstructorInstance(id);
   if (!constructor)
     return std::nullopt;
+  if (const auto *record = context.program->packageConstructor(id))
+    return recordedTargets(*constructor, *record);
   solveCallEffects(constructor->body, context);
   return cachedTargets(constructor, id, context.activeConstructorStores,
                        context.constructorTargets, context);
@@ -8446,8 +8640,7 @@ MirCarrierAnalysis::lambdaTargets(HirLambdaId id) {
   if (!lambda)
     return std::nullopt;
   solveCallEffects(lambda->body, context);
-  return cachedTargets(lambda, id, context.activeLambdaStores,
-                       context.lambdaTargets, context);
+  return lambdaCallTargets(lambda, id, context);
 }
 
 std::optional<bool> MirCarrierAnalysis::closureRelays(HirLambdaId id) {
@@ -8463,16 +8656,20 @@ std::vector<std::size_t>
 MirCarrierAnalysis::unkeptParameters(HirFunctionInstanceId id) {
   auto &context = implementation->context;
   const auto *function = context.program->findFunctionInstance(id);
-  if (!function || context.program->checkedPackageDefinition(id) ||
-      function->definitionKind != MirDefinitionKind::Source)
+  if (!function || !context.program->definedFunction(*function))
     return {};
   solveCallEffects(function->body, context, function);
   return lang::unkeptParameters(*function, context);
 }
 
-std::optional<std::vector<HirDestructorInstanceId>>
-MirCarrierAnalysis::cleanupDestructors(const MirDropType &recipe) {
-  return lang::cleanupDestructors(recipe, implementation->context);
+std::optional<MirCleanup>
+MirCarrierAnalysis::cleanupRuns(const MirDropType &recipe) {
+  return lang::cleanupRuns(&recipe, {}, implementation->context);
+}
+
+std::optional<MirCleanup>
+MirCarrierAnalysis::cleanupRuns(HirClassInstanceId view) {
+  return lang::cleanupRuns(nullptr, {view}, implementation->context);
 }
 
 MirOuterStores
@@ -8508,6 +8705,17 @@ bool MirCarrierAnalysis::packageDestructor(HirDestructorInstanceId id) {
     return false;
   solveCallEffects(destructor->body, context);
   return privateDestructor(id, context);
+}
+
+std::optional<std::vector<MirCarrierRoot>>
+MirCarrierAnalysis::destructorTargets(HirDestructorInstanceId id) {
+  auto &context = implementation->context;
+  const auto *destructor = context.program->findDestructorInstance(id);
+  if (!destructor || destructor->definitionKind != MirDefinitionKind::Source)
+    return std::nullopt;
+  solveCallEffects(destructor->body, context);
+  return cachedTargets(destructor, id, context.activeDestructors,
+                       context.destructorTargets, context);
 }
 
 bool mirSelfOriginLoan(const MirBody &body, const MirLoan &loan) {

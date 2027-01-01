@@ -1,0 +1,27 @@
+export module kit;
+
+export namespace kit {
+int scale() { return 10; }
+
+class Box<T> {
+  T value;
+  int count;
+
+public:
+  Box(T value, int count = scale()) : value(value), count(count) {}
+  int total(int extra = scale() + 1) { return this.count + extra; }
+  int through<F>(F change, bool twice = false) {
+    int once = change(this.count);
+    if (twice) return change(once);
+    return once;
+  }
+};
+
+class Plain {
+  int size;
+
+public:
+  Plain(int size, int more = 4) : size(size + more) {}
+  int get(int extra = 2) { return this.size + extra; }
+};
+}

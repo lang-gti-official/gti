@@ -1,0 +1,58 @@
+// The lambdas of an edited function that the edit left alone are not done again, wherever it moves them.
+env GTI_EDIT_COMPARE=1
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run
+stdout: 881 8 22 1 6 8
+// One that fails reports the line that it is on now.
+$ python3 edit.py src/main.gti "int from = 8;" "int unused = 0;@@  int from = 9;"
+$ gti run --verbose
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "fails(2));" "fails(0));"
+$ python3 edit.py src/main.gti "divide(from, value) + from / value;" "from / value;"
+$ gti run --verbose
+? 70
+stderr: redid 3 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+stderr: src/main.gti:51: runtime error[GTI-R0002]
+$ python3 edit.py src/main.gti "int unused = 0;" "// Two lines@@  // here."
+$ gti run --verbose
+? 70
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+stderr: src/main.gti:52: runtime error[GTI-R0002]
+$ gti run --no-cache
+? 70
+stderr: src/main.gti:52: runtime error[GTI-R0002]
+// Of two that are the same, either.
+$ python3 edit.py src/main.gti "fails(0));" "fails(2));"
+$ python3 edit.py src/main.gti "int one = apply([](int value) -> int { return value + 5; });" "int one = 7;"
+$ gti run --verbose
+stdout: 871 8 22 1 6 4
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// One with another in it.
+$ python3 edit.py src/main.gti "return outer(2) + 1;" "return outer(2) + 2;"
+$ gti run --verbose
+stdout: 871 9 22 1 6 4
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "return value + more;" "return value - more;"
+$ gti run --verbose
+stderr: redid 3 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// Those that a macro is in, or that are in a macro's argument, a thread's, and one that is called through a pointer.
+$ python3 edit.py src/main.gti "return run(first) + both;" "return run(first) + both + 1;"
+$ python3 edit.py src/main.gti "int code = 1;" "int code = 2;"
+$ python3 edit.py src/main.gti "int from = 2;" "int from = 3;"
+$ gti run --verbose
+stdout: 23 2 7 4
+stderr: redid 3 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build

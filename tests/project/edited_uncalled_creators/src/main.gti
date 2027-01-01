@@ -1,0 +1,24 @@
+import std.memory;
+
+interface Slot { int kind(); };
+interface Inner { int kind(); };
+struct Pure : public Inner {
+  Pure() = default;
+  int kind() override { return 1; }
+};
+struct Plain : public Slot {
+  mut std::shared_ptr<Inner> nested{};
+  Plain() = default;
+  int kind() override { return 3; }
+};
+// Only this creates an `Inner`, and nothing calls it.
+int make_pure() {
+  auto inner = std::upcast_unique<Inner, Pure>(std::make_unique<Pure>());
+  return inner->kind();
+}
+int use(mut Slot& slot) { return slot.kind(); }
+int helper(int value) { return value + 1; }
+int main() {
+  mut Plain plain{};
+  return use(plain) + helper(0);
+}

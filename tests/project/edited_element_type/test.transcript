@@ -1,0 +1,10 @@
+// A container of another element type uses the library's own code for it, as a
+// whole build does.
+env GTI_EDIT_COMPARE=1
+$ gti build
+$ python3 edit.py src/shapes.gti "    Box made = {.width = at};@@    all.push_back(made);" "    all.push_back(at);"
+$ python3 edit.py src/shapes.gti "std::vector<Box> all" "std::vector<int> all"
+$ python3 edit.py src/shapes.gti "box.width" "box"
+$ gti run --verbose
+stdout: 6
+!stderr: compiled every function

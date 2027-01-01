@@ -1,0 +1,6 @@
+export module other;
+import "library.gti";
+export int other() {
+  auto shown = []() { return view! { <p class="px-4">Café ·</p> }; };
+  return shown() - 3;
+}

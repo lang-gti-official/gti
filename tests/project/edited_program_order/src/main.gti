@@ -1,0 +1,50 @@
+import std.io;
+import std.vector;
+
+// What runs before `main` can only use storage that is initialized by then,
+// also in what an edited function calls and is not checked again.
+int first = 9;
+int readFirst() { return first; }
+int inner() { return 7; }
+int outer() { return inner(); }
+
+struct Table {
+  int rows;
+  Table(int wanted) : rows(wanted + 1) {}
+  int count() { return late(); }
+};
+struct Bad {
+  int x;
+  Bad() : x(late()) {}
+};
+struct Gone {
+  int x;
+  Gone() : x(1) {}
+  ~Gone() { std::println(late()); }
+};
+int unreached() {
+  return 1;
+  return late();
+}
+int size(int wanted) {
+  auto read = []() -> int { return late(); };
+  auto one = []() -> int { return 1; };
+  if (wanted > 100) return one();
+  return wanted;
+}
+int start = size(4) + outer();
+int later = start + 1;
+int late() { return later; }
+int middle() { return late(); }
+int pushed() {
+  mut std::vector<int> all{};
+  all.push_back(3);
+  return int(all.size());
+}
+
+int main() {
+  { Gone gone{}; }
+  std::println(start + middle() + Table(1).count() + Bad().x + unreached());
+  std::println(outer() + readFirst() + Table(1).rows + pushed());
+  return 0;
+}

@@ -1,4 +1,5 @@
 // Reusing a receiver projection and a two-supplier result still protects both possible owners.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ gti run --verbose
 stderr: imported 2 checked package instances before body lowering
 $ cp escape.gti src/main.gti

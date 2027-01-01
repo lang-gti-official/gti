@@ -1,0 +1,57 @@
+// The lambdas of an edited function are done again where what they capture, or what they rely on, changed.
+env GTI_EDIT_COMPARE=1
+env GTI_REDONE_FUNCTIONS=redone.tsv
+$ gti run
+stdout: 8 7 26 1
+$ python3 edit.py src/main.gti "int count = 4;" "int64_t count = 5;"
+$ gti run --verbose
+stdout: 10 7 26 1
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: yes lambda in captures: what it captures changed
+// Text that something owns instead of text that nothing does. Whether `main`
+// relies on a fact that changes depends on how the library was compiled.
+$ python3 edit.py src/main.gti "word = \"abc\"" "word = owned.view()"
+$ gti run --verbose
+stdout: 10 8 26 1
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: yes lambda in text: what it captures changed
+// One that reads the number of its line, before and after that changes.
+$ python3 edit.py src/main.gti "return line() + offset;" "return line() + offset + 100;"
+$ gti run --verbose
+stdout: 10 8 126 1
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "int offset = 0;" "// Here too.@@  int offset = 0;"
+$ gti run --verbose
+stdout: 10 8 127 1
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: yes lambda in lines: the line number that it reads changed
+// One that calls a function that can now fail.
+$ python3 edit.py src/main.gti "int base = 1;" "int base = 2;"
+$ python3 edit.py src/main.gti "{ return value; }" "{ return divide(value, 1); }"
+$ gti run --verbose
+stdout: 10 8 127 2
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 show.py redone.tsv
+? 0
+stdout: yes lambda in calls: what 'helper' does changed
+// Other locals of the function mean nothing in it.
+$ python3 edit.py src/main.gti "int base = 2;" "int base = 2;@@  int limit = 3;"
+$ gti run --verbose
+stdout: 10 8 127 2
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build

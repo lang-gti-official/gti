@@ -316,7 +316,7 @@ MIR_LABELED_RECORD(MirCAbiRecordFieldLayout, MIR_CABI_RECORD_FIELD_LAYOUT_MEMBER
 MIR_RECEIPT_FIELDS(MirCAbiRecordLayout, sizeBytes, abiAlignmentBytes, fields)
 MIR_RECEIPT_FIELDS(MirCallableForwarding, parameterIndex, functionTarget)
 MIR_RECEIPT_FIELDS(MirCallableParameter, parameterIndex, callableType, access,
-                   boundary, ownedTransport, signatures, forwardings)
+                   boundary, ownedTransport, signatures, forwardings, once)
 MIR_RECEIPT_FIELDS(MirCallableSignature, returnType, parameterTypes,
                    requiredCapability, selectedCapability, functionTarget,
                    lambdaTarget, nativeCalleeType)
@@ -415,7 +415,8 @@ MIR_RECEIPT_FIELDS(MirHostedStartupSourceAnchor, sourceUnit, start, end, line)
 MIR_LABELED_RECORD(MirIntegralEnum, MIR_INTEGRAL_ENUM_MEMBERS)
 #undef MIR_INTEGRAL_ENUM_MEMBERS
 #define MIR_LAMBDA_INSTANCE_MEMBERS(idOf) \
-  id, idOf(HostLambda, declaration), type, returnType, parameterTypes, parameterBindings, \
+  id, definitionKind, importedMayRaise, \
+      idOf(HostLambda, declaration), type, returnType, parameterTypes, parameterBindings, \
       captureTypes, captureModes, capability, idOf(Symbol, captureSymbols), \
       captureRequiresActiveCleanup, lifecycleBoundBorrowCarrier, \
       returnBorrowOrigin, returnBorrowParameter, returnBorrowAccess, \

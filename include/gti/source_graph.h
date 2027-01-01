@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gti/compiled_interface_names.h"
+#include "gti/implementation_facts.h"
 #include "gti/macro_inputs.h"
 #include "gti/region_relations.h"
 #include "gti/source_owner.h"
@@ -27,10 +28,13 @@
 #include <vector>
 
 namespace lang {
+struct ApplicationLambdas;
+struct LambdaNames;
 
 class SourceOwnerRegistry;
 struct CompiledTemplateModule;
 struct ApplicationDemandGraph;
+struct ApplicationInstanceRequests;
 
 using SourceUnitId = std::size_t;
 using ModuleId = std::size_t;
@@ -136,6 +140,46 @@ struct CheckedPackageFunction {
 };
 using CheckedPackageFunctions = std::map<std::size_t, CheckedPackageFunction>;
 
+// A body that the application's last build checked, by the position of its
+// name. Its signature states everything else that a caller takes from it.
+struct CheckedBody {
+  // Whether the rest says all that the check found. Otherwise what needs the
+  // body checks it again.
+  bool complete = true;
+  // The parameter that every return moves out, if there is one.
+  std::optional<std::size_t> movedParameter;
+  bool requiresCThreadRuntime = false;
+  // Whether it works on syntax, so that only a macro can run it.
+  bool proceduralOnly = false;
+  // The parameters whose text the result holds, and its fields that do.
+  std::vector<std::pair<std::size_t, std::string>> publishedText;
+  // What it does with the callables that it is given, if its declaration does
+  // not say. See `writeCallables`.
+  std::vector<std::string> callables;
+
+  friend bool operator==(const CheckedBody &, const CheckedBody &) = default;
+};
+using CheckedBodies = std::map<std::size_t, CheckedBody>;
+
+// A static or thread-local variable that a function declares for itself. What
+// uses it names it, also where the function's body is not checked again.
+struct DeclaredStatic {
+  std::size_t start = 0;
+  std::size_t end = 0;
+  int line = 0;
+  std::string name;
+  std::string qualifiedName;
+  // The function whose body declares it, or nothing.
+  std::string function;
+  bool threadLocal = false;
+  bool text = false;
+  // The program storage that initializing it uses, for a thread-local one.
+  std::set<std::string> initializer;
+
+  friend bool operator==(const DeclaredStatic &,
+                         const DeclaredStatic &) = default;
+};
+
 // An index into one locally verified object. A symbol addresses both a
 // concrete instance and its portable call contract within this package.
 struct CheckedPackageEntries {
@@ -152,34 +196,62 @@ struct CheckedPackageEntries {
   // and name position) are compiled again.
   bool application = false;
   std::map<std::string, std::string> definitions;
-  // Its functions that cannot fail. The code that is kept calls them that way,
-  // so a package's copy, whose callers must check for a failure, cannot stand
-  // in for one.
+  // Instead of `storage`, each part of it that one of the application's
+  // functions uses, as ApplicationStorageNames writes it.
+  std::map<std::string, std::set<std::string>> accesses;
+  // By where it is, what each body that is not generic uses of it, itself or in
+  // what it calls. One that is not here is edited, or was not compiled.
+  std::map<std::pair<std::string, std::size_t>, std::set<std::string>>
+      storageAt;
+  // Those of `symbols` that cannot fail. The code that is kept calls them that
+  // way, so a package's copy, whose callers must check for a failure, cannot
+  // stand in for one.
   std::set<std::string> unfailing;
+  // The parameters that an application function calls at most once.
+  std::map<std::string, std::set<std::size_t>> once;
   // For an application's previous build: each dynamic view's implementations
   // by persistent class shape, true when the implementation cannot carry a
   // checked borrow (see ApplicationInventory). An edited program that omits
   // the code creating one still assumes it.
-  std::map<std::string, std::map<std::string, bool>> implementations;
+  std::map<std::string, ImplementationSet> implementations;
+  // Whether the previous build recorded them.
+  bool inventoryKnown = false;
+  // What destroying each view runs: destructors by persistent identity, with
+  // what they do unless a package has them, and the views that the
+  // implementations destroy in turn.
+  struct ViewCleanup {
+    // Whether that is all.
+    bool known = true;
+    std::map<std::string, std::string> destructors;
+    std::set<std::string> views;
+  };
+  std::map<std::string, ViewCleanup> viewCleanups;
   // Diagnostic-only class demands remain distinct from executable targets.
   // A demand graph must authenticate them before an edit can rely on them.
-  std::map<std::string, std::map<std::string, bool>> diagnosticImplementations;
+  std::map<std::string, ImplementationSet> diagnosticImplementations;
   // An absent inventory is unknown, distinct from a checked empty one.
   bool diagnosticInventoryKnown = false;
   // A separate diagnostic HIR contained bodies omitted from executable MIR.
   bool diagnosticSuffixPresent = false;
   std::shared_ptr<const ApplicationDemandGraph> applicationDemands;
-  // The functions whose address the previous build takes, by persistent
-  // identity. An edited program that omits where it is taken still assumes
-  // an indirect call may reach each.
-  std::set<std::string> pointerFunctions;
-  std::set<std::string> addressTakenLambdas;
-  // Conditional on checking all replacements in the recorded call closure.
-  bool pointerLambdasStorageFree = false;
-  // The authenticated edit changed only existing function bodies; every
-  // producer program and diagnostic declaration root still exists.
-  bool applicationRootsStable = false;
+  // The functions and lambdas whose address the previous build takes in code
+  // that an edited program omits, by kind and persistent identity, and the
+  // storage that each uses.
+  std::map<std::pair<unsigned, std::string>, std::set<std::string>>
+      pointerTargets;
+  std::shared_ptr<const LambdaNames> lambdaNames;
+  // Those of the edited functions that no edit has changed.
+  std::shared_ptr<const ApplicationLambdas> lambdas;
   std::set<std::pair<std::string, std::size_t>> edited;
+  // Those of instances, and of bodies that `edited` cannot name.
+  std::shared_ptr<const ApplicationInstanceRequests> requested;
+  // By file, what the previous build checked and no edit has changed since.
+  std::map<std::string, std::shared_ptr<const CheckedBodies>> bodies;
+  // By file, those of the functions that no edit has changed since.
+  std::map<std::string, std::vector<DeclaredStatic>> statics;
+  // The previous build's program starts C threads, maybe in a body that an
+  // edited program omits.
+  bool startsThreads = false;
   std::map<std::string, std::shared_ptr<const CheckedPackageFunctions>> checked;
 };
 struct SourceUnit {
@@ -255,12 +327,22 @@ struct SourceUnit {
   // A previous build of this application verified every body in this unit,
   // except the functions edited since.
   bool recordedBodies = false;
+  // A library that this program links was built from these sources.
+  bool prebuilt = false;
   std::vector<std::shared_ptr<const CheckedPackageEntries>> packageEntries;
   std::shared_ptr<const CheckedPackageFunctions> checkedFunctions;
   std::shared_ptr<const CheckedPackageTypes> checkedTypes;
+  // The bodies of this unit that the last build of this application checked
+  // and nothing has changed since.
+  std::shared_ptr<const CheckedBodies> recordedChecks;
+  std::vector<DeclaredStatic> recordedStatics;
   // Sorted function-name byte offsets in the admitted, generated facade.
   CompiledDeclarationFacts compiledDeclarations;
   std::vector<EmbeddedFile> embeddedFiles;
+  // Which of the embedded files the storage of this name is for. Unlike the
+  // name, this stays when the code that embeds them moves.
+  [[nodiscard]] std::optional<std::size_t>
+  embeddedStorage(std::string_view name) const;
   std::shared_ptr<const CompiledTemplateModule> compiledTemplate;
   // Strong identity of this unit's admitted syntax before its tokens are
   // consumed. Set only for a build that can restore staged macro programs.
@@ -320,6 +402,11 @@ public:
   [[nodiscard]] const SourceUnit *findUnit(SourceUnitId id) const;
   [[nodiscard]] SourceUnitId sourceUnitForPath(std::string_view path) const;
   [[nodiscard]] bool isCompilerTrusted(SourceUnitId id) const;
+  // Whether someone building this program can edit the unit: it belongs to the
+  // program's own package, or to another one that is a folder on this machine.
+  // A library that was built from the unit has to be built again first.
+  [[nodiscard]] bool isEditable(const SourceUnit &unit) const;
+  void markPrebuilt(SourceUnitId id);
   [[nodiscard]] bool isVisible(SourceUnitId requester,
                                SourceUnitId declaration) const;
   // Only direct imports in the written prefix participate. Re-exported
@@ -350,6 +437,22 @@ public:
   // Binds every unit's unedited functions to the previous build's.
   void attachApplicationEntries(std::shared_ptr<const CheckedPackageEntries>);
   void clearVerifiedPackageBodies(bool keepToolchainEntries = false);
+  // What an edited program calls its lambdas.
+  void setLambdaNames(std::shared_ptr<const LambdaNames> names) {
+    keptLambdaNames = std::move(names);
+  }
+  [[nodiscard]] const std::shared_ptr<const LambdaNames> &lambdaNames() const {
+    return keptLambdaNames;
+  }
+  // Those that an edited program need not check again. Null if there are none.
+  [[nodiscard]] const std::shared_ptr<const ApplicationLambdas> &
+  checkedLambdas() const {
+    return keptLambdas;
+  }
+  // The application's own previous build, if an edit of it is checked.
+  [[nodiscard]] const CheckedPackageEntries *recordedApplication() const {
+    return recorded.get();
+  }
   void attachCompiledTemplate(SourceUnitId,
                               std::shared_ptr<const CompiledTemplateModule>);
 
@@ -391,6 +494,9 @@ private:
   std::vector<SourceImport> sourceImports;
   std::shared_ptr<const SourceOwnerRegistry> owners;
   std::shared_ptr<MacroInputSnapshot> macroInputSnapshot;
+  std::shared_ptr<const LambdaNames> keptLambdaNames;
+  std::shared_ptr<const ApplicationLambdas> keptLambdas;
+  std::shared_ptr<const CheckedPackageEntries> recorded;
   std::vector<SourceDependency> dependencies;
   // Indices remain valid when dependency storage grows or the graph is copied.
   std::vector<std::vector<std::size_t>> edgesBySource;

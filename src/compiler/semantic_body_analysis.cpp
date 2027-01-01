@@ -1,3 +1,5 @@
+#include "gti/application_functions.h"
+#include "gti/instance_requests.h"
 #include "semantic_analyzer_impl.h"
 
 #include <cstdio>
@@ -17,6 +19,25 @@ bool validTestCaseLabel(std::string_view label) {
 }
 
 namespace {
+// Whether checking a body added nothing to what its declaration states, but
+// for what a CheckedBody records.
+[[nodiscard]] bool sameDeclaredFacts(const FunctionInfo &declared,
+                                     const FunctionInfo &checked) {
+  const auto facts = [](const FunctionInfo &function) {
+    return std::tie(
+        function.returnType, function.parameterTypes,
+        function.rawBorrowContracts, function.returnedTextReference,
+        function.dependentTextReturn, function.returnBorrowOrigin,
+        function.explicitReturnBorrowOrigin, function.returnBorrowParameter,
+        function.returnBorrowAccess, function.returnBorrowParameters,
+        function.returnBorrowFields, function.completeReturnBorrow,
+        function.returnBorrowPlace, function.restoresReferenceResult,
+        function.restoredBorrowFields, function.ownedPointeeProjection);
+  };
+  return facts(declared) == facts(checked) && !declared.taskInputs &&
+         !checked.taskInputs;
+}
+
 struct SyntaxTypeScope {
   bool &flag;
   bool saved;
@@ -127,6 +148,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   reflectedMethodTargets.clear();
   macroLookup.clear();
   macroLookupBase = nullptr;
+  declarationNames.reset();
   macroExpansionDepth = 0;
   macroExpandedBodies = 0;
   macroActiveBodies.clear();
@@ -167,6 +189,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   instanceValueSubstitution.clear();
   nextLambdaId = 1;
   requestSession.sourceLambdaIdentities.clear();
+  requestSession.keptClosures.clear();
   requestSession.instanceLambdaCalls.reset();
   requestSession.specializedLambdaCalls.reset();
   nextPlaceSelectionId = 1;
@@ -196,6 +219,7 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   requestSession.unionStates.clear();
   resumeDeclarations.clear();
   requestSession.bodyContext = std::make_shared<BodyContext>(this);
+  requestSession.bodyContext->requireConstructors(requiredConstructorBodies);
   registrationFloor = {};
   stagedWorker = {};
   primitiveRequirementProofs.clear();
@@ -264,10 +288,12 @@ auto SemanticVisitor::Impl::resetRequestState(const Program *program) -> void {
   requestSession.stagedConstants = std::make_shared<StagedConstantResults>();
   requestSession.stagedConstants->enabled = reuseConstantEvaluations;
   requestSession.stagedConstants->instances = constantInstances;
+  requestSession.stagedConstants->uses = constantUses;
   requestSession.stagedConstants->proceduralBodyJobs = proceduralBodyJobs;
   requestSession.stagedConstants->proceduralVerificationCache =
       proceduralVerificationCache;
   requestSession.cThreadCallUses.clear();
+  requestSession.keptThreadLambdas = 0;
   requestSession.rawBorrowCallUses.clear();
   requestSession.rawResultQueries.reset();
   requestSession.openReanalyses.reset();
@@ -339,6 +365,8 @@ auto SemanticVisitor::Impl::check(const Program &program) -> bool {
   if (capturedMemberQuery())
     return false;
   const auto finalizationStart = std::chrono::steady_clock::now();
+  bindRecordedCallables();
+  declareRecordedStatics();
   discoverOwnedCallableContracts();
   semanticModel.finalizeCallableForwardings();
   finalizeOwnerlessTextContracts();
@@ -692,38 +720,10 @@ auto SemanticVisitor::Impl::attachTokenDocumentation(SymbolId symbol,
   }
 }
 
-auto SemanticVisitor::Impl::analyzeFunctionInstance(
-    FunctionId functionId, const std::vector<SemanticType> &classTypeArguments,
-    const std::vector<CompileTimeValue> &classValueArguments,
-    const std::vector<SemanticType> &functionTypeArguments,
-    const std::vector<CompileTimeValue> &functionValueArguments)
-    -> SemanticInstanceAnalysis {
-  recordInstanceWork(WorkKind::SemanticFunctionInstance);
-  InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Function,
-                                      .declaration = functionId,
-                                      .classTypes = classTypeArguments,
-                                      .classValues = classValueArguments,
-                                      .types = functionTypeArguments,
-                                      .values = functionValueArguments});
-  const FunctionInfo *function = scope.baseModel.findFunction(functionId);
-  if (function == nullptr || function->declaration == nullptr) {
-    return scope.finish();
-  }
-
-  prepareInstanceAnalysis();
-  instanceAnalysisActive = true;
-  instanceBaseModel = &scope.baseModel;
-  if (!prepareInstanceContext(*function, classTypeArguments,
-                              classValueArguments, functionTypeArguments,
-                              functionValueArguments)) {
-    return scope.finish();
-  }
-  const bool ownerRejected =
-      function->ownerClass != 0 &&
-      concreteClassAssertionsFail(function->ownerClass, classTypeArguments,
-                                  classValueArguments);
-  beginAssertionTracking();
-  FunctionInfo concreteFunction = *function;
+// What the current instance of `function` states before its body is checked.
+auto SemanticVisitor::Impl::concreteSignature(const FunctionInfo &function)
+    -> FunctionInfo {
+  FunctionInfo concreteFunction = function;
   concreteFunction.completeReturnBorrow.reset();
   concreteFunction.restoresReferenceResult = false;
   concreteFunction.restoredBorrowFields.clear();
@@ -743,21 +743,21 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
   }
   // A callable pattern's result this instance makes borrowed states its
   // invocation lanes as its contract.
-  if (const FunctionDecl *syntax = function->bodyDeclaration();
+  if (const FunctionDecl *syntax = function.bodyDeclaration();
       syntax != nullptr &&
       patternResultContract(*syntax, concreteFunction.returnType))
     concreteFunction.explicitReturnBorrowOrigin = true;
   // A contract over a pack names expanded lanes, which exist only here. An
   // async task's suppliers are the parameters this instance makes borrowing.
   if (concreteFunction.explicitReturnBorrowOrigin &&
-      (containsOpenTypeParameter(function->returnType) || function->isAsync ||
-       relaysTask(*function) ||
+      (containsOpenTypeParameter(function.returnType) || function.isAsync ||
+       relaysTask(function) ||
        std::any_of(
            concreteFunction.parameterTypes.begin(),
            concreteFunction.parameterTypes.end(), [](const SemanticType &type) {
              return type.kind == SemanticType::TypePack && type.concretePack;
            }))) {
-    resolveGenericReturnBorrowContract(*function, concreteFunction);
+    resolveGenericReturnBorrowContract(function, concreteFunction);
   }
   // A generic class method relays its receiver's fields as this instance's
   // types make them text (L-OWN-02).
@@ -783,8 +783,8 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
       const FunctionReturnBorrowSummary borrow = functionReturnBorrowSummary(
           concreteFunction.returnType, concreteFunction.parameterTypes,
           concreteFunction.ownerClass, concreteFunction.staticMember,
-          concreteFunction.intrinsic, exactMovedReturnParameter(*function),
-          false, function->bodyDeclaration());
+          concreteFunction.intrinsic, exactMovedReturnParameter(function),
+          false, function.bodyDeclaration());
       concreteFunction.returnBorrowOrigin = borrow.origin;
       concreteFunction.returnBorrowParameter = borrow.parameter;
       concreteFunction.returnBorrowAccess = borrow.access;
@@ -800,15 +800,15 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     const FunctionReturnBorrowSummary borrow = functionReturnBorrowSummary(
         concreteFunction.returnType, concreteFunction.parameterTypes,
         concreteFunction.ownerClass, concreteFunction.staticMember,
-        concreteFunction.intrinsic, exactMovedReturnParameter(*function), false,
-        function->bodyDeclaration());
+        concreteFunction.intrinsic, exactMovedReturnParameter(function), false,
+        function.bodyDeclaration());
     concreteFunction.returnBorrowOrigin = borrow.origin;
     concreteFunction.returnBorrowParameter = borrow.parameter;
     concreteFunction.returnBorrowAccess = borrow.access;
     concreteFunction.returnBorrowParameters = borrow.parameters;
     concreteFunction.returnBorrowPlace = borrow.place;
   }
-  narrowToTypeParameterSuppliers(concreteFunction, *function);
+  narrowToTypeParameterSuppliers(concreteFunction, function);
   if (!concreteFunction.explicitReturnBorrowOrigin &&
       concreteFunction.returnBorrowOrigin == BorrowOriginKind::None &&
       implicitStaticCarrierResult(
@@ -833,7 +833,73 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
         concreteFunction.returnBorrowFields = complete->dependencies;
       concreteFunction.completeReturnBorrow = std::move(*complete);
     }
-  semanticModel.record(*function->declaration, std::move(concreteFunction));
+  return concreteFunction;
+}
+
+auto SemanticVisitor::Impl::functionInstanceSignature(
+    FunctionId functionId, const std::vector<SemanticType> &classTypeArguments,
+    const std::vector<CompileTimeValue> &classValueArguments,
+    const std::vector<SemanticType> &functionTypeArguments,
+    const std::vector<CompileTimeValue> &functionValueArguments)
+    -> std::optional<FunctionInfo> {
+  InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Function,
+                                      .declaration = functionId,
+                                      .classTypes = classTypeArguments,
+                                      .classValues = classValueArguments,
+                                      .types = functionTypeArguments,
+                                      .values = functionValueArguments});
+  std::optional<FunctionInfo> signature;
+  if (const FunctionInfo *function = scope.baseModel.findFunction(functionId);
+      function && function->declaration) {
+    prepareInstanceAnalysis();
+    instanceAnalysisActive = true;
+    instanceBaseModel = &scope.baseModel;
+    if (prepareInstanceContext(*function, classTypeArguments,
+                               classValueArguments, functionTypeArguments,
+                               functionValueArguments)) {
+      signature = concreteSignature(*function);
+      finishInstanceContext(*function);
+    }
+  }
+  const auto checked = scope.finish();
+  return hasErrorDiagnostics(checked.diagnostics) ? std::nullopt : signature;
+}
+
+auto SemanticVisitor::Impl::analyzeFunctionInstance(
+    FunctionId functionId, const std::vector<SemanticType> &classTypeArguments,
+    const std::vector<CompileTimeValue> &classValueArguments,
+    const std::vector<SemanticType> &functionTypeArguments,
+    const std::vector<CompileTimeValue> &functionValueArguments)
+    -> SemanticInstanceAnalysis {
+  const bool defaultsOnly = std::exchange(defaultArgumentsOnly, false);
+  if (!defaultsOnly)
+    recordInstanceWork(WorkKind::SemanticFunctionInstance);
+  InstanceAnalysisScope scope(*this, {.kind = InstanceAnalysisKind::Function,
+                                      .declaration = functionId,
+                                      .classTypes = classTypeArguments,
+                                      .classValues = classValueArguments,
+                                      .types = functionTypeArguments,
+                                      .values = functionValueArguments});
+  const FunctionInfo *function = scope.baseModel.findFunction(functionId);
+  if (function == nullptr || function->declaration == nullptr) {
+    return scope.finish();
+  }
+
+  prepareInstanceAnalysis();
+  instanceAnalysisActive = true;
+  instanceBaseModel = &scope.baseModel;
+  if (!prepareInstanceContext(*function, classTypeArguments,
+                              classValueArguments, functionTypeArguments,
+                              functionValueArguments)) {
+    return scope.finish();
+  }
+  const bool ownerRejected =
+      function->ownerClass != 0 &&
+      concreteClassAssertionsFail(function->ownerClass, classTypeArguments,
+                                  classValueArguments);
+  beginAssertionTracking();
+  semanticModel.record(*function->declaration, concreteSignature(*function));
+  defaultArgumentsOnly = defaultsOnly;
   function->bodyDeclaration()->accept(*this);
   validateDefaultArgumentCycles();
   finalizeOwnerlessTextContracts();
@@ -852,6 +918,7 @@ auto SemanticVisitor::Impl::analyzeConstructorInstance(
     const std::vector<SemanticType> &constructorTypeArguments,
     const std::vector<CompileTimeValue> &constructorValueArguments)
     -> SemanticInstanceAnalysis {
+  const bool defaultsOnly = std::exchange(defaultArgumentsOnly, false);
   const ConstructorInfo *constructor = nullptr;
   for (const ClassInfo &owner : classes) {
     if (owner.designatedConstructor &&
@@ -922,6 +989,7 @@ auto SemanticVisitor::Impl::analyzeConstructorInstance(
   const bool ownerRejected = concreteClassAssertionsFail(
       constructor->owner, classTypeArguments, classValueArguments);
   beginAssertionTracking();
+  defaultArgumentsOnly = defaultsOnly;
   constructor->declaration->accept(*this);
   validateDefaultArgumentCycles();
   semanticModel.finalizeCallableArguments();
@@ -2394,6 +2462,7 @@ auto SemanticVisitor::Impl::visitStaticAssertDecl(const StaticAssertDecl &stmt)
 
 auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
     -> void {
+  const bool defaultsOnly = std::exchange(defaultArgumentsOnly, false);
   const DeclarationOrderScope declarationOrder{*this, stmt};
   validateCodegenAttributes(stmt.functionAttributes(), stmt.body() != nullptr,
                             true);
@@ -2517,7 +2586,14 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
 
   if (constructorInfo == nullptr ||
       constructorInfo->kind != ConstructorKind::Ordinary || !stmt.body() ||
-      !requirementsValid) {
+      !requirementsValid || defaultsOnly ||
+      (!concreteReanalysis() && leavesLifecycleBody(stmt))) {
+    // One that was checked before has no errors, so it can run at compile time.
+    // Its verified code comes from a concrete analysis.
+    if (stmt.isConstexpr() && constexprDeclarationValid &&
+        constructorInfo != nullptr && stmt.body() && requirementsValid &&
+        !defaultsOnly && !concreteReanalysis() && leavesLifecycleBody(stmt))
+      constexprConstructorsAnalyzed.insert(&stmt);
     if (constructorInfo != nullptr) {
       endRequirementScope();
       endTypeParameterScope();
@@ -2947,8 +3023,13 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
   if (collectingRawFields)
     recordRawConstructorResult(stmt);
   if (!hasErrorDiagnostics(
-          std::span(diagnostics).subspan(constructorDiagnosticStart)))
+          std::span(diagnostics).subspan(constructorDiagnosticStart))) {
     recordCompleteConstructorBorrow(stmt);
+    if (const auto *checked = semanticModel.findConstructor(stmt);
+        !concreteReanalysis() && !collectingRawFields && checked &&
+        !checked->completeBorrow)
+      semanticModel.recordCheckedLifecycle(stmt.name());
+  }
   (void)finalizeCapturedText();
   finalizeLoanFlow();
   endScope();
@@ -3008,6 +3089,10 @@ auto SemanticVisitor::Impl::visitDestructorDecl(const DestructorDecl &stmt)
   if (stmt.specifier() || !stmt.body()) {
     return;
   }
+  if (!concreteReanalysis() && leavesLifecycleBody(stmt)) {
+    semanticModel.recordOmittedDestructorBody(stmt);
+    return;
+  }
 
   const SemanticType enclosingReturnType = currentReturnType;
   const ReceiverMutability enclosingReceiverMutability =
@@ -3042,6 +3127,8 @@ auto SemanticVisitor::Impl::visitDestructorDecl(const DestructorDecl &stmt)
   finalizeLoanFlow();
   recordProgramExecutedCleanupEffects(SemanticType::classType(owner.id),
                                       tokenSpan(stmt.tilde()), false);
+  if (!concreteReanalysis())
+    semanticModel.recordCheckedLifecycle(stmt.name());
 
   endScope();
   --destructorDepth;
@@ -3715,6 +3802,7 @@ auto SemanticVisitor::Impl::analyzeRangeForStatement(const RangeForStmt &stmt)
 
 auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     -> void {
+  const bool defaultsOnly = std::exchange(defaultArgumentsOnly, false);
   FunctionDemandScope pauseDemand(semanticModel, nullptr);
   const FunctionInfo *definitionInfo = semanticModel.findFunction(stmt);
   if (stmt.definitionOwner() && definitionInfo == nullptr)
@@ -4383,7 +4471,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
                  "GTI-S2022");
           break;
         }
-  if (!stmt.body() || !requirementsValid ||
+  if (!stmt.body() || !requirementsValid || defaultsOnly ||
       (stmt.isMacro() && !stmt.isProceduralMacro())) {
     // A typed macro is a statement template, not a callable value.
     // Its signature and body shape are checked here; actual substituted
@@ -4407,7 +4495,7 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     endTypeParameterScope();
     return;
   }
-  if (deferTrustedBody(stmt)) {
+  if (deferTrustedBody(stmt) && bindRecordedFacts(stmt)) {
     if (ownsBodyContext())
       requestSession.bodyContext->track(
           stmt,
@@ -4919,6 +5007,13 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   if (completesTrackedBody)
     requestSession.bodyContext->markInProgress(stmt);
   if (!instanceAnalysisActive) {
+    if (boundCallables.erase(&stmt) != 0)
+      if (const auto *recorded = semanticModel.findFunction(stmt)) {
+        FunctionInfo updated = *recorded;
+        updated.callableParameters.clear();
+        semanticModel.record(*updated.declaration, std::move(updated));
+        functionInfo = semanticModel.findFunction(stmt);
+      }
     analyzedBodies.insert(&stmt);
     semanticModel.recordAnalyzedFunctionBody(stmt);
     bodiesInProgress.insert(&stmt);
@@ -5010,6 +5105,10 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
       semanticModel.recordReflectedBody(stmt, std::move(generated));
     }
   }
+  const auto expansionsBefore = semanticModel.constexprForExpansions.size();
+  const auto declared = functionInfo && !instanceAnalysisActive
+                            ? std::optional(*functionInfo)
+                            : std::nullopt;
   // A function body owns the parameter scope, so do not add another scope.
   const auto &statements =
       (editedBody ? editedBody : stmt.body().get())->statements();
@@ -5066,6 +5165,16 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
                "GTI-S2022");
     }
   }
+  // Also with an error in it: then this says what the others relied on.
+  if (declared && !editedBody)
+    if (const auto *checked = semanticModel.findFunction(stmt);
+        checked && sameDeclaredFacts(*declared, *checked) &&
+        // Such a loop's expansion can say which text a call returns.
+        ((currentReturnType.kind != SemanticType::StringView &&
+          currentReturnType.kind != SemanticType::CString) ||
+         semanticModel.constexprForExpansions.size() == expansionsBefore))
+      semanticModel.recordSignatureBody(stmt,
+                                        exactMovedReturnParameter(*checked));
   endScope();
   // Only a primary analysis completes a definition; an instance reanalysis
   // of the same declaration must not stand in for it.
@@ -5114,7 +5223,146 @@ auto SemanticVisitor::Impl::deferTrustedBody(const FunctionDecl &stmt) const
       onDemandBodyAnalysis || functionDepth != 0 || lambdaDepth != 0) {
     return false;
   }
-  return declarationsOnly || reachableDeferrable(stmt);
+  return declarationsOnly || recordedBody(stmt) || reachableDeferrable(stmt);
+}
+
+// The last build of this application checked this body, and its signature and
+// this row state all that a caller takes from it, as a cached result does for
+// rustc. It is checked again only where its own code is needed: to compile an
+// instance, or to run it at compile time.
+auto SemanticVisitor::Impl::recordedBody(const FunctionDecl &declaration) const
+    -> const CheckedBody * {
+  const Token &name = declaration.name();
+  if (!readsRecords || toolingOccurrences || buildingPreamble ||
+      sourceGraph == nullptr || name.generated || name.expansion != 0 ||
+      declaration.isProceduralMacro() ||
+      requiredFunctionBodies.contains(&declaration) ||
+      lateDemandRoots.contains(&declaration))
+    return nullptr;
+  return recordedCheck(name);
+}
+
+auto SemanticVisitor::Impl::recordedCheck(const Token &name) const
+    -> const CheckedBody * {
+  const SourceUnit *unit =
+      std::as_const(*sourceGraph)
+          .findUnit(sourceGraph->sourceUnitForPath(name.source.text()));
+  if (unit == nullptr || unit->recordedChecks == nullptr)
+    return nullptr;
+  const auto row = unit->recordedChecks->find(name.position);
+  return row == unit->recordedChecks->end() ? nullptr : &row->second;
+}
+
+// What a record says of a body beyond its declaration, by this program's names.
+auto SemanticVisitor::Impl::bindRecordedFacts(const FunctionDecl &declaration)
+    -> bool {
+  const auto *row = recordedBody(declaration);
+  if (row == nullptr)
+    return true;
+  const FunctionInfo *function = semanticModel.findFunction(declaration);
+  if (!row->callables.empty() && !boundCallables.contains(&declaration)) {
+    const auto *names = function ? namedDeclarations() : nullptr;
+    auto contracts =
+        names ? readCallables(row->callables, *function, *names) : std::nullopt;
+    if (!contracts)
+      return false;
+    boundCallables.insert(&declaration);
+    std::vector<FunctionId> targets;
+    for (const auto &contract : *contracts)
+      for (const auto &forwarding : contract.forwardings)
+        targets.push_back(forwarding.function);
+    FunctionInfo updated = *function;
+    updated.callableParameters = std::move(*contracts);
+    semanticModel.record(*updated.declaration, std::move(updated));
+    // What it hands a callable to says the rest.
+    for (const auto target : targets)
+      if (const auto *callee = semanticModel.findFunction(target))
+        requireBodyFacts(*callee);
+    function = semanticModel.findFunction(declaration);
+  }
+  if (row->publishedText.empty())
+    return true;
+  if (function == nullptr || function->returnType.kind != SemanticType::Class)
+    return false;
+  if (!function->publishedTextFields.empty())
+    return true;
+  const auto &members = classInfo(function->returnType.classId).members;
+  FunctionInfo updated = *function;
+  for (const auto &[parameter, name] : row->publishedText) {
+    const auto member = members.find(name);
+    const auto field =
+        member == members.end()
+            ? SymbolId{0}
+            : symbolForDeclaration(member->second.symbol.declaration);
+    if (field == 0 || parameter >= function->parameterTypes.size())
+      return false;
+    updated.publishedTextFields.push_back(
+        {.parameter = parameter, .field = field});
+  }
+  std::ranges::sort(updated.publishedTextFields);
+  semanticModel.record(*updated.declaration, std::move(updated));
+  return true;
+}
+
+// Overloads differ in their parameters.
+auto SemanticVisitor::Impl::staticOwnerName() -> std::string {
+  std::string name = "~";
+  const std::vector<SemanticType> *parameters = nullptr;
+  if (currentFunctionDeclaration) {
+    const auto *info = semanticModel.findFunction(*currentFunctionDeclaration);
+    name =
+        info ? info->qualifiedName : currentFunctionDeclaration->name().lexeme;
+    parameters = info ? &info->parameterTypes : nullptr;
+  } else if (currentConstructorDeclaration) {
+    const auto *info =
+        semanticModel.findConstructor(*currentConstructorDeclaration);
+    name = "constructor";
+    parameters = info ? &info->parameterTypes : nullptr;
+  }
+  if (!currentFunctionDeclaration && currentClass)
+    name = classInfo(*currentClass).name.lexeme + "::" + name;
+  name += '(';
+  if (parameters)
+    for (const auto &type : *parameters)
+      name += SemanticTypePrinter(semanticModel).print(type) + ',';
+  return name + ')';
+}
+
+// A concrete instance reads the primary's contract, and may be the first to
+// select it.
+// The statics of the bodies that this analysis left alone.
+auto SemanticVisitor::Impl::declareRecordedStatics() -> void {
+  if (!readsRecords || !sourceGraph)
+    return;
+  for (const auto &unit : std::as_const(*sourceGraph).sourceUnits())
+    for (const auto &variable : unit.recordedStatics)
+      semanticModel.declareRecordedStatic(unit.id, unit.path.string(),
+                                          variable);
+}
+
+auto SemanticVisitor::Impl::bindRecordedCallables() -> void {
+  if (!readsRecords)
+    return;
+  std::vector<const FunctionDecl *> recorded;
+  for (const auto &[_, function] : semanticModel.functions)
+    if (const auto *body = function.bodyDeclaration();
+        body && body->body() && !analyzedBodies.contains(body))
+      if (const auto *row = recordedBody(*body); row && !row->callables.empty())
+        recorded.push_back(body);
+  for (const auto *body : recorded)
+    (void)bindRecordedFacts(*body);
+}
+
+// Asks for the facts that a caller takes from a body, which a record may
+// state. Compile-time evaluation needs the body itself (see requireBody).
+auto SemanticVisitor::Impl::requireBodyFacts(const FunctionInfo &function)
+    -> void {
+  const FunctionDecl *body = function.bodyDeclaration();
+  if (body != nullptr && !analyzedBodies.contains(body) &&
+      recordedBody(*body) && bindRecordedFacts(*body))
+    return;
+  ensureBodyAnalyzed(function);
+  (void)requireBody(body);
 }
 
 // A checked package row marked nativeEntry carries every fact a caller reads
@@ -5163,6 +5411,30 @@ auto SemanticVisitor::Impl::declarationChecked(const Token &name) const
   return !concreteReanalysis() && !name.generated && name.expansion == 0 &&
          !analyzingDependentConstantCondition &&
          unitChecked(sourceUnitFor(name));
+}
+
+// Such a body is analysed only for the instances that a program selects, even
+// if its class is not generic. A constant evaluator reads the written body.
+auto SemanticVisitor::Impl::leavesLifecycleBody(
+    const ConstructorDecl &stmt) const -> bool {
+  const auto &context = requestSession.bodyContext;
+  const bool required = context ? context->constructorRequired(stmt)
+                                : requiredConstructorBodies.contains(&stmt);
+  return !required && lifecycleChecked(stmt.name());
+}
+
+auto SemanticVisitor::Impl::leavesLifecycleBody(
+    const DestructorDecl &stmt) const -> bool {
+  return lifecycleChecked(stmt.name());
+}
+
+auto SemanticVisitor::Impl::lifecycleChecked(const Token &name) const -> bool {
+  if (name.generated || name.expansion != 0)
+    return false;
+  return unitChecked(sourceUnitFor(name)) ||
+         (trustedBodies == TrustedBodyAnalysis::Reachable &&
+          !toolingOccurrences && !buildingPreamble && sourceGraph != nullptr &&
+          recordedCheck(name) != nullptr);
 }
 
 auto SemanticVisitor::Impl::unitChecked(SourceUnitId id) const -> bool {
@@ -5755,7 +6027,8 @@ auto SemanticVisitor::Impl::processLexicalLeaf(const StmtPtr &statement,
   }
   if (entryDiagnosticObserver && heldDiagnostics.empty() && sourceGraph &&
       leafUnit == sourceGraph->entryUnit() &&
-      diagnostics.size() > firstDiagnostic && unmetBodyDemandList().empty()) {
+      diagnostics.size() > firstDiagnostic && unmetBodyDemandList().empty() &&
+      unmetConstructorDemandList().empty()) {
     // The analysis goes on, so its omitted refusals stay undecided.
     std::vector<Diagnostic> reported;
     std::copy_if(diagnostics.begin() +
@@ -5870,7 +6143,7 @@ auto SemanticVisitor::Impl::analyzeDeferredBodies() -> void {
 auto SemanticVisitor::Impl::analyzeDeferredBody(
     const RequestSessionState::DeferredBody body) -> void {
   if (analyzedBodies.contains(body.declaration) ||
-      boundPackageBody(*body.declaration)) {
+      boundPackageBody(*body.declaration) || recordedBody(*body.declaration)) {
     return; // Analysed on demand by a caller meanwhile, or bound natively.
   }
   const std::vector<std::string> enclosingNamespace = currentNamespace;
@@ -5972,7 +6245,8 @@ auto SemanticVisitor::Impl::checkBodyFactRead(const FunctionDecl *body,
   if (context == nullptr || body == nullptr ||
       context->state(body) != BodyState::Deferred)
     return;
-  if (context->requested(body) || boundPackageBody(*body))
+  if (context->requested(body) || boundPackageBody(*body) ||
+      recordedBody(*body))
     return;
   // An instance analysis that consulted the function is repeated by late
   // demand once the body is complete (withLateDemand).
@@ -6146,6 +6420,19 @@ auto SemanticVisitor::Impl::finalizesFunction(
   return !pendingDeferredBody(function.bodyDeclaration());
 }
 
+// A record that states a pending body's facts leaves its by-value parameters
+// to the declaration, as the build that checked the body did. One that states
+// what the body does with a callable states them all.
+auto SemanticVisitor::Impl::infersOwnedCallables(
+    const FunctionInfo &function) const -> bool {
+  if (finalizesFunction(function))
+    return true;
+  const auto *row = lateFinalization == nullptr
+                        ? recordedBody(*function.bodyDeclaration())
+                        : nullptr;
+  return row && row->callables.empty();
+}
+
 auto SemanticVisitor::Impl::finalizesCall(const Call *call) const -> bool {
   return lateFinalization == nullptr || lateFinalization->calls->contains(call);
 }
@@ -6159,8 +6446,8 @@ auto SemanticVisitor::Impl::finalizesCall(const Call *call) const -> bool {
 //   have been demanded), callers' concrete instances re-run after the batch
 //   (withLateDemand), and finalization skipped pending bodies;
 // - the batch adds no error (invalid primary analysis never reaches HIR);
-// - no initializer's program-effect closure visited one of the bodies, so the
-//   program initialization plan already validated is unaffected;
+// - an initializer whose program-effect closure visited one of the bodies is
+//   still valid with what the body does;
 // - identities stay disjoint from existing instance deltas.
 // Raw-pointer audits keep complete analysis. A condition that fails before
 // analysing refuses (the caller records an ordinary semantic request); one
@@ -6210,6 +6497,8 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
       .mutableLocalCandidates = requestSession.mutableLocalCandidates.size(),
       .genericDefaultConstantUses = genericDefaultConstantUses.size(),
       .occurrenceCounts = semanticModel.occurrenceCounts()};
+  const std::size_t localStatics = requestSession.localStaticSteps.size();
+  const std::size_t threadLocals = requestSession.threadLocalSteps.size();
   auto *const enclosingJournal = semanticModel.setCallJournal(&calls);
   lateAnalyzedBodies = &analyzed;
   bodyPhaseActive = true;
@@ -6242,6 +6531,7 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
   bool equivalent = std::all_of(
       pending.begin(), pending.end(),
       [&](const FunctionDecl *root) { return functions.contains(root); });
+  bool initializerRuns = false;
   for (const FunctionDecl *declaration : analyzed) {
     const FunctionInfo *function = semanticModel.findFunction(*declaration);
     if (function != nullptr)
@@ -6249,9 +6539,22 @@ auto SemanticVisitor::Impl::analyzeLateDemand(
     if (function != nullptr &&
         initializerEffectOwners.contains(
             {.kind = ProgramEffectOwnerKind::Function, .id = function->id}))
+      initializerRuns = true;
+  }
+  // The plan of what runs before main, or on a thread's first use, is made.
+  if (requestSession.localStaticSteps.size() != localStatics ||
+      requestSession.threadLocalSteps.size() != threadLocals)
+    equivalent = false;
+  finalizeLateDemand(scope);
+  // What the bodies do was not known when the initializers that reach them were
+  // validated.
+  if (initializerRuns) {
+    const auto needs = initializerBodyNeeds.size();
+    validateProgramInitializationEffects(
+        semanticModel.programInitializationPlan());
+    if (initializerBodyNeeds.size() != needs)
       equivalent = false;
   }
-  finalizeLateDemand(scope);
   settleOmittedRefusals();
   if (hasErrorDiagnostics(std::span(diagnostics).subspan(diagnosticStart)))
     equivalent = false;
@@ -8142,6 +8445,8 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       stmt.isThreadLocal());
   if (stmt.isThreadLocal())
     requestSession.threadLocalDeclarations.insert_or_assign(symbol, &stmt);
+  if (functionDepth > 0 && (localStatic || stmt.isThreadLocal()))
+    semanticModel.recordStaticOwner(symbol, staticOwnerName());
   if (!instanceAnalysisActive && !isCompilerTrustedRequester(stmt.name()) &&
       bindingKind == SemanticBindingKind::LocalVariable && stmt.isMutable() &&
       stmt.mutKeyword() && !stmt.isRangeBinding() &&
@@ -13250,22 +13555,22 @@ auto SemanticVisitor::Impl::checkLambda(
                         .traits = typeTraits(captureType),
                         .mode = mode,
                         .sourceSymbol = sourceSymbol,
-                        .bindingSymbol = bindingSymbol});
+                        .bindingSymbol = bindingSymbol,
+                        // A copy or move capture holds what its source binding
+                        // held when the closure was formed; a binding that
+                        // holds ownerless text never holds anything else.
+                        .ownerlessText = !receiverCapture && source &&
+                                         source->ownerlessText &&
+                                         !isBorrowingCapture(mode)});
     captureInitializers.push_back(&capture.initializer);
     valueCaptures |= valueCapture;
-    // A copy or move capture holds what its source binding held when the
-    // closure was formed; a binding that holds ownerless text never holds
-    // anything else.
-    const bool ownerlessCapture =
-        !receiverCapture && source != nullptr && source->ownerlessText &&
-        (mode == LambdaCaptureMode::Copy || mode == LambdaCaptureMode::Move);
     captureScope.emplace(
         captureKey, Symbol{.type = captureType,
                            .sourceUnit = sourceBinding.sourceUnit,
                            .assignable = mutableCapture,
                            .declaration = capture.name,
                            .lambdaCapture = true,
-                           .ownerlessText = ownerlessCapture,
+                           .ownerlessText = captures.back().ownerlessText,
                            .bindingKind = SemanticBindingKind::LambdaCapture,
                            .toolingSymbol = bindingSymbol});
   }
@@ -13298,222 +13603,12 @@ auto SemanticVisitor::Impl::checkLambda(
     }
   }
 
-  const SemanticType enclosingReturnType = currentReturnType;
-  const ReceiverMutability enclosingReceiverMutability =
-      currentReceiverMutability;
-  LoanFlowState enclosingLoanFlow = std::move(loanFlow);
-  BodyFlowState enclosingBodyFlow = std::move(bodyFlow);
-  std::vector<ValueControlFlowContext> enclosingValueControlFlow =
-      std::move(valueControlFlow);
-  const std::size_t enclosingLoopDepth = loopDepth;
-  auto enclosingRawPointerLoops = std::move(valueFlow.rawPointerLoops);
-  const std::size_t enclosingSwitchDepth = switchDepth;
-  const std::size_t enclosingConstructorDepth = constructorDepth;
-  const std::size_t enclosingDestructorDepth = destructorDepth;
-  const std::size_t enclosingUnsafeDepth = unsafeDepth;
-  const bool enclosingAnalyzingCallCallee = analyzingCallCallee;
-  const ProgramEffectOwner enclosingEffectOwner = currentProgramEffectOwner;
-  const std::optional<SemanticType> enclosingInitializerType =
-      contextualInitializerType;
-  const Expr *enclosingInitializerExpression = contextualInitializerExpression;
-  const Expr *enclosingReturnValue = contextualReturnValue;
-  const std::optional<ContextualCallableResult> enclosingCallableResult =
-      contextualCallableResult;
-  std::optional<ResultUse> enclosingResultUse = contextualResultUse;
-  for (const auto &outer : enclosingScopes)
-    captureScope.usingScopes.insert(captureScope.usingScopes.end(),
-                                    outer.usingScopes.begin(),
-                                    outer.usingScopes.end());
-  if (!captureScope.usingScopes.empty())
-    captureScope.usingScopes.emplace_back();
-  scopes.clear();
-  scopes.push_back(std::move(captureScope));
-  beginSourceDebugBody(SourceDebugBodyKind::Lambda, &expr,
-                       tokenSpan(expr.bracket()), expr.parameters(),
-                       enclosingScopes.empty()
-                           ? nullptr
-                           : enclosingScopes.back().sourceDebugOwner,
-                       sourceExpansion);
-  currentReturnType = returnType;
-  currentReceiverMutability = mutableCaptures ? ReceiverMutability::Mutable
-                                              : ReceiverMutability::ReadOnly;
-  loanFlow = {};
-  bodyFlow = {};
-  valueControlFlow.clear();
-  analyzingCallCallee = false;
-  contextualInitializerType.reset();
-  contextualInitializerExpression = nullptr;
-  contextualReturnValue = nullptr;
-  contextualCallableResult.reset();
-  contextualResultUse.reset();
-  loopDepth = 0;
-  switchDepth = 0;
-  constructorDepth = 0;
-  destructorDepth = 0;
-  unsafeDepth = 0;
-  ++functionDepth;
-  ++lambdaDepth;
-  currentProgramEffectOwner = {.kind = ProgramEffectOwnerKind::Lambda,
-                               .id = id};
-  // An analyzed empty local body is distinct from an unresolved external
-  // owner, including when an instance delta reuses this source-local ID.
-  programEffects.try_emplace(currentProgramEffectOwner);
-  lambdaUncapturedLocals.push_back(std::move(unavailableLocals));
-
-  const auto enclosingRawAccessObservation =
-      requestSession.rawAccessObservation;
-  requestSession.rawAccessObservation = 0;
-
-  for (const auto &capture : captures) {
-    auto *carrier = resolveMutable(capture.capture);
-    if (carrier == nullptr)
-      continue;
-    if (!isBorrowingCapture(capture.mode)) {
-      if (!isDirectStoredReferenceType(capture.type))
-        continue;
-      // The closure environment owns a by-value capture and any release
-      // obligation it contains, as a caller owns a method's receiver; the
-      // body never destroys it. Its entry describes the declared reference
-      // fields only, so a cleanup-bound capture does not bind the body.
-      recordStoredEntryDependency(*carrier, capture.bindingSymbol, capture.type,
-                                  false, nullptr, true);
-      continue;
-    }
-    const auto dependency =
-        isDirectStoredReferenceType(capture.type.arguments.front())
-            ? recordStoredEntryDependency(*carrier, capture.bindingSymbol,
-                                          capture.type.arguments.front(), false)
-            : BindingDependencyRef{};
-    auto id = formBindingDependency(
-        *carrier, capture.bindingSymbol, BindingDependencyKind::Reference,
-        nullptr, {.root = capture.bindingSymbol}, capture.bindingSymbol, false,
-        capture.type.referenceAccess, true, nullptr, true);
-    if (dependency != nullptr) {
-      refineBindingDependency(*carrier, id, [&](BindingDependency &loan) {
-        loan.storedDependency = dependency;
-      });
-    }
-  }
-
-  for (const Parameter &parameter : expr.parameters()) {
-    if (!parameter.name.lexeme.empty()) {
-      const auto index = std::size_t(&parameter - expr.parameters().data());
-      if (parameter.infersLambdaType() && !inferredParameters[index])
-        continue;
-      const auto &type = parameterTypes[index];
-      recordProgramCleanupEffects(type, tokenSpan(parameter.name));
-      declare(parameter.name, type, parameter.mutability == Mutability::Mutable,
-              SemanticBindingKind::Parameter, nullptr, &parameter);
-      recordParameterEntryDependency(parameter);
-    }
-  }
-  // A checked reference result borrows from one parameter with sufficient
-  // access. A read-only result may weaken an exclusive parameter borrow;
-  // captures never supply the result's lifetime.
-  const std::optional<LambdaReturnContext> enclosingLambdaReturn =
-      currentLambdaReturn;
-  LambdaReturnContext lambdaReturn{.declaration = &expr};
-  for (const auto &parameterType : parameterTypes)
-    SemanticType::appendExpandedArgument(lambdaReturn.parameterTypes,
-                                         parameterType);
-  if (returnType.kind == SemanticType::Reference && !expr.isAsync()) {
-    const LambdaReturnBorrow borrow =
-        lambdaReturnBorrow(expr, returnType, lambdaReturn.parameterTypes,
-                           currentClass.value_or(0));
-    // A pack or open parameter type decides the origin only once concrete;
-    // the instance's reanalysis reports a missing contract then.
-    const bool openParameters = std::any_of(
-        lambdaReturn.parameterTypes.begin(), lambdaReturn.parameterTypes.end(),
-        [&](const SemanticType &type) {
-          return containsOpenTypeParameter(type);
-        });
-    lambdaReturn.deferred =
-        openParameters || containsOpenTypeParameter(returnType);
-    lambdaReturn.origin = borrow.origin;
-    lambdaReturn.parameter = borrow.parameter;
-    lambdaReturn.access = borrow.access;
-    if (borrow.origin == BorrowOriginKind::None && !lambdaReturn.deferred)
-      reportMissingLambdaReturnBorrowSummary(expr, borrow.summary);
-  }
-  currentLambdaReturn = std::move(lambdaReturn);
-  analyze(expr.body());
-  if (expr.infersReturnType()) {
-    // Unselected dependent branches may still supply a result when the
-    // enclosing generic is instantiated. Do not commit them to void.
-    returnType = currentReturnType;
-    if (returnType == SemanticType::Unknown && !bodyFlow.deferredGenericFlow)
-      returnType = SemanticType::Void;
-    validateResult(expr.arrow());
-  }
-  const BorrowOriginKind lambdaReturnOrigin = currentLambdaReturn->origin;
-  const std::size_t lambdaReturnParameter = currentLambdaReturn->parameter;
-  const AccessMode lambdaReturnAccess = currentLambdaReturn->access;
-  // A return of text a capture provided, directly or through a local view
-  // that is ever given it, leaves the result for local use (L-OWN-02).
-  const bool lambdaCapturedText =
-      finalizeCapturedText() || currentLambdaReturn->capturedText;
-  bool consumesCapture = currentLambdaReturn->consumesCapture;
-  // Callers know a closure by its source lambda, so its instances share one
-  // invocation capability, the one the symbolic analysis found.
-  if (lexicalLambda != nullptr) {
-    const bool declared =
-        lexicalLambda->capability == CallableInvocationCapability::Once;
-    if (consumesCapture && !declared) {
-      report(expr.bracket(),
-             "Whether this lambda moves out of a capture depends on a "
-             "compile-time branch, which is not supported.",
-             "GTI-S2018");
-      diagnostics.back().hints.emplace_back(
-          "Move the capture on every path that generic code selects, or "
-          "select between two lambdas.");
-    }
-    consumesCapture = declared;
-  }
-  currentLambdaReturn = enclosingLambdaReturn;
-  if (returnType != SemanticType::Void && returnType != SemanticType::Unknown &&
-      summarizeFlow(expr.body()).canFallThrough &&
-      !bodyFlow.deferredGenericFlow) {
-    report(expr.arrow(),
-           "Non-void lambda can reach the end without returning a value "
-           "of type '" +
-               typeSpelling(returnType) + "'.",
-           "GTI-S2031");
-  }
-  (void)finalizeCapturedText();
-  finalizeLoanFlow();
-
-  lambdaUncapturedLocals.pop_back();
-  const bool rawAccessFree =
-      requestSession.rawAccessObservation == 0 && !bodyFlow.deferredGenericFlow;
-  requestSession.rawAccessObservation = enclosingRawAccessObservation;
-  --lambdaDepth;
-  --functionDepth;
-  destructorDepth = enclosingDestructorDepth;
-  unsafeDepth = enclosingUnsafeDepth;
-  constructorDepth = enclosingConstructorDepth;
-  loopDepth = enclosingLoopDepth;
-  switchDepth = enclosingSwitchDepth;
-  contextualInitializerType = enclosingInitializerType;
-  contextualInitializerExpression = enclosingInitializerExpression;
-  contextualReturnValue = enclosingReturnValue;
-  contextualCallableResult = enclosingCallableResult;
-  contextualResultUse = std::move(enclosingResultUse);
-  analyzingCallCallee = enclosingAnalyzingCallCallee;
-  loanFlow = std::move(enclosingLoanFlow);
-  bodyFlow = std::move(enclosingBodyFlow);
-  valueControlFlow = std::move(enclosingValueControlFlow);
-  valueFlow.rawPointerLoops = std::move(enclosingRawPointerLoops);
-  currentReceiverMutability = enclosingReceiverMutability;
-  currentReturnType = enclosingReturnType;
-  currentProgramEffectOwner = enclosingEffectOwner;
-  scopes = std::move(enclosingScopes);
-  restoreRawProgramStorage(std::move(enclosingRawProgramStorage));
-
-  std::vector<SemanticType> captureTypes;
-  captureTypes.reserve(captures.size());
-  for (const LambdaCaptureInfo &capture : captures) {
-    captureTypes.emplace_back(capture.type);
-  }
+  std::vector<SemanticType> open;
+  for (const auto &capture : captures)
+    open.push_back(capture.type);
+  for (std::size_t at = 0; at < inferredParameters.size(); ++at)
+    if (inferredParameters[at])
+      open.push_back(parameterTypes[at]);
   std::vector<SemanticType> classTypeArguments;
   std::vector<CompileTimeValue> classValueArguments;
   if (currentClass) {
@@ -13549,6 +13644,284 @@ auto SemanticVisitor::Impl::checkLambda(
     if (const ConstructorInfo *constructor =
             semanticModel.findConstructor(*currentConstructorDeclaration))
       appendEnclosing(constructor->genericParameters);
+  const auto around = surroundings(SemanticType::lambdaType(
+      id, SemanticType::Void, {}, {}, classTypeArguments, functionTypeArguments,
+      classValueArguments, functionValueArguments));
+  // A query for the argument types of another lambda looks for its call, which
+  // the body of this one can have.
+  auto written = requestSession.lambdaQuery ||
+                         diagnostics.size() != diagnosticsBeforeCaptures
+                     ? nullptr
+                     : writtenLambda(expr, captures, enclosingScopes);
+  auto [kept, keptResult] =
+      written ? keptLambda(expr, *written, open, around, environment != nullptr,
+                           sourceIdentity->second)
+              : std::pair{std::shared_ptr<const CheckedLambda>(),
+                          SemanticType(SemanticType::Unknown)};
+  BorrowOriginKind lambdaReturnOrigin = BorrowOriginKind::None;
+  std::size_t lambdaReturnParameter = 0;
+  AccessMode lambdaReturnAccess = AccessMode::ReadOnly;
+  bool lambdaCapturedText = false;
+  bool consumesCapture = false;
+  bool rawAccessFree = false;
+  std::vector<const FunctionDecl *> threadCallees;
+  bool keepsThreadLambda = false;
+  if (kept) {
+    scopes = std::move(enclosingScopes);
+    restoreRawProgramStorage(std::move(enclosingRawProgramStorage));
+    if (expr.infersReturnType())
+      returnType = std::move(keptResult);
+    lambdaReturnOrigin = kept->returnBorrowOrigin;
+    lambdaReturnParameter = kept->returnBorrowParameter;
+    lambdaReturnAccess = kept->returnBorrowAccess;
+    lambdaCapturedText = kept->capturedText;
+    consumesCapture = kept->capability == CallableInvocationCapability::Once;
+    rawAccessFree = kept->rawAccessFree;
+    auto &effects =
+        programEffects[{.kind = ProgramEffectOwnerKind::Lambda, .id = id}];
+    effects.recorded = kept->contract;
+    if (kept->leavesOut)
+      effects.unknown.push_back(
+          {.span = tokenSpan(expr.bracket()),
+           .reason = "a lambda that was not checked again"});
+    requestSession.keptThreadLambdas += kept->requiresCThreadRuntime;
+    if (const auto *function =
+            kept->requiresCThreadRuntime && currentFunctionDeclaration
+                ? semanticModel.findFunction(*currentFunctionDeclaration)
+                : nullptr;
+        function && !function->requiresCThreadRuntime) {
+      auto updated = *function;
+      updated.requiresCThreadRuntime = true;
+      semanticModel.record(*currentFunctionDeclaration, std::move(updated));
+    }
+  } else {
+    const std::size_t firstThreadUse = requestSession.cThreadCallUses.size();
+    const std::size_t firstThreadLambda = requestSession.keptThreadLambdas;
+    const SemanticType enclosingReturnType = currentReturnType;
+    const ReceiverMutability enclosingReceiverMutability =
+        currentReceiverMutability;
+    LoanFlowState enclosingLoanFlow = std::move(loanFlow);
+    BodyFlowState enclosingBodyFlow = std::move(bodyFlow);
+    std::vector<ValueControlFlowContext> enclosingValueControlFlow =
+        std::move(valueControlFlow);
+    const std::size_t enclosingLoopDepth = loopDepth;
+    auto enclosingRawPointerLoops = std::move(valueFlow.rawPointerLoops);
+    const std::size_t enclosingSwitchDepth = switchDepth;
+    const std::size_t enclosingConstructorDepth = constructorDepth;
+    const std::size_t enclosingDestructorDepth = destructorDepth;
+    const std::size_t enclosingUnsafeDepth = unsafeDepth;
+    const bool enclosingAnalyzingCallCallee = analyzingCallCallee;
+    const ProgramEffectOwner enclosingEffectOwner = currentProgramEffectOwner;
+    const std::optional<SemanticType> enclosingInitializerType =
+        contextualInitializerType;
+    const Expr *enclosingInitializerExpression =
+        contextualInitializerExpression;
+    const Expr *enclosingReturnValue = contextualReturnValue;
+    const std::optional<ContextualCallableResult> enclosingCallableResult =
+        contextualCallableResult;
+    std::optional<ResultUse> enclosingResultUse = contextualResultUse;
+    for (const auto &outer : enclosingScopes)
+      captureScope.usingScopes.insert(captureScope.usingScopes.end(),
+                                      outer.usingScopes.begin(),
+                                      outer.usingScopes.end());
+    if (!captureScope.usingScopes.empty())
+      captureScope.usingScopes.emplace_back();
+    scopes.clear();
+    scopes.push_back(std::move(captureScope));
+    beginSourceDebugBody(SourceDebugBodyKind::Lambda, &expr,
+                         tokenSpan(expr.bracket()), expr.parameters(),
+                         enclosingScopes.empty()
+                             ? nullptr
+                             : enclosingScopes.back().sourceDebugOwner,
+                         sourceExpansion);
+    currentReturnType = returnType;
+    currentReceiverMutability = mutableCaptures ? ReceiverMutability::Mutable
+                                                : ReceiverMutability::ReadOnly;
+    loanFlow = {};
+    bodyFlow = {};
+    valueControlFlow.clear();
+    analyzingCallCallee = false;
+    contextualInitializerType.reset();
+    contextualInitializerExpression = nullptr;
+    contextualReturnValue = nullptr;
+    contextualCallableResult.reset();
+    contextualResultUse.reset();
+    loopDepth = 0;
+    switchDepth = 0;
+    constructorDepth = 0;
+    destructorDepth = 0;
+    unsafeDepth = 0;
+    ++functionDepth;
+    ++lambdaDepth;
+    currentProgramEffectOwner = {.kind = ProgramEffectOwnerKind::Lambda,
+                                 .id = id};
+    // An analyzed empty local body is distinct from an unresolved external
+    // owner, including when an instance delta reuses this source-local ID.
+    programEffects.try_emplace(currentProgramEffectOwner);
+    lambdaUncapturedLocals.push_back(std::move(unavailableLocals));
+
+    const auto enclosingRawAccessObservation =
+        requestSession.rawAccessObservation;
+    requestSession.rawAccessObservation = 0;
+
+    for (const auto &capture : captures) {
+      auto *carrier = resolveMutable(capture.capture);
+      if (carrier == nullptr)
+        continue;
+      if (!isBorrowingCapture(capture.mode)) {
+        if (!isDirectStoredReferenceType(capture.type))
+          continue;
+        // The closure environment owns a by-value capture and any release
+        // obligation it contains, as a caller owns a method's receiver; the
+        // body never destroys it. Its entry describes the declared reference
+        // fields only, so a cleanup-bound capture does not bind the body.
+        recordStoredEntryDependency(*carrier, capture.bindingSymbol,
+                                    capture.type, false, nullptr, true);
+        continue;
+      }
+      const auto dependency =
+          isDirectStoredReferenceType(capture.type.arguments.front())
+              ? recordStoredEntryDependency(*carrier, capture.bindingSymbol,
+                                            capture.type.arguments.front(),
+                                            false)
+              : BindingDependencyRef{};
+      auto id = formBindingDependency(
+          *carrier, capture.bindingSymbol, BindingDependencyKind::Reference,
+          nullptr, {.root = capture.bindingSymbol}, capture.bindingSymbol,
+          false, capture.type.referenceAccess, true, nullptr, true);
+      if (dependency != nullptr) {
+        refineBindingDependency(*carrier, id, [&](BindingDependency &loan) {
+          loan.storedDependency = dependency;
+        });
+      }
+    }
+
+    for (const Parameter &parameter : expr.parameters()) {
+      if (!parameter.name.lexeme.empty()) {
+        const auto index = std::size_t(&parameter - expr.parameters().data());
+        if (parameter.infersLambdaType() && !inferredParameters[index])
+          continue;
+        const auto &type = parameterTypes[index];
+        recordProgramCleanupEffects(type, tokenSpan(parameter.name));
+        declare(parameter.name, type,
+                parameter.mutability == Mutability::Mutable,
+                SemanticBindingKind::Parameter, nullptr, &parameter);
+        recordParameterEntryDependency(parameter);
+      }
+    }
+    // A checked reference result borrows from one parameter with sufficient
+    // access. A read-only result may weaken an exclusive parameter borrow;
+    // captures never supply the result's lifetime.
+    const std::optional<LambdaReturnContext> enclosingLambdaReturn =
+        currentLambdaReturn;
+    LambdaReturnContext lambdaReturn{.declaration = &expr};
+    for (const auto &parameterType : parameterTypes)
+      SemanticType::appendExpandedArgument(lambdaReturn.parameterTypes,
+                                           parameterType);
+    if (returnType.kind == SemanticType::Reference && !expr.isAsync()) {
+      const LambdaReturnBorrow borrow =
+          lambdaReturnBorrow(expr, returnType, lambdaReturn.parameterTypes,
+                             currentClass.value_or(0));
+      // A pack or open parameter type decides the origin only once concrete;
+      // the instance's reanalysis reports a missing contract then.
+      const bool openParameters = std::any_of(
+          lambdaReturn.parameterTypes.begin(),
+          lambdaReturn.parameterTypes.end(), [&](const SemanticType &type) {
+            return containsOpenTypeParameter(type);
+          });
+      lambdaReturn.deferred =
+          openParameters || containsOpenTypeParameter(returnType);
+      lambdaReturn.origin = borrow.origin;
+      lambdaReturn.parameter = borrow.parameter;
+      lambdaReturn.access = borrow.access;
+      if (borrow.origin == BorrowOriginKind::None && !lambdaReturn.deferred)
+        reportMissingLambdaReturnBorrowSummary(expr, borrow.summary);
+    }
+    currentLambdaReturn = std::move(lambdaReturn);
+    analyze(expr.body());
+    if (expr.infersReturnType()) {
+      // Unselected dependent branches may still supply a result when the
+      // enclosing generic is instantiated. Do not commit them to void.
+      returnType = currentReturnType;
+      if (returnType == SemanticType::Unknown && !bodyFlow.deferredGenericFlow)
+        returnType = SemanticType::Void;
+      validateResult(expr.arrow());
+    }
+    lambdaReturnOrigin = currentLambdaReturn->origin;
+    lambdaReturnParameter = currentLambdaReturn->parameter;
+    lambdaReturnAccess = currentLambdaReturn->access;
+    // A return of text a capture provided, directly or through a local view
+    // that is ever given it, leaves the result for local use (L-OWN-02).
+    lambdaCapturedText =
+        finalizeCapturedText() || currentLambdaReturn->capturedText;
+    consumesCapture = currentLambdaReturn->consumesCapture;
+    // Callers know a closure by its source lambda, so its instances share one
+    // invocation capability, the one the symbolic analysis found.
+    if (lexicalLambda != nullptr) {
+      const bool declared =
+          lexicalLambda->capability == CallableInvocationCapability::Once;
+      if (consumesCapture && !declared) {
+        report(expr.bracket(),
+               "Whether this lambda moves out of a capture depends on a "
+               "compile-time branch, which is not supported.",
+               "GTI-S2018");
+        diagnostics.back().hints.emplace_back(
+            "Move the capture on every path that generic code selects, or "
+            "select between two lambdas.");
+      }
+      consumesCapture = declared;
+    }
+    currentLambdaReturn = enclosingLambdaReturn;
+    if (returnType != SemanticType::Void &&
+        returnType != SemanticType::Unknown &&
+        summarizeFlow(expr.body()).canFallThrough &&
+        !bodyFlow.deferredGenericFlow) {
+      report(expr.arrow(),
+             "Non-void lambda can reach the end without returning a value "
+             "of type '" +
+                 typeSpelling(returnType) + "'.",
+             "GTI-S2031");
+    }
+    (void)finalizeCapturedText();
+    finalizeLoanFlow();
+
+    lambdaUncapturedLocals.pop_back();
+    rawAccessFree = requestSession.rawAccessObservation == 0 &&
+                    !bodyFlow.deferredGenericFlow;
+    requestSession.rawAccessObservation = enclosingRawAccessObservation;
+    --lambdaDepth;
+    --functionDepth;
+    destructorDepth = enclosingDestructorDepth;
+    unsafeDepth = enclosingUnsafeDepth;
+    constructorDepth = enclosingConstructorDepth;
+    loopDepth = enclosingLoopDepth;
+    switchDepth = enclosingSwitchDepth;
+    contextualInitializerType = enclosingInitializerType;
+    contextualInitializerExpression = enclosingInitializerExpression;
+    contextualReturnValue = enclosingReturnValue;
+    contextualCallableResult = enclosingCallableResult;
+    contextualResultUse = std::move(enclosingResultUse);
+    analyzingCallCallee = enclosingAnalyzingCallCallee;
+    loanFlow = std::move(enclosingLoanFlow);
+    bodyFlow = std::move(enclosingBodyFlow);
+    valueControlFlow = std::move(enclosingValueControlFlow);
+    valueFlow.rawPointerLoops = std::move(enclosingRawPointerLoops);
+    currentReceiverMutability = enclosingReceiverMutability;
+    currentReturnType = enclosingReturnType;
+    currentProgramEffectOwner = enclosingEffectOwner;
+    scopes = std::move(enclosingScopes);
+    restoreRawProgramStorage(std::move(enclosingRawProgramStorage));
+    for (std::size_t at = firstThreadUse;
+         at < requestSession.cThreadCallUses.size(); ++at)
+      threadCallees.push_back(requestSession.cThreadCallUses[at].callee);
+    keepsThreadLambda = requestSession.keptThreadLambdas != firstThreadLambda;
+  }
+
+  std::vector<SemanticType> captureTypes;
+  captureTypes.reserve(captures.size());
+  for (const LambdaCaptureInfo &capture : captures) {
+    captureTypes.emplace_back(capture.type);
+  }
   std::vector<SemanticType> expandedParameterTypes;
   for (const auto &parameterType : parameterTypes)
     SemanticType::appendExpandedArgument(expandedParameterTypes, parameterType);
@@ -13564,6 +13937,8 @@ auto SemanticVisitor::Impl::checkLambda(
   currentType = SemanticType::lambdaType(
       id, callType, parameterTypes, captureTypes, classTypeArguments,
       functionTypeArguments, classValueArguments, functionValueArguments);
+  if (kept)
+    requestSession.keptClosures.insert_or_assign(kept->identity, currentType);
   semanticModel.recordCaptureBorrowDependencies(expr,
                                                 std::move(captureDependencies));
   const bool capturedTextResult =
@@ -13603,7 +13978,19 @@ auto SemanticVisitor::Impl::checkLambda(
               rawAccessFree && !containsOpenTypeParameter(currentType)
                   ? currentType
                   : SemanticType::Unknown,
-          .capturedTextResult = capturedTextResult});
+          .capturedTextResult = capturedTextResult,
+          .writesLifetimes =
+              writesLifetimes(expr.returnType()) ||
+              std::ranges::any_of(expr.parameters(),
+                                  [](const Parameter &parameter) {
+                                    return writesLifetimes(parameter.type);
+                                  }),
+          .written = std::move(written),
+          .kept = std::move(kept),
+          .threadCallees = std::move(threadCallees),
+          .keepsThreadLambda = keepsThreadLambda,
+          .rawAccessFree = rawAccessFree,
+          .capturedText = lambdaCapturedText});
 }
 
 auto SemanticVisitor::Impl::layoutScalarKind(const SemanticType &type)
@@ -16877,6 +17264,13 @@ auto SemanticVisitor::Impl::evaluateConstexprConstruction(
     return constexprFailure(
         callSite, ConstantEvaluationFailure::UnsupportedExpression,
         "Constexpr constructor references require verified MIR execution.");
+  // The rest reads what the check of the written body records.
+  if (requestSession.bodyContext && leavesLifecycleBody(*declaration)) {
+    requestSession.bodyContext->needConstructor(*declaration);
+    return constexprFailure(
+        callSite, ConstantEvaluationFailure::UnsupportedExpression,
+        "The body of the selected constructor is not available yet.");
+  }
 
   const std::size_t enclosingScopeCount = context.scopes.size();
   const std::size_t enclosingSubstitutionCount = context.substitutions.size();
@@ -17922,6 +18316,7 @@ auto SemanticVisitor::Impl::evaluateConstexprCall(
   noteConstexprAvailabilityObserved();
   if (!constexprDefinitionsAnalyzed.contains(declaration) ||
       !declaredBeforeCurrent(declaration)) {
+    noteOutOfOrder(declaration);
     return constexprFailure(
         callSite, ConstantEvaluationFailure::UnsupportedExpression,
         "The constexpr definition of '" + declaration->name().lexeme +

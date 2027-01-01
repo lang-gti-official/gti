@@ -882,6 +882,7 @@ public:
   [[nodiscard]] const auto &packageDestructors() const {
     return packageDestructors_;
   }
+  [[nodiscard]] const auto &packageLambdas() const { return packageLambdas_; }
   // Empty unless a package defines this body.
   [[nodiscard]] std::string packageSymbol(MirBodyAddress address) const;
   [[nodiscard]] const PersistentInstanceIdentities &instanceIdentities() const {
@@ -1017,6 +1018,7 @@ private:
   std::unordered_map<LoweredFunctionInstanceId, std::string> packageEntries_;
   std::map<LoweredConstructorInstanceId, std::string> packageConstructors_;
   std::map<LoweredDestructorInstanceId, std::string> packageDestructors_;
+  std::map<HirLambdaId, std::string> packageLambdas_;
   std::vector<CompiledModuleBinding> compiledModuleBindings_;
   bool compiledScalarProducer_ = false;
   std::vector<CompiledScalarBinding> compiledScalarBindings_;

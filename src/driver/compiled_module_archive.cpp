@@ -299,7 +299,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
   const bool current = bytes.starts_with(packageMagic);
-  const bool relations = current || bytes.starts_with(relationPackageMagic);
+  const bool relations = current || bytes.starts_with(lendingPackageMagic) ||
+                         bytes.starts_with(relationPackageMagic);
   const bool retentions = relations ||
                           bytes.starts_with(namedStoresPackageMagic) ||
                           bytes.starts_with(retentionPackageMagic);
@@ -615,7 +616,8 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
     if (!result.symbols.contains(name))
       throw std::invalid_argument("unbound checked package relations");
   // An older archive does not say what its functions keep, whether they name
-  // every store, or what they require of their callers.
+  // every store, whether they put text in storage whose layout does not show
+  // it, or what they require of their callers.
   if (!current) {
     result.nativeClosure.clear();
     result.storage.clear();

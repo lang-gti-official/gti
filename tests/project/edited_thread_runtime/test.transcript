@@ -1,5 +1,5 @@
 // A program that starts no native thread links without the thread runtime.
-// An edit that first needs it compiles everything, so the program starts it,
+// An edit that first needs it compiles the code that starts the program again,
 // even when neither the entry nor any caller of the edited function
 // needs compiling again.
 $ gti run
@@ -7,4 +7,15 @@ $ gti run
 $ python3 edit.py "int work<T>(T value) { return 1; }" "int work<T>(T value) {@@  mut std::mtx_t handle = 0;@@  unsafe {@@    if (std::mtx_init(handle, std::mtx_plain) == std::thrd_success) {@@      std::mtx_destroy(handle);@@    }@@  }@@  return 1;@@}"
 $ gti run --verbose
 ? 1
-stderr: compiled every function, because the program's entry changed
+stderr: compiled only 3 edited functions
+// It is kept when nothing needs it any more.
+env GTI_EDIT_COMPARE=1
+$ python3 edit.py "int user(int divisor) { return work(0) * 10 / divisor; }" "int user(int divisor) { return 10 / divisor; }"
+$ gti run --verbose
+? 1
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py "int user(int divisor) { return 10 / divisor; }" "int user(int divisor) { return work(0) * 30 / divisor; }"
+$ gti run --verbose
+? 3
+stderr: equal a whole build

@@ -1,0 +1,20 @@
+// A lambda that is redone needs native threads if one that it holds and that
+// is not checked again does.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 13
+$ python3 edit.py src/main.gti "middle() + 10" "middle() + 20"
+$ gti run --verbose
+stdout: 23
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "inner() + more" "inner() + more + 1"
+$ gti run --verbose
+stdout: 24
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "middle() + 20" "middle() + 30"
+$ gti run --verbose
+stdout: 34
+stderr: 0 redone needlessly
+stderr: equal a whole build

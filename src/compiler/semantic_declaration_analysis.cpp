@@ -4341,52 +4341,58 @@ auto SemanticVisitor::Impl::metaConstructorFacts(const SemanticType &type,
   return facts;
 }
 
-auto SemanticVisitor::Impl::metaDeclarationLine(const SemanticType &type,
+auto SemanticVisitor::Impl::metaDeclarationName(const SemanticType &type,
                                                 std::uint64_t kind,
                                                 std::uint64_t index) const
-    -> std::optional<std::uint64_t> {
-  const auto line = [](const Token &token) {
-    return std::optional(static_cast<std::uint64_t>(std::max(token.line, 0)));
-  };
+    -> const Token * {
   switch (kind) {
   case 0:
     if (type.kind == SemanticType::Class) {
       const ClassInfo *owner = classInfo(type);
-      return owner == nullptr ? std::nullopt : line(owner->name);
+      return owner == nullptr ? nullptr : &owner->name;
     }
     if (type.kind == SemanticType::Enum && type.enumId != 0 &&
         type.enumId <= enums.size()) {
-      return line(enums[type.enumId - 1].name);
+      return &enums[type.enumId - 1].name;
     }
-    return std::nullopt;
+    return nullptr;
   case 1: {
     const std::optional<MetaFieldFacts> facts = metaFieldFacts(type, index);
-    return facts && facts->declaration != nullptr
-               ? line(facts->declaration->name())
-               : std::nullopt;
+    return facts && facts->declaration != nullptr ? &facts->declaration->name()
+                                                  : nullptr;
   }
   case 2: {
     if (type.kind != SemanticType::Enum) {
-      return std::nullopt;
+      return nullptr;
     }
     const std::optional<EnumTypeInfo> info = enumTypeFor(type);
     return info && index < info->enumerators.size() &&
                    info->enumerators[index].declaration != nullptr
-               ? line(info->enumerators[index].declaration->name)
-               : std::nullopt;
+               ? &info->enumerators[index].declaration->name
+               : nullptr;
   }
   case 3: {
     const std::optional<MetaMethodFacts> facts = metaMethodFacts(type, index);
-    return facts ? line(facts->declaration->name()) : std::nullopt;
+    return facts ? &facts->declaration->name() : nullptr;
   }
   case 4: {
     const std::optional<MetaConstructorFacts> facts =
         metaConstructorFacts(type, index);
-    return facts ? line(facts->declaration->name()) : std::nullopt;
+    return facts ? &facts->declaration->name() : nullptr;
   }
   default:
-    return std::nullopt;
+    return nullptr;
   }
+}
+
+auto SemanticVisitor::Impl::metaDeclarationLine(const SemanticType &type,
+                                                std::uint64_t kind,
+                                                std::uint64_t index) const
+    -> std::optional<std::uint64_t> {
+  const Token *name = metaDeclarationName(type, kind, index);
+  return name == nullptr ? std::nullopt
+                         : std::optional(static_cast<std::uint64_t>(
+                               std::max(name->line, 0)));
 }
 
 auto SemanticVisitor::Impl::metaDeclarationFile(const SemanticType &type) const
@@ -11476,6 +11482,10 @@ auto SemanticVisitor::Impl::publishCallableDeclaration(
     if (row != unit->checkedFunctions->end()) {
       projected.requiresCThreadRuntime |= row->second.requiresCThreadRuntime;
     }
+  }
+  if (const auto *row = recordedBody(function)) {
+    projected.requiresCThreadRuntime |= row->requiresCThreadRuntime;
+    projected.proceduralOnly |= row->proceduralOnly;
   }
   requestSession.hasCThreadRequirements |= projected.requiresCThreadRuntime;
   projected.ownedPointeeProjection = ownedPointeeReturnProjection(projected);
