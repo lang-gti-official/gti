@@ -1,0 +1,10 @@
+// A `std::function_ref` holds the object that it calls without its type, so it keeps
+// its lifetimes, as `dyn Fn` does in Rust.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.string_view;
+void run<lifetime a>(std::function_ref<std::string_view<static>()>& g, std::string_view<a> text) {
+  std::function_ref<std::string_view<a>()>& h = g;
+}
+int main() { return 0; }

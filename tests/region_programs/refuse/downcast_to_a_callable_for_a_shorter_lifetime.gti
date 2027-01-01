@@ -1,0 +1,48 @@
+// `outlives<F, static>` does not say which type `F` is: a pointer for `a` meets it as
+// one for `static`. So it must not decide what a base handle holds.
+//! The target needs an exact type identity
+//! native
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+class Base {
+  mut int* tag = nullptr;
+public:
+  Base() {}
+  virtual int id() { return 0; }
+};
+class Held<F> : public Base {
+public:
+  F f;
+  Held(F f) : Base(), f(std::move(f)) {}
+  int id() override { return 1; }
+};
+std::shared_ptr<Base> store<F>(F f) requires outlives<F, static> {
+  return std::upcast_shared<Base, Held<F>>(std::make_shared<Held<F>>(std::move(f)));
+}
+void fetch<F, lifetime a>(std::shared_ptr<Base>& s, std::string_view<a> text, F witness)
+    requires outlives<F, static> {
+  auto hit = s.downcast<Held<F>>();
+  if (hit) { hit->f(text); }
+}
+void go<lifetime a>(std::shared_ptr<Base>& s, std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  fetch(s, text, g);
+}
+void look(std::string_view text) {}
+int main() {
+  unsafe { where = &slot; }
+  std::shared_ptr<Base> s = store(std::function_ptr<void(std::string_view<static>)>(keep));
+  std::function_ptr<void(std::string_view)> any{look};
+  std::string local{"a text that is long enough to live on the heap"};
+  go(s, any, local.view());
+  return 0;
+}

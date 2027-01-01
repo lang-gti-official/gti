@@ -1,0 +1,43 @@
+// Who calls `use` sees only `Base`. So the closure has to take any text where the
+// object is made.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+import std.utility;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+class Base {
+  mut int* tag = nullptr;
+public:
+  Base() {}
+  virtual void use(std::string_view x) {}
+};
+class Runs<F> : public Base {
+  F f;
+public:
+  Runs(F f) : Base(), f(std::move(f)) {}
+  void use(std::string_view x) override { this.f(x); }
+};
+void run(std::shared_ptr<Base> f) {
+  std::string local{"a text that is long enough to live on the heap"};
+  f->use(local.view());
+}
+void wrap<F>(F f) {
+  run(std::upcast_shared<Base, Runs<F>>(std::make_shared<Runs<F>>(std::move(f))));
+}
+void go<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  wrap([g](std::string_view<a> x) -> void { g(x); });
+}
+int main() {
+  unsafe { where = &slot; }
+  go(std::function_ptr<void(std::string_view<static>)>(keep), "t");
+  return 0;
+}

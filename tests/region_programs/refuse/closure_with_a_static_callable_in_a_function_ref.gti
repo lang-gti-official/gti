@@ -1,0 +1,26 @@
+// The same for a `std::function_ref`, which only borrows the closure.
+//! This callable takes borrows of one lifetime only
+//! native
+import std.functional;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+mut std::string_view<static>* where = nullptr;
+void keep(std::string_view<static> text) {
+  unsafe {
+    if (where != nullptr) { *where = text; }
+  }
+}
+void run(std::function_ref<void(std::string_view)> f) {
+  std::string local{"a text that is long enough to live on the heap"};
+  f(local.view());
+}
+void go<lifetime a>(std::function_ptr<void(std::string_view<a>)> g, std::string_view<a> text) {
+  auto closure = [g](std::string_view<a> x) -> void { g(x); };
+  run(std::function_ref<void(std::string_view)>(closure));
+}
+int main() {
+  unsafe { where = &slot; }
+  go(std::function_ptr<void(std::string_view<static>)>(keep), "t");
+  return 0;
+}

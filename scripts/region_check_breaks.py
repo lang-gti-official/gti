@@ -1085,9 +1085,11 @@ brk("a lifetime of the body has the number of one that a signature bound", TYPES
 brk("an owning callable lets its signature change in one direction", TYPES,
     "? kind : withoutDirection(kind));", "|| BROKEN ? kind : withoutDirection(kind));")
 brk("a class that uses a result otherwise lets it change", TYPES,
-    "            !givesOnly(*scheme,", "            !BROKEN && !givesOnly(*scheme,")
+    "const bool given = !givesOnly(", "const bool given = !BROKEN && !givesOnly(")
 brk("an interface lets its signature change in one direction", TYPES,
-    "        const bool all = this->open(type);", "        const bool all = !BROKEN && this->open(type);")
+    "        const bool all = this->open(type) ||", "        const bool all = (!BROKEN && this->open(type)) ||")
+brk("a callable that forgets its target lets its signature change", TYPES,
+    "    return member.erased != pattern.erased;", "    return !BROKEN && member.erased != pattern.erased;")
 brk("the direction does not turn at a parameter", TYPES,
     "inner.variance[slot], i != 0);", "inner.variance[slot], i != 0 && !BROKEN);")
 brk("the direction of a nested callable does not turn", TYPES,

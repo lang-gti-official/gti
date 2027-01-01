@@ -113,10 +113,11 @@ lifetime from outside. Where a value is handed over, `joinCallables` decides:
   shorter one is named. The direction turns at each parameter, so it is that of
   a result again in the parameter of a parameter (`inSignature`).
 - **Only for a whole value.** The direction holds for a class that only calls
-  through the signature, like `std::function_ptr`, and for what holds such a
+  through its own signature, like `std::function_ptr`, and for what holds such a
   value: a field, a capture, a read-only reference, a shared owner. Behind a
-  `mut` reference, in a cell, in an owning callable such as `std::function`, and
-  in a class with a virtual method, both lifetimes have to be the same.
+  `mut` reference, in a cell, in a callable that forgets the type of its target,
+  such as `std::function` and `std::function_ref`, and in a class with a virtual
+  method, both lifetimes have to be the same.
 - **Bound slots.** A callable for any lifetime serves where one is named, never
   the other way. In the signature of a callable that another one takes or gives,
   the bound slots have to be the same.
@@ -129,10 +130,31 @@ outlive what a capture names, is asked of each call. A clause like
 `outlives<F, static>` therefore asks about the captures alone. Rust refuses more
 here, because there the type of the closure has the lifetime.
 
+Where the class of the closure is forgotten, no later call can be asked. The
+closure then has to take any lifetime where it goes in, so a capture that names
+one is refused there (`boundRegion`):
+
+| Goes into | Where it is asked |
+| --- | --- |
+| `std::function` and the like, an interface object, a task that one of them makes | What a virtual method needs of its object, where that is made or seen as its base (`meetCreationNeeds`) |
+| `std::function_ref`, or anything else made with `erase_ref` | Where the object is erased (`eraseCallables`) |
+| `std::function_ptr` | The conversion (`convertClosure`) |
+
 A body can copy a callable of its type parameter `F` and use the copy as one for
 a longer lifetime. Rust cannot, as it does not know `F`. The copy asks more of
 its callers, never less. Where the callable gives a borrow, its lifetime cannot
 get longer, and a store that needs that is refused.
+
+Two things follow, and the rest of the check relies on them:
+
+- Each call is judged with the lifetimes that the type has at that place, also
+  in a generic body and in a virtual method. What a caller said about `F` is no
+  reason to leave that out.
+- `outlives<F, static>` is never a proof of which type `F` is. In Rust the same
+  clause makes a downcast safe, because it means that the type names no shorter
+  lifetime anywhere. Here a callable for `a` can be handed over as one for
+  `static` and then meet it. So nothing that compares types without their
+  lifetimes may rely on the clause alone.
 
 ## What runs during compilation
 
