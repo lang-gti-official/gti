@@ -4089,7 +4089,9 @@ the original failure record. Native C callback adapters have a separate ABI.
 Capture construction consumes the MIR-owned capture types, order and copy/move/
 borrow modes. Borrowed captures store only the selected referent address and do
 not acquire cleanup. Owned captures use the ordinary typed storage, move-state
-and reverse cleanup machinery. Returned closures, stored closure fields,
+and reverse cleanup machinery. Move helpers invalidate the source payload tag
+when an owned capture contains a payload enum, even if the captured value
+requires no active cleanup. Returned closures, stored closure fields,
 prepared consuming receivers and later-argument or later-field failure therefore
 share the same final-destination publication and rollback rules as ordinary
 classes. An ordinary closure environment stays in its caller-owned object

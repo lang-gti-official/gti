@@ -1525,10 +1525,12 @@ bool Lifetimes::needsMoveState(const SemanticType &type) const {
               "borrowed LLVM capture acquired owned cleanup state");
         continue;
       }
+      // Active cleanup requires move state. Even without cleanup, a move
+      // must invalidate payload tags in captures such as optional<bool>.
       const bool nested = needsMoveState(environment->captureTypes[index]);
-      if (nested != environment->captureRequiresActiveCleanup[index])
+      if (environment->captureRequiresActiveCleanup[index] && !nested)
         throw std::logic_error(
-            "LLVM capture move state disagrees with its sealed cleanup fact");
+            "LLVM capture with active cleanup lacks move state");
       if (nested)
         return true;
     }
