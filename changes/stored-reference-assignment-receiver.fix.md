@@ -1,0 +1,1 @@
+Fixed an internal compiler error when an overloaded assignment operator updates an object through a reference field, as in `holder.ref += amount`. The compiler now checks the borrow of the referenced object and reports conflicting access at the assignment.

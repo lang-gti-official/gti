@@ -1,0 +1,24 @@
+// An earlier read of a local carrier referent cannot remain live across its mutable operator call.
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  void operator+=(int other) mut {
+    this.n += other;
+  }
+};
+class Hold<lifetime a> {
+public:
+  mut Item&<a> ref;
+  Hold(mut Item&<a> ref) : ref(ref) {}
+};
+int change() {
+  mut Item x{};
+  mut Hold<_> h{x};
+  Item& saved = h.ref;
+  h.ref += 2;  //~ ERROR GTI-S2017
+  return saved.n;
+}
+int main() {
+  return 0;
+}

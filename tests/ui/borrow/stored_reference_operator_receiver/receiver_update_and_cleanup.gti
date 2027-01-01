@@ -1,0 +1,53 @@
+// Stored reference assignment receivers update the referent and destroy each owned object once.
+//@ run-pass
+mut int drops = 0;
+class Item {
+public:
+  mut int n = 1;
+  Item() = default;
+  ~Item() {
+    drops += 1;
+  }
+  void operator+=(int other) mut {
+    this.n += other;
+  }
+};
+class Hold<lifetime a> {
+public:
+  mut Item&<a> ref;
+  Hold(mut Item&<a> ref) : ref(ref) {}
+};
+void literal(mut Hold& h) {
+  h.ref += 2;
+}
+void choice(mut Hold& h, bool b) {
+  h.ref += b ? 1 : 2;
+}
+int local(bool b) {
+  mut Item x{};
+  mut Hold<_> h{x};
+  h.ref += b ? 1 : 2;
+  return h.ref.n;
+}
+int main() {
+  {
+    mut Item x{};
+    mut Hold<_> h{x};
+    literal(h);
+    choice(h, true);
+    choice(h, false);
+    if (h.ref.n != 6) {
+      return 1;
+    }
+  }
+  if (drops != 1) {
+    return 2;
+  }
+  if (local(false) != 3) {
+    return 3;
+  }
+  if (drops != 2) {
+    return 4;
+  }
+  return 0;
+}
