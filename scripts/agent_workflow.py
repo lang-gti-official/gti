@@ -571,8 +571,10 @@ class Workflow:
                 window = (nullcontext() if focused else self.window.acquire(
                     "suite", [sys.executable, __file__, "verify", task], worktree=str(root), checks=checks))
                 with window:
+                    # A CTest pattern that matches nothing is no evidence.
+                    environment = {**os.environ, "CTEST_NO_TESTS_ACTION": "error"}
                     for command in checks:
-                        result = subprocess.run(command, cwd=root, check=False)
+                        result = subprocess.run(command, cwd=root, env=environment, check=False)
                         if result.returncode:
                             self.record(task, "verifying", "blocked")
                             raise WorkflowError("Validation failed; correct it and verify again")
