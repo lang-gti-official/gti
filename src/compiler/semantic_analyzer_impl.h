@@ -347,6 +347,9 @@ public:
   // for.
   class RegionSchemes;
   std::shared_ptr<RegionSchemes> regionSchemes;
+  // What the lifetime check of the last constant read from the declarations.
+  // Each worker is an analyzer of its own and has its own, like the schemes.
+  std::shared_ptr<const regions::WrittenTypes> keptWrittenTypes;
   [[nodiscard]] RegionSchemes &regionSchemeBuilder();
   const RegionScheme &regionScheme(const SchemeOwner &owner);
   std::optional<RegionStorageDeclaration> storageDeclaration(SymbolId) const;

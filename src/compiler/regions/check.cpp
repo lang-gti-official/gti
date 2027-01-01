@@ -144,7 +144,9 @@ public:
         constantCoverage(constantCoverage), judged(judged),
         closedCalls(hir, program, staged, judged == RegionProgram::Part),
         types(program, schemes, digests),
-        writtenTypes(schemes.declarations(), hir, program.target()) {
+        writtenTypes(
+            WrittenTypes::find({schemes.declarations(), hir, program.target()},
+                               schemes.keptWrittenTypes())) {
     types.staged = staged;
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
@@ -799,7 +801,7 @@ private:
   // The precomputed edit depends on the complete set of missing relations.
   // A surviving error alone cannot justify edits for the discarded ones.
   std::set<Key> uncertainEdits;
-  const WrittenTypes writtenTypes;
+  const std::shared_ptr<const WrittenTypes> writtenTypes;
   std::map<Key, std::optional<std::string>> writtenBodies;
   std::map<Key, BodyWrites> writes;
   // Bodies that lack a part of their source.
@@ -3305,16 +3307,16 @@ private:
       for (const HirThreadLocalStorage &storage : hir.threadLocalStorage())
         addJudged({MirBodyKind::ThreadLocalInitializer, storage.symbol},
                   judged);
-      result = instance ? writtenTypes.reason(instance->source,
-                                              owner(instance->owner),
-                                              instance->body, judged)
+      result = instance ? writtenTypes->reason(instance->source,
+                                               owner(instance->owner),
+                                               instance->body, judged)
                         : "a body without its source";
     };
     const auto initializers = [&](const ClassDecl *type, bool fields,
                                   const HirBody &body) {
       WrittenTypes::Judged judged;
       addJudged(key, judged);
-      result = writtenTypes.initializerReason(type, fields, body, judged);
+      result = writtenTypes->initializerReason(type, fields, body, judged);
     };
     if (key.first == MirBodyKind::Function)
       search(hir.findFunctionInstance(key.second));

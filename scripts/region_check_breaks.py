@@ -1055,7 +1055,7 @@ brk('a field initializer only holds for one lifetime', BODY, '            storag
 brk('a field initializer names its own lifetimes', BODY, '      written = field->second.regions;\n      if (written.size() != layout.count)', '      if (!BROKEN) written = field->second.regions;\n      if (!BROKEN && written.size() != layout.count)')
 # A case with changed facts catches it. No program was found that needs the line.
 brk('an open class is used', BODY, '!(open && reason == openType)', '!(open && (BROKEN || reason == openType))')
-brk('initializers are not searched for names', CHECK, 'result = writtenTypes.initializerReason(type, fields, body, judged);', 'if (!BROKEN) result = writtenTypes.initializerReason(type, fields, body, judged);')
+brk('initializers are not searched for names', CHECK, 'result = writtenTypes->initializerReason(type, fields, body, judged);', 'if (!BROKEN) result = writtenTypes->initializerReason(type, fields, body, judged);')
 brk('a closure in a `thread_local` needs no search', CHECK, '        result = inThreadLocal(key.second);', '        result = BROKEN ? std::nullopt : inThreadLocal(key.second);')
 
 # --- threads and tasks
@@ -1534,6 +1534,14 @@ brk('written: a value argument is read as a type', SCHEMES,
     'if (argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value &&', 'if ((BROKEN || argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value) &&')
 brk('written: a value parameter hides the default of a type', WRITTEN,
     'return bool(parameter.pack);', 'return bool(parameter.pack) || (BROKEN && parameter.valueType);')
+
+# The table of these names is kept from one constant to the next.
+brk('written: a kept table forgets which variables it has', WRITTEN,
+    'variables == other.variables &&', '(BROKEN || variables == other.variables) &&')
+brk('written: a kept table forgets which declarations it has', WRITTEN,
+    'return declarations == other.declarations &&', 'return (BROKEN || declarations == other.declarations) &&')
+brk('written: a kept table forgets its target', WRITTEN,
+    '         target == other.target;', '         (BROKEN || target == other.target);')
 
 # --- pairs: with only one of the two the answer is the same
 pair('an operand without an access goes unnoticed', 'an operand of an unknown kind is nothing',
