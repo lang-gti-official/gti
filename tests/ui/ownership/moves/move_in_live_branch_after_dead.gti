@@ -1,0 +1,22 @@
+// A dead branch hides no move in a branch that runs, or that may run. In a
+// generic function a condition on a value parameter may run.
+import std.memory;
+void eat(std::unique_ptr<int> p) {}
+int runs() {
+  mut auto x = std::make_unique<int>(3);
+  if (false) { eat(std::move(x)); }
+  if (true) { eat(std::move(x)); }
+  return *x; //~ ERROR GTI-S2018 already been moved
+}
+int may_run(bool yes) {
+  mut auto x = std::make_unique<int>(3);
+  if (false) { eat(std::move(x)); }
+  if (yes) { eat(std::move(x)); }
+  return *x; //~ ERROR GTI-S2018 may have been moved
+}
+int once<uint64_t N>() {
+  mut auto x = std::make_unique<int>(3);
+  if (N == 1u64) { eat(std::move(x)); }
+  return *x; //~ ERROR GTI-S2018 may have been moved
+}
+int main() { return runs() + may_run(false) + once<0u64>() + once<1u64>(); }

@@ -1,0 +1,19 @@
+// Text that a call returned for the base still borrows its owner.
+import std.string;
+import std.string_view;
+class Base<lifetime a> {
+public:
+  std::string_view<a> text;
+  Base(std::string_view<a> text) : text(text) {}
+};
+class Method<lifetime a> : public Base<a> {
+public:
+  Method(std::string&<a> first, std::string&<a> second) : Base<a>(second.view()) {}
+};
+int main() {
+  std::string first = std::string("abc");
+  mut std::string second = std::string("de");
+  Method<_> method{first, second};
+  second = std::string("f"); //~ ERROR GTI-S2017 overlapping borrow
+  return int(method.text.size());
+}

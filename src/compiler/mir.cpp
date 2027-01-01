@@ -4306,6 +4306,44 @@ publishesForwardedBaseCarrier(const MirBody &body, const MirBlock &block,
          matches(site.instructions.back());
 }
 
+// A reference that a base constructor stores is published under field zero.
+// The body must hand this very reference to the constructor of a base.
+[[nodiscard]] bool publishesForwardedBaseReference(const MirBody &body,
+                                                   const MirLoan &loan) {
+  const auto *shell = body.findPlace(loan.source);
+  if (body.kind != MirBodyKind::Constructor || loan.storedField != 0 ||
+      loan.producedBy == 0 || shell == nullptr ||
+      shell->root != MirPlaceRootKind::Binding ||
+      shell->type.kind != SemanticType::Reference)
+    return false;
+  return std::ranges::any_of(body.blocks, [&](const MirBlock &block) {
+    return std::ranges::any_of(
+        block.instructions, [&](const MirInstruction &stage) {
+          return stage.kind == MirInstructionKind::InitializeBase &&
+                 std::ranges::any_of(
+                     stage.operands, [&](const MirOperand &argument) {
+                       const auto *input =
+                           argument.kind == MirOperandKind::Value
+                               ? mir_detail::definitionFor(body, argument.value)
+                               : nullptr;
+                       const auto *referent =
+                           input != nullptr &&
+                                   input->kind ==
+                                       MirInstructionKind::CallInput &&
+                                   input->constructorInitializer ==
+                                       stage.constructorInitializer &&
+                                   input->hirValue == loan.producedBy &&
+                                   input->operands.size() == 1
+                               ? body.findPlace(input->operands.front().place)
+                               : nullptr;
+                       return referent != nullptr &&
+                              referent->root == MirPlaceRootKind::Binding &&
+                              referent->binding == shell->binding;
+                     });
+        });
+  });
+}
+
 [[nodiscard]] MirVerificationResult verifyMirLoanState(
     const MirBody &body, std::size_t owner, const MirCarrierFlow &carried,
     std::span<const MirPersistentStorageAccess> hidden,
@@ -11724,9 +11762,10 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
   // incomplete is order-dependent: a conditional drop may initially see only
   // the inactive predecessor and reject before the active predecessor joins.
   using LifecycleEntries = std::vector<std::optional<MirLifecycleState>>;
-  const auto converge = [&](LifecycleEntries &states, bool feasible) {
-    std::queue<MirBlockId> pending;
-    pending.push(body.entry);
+  // Blocks in `settled` keep their entry state: nothing joins them.
+  const auto converge = [&](LifecycleEntries &states, bool feasible,
+                            std::queue<MirBlockId> pending,
+                            const std::vector<bool> &settled) {
     while (!pending.empty()) {
       const MirBlockId blockId = pending.front();
       pending.pop();
@@ -11738,6 +11777,8 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
           feasible ? ownershipSuccessors(body, block.terminator)
                    : successors(block.terminator);
       for (const MirBlockId successor : outgoingBlocks) {
+        if (!settled.empty() && settled[successor - 1])
+          continue;
         MirLifecycleState outgoing = state;
         if (block.terminator.kind == MirTerminatorKind::Invoke &&
             successor == block.terminator.target) {
@@ -11753,7 +11794,10 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
       }
     }
   };
-  converge(entries, false);
+  const auto convergeFromEntry = [&](LifecycleEntries &states, bool feasible) {
+    converge(states, feasible, std::queue<MirBlockId>({body.entry}), {});
+  };
+  convergeFromEntry(entries, false);
 
   // Cleanup publication is structural: a conditional temporary still needs
   // its guarded drop even when a literal makes that drop a runtime no-op.
@@ -11762,47 +11806,84 @@ verifyMirLifecycleFlow(const MirBody &body, std::size_t owner,
   // the very same obligation transfer/join rules above. Unknown conditions
   // retain both successors; no semantic flag or backend assumption is used.
   std::optional<LifecycleEntries> feasibleEntries;
+  // Source analysis checks an arm that a literal condition never enters from
+  // the state at that condition, and discards what the arm leaves. Do the same:
+  // an arm starts from the blocks that lead to it, and changes no block that
+  // was classified before it. An arm inside such an arm follows in a later
+  // round.
+  const auto enterArms = [&](LifecycleEntries &states) {
+    for (;;) {
+      std::vector<bool> settled(body.blocks.size());
+      for (std::size_t index = 0; index < settled.size(); ++index)
+        settled[index] = states[index].has_value();
+      std::queue<MirBlockId> arms;
+      for (std::size_t index = 0; index < settled.size(); ++index) {
+        if (!settled[index])
+          continue;
+        const MirBlock &block = body.blocks[index];
+        MirLifecycleState state = *states[index];
+        (void)applyInstructions(block, state, false);
+        for (const MirBlockId successor : successors(block.terminator)) {
+          if (settled[successor - 1])
+            continue;
+          MirLifecycleState outgoing = state;
+          if (block.terminator.kind == MirTerminatorKind::Invoke &&
+              successor == block.terminator.target)
+            (void)applyInvokeSuccess(block, outgoing, false);
+          if (auto &arm = states[successor - 1]; !arm)
+            arm = std::move(outgoing);
+          else
+            (void)arm->join(outgoing, std::bit_or<>{});
+          arms.push(successor);
+        }
+      }
+      if (arms.empty())
+        return;
+      converge(states, true, std::move(arms), settled);
+    }
+  };
   struct FeasibleCursor {
     MirBlockId block = 0;
     std::size_t instruction = 0;
     std::size_t event = 0;
     MirLifecycleState state;
   } cursor;
-  const auto feasibleAvailable = [&](MirBlockId blockId,
-                                     MirInstructionId instructionId,
-                                     std::size_t eventIndex,
-                                     MirDropObligationId obligation) {
-    if (!feasibleEntries) {
-      feasibleEntries.emplace(body.blocks.size());
-      (*feasibleEntries)[body.entry - 1] = initial;
-      converge(*feasibleEntries, true);
-    }
-    const auto &entry = (*feasibleEntries)[blockId - 1];
-    if (!entry)
-      return false; // Dead/unclassified blocks retain structural validation.
-    if (cursor.block != blockId)
-      cursor = {.block = blockId, .state = *entry};
-    const auto &instructions = body.blocks[blockId - 1].instructions;
-    // Queries follow validation order. Replaying each prefix incrementally
-    // avoids quadratic rescanning when a block consumes many distinct owners.
-    while (cursor.instruction < instructions.size()) {
-      const auto &instruction = instructions[cursor.instruction];
-      const bool target = instruction.id == instructionId;
-      const std::size_t limit =
-          target ? eventIndex : instruction.lifecycle.size();
-      if (limit > instruction.lifecycle.size() || cursor.event > limit)
+  const auto feasibleAvailable =
+      [&](MirBlockId blockId, MirInstructionId instructionId,
+          std::size_t eventIndex, MirDropObligationId obligation) {
+        if (!feasibleEntries) {
+          feasibleEntries.emplace(body.blocks.size());
+          (*feasibleEntries)[body.entry - 1] = initial;
+          convergeFromEntry(*feasibleEntries, true);
+          enterArms(*feasibleEntries);
+        }
+        const auto &entry = (*feasibleEntries)[blockId - 1];
+        if (!entry)
+          return false; // Unclassified blocks retain structural validation.
+        if (cursor.block != blockId)
+          cursor = {.block = blockId, .state = *entry};
+        const auto &instructions = body.blocks[blockId - 1].instructions;
+        // Queries follow validation order. Replaying each prefix incrementally
+        // avoids quadratic rescanning when a block consumes many distinct
+        // owners.
+        while (cursor.instruction < instructions.size()) {
+          const auto &instruction = instructions[cursor.instruction];
+          const bool target = instruction.id == instructionId;
+          const std::size_t limit =
+              target ? eventIndex : instruction.lifecycle.size();
+          if (limit > instruction.lifecycle.size() || cursor.event > limit)
+            return false;
+          while (cursor.event < limit)
+            advanceLifecycleState(cursor.state,
+                                  instruction.lifecycle[cursor.event++]);
+          if (target)
+            return cursor.state[obligation - 1].definitely(
+                OwnershipState::Available);
+          ++cursor.instruction;
+          cursor.event = 0;
+        }
         return false;
-      while (cursor.event < limit)
-        advanceLifecycleState(cursor.state,
-                              instruction.lifecycle[cursor.event++]);
-      if (target)
-        return cursor.state[obligation - 1].definitely(
-            OwnershipState::Available);
-      ++cursor.instruction;
-      cursor.event = 0;
-    }
-    return false;
-  };
+      };
   // Keep the callback non-owning: ordinary bodies must not allocate a closure
   // or build a second dataflow merely because this optional proof is available.
   availableOnFeasiblePath = std::cref(feasibleAvailable);
@@ -13662,7 +13743,7 @@ bool supportsMirFailureControlFlow(MirBodyKind kind) {
          kind == MirBodyKind::ThreadLocalInitializer;
 }
 
-bool mirBodyRoutesFailureEdges(const MirBody &body) {
+bool mirBodyRoutesFailureEdges(const MirBody &body, bool payloadTransfers) {
   if (!supportsMirFailureControlFlow(body.kind)) {
     return false;
   }
@@ -13731,6 +13812,17 @@ bool mirBodyRoutesFailureEdges(const MirBody &body) {
              (instruction.kind == MirInstructionKind::InitializeBase &&
               instruction.constructorTarget &&
               instruction.constructorInitializer != 0))) {
+          continue;
+        }
+        // Constructing an enum value takes its prepared payloads. The enum is a
+        // value of this body, not a subobject of `this`, and one that needs no
+        // cleanup leaves nothing for a failure edge to drain.
+        if (payloadTransfers && source != nullptr &&
+            source->kind == MirDropObligationKind::PreparedParameter &&
+            instruction.kind == MirInstructionKind::Compute &&
+            instruction.operation == MirOperation::PayloadConstruct &&
+            instruction.result && !instruction.destination &&
+            instruction.info.traits.drop == DropKind::Trivial) {
           continue;
         }
         // A completed owning result supplied directly as a by-value argument
@@ -14769,7 +14861,7 @@ verifyMirHostedStartupBodyStructure(const MirBody &body, std::size_t owner) {
 }
 
 [[nodiscard]] MirVerificationResult
-verifyMirRangeIterations(const MirBody &body, std::size_t owner) {
+verifyMirRangeIterations(const MirBody &body, std::size_t owner, bool native) {
   const std::optional<MirDominanceInfo> dominance = computeMirDominance(body);
   if (!dominance) {
     return failure(body, owner,
@@ -15277,6 +15369,15 @@ verifyMirRangeIterations(const MirBody &body, std::size_t owner) {
       for (const auto &loan : body.loans)
         if (loan.id != range.rangeLoan && loan.kind == MirLoanKind::Stored &&
             carries(loan, iteratorPlace->binding)) {
+          // An assignment through the element adds what it stored to the
+          // cursor's group. The cursor's own loan reborrows the range. Where
+          // the element's new content lives on is for the native judgment.
+          if (native && physicalCursor && loan.parent != range.rangeLoan &&
+              physicalCursor->parent == range.rangeLoan)
+            continue;
+          if (native && physicalCursor && loan.parent == range.rangeLoan &&
+              physicalCursor->parent != range.rangeLoan)
+            physicalCursor = nullptr;
           ambiguousCursor |= physicalCursor != nullptr;
           physicalCursor = &loan;
         }
@@ -16667,7 +16768,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
   }
   // Construction routing examines transfers across the entire immutable
   // body. Reuse that decision for every instruction's invoke check.
-  const bool routesFailureEdges = mirBodyRoutesFailureEdges(body);
+  const bool routesFailureEdges =
+      mirBodyRoutesFailureEdges(body, native != nullptr);
   if ((body.kind == MirBodyKind::Constructor ||
        body.kind == MirBodyKind::FieldInitializers) &&
       !routesFailureEdges && !body.failureRecords.empty()) {
@@ -17041,9 +17143,17 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           instruction.result &&
           provenance.kind == MirLiteralProvenanceKind::Source &&
           onlyNegated(onlyNegated, *instruction.result, 0);
+      // Source text gives null its own type and converts it. A named constant
+      // already has the pointer type; the inventory check compares its value.
+      const bool nullPointerConstant =
+          instruction.programConstantSubstitution && instruction.literal &&
+          std::holds_alternative<std::nullptr_t>(*instruction.literal) &&
+          resultType.kind == SemanticType::RawPointer &&
+          isReadOnlyConstantAddressType(resultType);
       return instruction.operands.empty() && instruction.literal &&
-             literalMatchesType(*instruction.literal, resultType,
-                                negatedMinimum) &&
+             (nullPointerConstant ||
+              literalMatchesType(*instruction.literal, resultType,
+                                 negatedMinimum)) &&
              ((provenance.kind == MirLiteralProvenanceKind::Source &&
                provenance.sourceValue == 0) ||
               (provenance.kind == MirLiteralProvenanceKind::IdentityFold &&
@@ -18769,7 +18879,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           body.loans[loan.parent - 1].storedDependency == loan.storedDependency;
       const bool publishedShellDependency =
           body.kind == MirBodyKind::Constructor &&
-          loan.kind == MirLoanKind::Stored && loan.storedField != 0 &&
+          loan.kind == MirLoanKind::Stored &&
+          (loan.storedField != 0 ||
+           (native && publishesForwardedBaseReference(body, loan))) &&
           loan.escapes && loan.parent == 0 &&
           abstractStoredEntry(body, dependency);
       const auto *source = body.findPlace(loan.source);
@@ -23007,7 +23119,8 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
       !ownership.valid()) {
     return ownership;
   }
-  if (MirVerificationResult ranges = verifyMirRangeIterations(body, owner);
+  if (MirVerificationResult ranges =
+          verifyMirRangeIterations(body, owner, native != nullptr);
       !ranges.valid()) {
     return ranges;
   }

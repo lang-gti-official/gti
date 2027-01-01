@@ -2071,6 +2071,11 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   }
 
   const ClassInfo &owner = classInfo(classId);
+  if (candidateProbe == nullptr &&
+      !validateSelectedBases(selectedClass, paren)) {
+    currentType = SemanticType::Unknown;
+    return;
+  }
   const GenericSubstitution substitution = classSubstitution(selectedClass);
   const SemanticType constructedType = selectedClass;
   if (owner.compilerCapability == CompilerCapabilityTypeKind::ErasedObject ||
@@ -4325,11 +4330,37 @@ auto SemanticVisitor::Impl::constantFor(const Symbol &symbol) const
   return symbol.constant ? &*symbol.constant : nullptr;
 }
 
-auto SemanticVisitor::Impl::genericValueArgument(const TypeRef &argument) const
+auto SemanticVisitor::Impl::namedUnsignedConstant(
+    const Token &name, const std::vector<std::string> *fromScope) const
+    -> std::optional<std::uint64_t> {
+  const Symbol *symbol = resolve(name);
+  if (const ConstantValue *constant =
+          symbol == nullptr ? nullptr : constantFor(*symbol))
+    return constantUnsignedMagnitude(*constant);
+  // Signatures are resolved before the bindings are evaluated. Until then
+  // only the constants made of literals are known.
+  if (genericDefaultConstants.empty())
+    return std::nullopt;
+  std::vector<std::string> scope = fromScope ? *fromScope : currentNamespace;
+  if (currentClass) {
+    scope = classInfo(*currentClass).namespaceScope;
+    scope.push_back(classInfo(*currentClass).name.lexeme);
+  }
+  const auto constant = genericDefaultConstant(name, scope);
+  // A binding that is found and has no value yet must be the recorded one, not
+  // a local or an inner one of the same name.
+  if (!constant ||
+      (symbol != nullptr && symbol->variableDeclaration != constant->variable))
+    return std::nullopt;
+  return constant->value;
+}
+
+auto SemanticVisitor::Impl::genericValueArgument(
+    const TypeRef &argument, const std::vector<std::string> *fromScope) const
     -> std::optional<CompileTimeValue> {
   if (argument.genericValueExpression) {
-    const ArrayExtentEvaluation evaluation =
-        evaluateResolvedArrayExtent(*argument.genericValueExpression);
+    const ArrayExtentEvaluation evaluation = evaluateResolvedArrayExtent(
+        *argument.genericValueExpression, fromScope);
     if (evaluation.value) {
       return CompileTimeValue::uint64(*evaluation.value);
     }
@@ -4352,11 +4383,9 @@ auto SemanticVisitor::Impl::genericValueArgument(const TypeRef &argument) const
           return {.valid = true,
                   .dependent = parameter->kind == CompileTimeValue::Parameter};
         }
-        const Symbol *symbol = resolve(expression.token);
-        const ConstantValue *constant =
-            symbol == nullptr ? nullptr : constantFor(*symbol);
-        return {.valid = constant != nullptr &&
-                         constantUnsignedMagnitude(*constant).has_value()};
+        return {
+            .valid =
+                namedUnsignedConstant(expression.token, fromScope).has_value()};
       }
       if (!expression.left || !expression.right) {
         return {};
@@ -4392,11 +4421,8 @@ auto SemanticVisitor::Impl::genericValueArgument(const TypeRef &argument) const
             .value = parameter->value,
             .parameterId = parameter->parameterId});
       }
-      const Symbol *symbol = resolve(source.token);
-      const ConstantValue *constant =
-          symbol == nullptr ? nullptr : constantFor(*symbol);
       return std::make_shared<GenericValueExpression>(GenericValueExpression{
-          .value = *constantUnsignedMagnitude(*constant)});
+          .value = *namedUnsignedConstant(source.token, fromScope)});
     };
     return CompileTimeValue{.expression =
                                 bind(bind, *argument.genericValueExpression)};
@@ -4418,15 +4444,8 @@ auto SemanticVisitor::Impl::genericValueArgument(const TypeRef &argument) const
             resolveValueParameter(token)) {
       return parameter;
     }
-    const Symbol *symbol = resolve(token);
-    const ConstantValue *constant =
-        symbol == nullptr ? nullptr : constantFor(*symbol);
-    if (constant != nullptr) {
-      if (const std::optional<std::uint64_t> value =
-              constantUnsignedMagnitude(*constant)) {
-        return CompileTimeValue::uint64(*value);
-      }
-    }
+    if (const auto value = namedUnsignedConstant(token, fromScope))
+      return CompileTimeValue::uint64(*value);
   }
   return std::nullopt;
 }
@@ -4462,7 +4481,8 @@ auto SemanticVisitor::Impl::reportGenericValueArgumentFailure(
 }
 
 auto SemanticVisitor::Impl::evaluateResolvedArrayExtent(
-    const ArrayExtentExpr &expression) const -> ArrayExtentEvaluation {
+    const ArrayExtentExpr &expression,
+    const std::vector<std::string> *fromScope) const -> ArrayExtentEvaluation {
   if (expression.isAtom()) {
     if (const auto *value =
             std::get_if<std::uint64_t>(&expression.token.literal)) {
@@ -4474,15 +4494,8 @@ auto SemanticVisitor::Impl::evaluateResolvedArrayExtent(
           parameter && parameter->kind == CompileTimeValue::UInt64) {
         return {.value = parameter->value};
       }
-      const Symbol *symbol = resolve(expression.token);
-      const ConstantValue *constant =
-          symbol == nullptr ? nullptr : constantFor(*symbol);
-      if (constant != nullptr) {
-        if (const std::optional<std::uint64_t> value =
-                constantUnsignedMagnitude(*constant)) {
-          return {.value = *value};
-        }
-      }
+      if (const auto value = namedUnsignedConstant(expression.token, fromScope))
+        return {.value = *value};
     }
     return {.error = ArrayExtentEvaluationError::NonLiteral,
             .token = &expression.token};
@@ -4493,12 +4506,12 @@ auto SemanticVisitor::Impl::evaluateResolvedArrayExtent(
   }
 
   const ArrayExtentEvaluation left =
-      evaluateResolvedArrayExtent(*expression.left);
+      evaluateResolvedArrayExtent(*expression.left, fromScope);
   if (!left.value) {
     return left;
   }
   const ArrayExtentEvaluation right =
-      evaluateResolvedArrayExtent(*expression.right);
+      evaluateResolvedArrayExtent(*expression.right, fromScope);
   if (!right.value) {
     return right;
   }
@@ -4529,11 +4542,14 @@ auto SemanticVisitor::Impl::evaluateResolvedArrayExtent(
 }
 
 auto SemanticVisitor::Impl::resolvedArrayExtent(
-    const ArrayExtentExprPtr &extent) const -> std::optional<CompileTimeValue> {
+    const ArrayExtentExprPtr &extent,
+    const std::vector<std::string> *fromScope) const
+    -> std::optional<CompileTimeValue> {
   if (!extent) {
     return std::nullopt;
   }
-  const ArrayExtentEvaluation evaluation = evaluateResolvedArrayExtent(*extent);
+  const ArrayExtentEvaluation evaluation =
+      evaluateResolvedArrayExtent(*extent, fromScope);
   if (evaluation.value) {
     return CompileTimeValue::uint64(*evaluation.value);
   }
@@ -4614,6 +4630,55 @@ auto SemanticVisitor::Impl::validateArrayExtent(
            "GTI-S2026");
     return;
   }
+}
+
+auto SemanticVisitor::Impl::validateSignatureConstants(
+    const TypeRef &type, const SemanticType &resolved,
+    const SemanticType &recorded) -> void {
+  if (resolved == recorded)
+    return;
+  const auto namedIn = [&](const auto &self,
+                           const ArrayExtentExpr &extent) -> const Token * {
+    if (extent.isAtom())
+      return extent.token.kind == TokenKind::IDENTIFIER &&
+                     !resolveValueParameter(extent.token) &&
+                     namedUnsignedConstant(extent.token, nullptr)
+                 ? &extent.token
+                 : nullptr;
+    const Token *left = extent.left ? self(self, *extent.left) : nullptr;
+    return left != nullptr ? left
+           : extent.right  ? self(self, *extent.right)
+                           : nullptr;
+  };
+  const auto constantIn = [&](const auto &self,
+                              const TypeRef &written) -> const Token * {
+    for (const ArrayExtentExprPtr &extent : written.arrayExtents)
+      if (const Token *name = extent ? namedIn(namedIn, *extent) : nullptr)
+        return name;
+    if (written.genericValueExpression)
+      return namedIn(namedIn, *written.genericValueExpression);
+    for (const TypeRef &argument : written.arguments) {
+      if (const Token *name = self(self, argument))
+        return name;
+      const Token &last = argument.name.last();
+      if (argument.name.segments.size() == 1 && argument.arguments.empty() &&
+          last.kind == TokenKind::IDENTIFIER && !resolveValueParameter(last) &&
+          namedUnsignedConstant(last, nullptr))
+        return &last;
+    }
+    return nullptr;
+  };
+  const Token *name = constantIn(constantIn, type);
+  if (name == nullptr)
+    return;
+  Diagnostic diagnostic =
+      makeDiagnostic("GTI-S2026", DiagnosticPhase::Semantics, *name,
+                     "The value of constexpr binding '" + name->lexeme +
+                         "' is not known where this signature is resolved.");
+  diagnostic.hints.emplace_back(
+      "In a function signature, use an integer literal, or a constexpr binding "
+      "whose initializer is made of integer literals and other such bindings.");
+  diagnostics.emplace_back(std::move(diagnostic));
 }
 
 auto SemanticVisitor::Impl::isWithinClass(ClassId owner) const -> bool {
@@ -5781,8 +5846,34 @@ auto SemanticVisitor::Impl::validateReferenceBinding(
            "GTI-S2017");
     return;
   }
+  // A temporary may borrow storage that outlives it. A field that it stores
+  // by value ends with it all the same.
+  const auto temporaryField = [&] {
+    const Expr *object = initializer.get();
+    bool field = false;
+    for (;;) {
+      if (const auto *grouping = exprAs<Grouping>(object)) {
+        object = grouping->expression().get();
+        continue;
+      }
+      const auto *member = exprAs<Get>(object);
+      if (member == nullptr)
+        break;
+      const MemberInfo *resolved =
+          findMember(memberAccessObjectType(*member), member->name());
+      if (member->access().kind == TokenKind::ARROW || resolved == nullptr ||
+          resolved->symbol.type.kind == SemanticType::Reference)
+        return false;
+      field = true;
+      object = member->object().get();
+    }
+    const ExpressionInfo *base =
+        object ? semanticModel.findExpression(*object) : nullptr;
+    return field && base != nullptr && base->category == ValueCategory::Value &&
+           base->type.kind == SemanticType::Class;
+  };
   if (!expressionNeverReturns(initializer.get()) &&
-      !hasStableBorrowStorage(initializer)) {
+      (!hasStableBorrowStorage(initializer) || temporaryField())) {
     report(expressionToken(initializer),
            "Reference initializer is derived from temporary storage that "
            "does not outlive the binding.",
@@ -7478,9 +7569,8 @@ auto SemanticVisitor::Impl::recordGenericDefaultConstant(
     -> void {
   const TypeRef &type = declaration.type();
   if (!declaration.isConstexpr() || declaration.isMutable() ||
-      declaration.initializer() == nullptr ||
-      type.name.last().kind != TokenKind::UINT64 || !type.pointers.empty() ||
-      type.reference || !type.arrayExtents.empty() || !type.arguments.empty()) {
+      declaration.initializer() == nullptr || type.reference ||
+      !isInteger(typeOf(type, fromScope))) {
     return;
   }
   const std::optional<std::uint64_t> value =
@@ -7491,12 +7581,14 @@ auto SemanticVisitor::Impl::recordGenericDefaultConstant(
   }
   const std::string qualified =
       qualifiedName(fromScope, declaration.name().lexeme);
-  genericDefaultConstants[qualified].push_back(
-      GenericDefaultConstant{.value = *value,
-                             .sourceUnit = currentSourceUnit,
-                             .internalLinkage = declaration.isStatic(),
-                             .qualifiedName = qualified,
-                             .declaration = declaration.name()});
+  genericDefaultConstants[qualified].push_back(GenericDefaultConstant{
+      .value = *value,
+      .uint64 = type.name.last().kind == TokenKind::UINT64,
+      .sourceUnit = currentSourceUnit,
+      .internalLinkage = declaration.isStatic(),
+      .qualifiedName = qualified,
+      .declaration = declaration.name(),
+      .variable = &declaration});
 }
 
 auto SemanticVisitor::Impl::recordGenericDefaultConstantUses() -> void {
@@ -7579,7 +7671,8 @@ auto SemanticVisitor::Impl::normalizeGenericValueDefault(
         }
       }
       if (const std::optional<GenericDefaultConstant> constant =
-              genericDefaultConstant(expression.token, fromScope)) {
+              genericDefaultConstant(expression.token, fromScope);
+          constant && constant->uint64) {
         genericDefaultConstantUses.push_back(
             {.token = expression.token, .constant = *constant});
         return std::make_shared<GenericValueExpression>(
@@ -8572,7 +8665,7 @@ auto SemanticVisitor::Impl::nominalArguments(
   for (std::size_t index = 0; index < arguments.size(); ++index) {
     const auto &parameter = parameters[std::min(index, parameters.size() - 1)];
     if (parameter.value) {
-      const auto value = genericValueArgument(arguments[index]);
+      const auto value = genericValueArgument(arguments[index], &fromScope);
       if (!value)
         return std::nullopt;
       substitution.values.emplace(parameter.id, *value);

@@ -1,0 +1,21 @@
+// The reference comes out of a container of the temporary and names `x`.
+//! native
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Holder<lifetime a> {
+public:
+  mut std::vector<View<a>> views{};
+  Holder(int&<a> first) { this.views.push_back(View<_>(first)); }
+  int&<a> get() { return this.views[0u64].value; }
+};
+int read(int& x) { return x; }
+
+int main() {
+  int x = 1;
+  return Holder<_>(x).get() + read(Holder<_>(x).get()) - 2;
+}

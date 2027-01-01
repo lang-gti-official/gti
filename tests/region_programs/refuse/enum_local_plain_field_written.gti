@@ -1,0 +1,31 @@
+// The enum keeps the field borrowed.
+//! overlapping borrow may still be live
+//! native
+import std.utility;
+class Own<lifetime a> {
+public:
+  int&<a> link;
+  mut int count;
+  Own(int&<a> link) : link(link), count(link) {}
+};
+enum class Slot<lifetime a> {
+  none,
+  some(int&<a> value)
+};
+Slot<a> of<lifetime a>(int&<a> value) { return Slot<_>::some(value); }
+int read<lifetime a>(Slot<a>& slot) {
+  switch (slot) {
+  case Slot::none: return 1;
+  case Slot::some(auto& value): return value;
+  }
+}
+int bad(mut Own<_>& own) {
+  auto r = of(own.count);
+  own.count = 3;
+  return read(r);
+}
+int main() {
+  int n = 4;
+  mut Own<_> own{n};
+  return bad(own) - 4;
+}

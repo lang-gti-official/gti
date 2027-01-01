@@ -35,6 +35,39 @@ std::string text(const std::vector<SchemeOutlives> &relations) {
   return result;
 }
 
+// All that a flow relates. An object that enters a place, or that its owner
+// hides, counts as one that is only read: `region_programs` has the other ones.
+std::string text(const IntrinsicFlow &flow) {
+  std::vector<SchemeOutlives> all = flow.relations;
+  const auto add = [&](SchemeRegion longer, SchemeRegion shorter) {
+    const SchemeOutlives relation{longer, shorter};
+    if (std::ranges::find(all, relation) == all.end())
+      all.push_back(relation);
+  };
+  for (const auto &[from, to] : flow.moves) {
+    std::vector<std::pair<SchemeRegion, SchemeRegion>> slots;
+    if (!pairRegions(from, to, slots))
+      return "a move between different types";
+    for (const auto &[longer, shorter] : slots)
+      add(longer, shorter);
+  }
+  if (flow.hidden) {
+    const std::function<void(const RegionType &)> visit =
+        [&](const RegionType &part) {
+          for (const SchemeRegion region : part.regions) {
+            if (flow.hidden->slots.empty())
+              add(region, staticSchemeRegion);
+            for (const SchemeRegion slot : flow.hidden->slots)
+              add(region, slot);
+          }
+          for (const RegionType &argument : part.arguments)
+            visit(argument);
+        };
+    visit(flow.hidden->object);
+  }
+  return text(all);
+}
+
 // Gives the call a type that an application cannot name.
 using Adjust = std::function<void(SemanticVisitor &, IntrinsicUse &)>;
 
@@ -69,7 +102,7 @@ int withFlow(const std::string &source, IntrinsicKind kind,
         adjust(semantics, use);
       const IntrinsicFlow flow = describeIntrinsicFlow(semantics, use);
       held = holds(flow, use);
-      described = flow.incomplete ? *flow.incomplete : text(flow.relations);
+      described = flow.incomplete ? *flow.incomplete : text(flow);
     }
   };
   const auto result = Frontend(options).analyze(
@@ -88,7 +121,7 @@ int related(const std::string &source, IntrinsicKind kind,
   return withFlow(
       source, kind,
       [&](const IntrinsicFlow &flow, const IntrinsicUse &) {
-        return !flow.incomplete && text(flow.relations) == relations;
+        return !flow.incomplete && text(flow) == relations;
       },
       adjust);
 }
@@ -274,7 +307,7 @@ GTI_UNIT_TEST(region_intrinsic_constructions_and_calls) {
                [](const IntrinsicFlow &flow, const IntrinsicUse &) {
                  return flow.construction &&
                         flow.construction->firstArgument == 2 &&
-                        text(flow.relations) == "1:static 2:static";
+                        text(flow) == "1:static 2:static";
                });
   return failures;
 }
@@ -313,8 +346,7 @@ public:
       IntrinsicKind::ObjectConstructOwned,
       [](const IntrinsicFlow &flow, const IntrinsicUse &) {
         return !flow.incomplete && flow.construction &&
-               flow.construction->firstArgument == 2 &&
-               text(flow.relations) == "1:3";
+               flow.construction->firstArgument == 2 && text(flow) == "1:3";
       });
   failures += related(
       source + "unsafe void sample(View<_>* address, mut Slot<View<_>>& owner, "

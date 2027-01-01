@@ -1,5 +1,5 @@
 // #1103: A method that returns a reference is called on the element directly.
-//@ check-pass
+//@ run-pass
 import std.string;
 class Holder {
 public:

@@ -276,6 +276,28 @@ auto SemanticVisitor::Impl::nonDecreasingNominalRecurrence(
   return false;
 }
 
+// Whether expanding a type may never end: its primary grew several times in
+// what is under examination. Growth once is no proof. unique_ptr<Left<int>>
+// may hold a unique_ptr<Right<int, int>>: there are finitely many such types,
+// and the walk stops at the first exact repeat.
+auto SemanticVisitor::Impl::growingNominalRecurrence(
+    const SemanticType &type, std::span<const SemanticType> active) const
+    -> bool {
+  if (!nonDecreasingNominalRecurrence(type, active))
+    return false;
+  if (active.size() >= 64)
+    return true;
+  const std::size_t complexity = semanticTypeComplexity(type);
+  constexpr std::ptrdiff_t growthLimit = 4;
+  return std::ranges::count_if(active, [&](const SemanticType &outer) {
+           return outer.kind == type.kind &&
+                  (type.kind == SemanticType::Class
+                       ? outer.classId == type.classId
+                       : outer.enumId == type.enumId) &&
+                  semanticTypeComplexity(outer) < complexity;
+         }) >= growthLimit;
+}
+
 auto SemanticVisitor::Impl::lambdaTraitsForCaptures(
     std::span<const SemanticType> captureTypes) const -> SemanticTypeTraits {
   SemanticTypeTraits result;
@@ -4553,7 +4575,7 @@ auto SemanticVisitor::Impl::borrowCapacity(
     // Substituting a recursive generic field can grow its type at every
     // step without ever repeating an exact type. Reuse the same structural
     // termination rule as cleanup and capability queries.
-    if (nonDecreasingNominalRecurrence(current, capacityVisiting))
+    if (growingNominalRecurrence(current, capacityVisiting))
       return true;
     if (containsBorrowedState(current) ||
         current.kind == SemanticType::StringView ||
@@ -4649,7 +4671,7 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
       if (current.kind == SemanticType::Enum) {
         const auto enumeration = enumTypeFor(current);
         if (!enumeration || !enumeration->payload ||
-            nonDecreasingNominalRecurrence(current, visiting))
+            growingNominalRecurrence(current, visiting))
           return true;
         visiting.push_back(current);
         bool bound = false;
@@ -4666,7 +4688,7 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
       // keeps the environment bound.
       if (current.kind == SemanticType::Lambda) {
         if (!current.hasLambdaShape() ||
-            nonDecreasingNominalRecurrence(current, visiting))
+            growingNominalRecurrence(current, visiting))
           return true;
         visiting.push_back(current);
         bool bound = false;
@@ -4689,8 +4711,7 @@ auto SemanticVisitor::Impl::lifecycleBoundBorrowCarrierFor(
       // a destructor declared [[unsafe_drop_unobserved]]. A value kept in
       // such storage is observed by its own cleanup, which drop checking
       // reaches through the element type.
-      if (owner == nullptr ||
-          nonDecreasingNominalRecurrence(current, visiting) ||
+      if (owner == nullptr || growingNominalRecurrence(current, visiting) ||
           owner->compilerCapability != CompilerCapabilityTypeKind::None ||
           isDefaultLibraryMutexGuardCarrier(*owner) ||
           (hasSourceDestructorBody(*owner) && !owner->unobservedDrop))
@@ -8253,8 +8274,12 @@ auto SemanticVisitor::Impl::genericReturnBorrowContract(
       // it: the union, as `choose<lifetime a>` names both of its inputs. A
       // class region nothing in the class stores is supplied only by the
       // parameters written in it, exactly as a method's own binder is.
+      // A static method has no receiver, so only its parameters supply it. An
+      // object it returns may also hold no borrow at all.
       if (lifetime.classBinder &&
-          (lifetime.classStoresRegion || lifetime.parameters.empty())) {
+          (staticMember
+               ? lifetime.parameters.empty() && !reference
+               : lifetime.classStoresRegion || lifetime.parameters.empty())) {
         if (ownerClass != 0 && !staticMember) {
           contract.origin = BorrowOriginKind::Receiver;
           contract.access =
@@ -14289,10 +14314,77 @@ auto SemanticVisitor::Impl::metaQueryAcceptsOpenSubject(
   return metaTypeKind(subject) != 0;
 }
 
+// Whether a type can name a lifetime, written or not. Unlike `mayCarryBorrow`
+// this counts one that only a callable's signature mentions.
+bool SemanticVisitor::Impl::mayNameLifetime(
+    const SemanticType &type, std::vector<SemanticType> &visiting) const {
+  if (std::ranges::find(visiting, type) != visiting.end())
+    return false;
+  if (nonDecreasingNominalRecurrence(type, visiting))
+    return true;
+  visiting.push_back(type);
+  const auto part = [&](const SemanticType &inner) {
+    return mayNameLifetime(inner, visiting);
+  };
+  const auto calculate = [&]() -> bool {
+    switch (type.kind) {
+    case SemanticType::Unknown:
+    case SemanticType::TypeName:
+    case SemanticType::TypeParameter:
+    case SemanticType::TypePack:
+    case SemanticType::Function:
+    case SemanticType::FunctionItem:
+    case SemanticType::Lambda:
+    case SemanticType::Reference:
+    case SemanticType::StringView:
+    case SemanticType::CString:
+      return true;
+    case SemanticType::Enum: {
+      const auto enumeration = enumTypeFor(type);
+      if (!enumeration || !enumeration->declaration ||
+          !enumeration->declaration->lifetimeParameters().empty())
+        return true;
+      for (const auto &variant : enumeration->enumerators)
+        if (std::ranges::any_of(variant.payloadTypes, part))
+          return true;
+      break;
+    }
+    case SemanticType::Class: {
+      const auto *info = classInfo(type);
+      if (!info || !info->declaration ||
+          !info->declaration->lifetimeParameters().empty())
+        return true;
+      const auto substitution = classSubstitution(type);
+      for (const auto &base : info->bases)
+        if (part(substituteType(base.type, substitution)))
+          return true;
+      for (const auto &field : info->fields) {
+        if (!field.declaration)
+          continue;
+        const auto member =
+            info->members.find(field.declaration->name().lexeme);
+        if (member == info->members.end() ||
+            part(substituteType(member->second.symbol.type, substitution)))
+          return true;
+      }
+      break;
+    }
+    default:
+      break;
+    }
+    return std::ranges::any_of(type.arguments, part);
+  };
+  const bool found = calculate();
+  visiting.pop_back();
+  return found;
+}
+
 // Rebinding an erased address requires equality of complete types. Display
 // names, hashes and per-analysis symbol ordinals are not such a proof. Encode
 // declaration provenance with unambiguous lengths and no digest. A type
-// without a reproducible recipe gets no key.
+// without a reproducible recipe gets no key. Neither does one with a callable
+// that takes or returns something with a lifetime: types are erased here, so
+// the key could not tell a callable for `static` from one for any lifetime.
 std::string
 SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
   std::string key = "T1";
@@ -14410,9 +14502,13 @@ SemanticVisitor::Impl::objectTypeIdentity(const SemanticType &subject) const {
     case SemanticType::Array:
       number(expected.arrayLength = type.arrayLength);
       break;
-    case SemanticType::FunctionSignature:
+    case SemanticType::FunctionSignature: {
+      std::vector<SemanticType> visiting;
+      if (mayNameLifetime(type, visiting))
+        return false;
       number(expected.signatureReceiver = type.signatureReceiver);
       break;
+    }
     default:
       number(expected.nativeCScalar = type.nativeCScalar);
       break;
@@ -17340,7 +17436,8 @@ auto SemanticVisitor::Impl::inlinePolymorphicPayload(
   return traits.movable && traits.relocation != RelocationKind::Unavailable &&
          !traits.containsBorrowedState &&
          !mayRetainText(model, TextStorageCheck::Polymorphic) &&
-         !storesTextLambda(model) && !requiresActiveCleanupFor(model) &&
+         !storesTextLambda(model) && !storesCapturedText(model) &&
+         !mayHideBorrowedArgument(model) && !requiresActiveCleanupFor(model) &&
          (traits.transferCapable || !erased.transferCapable) &&
          (traits.shareCapable || !erased.shareCapable);
 }

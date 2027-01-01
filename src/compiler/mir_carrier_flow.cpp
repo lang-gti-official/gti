@@ -7894,6 +7894,27 @@ bool mirConcretePayloadHasNoBorrow(const MirProgram &program,
                                    const MirClassInstance &model) {
   AnalysisContext context{.program = &program};
   std::set<HirClassInstanceId> visited;
+  // The object's own raw pointers. A field of class type answers for itself.
+  const auto hasRawPointer = [&](const auto &self,
+                                 const MirClassInstance &record) -> bool {
+    return std::ranges::any_of(record.declaredFields,
+                               [](const auto &member) {
+                                 const auto *type = &member.type;
+                                 while (type->kind == SemanticType::Array &&
+                                        type->arguments.size() == 1)
+                                   type = &type->arguments.front();
+                                 return type->kind == SemanticType::RawPointer;
+                               }) ||
+           std::ranges::any_of(
+               std::array{&record.bases, &record.structuralBases},
+               [&](const auto *bases) {
+                 return std::ranges::any_of(*bases, [&](const auto &base) {
+                   const auto *parent =
+                       program.findClassInstance(base.instance);
+                   return !parent || self(self, *parent);
+                 });
+               });
+  };
   const auto inspect = [&](const auto &self,
                            const MirClassInstance &record) -> bool {
     if (!visited.insert(record.id).second)
@@ -7902,9 +7923,25 @@ bool mirConcretePayloadHasNoBorrow(const MirProgram &program,
         record.unionLayout || record.cOpaqueHandle ||
         record.lifecycleBoundBorrowCarrier || record.mutexGuardBorrowCarrier)
       return false;
-    for (const auto &field : record.declaredFields)
-      if (!field.staticText && !holdsNoBorrow(context, field.type, false, true))
+    for (const auto &field : record.declaredFields) {
+      if (field.staticText)
+        continue;
+      // The general walk also asks a class's generic arguments, since a class
+      // may keep such a value in memory its field types do not show. Only a
+      // raw pointer hides what it leads to. Without one the fields are all
+      // that the object keeps, and an argument it only names is no state.
+      const auto *held = field.type.kind == SemanticType::Class
+                             ? findMirClassByType(program, field.type,
+                                                  MirClassTypeMatch::First)
+                             : nullptr;
+      const bool shown =
+          held &&
+          held->compilerCapability == CompilerCapabilityTypeKind::None &&
+          !hasRawPointer(hasRawPointer, *held);
+      if (shown ? !self(self, *held)
+                : !holdsNoBorrow(context, field.type, false, true))
         return false;
+    }
     for (const auto *bases : {&record.bases, &record.structuralBases})
       for (const auto &base : *bases) {
         const auto *parent = program.findClassInstance(base.instance);

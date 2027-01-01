@@ -1,0 +1,17 @@
+// Every element of a range gets the borrow of another object.
+//! native
+import std.vector;
+struct Num<lifetime a> { int&<a> of; Num(int&<a> of) : of(of) {} };
+void set<lifetime a>(mut std::vector<Num<a>>& list, Num<a> one) {
+  for (mut auto& each : list) { each = one; }
+}
+int main() {
+  int first = 1;
+  int second = 2;
+  mut std::vector<Num<_>> list{};
+  list.push_back(Num<_>(second));
+  Num<_> one{first};
+  for (mut auto& each : list) { each = one; }
+  set(list, one);
+  return list[0u64].of - 1;
+}

@@ -364,6 +364,10 @@ groups cover library wrappers, containers and exchanges, globals, borrows from t
 `mut` borrows put into payloads, fields and elements, borrows of borrows, async functions,
 control flow, and constructs that no other shape needs, for example iterators, spans, arrays,
 parameter packs and consuming methods.
+The `payload` group is about the direction in which a lifetime may change. A view may get a
+shorter one, a function pointer that takes one a longer one, and a function pointer that takes
+and returns one none. Each goes over the ways to store, return and pass a value, with a longer
+lifetime asked for, a shorter one and the same.
 Its cases cover each pair of choices once instead of every combination.
 Each group says how its GTI constructs are written in Rust. Where the Rust program has
 another structure, the shape is marked `approximate`, and agreement there is no evidence

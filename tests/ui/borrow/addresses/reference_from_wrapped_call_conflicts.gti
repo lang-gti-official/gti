@@ -1,0 +1,14 @@
+// A reference from a call in parentheses still borrows its object.
+import std.string_view;
+class Name {
+public:
+  mut std::string_view text;
+  Name(std::string_view text) : text(text) {}
+};
+Name& same(Name& name) { return name; }
+int main() {
+  mut Name name = Name("abc");
+  Name& wrapped = (same(name));
+  name = Name("abcd"); //~ ERROR GTI-S2017 overlapping borrow
+  return int(wrapped.text.size());
+}

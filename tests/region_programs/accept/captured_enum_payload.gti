@@ -1,0 +1,33 @@
+// A closure captures an enum with a reference in its payload.
+//! native
+enum class Maybe<lifetime a> { none, some(int&<a> number) };
+struct View<lifetime a> {
+  int&<a> number;
+  View(int&<a> number) : number(number) {}
+};
+enum class Deep<lifetime a> { none, view(View<a> view) };
+int read(Maybe& maybe) {
+  switch (maybe) {
+  case Maybe::some(auto& number): return number;
+  case Maybe::none: return 100;
+  }
+}
+int read_deep(Deep& deep) {
+  switch (deep) {
+  case Deep::view(auto& view): return view.number;
+  case Deep::none: return 100;
+  }
+}
+int run<F>(F action) { return action(); }
+int main() {
+  int owner = 4;
+  Maybe<_> maybe = Maybe<_>::some(owner);
+  Deep<_> deep = Deep<_>::view(View<_>(owner));
+  auto copied = [maybe]() -> int { return read(maybe); };
+  auto named = [&maybe]() -> int { return read(maybe); };
+  auto inner = [&deep]() -> int { return read_deep(deep); };
+  if (copied() != 4 || named() != 4 || inner() != 4) { return 1; }
+  if (run([maybe]() -> int { return read(maybe); }) != 4) { return 2; }
+  auto moved = [kept = std::move(maybe)]() -> int { return read(kept); };
+  return moved() - 4;
+}

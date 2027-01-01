@@ -257,6 +257,12 @@ rawBorrowResultLoan(const MirBody &body, const MirInstruction &instruction);
 [[nodiscard]] bool rawBorrowNamesWitness(const MirBody &body,
                                          const MirInstruction &instruction);
 
+// Whether an override may stand for the method that a call names. The call
+// keeps every supplier of the root's result borrowed, so the override may
+// borrow from fewer of them, and a text may borrow from none.
+[[nodiscard]] bool overrideKeepsRootBorrow(const MirFunctionInstance &target,
+                                           const MirFunctionInstance &root);
+
 // Abstract dependencies of an opaque storage owner, proved by an exact
 // owner-aware read and kept separate from the physical reference entry.
 // With no program, checks the local edge shape only; whole-program callers

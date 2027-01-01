@@ -1,5 +1,5 @@
 // #1456: The list is a local declared before the object.
-//@ check-pass
+//@ run-pass
 import std.span;
 import std.string;
 import std.string_view;

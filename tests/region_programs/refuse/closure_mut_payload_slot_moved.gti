@@ -1,0 +1,20 @@
+// The captured enum may not move away under the closure.
+//! Cannot move storage while an overlapping borrow
+//! native
+enum class Slot {
+  none,
+  held(mut int& value)
+};
+int read(Slot& slot) {
+  switch (slot) {
+  case Slot::none: return 100;
+  case Slot::held(auto& value): return value;
+  }
+}
+int main() {
+  mut int number = 7;
+  Slot slot = Slot::held(number);
+  auto call = [&slot]() -> int { return read(slot); };
+  Slot taken = std::move(slot);
+  return call() - read(taken);
+}

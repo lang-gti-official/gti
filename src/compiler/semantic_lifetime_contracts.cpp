@@ -383,6 +383,38 @@ auto SemanticVisitor::Impl::explicitLifetimeResult(
         regions.push_back(candidate);
     }
   }
+  // `X<b>&<a>` is well formed only when `b` outlives `a`, as in Rust. A `mut`
+  // result that no parameter written in its own region can lend needs this
+  // relation to name its supplier. Every other signature keeps the contract
+  // of its written relations.
+  if (syntax.returnType().reference && !result.classBinder &&
+      syntax.returnMutability() == Mutability::Mutable) {
+    const auto positions = positionsFor(suppliersOf(name));
+    if (!positions.empty() &&
+        std::ranges::all_of(positions, [&](const std::size_t position) {
+          return expanded[position].kind == SemanticType::Reference &&
+                 expanded[position].referenceAccess == AccessMode::ReadOnly;
+        })) {
+      for (const auto &parameter : parameters) {
+        if (parameter.pack || !parameter.type.reference ||
+            !parameter.type.referenceLifetime ||
+            parameter.type.referenceLifetime->name.kind !=
+                TokenKind::IDENTIFIER)
+          continue;
+        TypeRef referent = parameter.type;
+        referent.reference.reset();
+        referent.referenceLifetime.reset();
+        std::vector<std::string> carried;
+        collectRegionNames(referent, carried);
+        for (const auto &region : carried)
+          if (region != "_") {
+            outlives.emplace_back(
+                region, parameter.type.referenceLifetime->name.lexeme);
+            candidates.push_back(region);
+          }
+      }
+    }
+  }
   for (const auto &each : regions) {
     auto positions = positionsFor(suppliersOf(each));
     for (const std::size_t position : positions)
@@ -977,6 +1009,26 @@ auto SemanticVisitor::Impl::validateSignatureRegions(
                  "GTI-S2127");
           break;
         }
+    }
+    return;
+  }
+  // A raw pointer borrows nothing, so no call can say what owns a reference
+  // that was read through one.
+  if (lifetime.kind == ExplicitLifetimeResult::Kind::Region &&
+      !lifetime.classBinder && !lifetime.parameters.empty() &&
+      function.returnType.kind == SemanticType::Reference &&
+      std::ranges::all_of(lifetime.parameters, [&](std::size_t parameter) {
+        return parameter < function.parameterTypes.size() &&
+               function.parameterTypes[parameter].kind ==
+                   SemanticType::RawPointer;
+      })) {
+    if (const auto region = resultRegion(syntax.returnType())) {
+      Diagnostic diagnostic =
+          makeDiagnostic("GTI-S2127", DiagnosticPhase::Semantics, *region,
+                         "A raw pointer cannot supply the region '" +
+                             lifetime.region + "' of a returned reference.");
+      diagnostic.hints.emplace_back("Take the object by reference.");
+      diagnostics.emplace_back(std::move(diagnostic));
     }
     return;
   }

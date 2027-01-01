@@ -43,8 +43,8 @@ int main() {
   int x = 7;
   mut Pair<_> pair{x};
   mut std::vector<View<_>> out{};
-  
+
   S<_> sink{}; sink.add(out, pair);
-  
+
   return out[0u64].value - 1;
 }

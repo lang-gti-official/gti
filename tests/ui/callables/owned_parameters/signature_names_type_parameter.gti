@@ -1,0 +1,23 @@
+// A generic function calls a parameter whose callable type names its type
+// parameter.
+//@ run-pass
+import std.functional;
+int add_one(int x) { return x + 1; }
+int twice(int x) { return x * 2; }
+int& same(int& x) { return x; }
+int argument<T>(T x, std::function<int(T)> f) { return f(x); }
+T result<T>(T x, std::function<T(int)> f) { return f(2); }
+T both<T>(T x, std::function<T(T)> f) {
+  T r = f(x);
+  return r;
+}
+T pointer<T>(T x, std::function_ptr<T(T)> f) { return f(x); }
+T reference<T>(T& x, std::function_ptr<T&(T&)> f) { return f(x); }
+int main() {
+  if (argument<int>(1, std::function<int(int)>(add_one)) != 2) { return 1; }
+  if (result<int>(1, std::function<int(int)>(add_one)) != 3) { return 2; }
+  if (both<int>(4, std::function<int(int)>(add_one)) != 5) { return 3; }
+  if (pointer<int>(3, std::function_ptr<int(int)>(twice)) != 6) { return 4; }
+  int five = 5;
+  return reference<int>(five, std::function_ptr<int&(int&)>(same)) - 5;
+}

@@ -1,6 +1,6 @@
 // The constant in `wide` depends on the type. It is dropped for the open type of
 // `pick`, and each concrete type has to ask for it again.
-//! The constexpr call depth exceeded
+//! Default initializers form a recursive expansion cycle
 //! native
 struct Endless {
   int m;

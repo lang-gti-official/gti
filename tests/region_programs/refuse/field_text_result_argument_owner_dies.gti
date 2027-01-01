@@ -1,0 +1,22 @@
+// The list keeps the text of an owner that is gone when the call reads it.
+//! Cannot use a borrowed value after its owner
+//! native
+import std.string;
+import std.string_view;
+import std.vector;
+int size(std::string_view& text) { return int(text.size()); }
+class Keep {
+public:
+  mut std::string_view text;
+  Keep(std::string_view text) : text(text) {}
+  std::string_view get() { return this.text; }
+  void set(std::string_view text) mut { this.text = text; }
+};
+int main() {
+  mut std::vector<Keep> list{};
+  {
+    std::string owner{"a text that is long enough for the heap"};
+    list.push_back(Keep(owner.view()));
+  }
+  return size(list[0u64].get()) - 3;
+}

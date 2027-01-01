@@ -1,0 +1,7 @@
+// Raw access: a pointer to a read-only object lends no `mut` access to what a reference field names.
+struct Cell<lifetime a> { mut int&<a> n; Cell(mut int&<a> n) : n(n) {} };
+void put(mut int& r) { r = 9; }
+void assign(const Cell<_>* p) { unsafe { p->n = 3; } }  //~ ERROR GTI-S2000
+void lend(const Cell<_>* p) { unsafe { put(p->n); } }  //~ ERROR GTI-S2017
+void alias(const Cell<_>* p) { unsafe { mut int& r = p->n; r = 3; } }  //~ ERROR GTI-S2017
+int main() { return 0; }

@@ -1,0 +1,31 @@
+// The override is right: its base says that both are for `a`. The call is not.
+//! use: 'a' must outlive static
+import std.functional;
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+struct Taker<lifetime a> {
+  std::function_ptr<int(View<a>)> f;
+  Taker(std::function_ptr<int(View<a>)> f) : f(f) {}
+  int run(View<a> v) { return this.f(v); }
+};
+interface Target<T, U> { int invoke(T taker, U view); };
+class Run<lifetime a> : public Target<Taker<a>, View<a>> {
+public:
+  Run() {}
+  int invoke(Taker<a> taker, View<a> view) override { return taker.run(view); }
+};
+int fixed = 3;
+int wants(View<static> view) { return view.read(); }
+int use<lifetime a>(Target<Taker<a>, View<a>>& target, Taker<static> taker,
+                    View<a> view) {
+  return target.invoke(taker, view);
+}
+int main() {
+  std::function_ptr<int(View<static>)> f{wants};
+  int local = 3;
+  Run<_> run{};
+  return use(run, Taker<static>(f), View<_>(local)) - 3;
+}

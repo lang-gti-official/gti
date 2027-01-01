@@ -1,5 +1,4 @@
 // #1417: The owner changes after the last read.
-//@ check-pass
 import std.string;
 import std.string_view;
 struct View<lifetime a> { std::string_view<a> value; View(std::string_view<a> value) : value(value) {} };

@@ -1,0 +1,29 @@
+// The closure must not outlive the object that it captured.
+//! after its owner
+//! native
+import std.functional;
+import std.vector;
+class Box<lifetime a> {
+public:
+  int&<a> v;
+  Box(int&<a> v) : v(v) {}
+};
+class Keep<lifetime a> {
+public:
+  mut Box<a> box;
+  mut int k;
+  Keep(Box<a> box) : box(box), k(1) {}
+};
+int read(Box<_>& box) { return box.v; }
+Box<a>&<b> same<lifetime a, lifetime b>(Box<a>&<b> box) { return box; }
+void set<lifetime a>(mut Box<a>& box, Box<a> other) { box = other; }
+int main() {
+  mut int number = 7;
+  mut std::vector<std::function_ref<int()>> calls{};
+  {
+    Keep<_> keep{Box<_>(number)};
+    auto call = [&keep]() -> int { return read(keep.box); };
+    calls.push_back(std::function_ref<int()>(call));
+  }
+  return calls[0]() - 7;
+}

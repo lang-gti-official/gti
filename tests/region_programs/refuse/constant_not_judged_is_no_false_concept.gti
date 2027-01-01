@@ -1,6 +1,6 @@
 // `go` cannot be lowered, so the check cannot judge the constant. The concept is
 // not false for that reason: the program would take the other branch.
-//! The constexpr call depth exceeded
+//! Default initializers form a recursive expansion cycle
 //! native
 struct Endless {
   int m;

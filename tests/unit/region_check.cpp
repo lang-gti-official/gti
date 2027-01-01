@@ -1326,7 +1326,12 @@ int main() {
 // a body. An error of the caller stands if no need could make it right.
 GTI_UNIT_TEST(region_check_unjudged_callees) {
   return check("unjudged callees", classes + R"(
-int only<T, U = View<static>>(T value) { return 1; }
+class Beside<T, lifetime a> {
+public:
+  T own; int&<a> other;
+  Beside(T own, int&<a> other) : own(own), other(other) {}
+};
+int only<T, U = Beside<T, static>>(T value) { return 1; }
 int look(View<_> value) { return only(1) + value.get(); }
 void take<T>(T value) {}
 int fixed<lifetime a>(View<a> value) { return only(1) + value.get(); }
@@ -5257,11 +5262,14 @@ int main() { return 0; }
 
 // LC-7: a requirement about a type argument is checked at every call that
 // names one, also if no value has the type. An argument whose lifetimes the
-// call doesn't show is not judged. `n_given` shows them with its value.
+// call doesn't show is not judged. `n_given` shows them with its value, and
+// `v_result` with a result whose type names the same parameter.
 GTI_UNIT_TEST(region_check_hidden_requirements) {
   const std::string_view hidden =
       "a requirement on a type argument that the call does not show";
   return check("requirements on type arguments", R"(
+import std.functional;
+int seven = 7;
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 class Box<T> { public: T v; Box(T v) : v(v) {} };
 void need<T>() requires outlives<T, static> {}
@@ -5270,6 +5278,10 @@ void order<lifetime a, lifetime b>() requires outlives<a, b> {}
 void below<T, lifetime a>(int&<a> x) requires outlives<T, a> {}
 class Tool { public: Tool() {} void ask<T>() requires outlives<T, static> {} static void say<T>() requires outlives<T, static> {} };
 class Kept<T> { public: int k; Kept() requires outlives<T, static> : k(1) {} };
+class Two<A, B> { public: int k; Two() : k(1) {} void take(A a, B b) {} };
+Two<T, T> twice<T>() requires outlives<T, static> { return Two<T, T>(); }
+V<static> other<T>() requires outlives<T, static> { return V<static>(seven); }
+using Same = std::function_ptr<int&(int&)>;
 void u_free<T>(T x) { need<T>(); }
 void u_nested<T>(T x) { need<Box<T>>(); }
 void u_method<T>(T x) { Tool t{}; t.ask<T>(); }
@@ -5283,7 +5295,10 @@ void w_made<lifetime a>(V<a> v) { Kept<V<a>> k = Kept<V<a>>(); }
 void u_below<T>(T x) { int k = 1; below<T>(k); }
 void v_order<lifetime a, lifetime b>(V<a> v, V<b> w) requires outlives<a, b> { order<a, b>(); }
 void v_named() { need<V<static>>(); need<int>(); Kept<int> k{}; }
-int seven = 7;
+void v_result() { auto t = twice<V<_>>(); V<static> v = V<static>(seven); t.take(v, v); }
+void w_result() { auto t = twice<V<_>>(); int k = 1; t.take(V<static>(seven), V<_>(k)); }
+void u_other() { V<_> v = other<V<_>>(); }
+void u_callable() { auto t = twice<Same>(); }
 void user() { V<static> v = V<static>(seven); u_free(v); u_nested(v); u_method(v); u_static(v); u_made(v); u_said(v); n_given(v); u_below(v); w_named(v); w_order(v, v); w_made(v); v_order(v, v); }
 int main() { user(); return 0; }
 )",
@@ -5300,6 +5315,10 @@ int main() { user(); return 0; }
                 {"u_below", unsupported, hidden},
                 {"v_order", accepted},
                 {"v_named", accepted},
+                {"v_result", accepted},
+                {"w_result", rejected, "the end of its storage"},
+                {"u_other", unsupported, hidden},
+                {"u_callable", unsupported, hidden},
                 {"user", unsupported}},
                {}, {}, true) != 0;
 }
@@ -7315,6 +7334,63 @@ int early(mut gti_internal::unique_owner<int> owner,
 )");
 }
 
+// An operation that empties or fills a storage ends the object in it, so no
+// borrow of that object may be in use.
+// Changed: std/array.gti is a library that uses the storage itself. No program
+// gets there: `gti_internal` belongs to the standard library, and there only
+// std/polymorphic.gti uses the storage, as a private field. What it lends
+// borrows the whole object, and what changes the storage takes that mutably.
+// Two rules see it, the access of the operation (regions/body.cpp:5404) and the
+// end of the old object (`destroyPart`). The case fails when both are broken.
+GTI_UNIT_TEST(region_check_replaced_in_a_storage) {
+  return check("replaced in a storage",
+               "import std.array;\nint main() { return 0; }\n",
+               {{"emptied", rejected, "conflicts with a borrow"},
+                {"filled", rejected, "conflicts with a borrow"},
+                {"read", accepted}},
+               {},
+               R"(export module array;
+import std.polymorphic;
+namespace std {
+class Shape {
+public:
+  Shape() {}
+  virtual int area() { return 0; }
+};
+class Square : public Shape {
+  int side;
+public:
+  Square(int side) : Shape(), side(side) {}
+  int area() override { return this.side; }
+};
+int emptied() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  Shape& seen = gti_internal::polymorphic_storage_read(slot);
+  gti_internal::polymorphic_storage_reset(slot);
+  return seen.area();
+}
+int filled() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  Shape& seen = gti_internal::polymorphic_storage_read(slot);
+  gti_internal::polymorphic_storage_construct(slot, Square(3));
+  return seen.area();
+}
+int read() {
+  mut gti_internal::polymorphic_storage<Shape, 64, 8> slot =
+      gti_internal::polymorphic_storage<Shape, 64, 8>();
+  gti_internal::polymorphic_storage_construct(slot, Square(2));
+  int seen = gti_internal::polymorphic_storage_read(slot).area();
+  gti_internal::polymorphic_storage_reset(slot);
+  return seen;
+}
+}
+)");
+}
+
 // The two views exchange what they borrow.
 GTI_UNIT_TEST(region_check_swapped_texts) {
   return check("swapped texts", R"(
@@ -8161,7 +8237,9 @@ public:
   void calledTwice<lifetime b>(V<b> y) { int n = Twice(y.n).n; }
   void typed<lifetime b>(V<b> y) { Same z = y; }
   void asArgument<lifetime b>(V<b> y) { take<Same>(y); }
-  void byDefault<lifetime b>(V<b> y) { int n = this.filled<int>(1, y); }
+  int left<T, U = V<a>>(T x) { return 1; }
+  void byOperand<lifetime b>(V<b> y) { int n = this.filled<int>(1, y); }
+  void byDefault<lifetime b>(V<b> y) { int n = this.left<int>(1); }
   void throughClass<lifetime b>(V<b> y) { int n = Own::Same(y.n).n; }
   void plain<lifetime b>(V<b> y) { int n = V<_>(y.n).n; }
 };
@@ -8235,7 +8313,9 @@ int main() { mut List<int> l{}; mut ChoiceOf<int> c{};
                 {"Own::calledTwice", rejected, "'b' must outlive 'a'"},
                 {"Own::typed", rejected, "'b' must outlive 'a'"},
                 {"Own::asArgument", rejected, "'b' must outlive 'a'"},
-                {"Own::byDefault", unsupported, "can bring a lifetime: filled"},
+                // The operand decides it.
+                {"Own::byOperand", accepted},
+                {"Own::byDefault", unsupported, "can bring a lifetime: left"},
                 {"Own::throughClass", accepted},
                 {"Own::plain", accepted},
                 {"placeholder", accepted},
@@ -8513,7 +8593,8 @@ int main() {
 }
 
 // A default type argument of a function can write a lifetime that the call does
-// not show. The check judges the call only if it does not rely on one.
+// not show. The check judges the call as if it wrote the default, unless the
+// default names a type parameter.
 GTI_UNIT_TEST(region_check_default_type_arguments) {
   constexpr std::string_view reason = "can bring a lifetime";
   return check("default type arguments", R"(
@@ -8521,6 +8602,8 @@ class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 void filled<T, U = V<static>>(T x, U y) {}
 int only<T, U = V<static>>(T x) { return 1; }
 int zero<U = V<static>>() { return 1; }
+class P<T, lifetime a> { public: T t; int&<a> n; P(T t, int&<a> n) : t(t), n(n) {} };
+int beside<T, U = P<T, static>>(T x) { return 1; }
 void given<lifetime b>(V<b> y) { filled(1, y); }
 void wrong<lifetime b>(V<b> y) { filled<int, V<static>>(1, y); }
 int relies<lifetime b>(V<b> y) { return only(1); }
@@ -8530,14 +8613,16 @@ int inClosure(int x) {
 }
 int reliesAll<lifetime b>(V<b> y) { return zero(); }
 int allWritten<lifetime b>(V<b> y) { return only<int, V<b>>(1); }
+int reliesBeside(int x) { return beside(x); }
 int main() { return 0; }
 )",
                {{"given", accepted},
                 {"wrong", rejected, "must outlive static"},
-                {"inClosure", unsupported, reason},
-                {"relies", unsupported, reason},
-                {"reliesAll", unsupported, reason},
-                {"allWritten", accepted}});
+                {"inClosure", accepted},
+                {"relies", accepted},
+                {"reliesAll", accepted},
+                {"allWritten", accepted},
+                {"reliesBeside", unsupported, reason}});
 }
 
 // Two names that the compiler gives a meaning bring no lifetime into a body:
@@ -11968,6 +12053,71 @@ uint64_t kept() {
 int main() { return int(kept() + made("text").items.size()); }
 )",
                {{"made", accepted}, {"kept", rejected}});
+}
+
+// A move that nothing says ends the duty to destroy leaves its variable with a
+// destructor. For a task `std::move` says so, for anything else only the MIR.
+// Changed: in `task` the moves are no `std::move`, in `object` the move has no
+// lifecycle event. No program was found: in the two for tasks that get to the
+// line (regions/body.cpp:2818), every other move of a task hands its duty on,
+// and none for other classes had a move without the event.
+GTI_UNIT_TEST(region_check_forged_moves) {
+  const std::string source = R"(
+import std.async;
+import std.vector;
+async void push(mut std::vector<int>& v) { await std::async::yield_now(); v.push_back(4); }
+async int task() {
+  mut std::vector<int> v{};
+  auto pending = push(v);
+  auto other = std::move(pending);
+  await other;
+  v.clear();
+  return 0;
+}
+class Guard<lifetime a> {
+  mut int&<a> value;
+public:
+  Guard(mut int&<a> value) : value(value) {}
+  Guard(Guard& other) = delete;
+  Guard(Guard&& other) = default;
+  ~Guard() { this.value = 0; }
+};
+void take(Guard guard) {}
+int object() {
+  mut int value = 1;
+  Guard guard{value};
+  take(std::move(guard));
+  value = 2;
+  return value;
+}
+async int main() { return await task() + object() - 2; }
+)";
+  int tasks = 0, objects = 0;
+  const auto moves = [](const HirProgram &hir, MirProgram &mir,
+                        std::string_view name, const auto &change) {
+    for (MirBlock &block : bodyOf(hir, mir, name).blocks)
+      for (MirInstruction &one : block.instructions)
+        if (!one.tombstone && one.intrinsic == IntrinsicKind::Move)
+          change(one);
+  };
+  const int normal =
+      check("real moves", source, {{"task", accepted}, {"object", accepted}});
+  const int forged =
+      check("forged moves", source,
+            {{"task", rejected, "conflicts with a borrow"},
+             {"object", rejected, "conflicts with a borrow"}},
+            [&](const HirProgram &hir, MirProgram &mir) {
+              // The other one takes the task for the `await`.
+              moves(hir, mir, "task", [&](MirInstruction &one) {
+                one.intrinsic = IntrinsicKind::None;
+                ++tasks;
+              });
+              moves(hir, mir, "object", [&](MirInstruction &one) {
+                objects += !one.lifecycle.empty();
+                one.lifecycle.clear();
+              });
+            });
+  return normal + forged + (tasks != 2) + (objects != 1);
 }
 
 // A task borrows what the call was given until it is awaited or destroyed, and

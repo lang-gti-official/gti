@@ -4518,7 +4518,7 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
       semanticModel.recordCallerLocation(*foldCall, origin);
   }
   const SemanticPlace expressionPlace = semanticPlace(&expr);
-  if (expressionPlace.root != nullptr) {
+  if (located(expressionPlace)) {
     semanticModel.recordPlace(expr, placeKey(expressionPlace));
   }
   validateProjectedPlaceRead(expr);
@@ -9816,6 +9816,44 @@ auto SemanticVisitor::Impl::findMember(const SemanticType &objectType,
   return found == owner->members.end() ? nullptr : &found->second;
 }
 
+auto SemanticVisitor::Impl::validateSelectedMember(
+    const SemanticType &objectType, const MemberInfo &member, const Token &name)
+    -> bool {
+  // Members come from the generic form of a base. Another class stands there
+  // when the arguments of this type select an exact specialization of it.
+  const ClassInfo *owner = classInfo(objectType);
+  if (exactClassSpecializations.empty() || owner == nullptr ||
+      owner->bases.empty() || !isConcreteExactSpecializationType(objectType))
+    return true;
+  if (!validateSelectedBases(objectType, name))
+    return false;
+  const auto replaced = [&](ClassId declaring) {
+    return declaring != 0 && !inheritedClassInstance(objectType, declaring);
+  };
+  ClassId declaring = member.symbol.ownerClass;
+  bool missing = replaced(declaring);
+  for (const CallableCandidate &overload : member.symbol.overloads)
+    if (!missing && replaced(overload.ownerClass)) {
+      declaring = overload.ownerClass;
+      missing = true;
+    }
+  if (!missing)
+    return true;
+  Diagnostic diagnostic = makeDiagnostic(
+      "GTI-S2040", DiagnosticPhase::Semantics, name,
+      "'" + typeSpelling(objectType) + "' does not inherit this member of '" +
+          classInfo(declaring).name.lexeme +
+          "', because its base is an exact specialization of that class.");
+  diagnostic.related.push_back(
+      {tokenSpan(member.symbol.declaration), "Member declared here."});
+  diagnostic.hints.emplace_back(
+      "Members of an exact specialization cannot be used through a generic "
+      "class yet. Declare the member in the generic class or use the "
+      "specialization itself.");
+  diagnostics.emplace_back(std::move(diagnostic));
+  return false;
+}
+
 auto SemanticVisitor::Impl::resolveMember(const SemanticType &objectType,
                                           const Token &name,
                                           std::optional<AccessMode> fieldAccess)
@@ -9852,6 +9890,8 @@ auto SemanticVisitor::Impl::resolveMember(const SemanticType &objectType,
     }
     return nullptr;
   }
+  if (!validateSelectedMember(objectType, *member, name))
+    return nullptr;
   // Bodies may project a field before visiting its declaring class. Its
   // constant extent belongs to that class's lexical scope, not the caller's
   // locals. Retain the open field binding so other instantiations can
@@ -10089,6 +10129,12 @@ auto SemanticVisitor::Impl::placeKey(const SemanticPlace &place) const
           .projections = place.projections};
 }
 
+// A constructor keeps no receiver state, but `this.field` is still the same
+// place there as `field`.
+auto SemanticVisitor::Impl::located(const SemanticPlace &place) -> bool {
+  return place.root != nullptr || place.receiver;
+}
+
 auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
     -> SemanticPlace {
   if (expression == nullptr) {
@@ -10125,7 +10171,7 @@ auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
   if (kind == ExprKind::Get) {
     const auto *member = static_cast<const Get *>(expression);
     SemanticPlace place = semanticPlace(member->object().get());
-    if (place.root == nullptr) {
+    if (!located(place)) {
       return {};
     }
     if (member->access().kind == TokenKind::ARROW) {
@@ -10150,7 +10196,7 @@ auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
     const auto *index = static_cast<const Index *>(expression);
     SemanticPlace place = semanticPlace(index->object().get());
     const SemanticType *objectType = semanticModel.findType(*index->object());
-    if (place.root != nullptr && objectType != nullptr) {
+    if (located(place) && objectType != nullptr) {
       if (const std::optional<PlaceProjection> projection =
               fixedArrayIndexProjection(*objectType, index->index(), *index)) {
         place.projections.push_back(*projection);
@@ -10178,7 +10224,7 @@ auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
       SemanticPlace place = semanticPlace(unary->rangeObject().get());
       const SemanticType *objectType =
           semanticModel.findType(*unary->rangeObject());
-      if (place.root != nullptr && objectType != nullptr &&
+      if (located(place) && objectType != nullptr &&
           objectType->kind == SemanticType::Array) {
         if (const std::optional<PlaceProjection> projection =
                 fixedArrayIndexProjection(*objectType, unary->right(),
@@ -10189,7 +10235,7 @@ auto SemanticVisitor::Impl::semanticPlace(const Expr *expression)
       }
     }
     SemanticPlace place = semanticPlace(unary->right().get());
-    if (place.root != nullptr) {
+    if (located(place)) {
       place.projections.push_back({.kind = PlaceProjectionKind::Dereference});
     }
     return place;
@@ -10205,7 +10251,7 @@ auto SemanticVisitor::Impl::semanticPlace(const ExprPtr &expression)
 auto SemanticVisitor::Impl::semanticPlace(const Set &expression)
     -> SemanticPlace {
   SemanticPlace place = semanticPlace(expression.object());
-  if (place.root == nullptr) {
+  if (!located(place)) {
     return {};
   }
   if (expression.access().kind == TokenKind::ARROW) {
@@ -10225,7 +10271,7 @@ auto SemanticVisitor::Impl::semanticPlace(const IndexSet &expression)
     -> SemanticPlace {
   SemanticPlace place = semanticPlace(expression.object());
   const SemanticType *objectType = semanticModel.findType(*expression.object());
-  if (place.root != nullptr && objectType != nullptr) {
+  if (located(place) && objectType != nullptr) {
     if (const std::optional<PlaceProjection> projection =
             fixedArrayIndexProjection(*objectType, expression.index(),
                                       expression)) {
@@ -16065,7 +16111,7 @@ auto SemanticVisitor::Impl::baseTypeOf(
         const TypeRef &argument = type.arguments[index];
         if (parameter.value) {
           if (const std::optional<CompileTimeValue> value =
-                  genericValueArgument(argument)) {
+                  genericValueArgument(argument, &fromScope)) {
             substitution.values.emplace(parameter.id, *value);
           }
         } else {
@@ -16132,7 +16178,8 @@ auto SemanticVisitor::Impl::typeOf(
   }
   for (auto extent = type.arrayExtents.rbegin();
        extent != type.arrayExtents.rend(); ++extent) {
-    const std::optional<CompileTimeValue> length = resolvedArrayExtent(*extent);
+    const std::optional<CompileTimeValue> length =
+        resolvedArrayExtent(*extent, &fromScope);
     if (!length || length->kind == CompileTimeValue::Unknown) {
       return SemanticType::Unknown;
     }

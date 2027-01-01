@@ -269,5 +269,9 @@
  {"match": "*/static_storage.*_native_returned_wrong/*", "outcome": "UNSOUND?", "issue": 1538, "reason": "A call through a callback value that C gives back counts as no change of the storage."},
  {"match": "*/base_initializer.generic_callable_wrong/*", "outcome": "UNSOUND?", "issue": 1667, "reason": "The type of the callable takes only static borrows. That is not checked where it is called."},
  {"match": "*/base_initializer.callable_wrong/*", "outcome": "relation?", "issue": 1667, "reason": "The type of the callable takes only static borrows. That is not checked where it is called."},
- {"match": "*/static_input.*_wrong/*", "outcome": "UNSOUND?", "issue": 1667, "reason": "The type of the callable takes only static borrows. That is not checked where it is called."}
+ {"match": "*/static_input.*_wrong/*", "outcome": "UNSOUND?", "issue": 1667, "reason": "The type of the callable takes only static borrows. That is not checked where it is called."},
+ {"match": "*/payload*.*_to_shorter/*", "outcome": "UNSOUND?", "issue": 1667, "reason": "The type of the callable takes only static borrows. That is not checked where it is called."},
+ {"match": "*/payload.*_to_static/*", "outcome": "UNSOUND?", "issue": 1451, "reason": "A lifetime that a body writes in a type is not compared with the value that goes there."},
+ {"match": "*/payload.*_argument_*/*", "outcome": "relation?", "reason": "Today's checker does not compare what a call through a base or a callable gets with the lifetimes that its type names there. RFC 0021 does."},
+ {"match": "*/payload.owned_*/*", "outcome": "relation?", "reason": "Today's checker compares no lifetimes when an owner's storage is written through an untyped address. RFC 0021 does."}
 ]

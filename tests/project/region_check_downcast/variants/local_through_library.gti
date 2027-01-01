@@ -1,0 +1,9 @@
+import lib;
+import std.memory;
+import std.string;
+int main() {
+  std::string text{"four"};
+  std::shared_ptr<Base> base = make();
+  auto here = back<Taker<_>>(base);
+  return here->run(text.view()) - 4;
+}

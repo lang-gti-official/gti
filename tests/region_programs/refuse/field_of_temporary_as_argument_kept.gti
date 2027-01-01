@@ -1,0 +1,20 @@
+// The result names the temporary's own storage.
+//! destroyed while the borrow may still be live
+//! native
+class Look<lifetime a> {
+public:
+  int&<a> number;
+  int own;
+  Look(int&<a> number) : number(number), own(3) {}
+};
+class Outer<lifetime a> {
+public:
+  Look<a> look;
+  Outer(Look<a> look) : look(look) {}
+};
+int&<b> own<lifetime a, lifetime b>(Look<a>&<b> look) { return look.own; }
+int main() {
+  int owner = 1;
+  int& kept = own(Outer<_>(Look<_>(owner)).look);
+  return kept - 3;
+}

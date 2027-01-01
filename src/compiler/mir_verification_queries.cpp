@@ -3444,6 +3444,28 @@ bool callerTextResult(const MirBody &body, const MirInstruction &call) {
   });
 }
 
+bool overrideKeepsRootBorrow(const MirFunctionInstance &target,
+                             const MirFunctionInstance &root) {
+  if (root.returnBorrowAccess != target.returnBorrowAccess)
+    return false;
+  if (target.returnBorrowOrigin == BorrowOriginKind::None &&
+      root.returnBorrowOrigin == BorrowOriginKind::Receiver)
+    return root.returnBorrowAccess == AccessMode::ReadOnly &&
+           root.returnType.kind == SemanticType::StringView;
+  if (root.returnBorrowOrigin != target.returnBorrowOrigin)
+    return false;
+  if (root.returnBorrowOrigin != BorrowOriginKind::Argument)
+    return root.returnBorrowParameter == target.returnBorrowParameter &&
+           root.returnBorrowParameters == target.returnBorrowParameters;
+  const auto kept = [&](std::size_t supplier) {
+    return supplier == root.returnBorrowParameter ||
+           std::ranges::find(root.returnBorrowParameters, supplier) !=
+               root.returnBorrowParameters.end();
+  };
+  return kept(target.returnBorrowParameter) &&
+         std::ranges::all_of(target.returnBorrowParameters, kept);
+}
+
 bool textFieldResult(const SemanticType &returnType, BorrowOriginKind origin,
                      std::size_t parameter,
                      std::span<const BorrowedFieldOrigin> fields) {

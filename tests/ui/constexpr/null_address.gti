@@ -1,0 +1,17 @@
+// A named constant that is null has the pointer's type already (#1673).
+//@ run-pass
+struct Point { int x; };
+constexpr const int* none = nullptr;
+constexpr const Point* nowhere = nullptr;
+constexpr const int*[2] both = {nullptr, nullptr};
+constexpr int three = 3;
+constexpr const int* some = &three;
+bool empty(const int* p) { return p == nullptr; }
+int main() {
+  const int* copy = none;
+  if (!empty(none) || !empty(copy) || nowhere != nullptr || both[1] != nullptr)
+    return 1;
+  if (empty(some))
+    return 2;
+  unsafe { return *some - 3; }
+}

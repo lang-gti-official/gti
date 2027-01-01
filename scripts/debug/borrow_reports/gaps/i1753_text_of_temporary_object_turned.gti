@@ -1,0 +1,23 @@
+// #1753: A function hands the text of a temporary object on in the other field,
+// and the text is read after its owner ends.
+import std.string;
+import std.string_view;
+
+class Pair<T> {
+public:
+  T left;
+  T right;
+  Pair(T left, T right) : left(left), right(right) {}
+};
+Pair<T> turn<T>(Pair<T>& d) { return Pair<T>(d.right, d.left); }
+
+int main() {
+  mut std::string_view out = "n";
+  std::string a = std::string("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  {
+    std::string b = std::string("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    out = turn(Pair<std::string_view>(b.view(), a.view())).right;
+  }
+  std::string c = std::string("cccccccccccccccccccccccccccccccccccccccccc");
+  return out == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ? 0 : 1;
+}

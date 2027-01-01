@@ -1,0 +1,23 @@
+// What an owned callable may keep is decided by what the object stores. A type
+// argument that borrows is no state by itself.
+//@ run-pass
+import std.functional;
+class View {
+public:
+  int& item;
+  View(int& item) : item(item) {}
+};
+class Counter<Y> {
+  mut int calls = 0;
+public:
+  Counter() = default;
+  int operator()(int step) mut {
+    this.calls += step;
+    return this.calls;
+  }
+};
+int main() {
+  mut std::move_only_function<int(int) mut> count{Counter<View>()};
+  [[discard]] count(2);
+  return count(3) - 5;
+}

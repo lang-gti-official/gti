@@ -1,0 +1,32 @@
+// The same for a function pointer.
+import std.functional;
+import std.memory;
+import std.string;
+import std.string_view;
+mut std::string_view<static> slot = "first";
+void keep(std::string_view<static> text) { slot = text; }
+std::function_ptr<void(std::string_view<static>)> make() {
+  std::function_ptr<void(std::string_view<static>)> p{keep};
+  return p;
+}
+class Own<std::layout_queryable T> {
+  mut std::uninitialized<T> raw{};
+public:
+  Own() {}
+  void put<std::layout_queryable U>(U value) mut requires std::move_constructible<U> {
+    unsafe {
+      std::initialize_owned_at(
+          std::typed_address<U>(std::erase_address(this.raw.data())), this, std::move(value));
+    }
+  }
+  mut T&<this> get() mut {
+    unsafe { return std::borrow_owned_mut_at(this.raw.data(), this); }
+  }
+};
+int main() {
+  std::string local{"a text that is long enough to live on the heap"};
+  mut Own<std::function_ptr<void(std::string_view<static>)>> own = Own<std::function_ptr<void(std::string_view<static>)>>();
+  own.put(make());
+  own.get()("text");
+  return 0;
+}

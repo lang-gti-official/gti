@@ -1,0 +1,5 @@
+// In a default argument, an alias of the class goes before one outside, which names `static`.
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+using Mine = View<static>;
+struct Box { using Mine = int; int v; Box(int v) : v(v) {} static int make(int x = Mine(4)) { return x; } };
+int main() { return Box::make() - 4; }

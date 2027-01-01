@@ -1,0 +1,12 @@
+// An object has the virtual methods of its base's generic form. An exact
+// specialization in the base's place is refused when one of them has any.
+namespace demo {
+class Base<T> { public: Base() {} virtual int id() { return 1; } };
+class Derived<T> : public Base<T> { public: int j = 2; Derived() : Base<T>() {} };
+}
+class demo::Base<bool> { public: Base() {} virtual int id() { return 3; } };
+int main() {
+  demo::Derived<int> fine{};
+  demo::Derived<bool> d{};  //~ ERROR GTI-S2040 has virtual methods
+  return fine.id();
+}

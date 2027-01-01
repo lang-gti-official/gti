@@ -1,0 +1,16 @@
+// A pointer behind a pointer to a read-only slot can't be updated, and every
+// step to the slot needs `unsafe`.
+int main() {
+  mut int[2] a = {0, 1};
+  mut int* p = &a[0];
+  int* const* fixed = &p;
+  int** slot = &p;
+  unsafe {
+    (*fixed)++; //~ ERROR GTI-S2002
+    fixed[0]++; //~ ERROR GTI-S2002
+    fixed[0] += 1; //~ ERROR GTI-S2002
+    *fixed += 1; //~ ERROR GTI-S2002
+  }
+  slot[0] += 1; //~ ERROR GTI-S2055 Raw pointer indexing
+  return 0;
+}

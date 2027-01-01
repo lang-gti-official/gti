@@ -1,0 +1,30 @@
+// A macro block may be the argument of a method on a temporary that borrows and has a destructor.
+//@ run-pass
+import std.memory;
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  ~View() {}
+  int both(int n) { return n + this.value; }
+};
+#macro int same(int n) {
+  int kept = n;
+  return kept;
+}
+#macro int through_view(int n) {
+  int local = n;
+  int kept = View<_>(local).both(local);
+  return kept;
+}
+int main() {
+  int n = 1;
+  if (View<_>(n).both(same!(2)) != 3) { return 1; }
+  if (View<_>(n).both(View<_>(n).both(same!(1))) != 3) { return 2; }
+  if (View<_>(n).both(through_view!(2)) != 5) { return 3; }
+  if (View<_>(*std::make_unique<int>(4)).both(same!(n)) != 5) { return 4; }
+  mut int sum = 0;
+  for (mut int i = 0; i < 3; i++) { sum += View<_>(i).both(same!(i)); }
+  return sum - 6;
+}

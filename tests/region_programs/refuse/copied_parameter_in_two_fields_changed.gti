@@ -1,0 +1,16 @@
+// Both copies of the parameter borrow the owner. The Rust twin is refused
+// (E0506).
+//! overlapping borrow may still be live
+//! native
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+struct Two<lifetime a> {
+  View<a> first;
+  View<a> second;
+  Two(View<a> item) : first(item), second(item) {}
+};
+int main() {
+  mut int number = 4;
+  Two<_> two = Two<_>(View<_>(number));
+  number = 5;
+  return two.second.value;
+}

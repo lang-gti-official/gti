@@ -1,0 +1,22 @@
+// A constructor stores an enum with a borrowing payload in its own container.
+//! native
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+class Sink<lifetime a> {
+public:
+  mut std::vector<Wrap<a>> items{};
+  Sink(int&<a> number) {
+    for (mut int i = 0; i < 20; i++) {
+      this.items.push_back(Wrap<a>::some(View<a>(number)));
+    }
+  }
+};
+int main() {
+  int number = 1;
+  Sink<_> sink{number};
+  switch (sink.items[0u64]) {
+    case Wrap::some(view): return view.value - 1;
+    case Wrap::none: return 5;
+  }
+}

@@ -35,13 +35,14 @@ the call does not name needs a new row here.
 
 | The caller cannot see | Lifetimes: who answers | Globals: who answers |
 | --- | --- | --- |
-| Which override runs | The needs of every override are asked of callers of the base method (`dispatchNeeds`). What the base's signature cannot express is an error at the override (`checkOverrides`) | Every override in the program |
+| Which override runs | A call has to give an argument a type that fits what the written type of the base names, by the variance of each lifetime in it, and an override may rely on that (`askedOfCall`). Other needs of every override are asked of callers of the base method (`dispatchNeeds`). What the base's signature cannot express is an error at the override (`checkOverrides`) | Every override in the program |
 | What the override or a destructor needs of its object | The type, see below | Every destructor of a derived class; `[[destroys_only(T)]]` narrows it |
 | Which destructor the end of an owner runs | The type, see below | The destructor of the owned type and of every class derived from it (`destructors`) |
 | Which function a pointer names | The conversion (`convertFunction`, `convertClosure`): the function has to fit the pointer's signature with nothing left over | Every function converted to that pointer type (`pointees`) |
-| What an erased callable holds | A class with a virtual method inside, so the rows above. No callable class is known by name | The same |
+| What an erased callable holds | A class with a virtual method inside, so the rows above. No callable class is known by name. Where its written type names a lifetime, a call has to give an argument that has it, whatever the callable behind it needs (`askedOfCall`) | The same |
 | What an erased object holds | Whoever erases it: its callables must take any lifetime (`eraseCallables`) | The same |
 | Whether an object is restored to the type it was erased from | The `unsafe` block around `restore_ref`, as for a wrong pointer cast | The same |
+| Whether a base handle holds the type that `downcast` asks for | The run-time type identity, which knows no lifetimes. So the target's have to be `static`, as the upcast asked, and a type argument with a callable that names a lifetime has no identity (`objectTypeIdentity`) | The same |
 | What C does with a callback | The callback has to fit its C signature for `static` or any lifetimes | After a callback was given to C, every C call counts as calling it (`callsBack`). An `unsafe` block vouches for the C call inside it |
 | A body outside this compilation | All that its signature could leave out is asked (`everyNeed`), unless its library was judged too and vouches for it | The call is not accepted, unless the library vouches for it |
 | A generic body without an instance | Nobody. It is not judged | Nobody |
@@ -54,6 +55,13 @@ the call does not name needs a new row here.
 The answers about a type hold because the callables and borrows of an object
 show in its type. A raw pointer does not show them, so an `unsafe` block answers
 for what is reached through one.
+
+Storage that an owner keeps (`construct_owned_at`, `borrow_owned_mut_at` and the
+like) is related to the lifetimes that the owner's type shows. A type that takes
+borrows is related in the opposite direction, or in both. Where the owner's type
+shows nothing of a callable in that storage, the `unsafe` block answers for a
+cast that changes what the address holds, such as from a function pointer for
+`static` to one for any lifetime.
 
 ### What a type needs
 

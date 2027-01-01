@@ -1,0 +1,22 @@
+// A call borrows a field of a temporary, and returns what the field refers to.
+//! native
+class Look<lifetime a> {
+public:
+  int&<a> number;
+  int own;
+  Look(int&<a> number) : number(number), own(3) {}
+};
+class Outer<lifetime a> {
+public:
+  Look<a> look;
+  Outer(Look<a> look) : look(look) {}
+};
+int read(Look& look) { return look.number + look.own; }
+int&<a> through<lifetime a>(Look<a>& look) { return look.number; }
+Outer<a> make<lifetime a>(int&<a> number) { return Outer<a>(Look<a>(number)); }
+int main() {
+  int owner = 1;
+  int& kept = through(Outer<_>(Look<_>(owner)).look);
+  int& made = through(make(owner).look);
+  return kept + made + read(Outer<_>(Look<_>(owner)).look) - 6;
+}

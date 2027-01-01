@@ -4,6 +4,7 @@
     region_scheme_breaks.py --build build-release             # every break
     region_scheme_breaks.py --build build-release --only 3 17
     region_scheme_breaks.py --check                           # anchors only
+    region_scheme_breaks.py --build build-release --results now.tsv --first last.tsv
 
 Each break makes the producer choose a wrong lifetime: two exchanged, a
 declared one replaced by a new one, or a relation dropped. All of them are
@@ -11,19 +12,30 @@ compiled into one build, and GTI_REGION_BREAK selects one when a test runs.
 It compiles copies of the broken sources in a scratch directory and links them
 in front of the library, so neither the sources nor the build tree change.
 
-Run it after changing the producer. The exit status is 1 when no unit case
-catches some break: add a case for it, or remove the code it breaks if the two
+Every break is asked twice: with the borrow check off (mode 0) and on (mode 1).
+It is caught in a mode if a case that passes without it fails there. A crash, a
+case that takes too long, or one that does not say how it ended is no answer.
+
+`--results` writes one line for each break and mode, with the case that failed,
+or the program if the case asks several of tests/region_programs.
+`--first` reads such files of earlier runs and asks those cases first. That only
+saves time: the case has to fail again, and if it does not, all others are asked.
+
+Run it after changing the producer. The exit status is 1 when some break is not
+caught in both modes: add a case for it, or remove the code it breaks if the two
 cannot be told apart. A break whose anchor is gone is an error.
 """
 
 import argparse
 import concurrent.futures
+import functools
 import os
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,24 +45,35 @@ INTRINSICS = "src/compiler/region_intrinsic_flow.cpp"
 SELECT = """#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 [[maybe_unused]] static bool regionBreak(int number) {
-  static const int selected = [] {
-    const char *value = std::getenv("GTI_REGION_BREAK");
-    return value ? std::atoi(value) : -1;
+  static const char *const value = std::getenv("GTI_REGION_BREAK");
+  static const int selected = value ? std::atoi(value) : -1;
+  // `3,17` breaks both.
+  static const int second = [] {
+    const char *const comma = value ? std::strchr(value, ',') : nullptr;
+    return comma ? std::atoi(comma + 1) : -1;
   }();
   static std::atomic<bool> seen[4096];
   if (selected == 0 && !seen[number].load(std::memory_order_relaxed) &&
       !seen[number].exchange(true))
     std::fprintf(stderr, "\\ngti-region-break %d\\n", number);
-  return selected == number;
+  return selected == number || second == number;
 }
 """
 REACHED = re.compile(rb"^gti-region-break (\d+)$", re.M)
 CASE = re.compile(r"GTI_UNIT_TEST\((region_(?:algebra|scheme|choice|intrinsic)_\w+)\)")
 
 FILES = ["region_*.cpp"]  # of tests/unit
+# The names that region_check_breaks.py asks, and the script to name for them.
+OTHER = (re.compile(r"region_(?!(?:algebra|scheme|choice|intrinsic)_)\w+"), "region_check_breaks.py")
 
 breaks = []  # (name, file, anchor, replacement)
+known = {}  # name -> why no test can catch it yet
+# (name, name, case): two breaks of which each hides the other. The case has to
+# fail with both of them, and to pass with each one alone.
+pairs = []
+MODES = (0, 1)  # of GTI_NATIVE_BORROW_CHECK
 reached = set()  # numbers of the breaks whose line some case runs
 source = PRODUCER
 
@@ -175,15 +198,35 @@ brk("method: receiver's lifetimes fresh",'receiver.arguments.push_back(self);\n'
 brk('consuming method: receiver fresh','      scheme.receiver = self;\n','      scheme.receiver = self;\n      if (BROKEN) '+FRESH % 'scheme.receiver->regions'+'\n')
 brk('elided result: fresh','''    if (supplied)
       return *supplied;
+    if (relay)
 ''','''    if (BROKEN) return unwritten();
     if (supplied)
       return *supplied;
+    if (relay)
+''')
+brk('closure\'s elided result: fresh','''    if (supplied)
+      return *supplied;
+    std::vector<const RegionType *> inputs;
+''','''    if (BROKEN) return unwritten();
+    if (supplied)
+      return *supplied;
+    std::vector<const RegionType *> inputs;
 ''')
 brk('elided result: static','''    if (supplied)
       return *supplied;
+    if (relay)
 ''','''    if (BROKEN) return staticSchemeRegion;
     if (supplied)
       return *supplied;
+    if (relay)
+''')
+brk('closure\'s elided result: static','''    if (supplied)
+      return *supplied;
+    std::vector<const RegionType *> inputs;
+''','''    if (BROKEN) return staticSchemeRegion;
+    if (supplied)
+      return *supplied;
+    std::vector<const RegionType *> inputs;
 ''')
 brk('elided result: lifetimes behind raw pointers ignored','    freeTerms(*input, all, true);','    freeTerms(*input, all, !BROKEN);')
 brk('elided result: a raw pointer counts beside other inputs','    if (!terms.regions.empty()) {\n      merge(strong, terms, input->packExpansion);\n      continue;','    if (BROKEN) freeTerms(*input, terms, true);\n    if (!terms.regions.empty()) {\n      merge(strong, terms, input->packExpansion);\n      continue;')
@@ -191,11 +234,53 @@ brk('elided result: a raw pointer is ignored where a type parameter could supply
 brk('elided result: a type parameter behind a raw pointer counts', '    all.parameters.clear();', '    if (!BROKEN) all.parameters.clear();')
 brk('elided result: parameters before the receiver','return *(supplied = receiverRegion);','{ std::vector<const RegionType *> in; for (const RegionType &p : scheme.parameters) in.push_back(&p); const Suppliers h = resultSuppliers(in); return *(supplied = BROKEN && !h.regions.empty() ? h.regions.front() : *receiverRegion); }')
 brk('elided result of several inputs: no bounds','''    for (const SchemeRegion longer : suppliers.regions)
-      addBound(scheme.declared, longer, region);''','''    if (!BROKEN) for (const SchemeRegion longer : suppliers.regions)
-      addBound(scheme.declared, longer, region);''')
+      addBound(scheme.declared, longer, region);
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  // What a task made of these inputs holds''','''    if (!BROKEN)
+    for (const SchemeRegion longer : suppliers.regions)
+      addBound(scheme.declared, longer, region);
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  // What a task made of these inputs holds''')
 brk('elided result: type parameter bound missing','''    for (const GenericParameterId longer : suppliers.parameters)
-      addBound(scheme.declared, longer, region);''','''    if (!BROKEN) for (const GenericParameterId longer : suppliers.parameters)
-      addBound(scheme.declared, longer, region);''')
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  // What a task made of these inputs holds''','''    if (!BROKEN)
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  // What a task made of these inputs holds''')
+brk('closure\'s elided result of several inputs: no bounds','''    for (const SchemeRegion longer : suppliers.regions)
+      addBound(scheme.declared, longer, region);
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  frame.elide = ''','''    if (!BROKEN)
+    for (const SchemeRegion longer : suppliers.regions)
+      addBound(scheme.declared, longer, region);
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  frame.elide = ''')
+brk('closure\'s elided result: type parameter bound missing','''    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  frame.elide = ''','''    if (!BROKEN)
+    for (const GenericParameterId longer : suppliers.parameters)
+      addBound(scheme.declared, longer, region);
+    return region;
+  };
+  frame.elide = ''')
 brk('computed result: only the call\'s borrow','      freeTerms(source, suppliers);\n    const SchemeRegion other','      if (!BROKEN) freeTerms(source, suppliers);\n    const SchemeRegion other')
 brk('task: receiver missing','''    if (scheme.receiver && (tied == nullptr || tied->receiver))
       add(*scheme.receiver);''','''    if (scheme.receiver && (tied == nullptr || tied->receiver) && !BROKEN)
@@ -297,8 +382,8 @@ brk('storage: the name alone declares','''  return impl.isStorageLibraryUnit(inf
 brk('storage: its elements are not held','                        RegionVariance::Covariant, true, *scheme, changed);','                        RegionVariance::Covariant, !(BROKEN && owns), *scheme, changed);')
 # --- classes without storage
 brk('empty: none is recognized','    scheme.storesNothing = storesNothing(key.second);','    scheme.storesNothing = !BROKEN && storesNothing(key.second);')
-brk('empty: a class with a field counts','info.fields.empty() &&','(BROKEN || info.fields.empty()) &&')
-brk('empty: a class with a base counts','info.bases.empty() &&','(BROKEN || info.bases.empty()) &&')
+brk('empty: a class with a field counts','CompilerTypeKind::None && info.fields.empty() &&','CompilerTypeKind::None && (BROKEN || info.fields.empty()) &&')
+brk('empty: a class with a base counts','info.bases.empty() && info.staticFields.empty() &&','(BROKEN || info.bases.empty()) && info.staticFields.empty() &&')
 brk('empty: a virtual class counts','!info.polymorphic &&','(BROKEN || !info.polymorphic) &&')
 brk('empty: compiler-owned storage counts','  return info.compilerCapability == CompilerCapabilityTypeKind::None &&','  return (BROKEN || info.compilerCapability == CompilerCapabilityTypeKind::None) &&')
 brk('empty: a computed type counts','info.compilerType == CompilerTypeKind::None &&','(BROKEN || info.compilerType == CompilerTypeKind::None) &&')
@@ -320,8 +405,12 @@ source = INTRINSICS
 brk('intrinsic: a restored object lost what it held', '          relate(ownRegion(argument(0)), *region, flow.relations);', '          if (!BROKEN) relate(ownRegion(argument(0)), *region, flow.relations);')
 brk('intrinsic: an erased object lost what it held', '        flow.relations.push_back({term, ownRegion(argument(0))});', '        if (!BROKEN) flow.relations.push_back({term, ownRegion(argument(0))});')
 brk('intrinsic: a hidden slot need not be static', '        relate(term, staticSchemeRegion, flow.relations);', '        if (!BROKEN) relate(term, staticSchemeRegion, flow.relations);')
-brk('intrinsic: an owner forgets what it stores', '  const Terms held = freeTerms(object);\n  if (held.empty())', '  const Terms held = freeTerms(object);\n  if (held.empty() || BROKEN)')
-brk("intrinsic: an owner's object holds nothing", '  for (const RegionType *place : found)\n    flowInto(*place, object, relations);', '  if (!BROKEN) for (const RegionType *place : found)\n    flowInto(*place, object, relations);')
+brk('intrinsic: an owner forgets what it stores', '    flow.moves.push_back({object, *place});', '    if (BROKEN) {\n    } else\n    flow.moves.push_back({object, *place});')
+brk('intrinsic: an owner gives what it stores', '    flow.moves.push_back({object, *place});', '    if (BROKEN) flow.moves.push_back({*place, object}); else\n    flow.moves.push_back({object, *place});')
+brk('intrinsic: a hidden object is forgotten', '  if (!found.empty())\n    return;\n  IntrinsicFlow::Hidden', '  if (!found.empty() || BROKEN)\n    return;\n  IntrinsicFlow::Hidden')
+brk("intrinsic: a hidden object forgets the owner's slots", '      hidden.slots.push_back(*region);', '      if (!BROKEN) hidden.slots.push_back(*region);')
+brk("intrinsic: an owner's object holds nothing", '    flow.moves.push_back({*place, object});', '    if (BROKEN) {\n    } else\n    flow.moves.push_back({*place, object});')
+brk("intrinsic: an owner's object is stored in it", '    flow.moves.push_back({*place, object});', '    if (BROKEN) flow.moves.push_back({object, *place}); else\n    flow.moves.push_back({*place, object});')
 brk('intrinsic: a value constructed in a slot starts one argument late', '      flow.construction = {.object = pointee(0), .firstArgument = 1};', '      flow.construction = {.object = pointee(0), .firstArgument = BROKEN ? 2U : 1U};')
 brk('intrinsic: a reference to a slot forgets its owner', '      relate(ownRegion(argument(1)), ownRegion(use.result), flow.relations);', '      if (!BROKEN) relate(ownRegion(argument(1)), ownRegion(use.result), flow.relations);')
 brk('intrinsic: a reference to a slot forgets what it holds', '      equate(pointee(0), use.result.arguments.at(0), flow.relations);', '      if (!BROKEN) equate(pointee(0), use.result.arguments.at(0), flow.relations);')
@@ -341,7 +430,7 @@ brk('body: a constructor call has no type', '            if (isType(*path)) {', 
 brk('body: an alias without arguments writes nothing', '              if (writes || impl.resolveTypeAliasPath(*path, space)) {', '              if (writes || (!BROKEN && impl.resolveTypeAliasPath(*path, space))) {')
 brk('body: the type before `::` is not told', '    if (name.ownerType())\n      type = *name.ownerType();', '    if (name.ownerType() && !BROKEN)\n      type = *name.ownerType();')
 brk('body: a type argument is not told', '              result.arguments.push_back(describe(argument, frame));\n          if (lifetimes', '              if (!BROKEN) result.arguments.push_back(describe(argument, frame));\n          if (lifetimes')
-brk('body: a bound on a type parameter is lost','  read(frame);\n','  read(frame);\n  if (BROKEN) bounds.clear();\n')
+brk('body: a bound on a type parameter is lost','                    owner, {parameters});\n  read(frame);\n','                    owner, {parameters});\n  read(frame);\n  if (BROKEN) bounds.clear();\n')
 brk('signature: a stored callable mention is lost', '(signature && variance != RegionVariance::Unused)', '(!BROKEN && signature && variance != RegionVariance::Unused)')
 
 
@@ -362,14 +451,23 @@ def selected(number, name, replacement):
     return replacement.replace("BROKEN", f"regionBreak({number})")
 
 
+def apply(texts, number, name, path, anchor, replacement):
+    """Puts a break into the copy of its source, at the only place with its anchor."""
+    source = (ROOT / path).read_text()
+    text = texts.get(path) or source
+    for places in (source.count(anchor), text.count(anchor)):
+        if not places:
+            sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
+        if places > 1:
+            sys.exit(f"error: break {number} ({name}) applies to {places} places in {path}")
+    texts[path] = text.replace(anchor, selected(number, name, replacement))
+
+
 def broken_sources():
     """The text of each source with every break in it."""
     texts = {}
     for number, (name, path, anchor, replacement) in enumerate(breaks, 1):
-        text = texts.get(path) or (ROOT / path).read_text()
-        if anchor not in text:
-            sys.exit(f"error: break {number} ({name}) no longer applies to {path}")
-        texts[path] = text.replace(anchor, selected(number, name, replacement), 1)
+        apply(texts, number, name, path, anchor, replacement)
     return {path: SELECT + text for path, text in texts.items()}
 
 
@@ -413,39 +511,141 @@ def build(directory, jobs, scratch):
     return binary
 
 
-def fails(binary, case, number, timeout=30):
+PART = re.compile(r"region_programs_(accept|refuse)_(\d+)")
+PROGRAM = re.compile(r"(accept|refuse)/(\w+)")  # of tests/region_programs
+
+
+@functools.cache
+def case_of(what):
+    """The unit case that asks this program now, or None. A case is itself.
+
+    Each part asks every so many programs, so a new program moves the others."""
+    program = PROGRAM.fullmatch(what)
+    if not program:
+        return what
+    kind, name = program.groups()
+    names = sorted(file.name for file in (ROOT / "tests/region_programs" / kind).glob("*.gti"))
+    parts = re.search(rf'judge\("{kind}", 0, (\d+)\)', (ROOT / "tests/unit/region_programs.cpp").read_text())
+    if f"{name}.gti" not in names:
+        return None
+    return f"region_programs_{kind}_{names.index(f'{name}.gti') % int(parts[1]) + 1}"
+
+
+def fails(binary, case, numbers, mode, timeout=180):
+    """What fails with these breaks: the case, or the first program of a part.
+    Nothing if the case passes. Raises RuntimeError if it does not say."""
     # Give each case its own process. In --no-fork mode the unit runner
     # prints its final marker only after the case has returned normally.
     # A timeout, signal, early exit, skip or missing case proves nothing.
-    environment = dict(os.environ, GTI_REGION_BREAK=str(number))
+    environment = dict(os.environ, GTI_REGION_BREAK=",".join(map(str, numbers)) or "0",
+                       GTI_NATIVE_BORROW_CHECK=str(mode))
     environment.pop("GTI_UNIT_TEST_CASE", None)
     try:
         result = subprocess.run([binary, "--no-fork", "--test", case], cwd=ROOT, env=environment,
                                 capture_output=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RuntimeError(f"break {number}, {case}: {error}") from error
-    if not number:
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"{case}: no end after {timeout} s") from error
+    except OSError as error:
+        raise RuntimeError(f"{case}: {error}") from error
+    if not numbers:
         reached.update(map(int, REACHED.findall(result.stderr or b"")))
     status = result.returncode
     marker = result.stdout.splitlines()[-1:]  # empty when the runner never started
     if status == 0 and marker == [f"PASS {case}".encode()]:
-        return False
+        return None
     if status > 0 and status != 77 and marker == [f"FAIL {case}".encode()]:
-        return True
-    detail = (result.stderr or result.stdout)[-600:].decode(errors="replace")
-    raise RuntimeError(f"break {number}, {case}: incomplete unit result (status {status}): {detail}")
+        if part := PART.fullmatch(case):
+            for name in re.findall(rf"^{part[1]} (\w+)".encode(), result.stderr or b"", re.M):
+                if case_of(f"{part[1]}/{name.decode()}") == case:
+                    return f"{part[1]}/{name.decode()}"
+        return case
+    raise RuntimeError(f"{case}: status {status} without its end line")
 
 
-def caught_by(binary, cases, number):
-    # Check the complete baseline. Then a single normal failing assertion
-    # proves a break was detected, just as in region_check_breaks. Direct
-    # algebra tests sort before programs whose fixed points need those laws.
-    if not number:
-        return [case for case in cases if fails(binary, case, number)]
+def quickest_first(binary, cases, jobs):
+    """Asks every case without a break, in each mode. All have to pass."""
+    def timed(asked):
+        case, mode = asked
+        start = time.monotonic()
+        try:
+            problem = f"{case} fails in mode {mode}" if fails(binary, case, (), mode) else None
+        except RuntimeError as error:
+            problem = f"{error} in mode {mode}"
+        return time.monotonic() - start, case, problem
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        answers = list(pool.map(timed, [(case, mode) for mode in MODES for case in cases]))
+    if problems := [problem for _, _, problem in answers if problem]:
+        sys.exit("error: these results count for nothing, for without a break " + "; ".join(problems))
+    times = dict.fromkeys(cases, 0.0)
+    for seconds, case, _ in answers:
+        times[case] += seconds
+    return sorted(cases, key=times.get)
+
+
+# What a break and a mode can come out as. Only the first is evidence.
+CAUGHT, MISSED, SILENT, ALONE = "caught", "not caught", "no answer", "one alone is enough"
+TRY = "try first"  # only in a file for --first: a case that is likely to fail
+
+
+def ask(binary, cases, number, mode):
+    """The verdict, and the case that fails or those that gave no answer."""
+    silent = []
     for case in cases:
-        if fails(binary, case, number):
-            return [case]
-    return []
+        try:
+            if failing := fails(binary, case, (number,), mode):
+                return CAUGHT, failing
+        except RuntimeError as error:
+            silent.append(str(error))
+    return (SILENT, "; ".join(silent)) if silent else (MISSED, "")
+
+
+def ask_break(binary, cases, number, first=()):
+    """The verdict for each mode. What fails in one is asked first in the next."""
+    order = [case for case in first if case in cases]
+    answers = []
+    for mode in MODES:
+        order += [case for case in cases if case not in order]
+        verdict, case = ask(binary, order, number, mode)
+        answers.append((verdict, case))
+        if verdict == CAUGHT:
+            order = [case_of(case)] + [other for other in order if other != case_of(case)]
+    return answers
+
+
+def ask_pair(binary, numbers, case):
+    """For each mode: the verdict for both together, and what each does alone."""
+    answers = []
+    for mode in MODES:
+        said = []
+        for asked in (numbers, numbers[:1], numbers[1:]):
+            try:
+                said.append(CAUGHT if fails(binary, case, asked, mode) else MISSED)
+            except RuntimeError as error:
+                said.append(f"{SILENT}: {error}")
+        both, *alone = said
+        if any(one.startswith(SILENT) for one in said):
+            both = SILENT
+        elif CAUGHT in alone:
+            both = ALONE
+        answers.append((both, alone))
+    return answers
+
+
+def earlier(files):
+    """The cases that caught each break in earlier runs, by its name."""
+    first = {}
+    for file in files:
+        for line in Path(file).read_text(encoding="utf-8").splitlines():
+            if line.startswith("#"):
+                continue
+            row = line.split("\t")
+            if len(row) != 5:
+                sys.exit(f"error: {file} is no file of results: {line}")
+            _, _, verdict, what, name = row
+            case = case_of(what)
+            if verdict in (CAUGHT, TRY) and case and case not in first.setdefault(name, []):
+                first[name].append(case)
+    return first
 
 
 NOTHING_YET = "nothing yet: "
@@ -464,12 +664,27 @@ def unit_cases():
     return sorted(cases)
 
 
-def result_of(number, caught):
-    if caught:
-        return " ".join(caught)
-    if number not in reached:
+def coverage_of(cases):
+    """What becomes of each region case in tests/unit, wherever it is."""
+    every = re.compile(r"GTI_UNIT_TEST(?:_OWN_ENGINE)?\(\s*(region_\w+)")
+    found = {case for path in (ROOT / "tests/unit").rglob("*.cpp") for case in every.findall(path.read_text())}
+    pattern, script = OTHER
+    left = {case for case in found - set(cases) if pattern.fullmatch(case)}
+    skipped = sorted(found - set(cases) - left)
+    return (f"{len(found)} region cases: {len(found & set(cases))} taken, {len(left)} left to {script}, "
+            f"{len(skipped)} skipped" + (": " + " ".join(skipped) if skipped else ""))
+
+
+def result_of(number, answers):
+    """What to say about a break, from its answer in each mode."""
+    if all(verdict == CAUGHT for verdict, _ in answers):
+        return " ".join(dict.fromkeys(case for _, case in answers))
+    if number not in reached and all(verdict == MISSED for verdict, _ in answers):
         return f"NO TEST RUNS IT: no case in tests/unit/{{{','.join(FILES)}}} reaches this line of {breaks[number - 1][1]}"
-    return "NOT CAUGHT, but cases reach it"
+    if all(verdict == MISSED for verdict, _ in answers):
+        return "NOT CAUGHT, but cases reach it"
+    return "NOT CAUGHT in both modes: " + ", ".join(
+        f"mode {mode} {verdict}" + (f" ({case})" if case else "") for mode, (verdict, case) in zip(MODES, answers))
 
 
 def main():
@@ -479,36 +694,89 @@ def main():
     parser.add_argument("--jobs", type=int, default=4, help="tests at a time (default 4)")
     parser.add_argument("--build-jobs", type=int, default=6)
     parser.add_argument("--check", action="store_true", help="only check that every break still applies")
+    parser.add_argument("--results", type=Path, metavar="FILE", help="write a line for each break and mode")
+    parser.add_argument("--first", type=Path, nargs="+", default=[], metavar="FILE",
+                        help="results of earlier runs, whose cases are asked first")
     parser.add_argument("--strict", action="store_true", help="also fail on known undetected breaks")
     options = parser.parse_args()
     if options.only and any(n < 1 or n > len(breaks) for n in options.only):
         parser.error(f"break numbers must be between 1 and {len(breaks)}")
+    number_of = {name: number for number, (name, *_) in enumerate(breaks, 1)}
+    halves = {name for one, other, _ in pairs for name in (one, other)}
+    if unknown := (halves | set(known)) - set(number_of):
+        sys.exit("error: no break has the name " + ", ".join(sorted(unknown)))
+    cases = unit_cases()
+    if lost := {case for *_, case in pairs} - set(cases):
+        sys.exit("error: no case has the name " + ", ".join(sorted(lost)))
     if options.check:
         broken_sources()
         print(f"{len(breaks)} breaks apply")
+        print(coverage_of(cases))
         return 0
     if options.build is None:
         parser.error("--build is required")
-    cases = unit_cases()
-    with tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
+    first = earlier(options.first)
+    print(coverage_of(cases), flush=True)
+    results = options.results.open("w", encoding="utf-8") if options.results else open(os.devnull, "w")
+
+    def write(numbers, mode, verdict, case, name):
+        print("+".join(map(str, numbers)), mode, verdict, case, name, sep="\t", file=results, flush=True)
+
+    with results, tempfile.TemporaryDirectory(prefix="gti-region-breaks-") as scratch:
         binary = build(options.build.resolve(), options.build_jobs, Path(scratch))
-        if failing := caught_by(binary, cases, 0):
-            sys.exit("error: cases fail without a break: " + " ".join(failing))
+        cases = quickest_first(binary, cases, options.jobs)
+        print(f"# {len(cases)} cases pass without a break in modes {MODES}", file=results, flush=True)
         numbers = options.only or range(1, len(breaks) + 1)
         silent = [number for number in range(1, len(breaks) + 1) if number not in reached]
         print(f"{len(silent)} of {len(breaks)} breaks are at lines that no case reaches: "
               + (" ".join(map(str, silent)) or "none"), flush=True)
-        missed = unnoticed = 0
+        missed = unnoticed = paired = 0
+
+        def answers_for(number):
+            name = breaks[number - 1][0]
+            if name in known and name in halves:
+                return None
+            return ask_break(binary, cases, number, first.get(name, ()))
+
         with concurrent.futures.ThreadPoolExecutor(options.jobs) as pool:
-            for number, caught in zip(numbers, pool.map(lambda n: caught_by(binary, cases, n), numbers)):
+            for number, answers in zip(numbers, pool.map(answers_for, numbers)):
+                name = breaks[number - 1][0]
+                if answers is None:
+                    paired += 1
+                    print(f"{number}\t{name}\thalf of a pair, see below", flush=True)
+                    continue
+                result = result_of(number, answers)
+                for mode, (verdict, case) in zip(MODES, answers):
+                    write((number,), mode, verdict, case, name)
+                if not all(verdict == CAUGHT for verdict, _ in answers):
+                    # A reason excuses a break that no case notices, not one
+                    # that has different answers or none.
+                    if name in known and all(verdict == MISSED for verdict, _ in answers):
+                        unnoticed += 1
+                        result = NOTHING_YET + known[name]
+                    else:
+                        missed += 1
+                print(f"{number}\t{name}\t{result}", flush=True)
+            asked = [pair for pair in pairs if {number_of[pair[0]], number_of[pair[1]]} & set(numbers)]
+            numbered = [(number_of[one], number_of[other]) for one, other, _ in asked]
+            for (one, other, case), both, answers in zip(asked, numbered, pool.map(
+                    lambda at: ask_pair(binary, numbered[at], asked[at][2]), range(len(asked)))):
+                for mode, (verdict, alone) in zip(MODES, answers):
+                    write(both, mode, verdict, case, f"{one} + {other}")
+                    for number, name, said in zip(both, (one, other), alone):
+                        write((number,), mode, "alone: " + said, case, name)
+                caught = all(verdict == CAUGHT for verdict, _ in answers)
                 missed += not caught
-                unnoticed += bool(caught) and caught[0].startswith(NOTHING_YET)
-                print(f"{number}\t{breaks[number - 1][0]}\t{result_of(number, caught)}", flush=True)
+                print(f"{both[0]}+{both[1]}\t{one} + {other}\t" + (case if caught else "NOT CAUGHT in both modes: " + ", ".join(
+                    f"mode {mode} {verdict} ({case}, alone: {' and '.join(alone)})"
+                    for mode, (verdict, alone) in zip(MODES, answers))), flush=True)
         # The tests read the library and their programs from the tree.
-        if failing := caught_by(binary, cases, 0):
-            sys.exit("error: these results count for nothing, for the tree changed: " + " ".join(failing))
+        quickest_first(binary, cases, options.jobs)
+        print("# all of them still pass", file=results, flush=True)
     coverage = sum(breaks[number - 1][0] in COVERAGE for number in numbers)
-    print(f"{len(numbers)} breaks: {len(numbers) - missed - unnoticed} caught, "
+    print(f"{len(numbers)} breaks and {len(asked)} pairs: "
+          f"{len(numbers) + len(asked) - paired - missed - unnoticed} caught in both modes, "
+          f"{paired} only as a part of a pair, "
           f"{coverage} of all can cost coverage only, "
           f"{unnoticed} that nothing can catch yet, {missed} not caught")
     return int(bool(missed or (options.strict and unnoticed)))

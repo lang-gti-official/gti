@@ -1,6 +1,6 @@
 // The constant that was not judged is needed by a call inside a requirement. The
 // requirement does not fail for that reason.
-//! The constexpr call depth exceeded
+//! Default initializers form a recursive expansion cycle
 //! native
 struct Endless {
   int m;

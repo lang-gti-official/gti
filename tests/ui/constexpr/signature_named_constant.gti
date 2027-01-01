@@ -1,0 +1,43 @@
+// A named constant works in a signature as its literal does: as an array
+// extent and as a value argument, in functions, constructors and aliases.
+//@ run-pass
+constexpr int n = 4;
+constexpr uint64_t size = 4;
+struct Block<T, uint64_t N> {
+  T value;
+  Block(T value) : value(value) {}
+  uint64_t length() { return N; }
+};
+using Four = Block<int, size>;
+class Sum {
+public:
+  static constexpr int count = 3;
+  int total;
+  Sum(int[n]& a) : total(a[0] + a[n - 1]) {}
+  int last(int[count]& a) { return a[2]; }
+  int defined(int[n]& a);
+};
+int Sum::defined(int[n]& a) { return a[1]; }
+namespace inner {
+constexpr int n = 2;
+int last(int[n]& a) { return a[1]; }
+}
+int last(int[n]& a) { return a[3]; }
+int longer(int[n + 1]& a) { return a[4]; }
+T front<T>(T[n]& a) { return a[0]; }
+int[n] make() { return {5, 6, 7, 8}; }
+Block<int, size> block() { return Block<int, size>(9); }
+int& stored(Block<int, size>& from) { return from.value; }
+uint64_t length(Four& from) { return from.length(); }
+int main() {
+  int[n] four = make();
+  int[2] two = {1, 2};
+  int[3] three = {1, 2, 3};
+  int[5] five = {1, 2, 3, 4, 5};
+  Sum sum{four};
+  Block<int, 4> made = block();
+  if (last(four) != 8 || inner::last(two) != 2 || longer(five) != 5) { return 1; }
+  if (sum.total != 13 || sum.last(three) != 3 || sum.defined(four) != 6) { return 2; }
+  if (front(four) != 5 || stored(made) != 9 || length(made) != 4) { return 3; }
+  return 0;
+}

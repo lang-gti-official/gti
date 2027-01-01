@@ -138,12 +138,6 @@ field/nested/kept_list/once/write_sibling/called
 field/nested/kept_list/once/write_sibling/whole
 field/nested/list_in_container.list/once/none/value
 field/nested/list_in_container.unordered_map/once/write_sibling/value
-int/class/callable_variance.function_ref_in_vector_parameter_longer/once/none/value
-int/class/callable_variance.function_ref_in_vector_parameter_longer/once/read/value
-int/class/callable_variance.function_ref_in_vector_parameter_longer/once/write_after_use/value
-int/class/callable_variance.function_ref_in_vector_result_shorter/once/none/value
-int/class/callable_variance.function_ref_in_vector_result_shorter/once/read/value
-int/class/callable_variance.function_ref_in_vector_result_shorter/once/write_after_use/value
 int/class/container_variance.vector_by_value/once/none/value
 int/class/container_variance.vector_by_value/once/read/value
 int/class/container_variance.vector_by_value/once/write_after_use/value
@@ -214,12 +208,6 @@ int/class/type_slot.expected_in_vector/once/write_after_use/value
 int/class/type_slot.experimental_optional_in_vector/once/none/value
 int/class/type_slot.experimental_optional_in_vector/once/read/value
 int/class/type_slot.experimental_optional_in_vector/once/write_after_use/value
-int/class/type_slot.function_ref_parameter_in_vector/once/none/value
-int/class/type_slot.function_ref_parameter_in_vector/once/read/value
-int/class/type_slot.function_ref_parameter_in_vector/once/write_after_use/value
-int/class/type_slot.function_ref_result_in_vector/once/none/value
-int/class/type_slot.function_ref_result_in_vector/once/read/value
-int/class/type_slot.function_ref_result_in_vector/once/write_after_use/value
 int/class/type_slot.list/once/none/value
 int/class/type_slot.list/once/read/value
 int/class/type_slot.list/once/write_after_use/value

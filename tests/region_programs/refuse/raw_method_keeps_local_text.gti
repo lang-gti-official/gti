@@ -1,0 +1,15 @@
+// A pointer's method cannot store text of a local in the caller's object.
+//! GTI-S2045
+//! native
+import std.string;
+import std.string_view;
+import std.vector;
+void put(mut std::vector<std::string_view>* list) {
+  std::string text = std::string("abc");
+  unsafe { list->push_back(text.view()); }
+}
+int main() {
+  mut std::vector<std::string_view> list{};
+  put(&list);
+  return 0;
+}

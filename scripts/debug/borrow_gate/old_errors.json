@@ -57,7 +57,7 @@
    "text": "",
    "class": "goes",
    "rule": "borrows",
-   "about": "Conflicts with a live borrow, `conflictMessage`.",
+   "about": "Conflicts with a live borrow, `conflictMessage`. `expiredBorrow`, a use after the owner has become unavailable, is a variable too and is reported without a code of its own, so it has no entry; it was `rejected` 208 times on 248f13f5b.",
    "verdicts": {
     "rejected": 1493,
     "rejected elsewhere": 33,
@@ -78,20 +78,7 @@
   {
    "code": "GTI-S2017",
    "function": "mirBorrowDiagnostics",
-   "text": "Cannot use a borrowed value after its owner or retained dependency has become unavailable.",
-   "class": "goes",
-   "rule": "borrows",
-   "verdicts": {
-    "rejected": 208,
-    "rejected elsewhere": 9,
-    "accepted": 8,
-    "unsupported": 6
-   }
-  },
-  {
-   "code": "GTI-S2017",
-   "function": "mirBorrowDiagnostics",
-   "text": "This callable type cannot represent the input lifetimes retained by its target. Use a direct call that preserves the target's retention contract.|The called function's lifetimes let it keep a borrow of an argument here, but nothing keeps that argument's owner unchanged. Pass a local variable kept in another local, or a reference parameter with a matching lifetime.|An override cannot keep text or references it was passed, because a call through the base type cannot tell that it does.|This stores text in something that outlives this function. Static storage requires a view with a static lifetime.|The stored view can outlive its owner. Declare a lifetime that keeps the owner borrowed or store owned text.|This stores a reference in something that outlives this function, but nothing there keeps its referent unchanged. Let the caller make the borrowing object and pass it in.|This call may retain a borrow beyond its owner's lifetime.",
+   "text": "This callable type cannot represent the input lifetimes retained by its target. Use a direct call that preserves the target's retention contract.|The called function's lifetimes let it keep a borrow of an argument here, but nothing keeps that argument's owner unchanged. Pass a local variable kept in another local, or a reference parameter with a matching lifetime.|This callback may keep text or references it is passed, but its callable type cannot tell callers that it does.|An override cannot keep text or references it was passed, because a call through the base type cannot tell that it does.|This stores text in something that outlives this function. Static storage requires a view with a static lifetime.|The stored view can outlive its owner. Declare a lifetime that keeps the owner borrowed or store owned text.|This stores a reference in something that outlives this function, but nothing there keeps its referent unchanged. Let the caller make the borrowing object and pass it in.|This call may retain a borrow beyond its owner's lifetime.",
    "class": "goes",
    "rule": "borrows",
    "verdicts": {
@@ -100,14 +87,6 @@
     "accepted": 4,
     "unsupported": 14
    }
-  },
-  {
-   "code": "GTI-S2017",
-   "function": "mirBorrowDiagnostics",
-   "text": "This storage or call requires an ownerless value, but the supplied value retains an external owner.",
-   "class": "unreachable",
-   "rule": "borrows",
-   "about": "Nothing makes a `MirBorrowRejectionKind::OwnerlessRequirement`; it is only read."
   },
   {
    "code": "GTI-S2017",
@@ -481,13 +460,101 @@
   },
   {
    "code": "GTI-S2017",
-   "function": "validateReturnedCallRegion",
-   "text": "The returned reference depends on storage owned by this function, which is destroyed when the function returns.",
+   "function": "validateRegionFlow",
+   "text": "",
    "class": "goes",
    "rule": "borrows",
-   "verdicts": {
-    "rejected": 8
-   }
+   "about": "The text is `bodyOwned`: the reference depends on storage that the function owns. Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "wrong": "flow_own_storage"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateRegionFlow",
+   "text": "<body-owned>",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "The same text, `bodyOwned`; what is quoted here is the name that the search gives such storage.",
+   "wrong": "flow_own_storage"
+  },
+  {
+   "code": "GTI-S2017",
+   "function": "validateRegionFlow",
+   "text": " of parameter '|' borrows storage owned by this function, which is destroyed when the function returns.",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "program": "flow_own_field",
+   "wrong": "flow_own_field"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateRegionFlow",
+   "text": " of parameter '|' borrows |, which is not declared to outlive |.",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "program": "flow_parameter_field",
+   "wrong": "flow_parameter_field"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateRegionFlow",
+   "text": "Field '|' lives in storage valid for |, which is not declared to outlive |.",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "program": "flow_field",
+   "wrong": "flow_field"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateRegionFlow",
+   "text": "The | call borrows storage valid for |, which is not declared to outlive |.",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "program": "flow_call",
+   "wrong": "flow_call"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateRegionFlow",
+   "text": "The | call's region is supplied by |'|'|, which is not declared to outlive |.",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "program": "flow_supplier",
+   "wrong": "flow_supplier"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateRegionFlow",
+   "text": "The | element| reference| lives in storage valid for |, which is not declared to outlive |.",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "program": "flow_element",
+   "wrong": "flow_element"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateRegionFlow",
+   "text": "The | local's region '|' is not declared to outlive |.",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "program": "flow_local",
+   "wrong": "flow_local"
+  },
+  {
+   "code": "GTI-S2127",
+   "function": "validateRegionFlow",
+   "text": "The | parameter's region '|' is not declared to outlive |.",
+   "class": "goes",
+   "rule": "borrows",
+   "about": "Also reported with the new checker on, before a body is judged. That checker rejects the program too.",
+   "program": "flow_parameter",
+   "wrong": "flow_parameter"
   },
   {
    "code": "GTI-S2017",
@@ -1988,7 +2055,7 @@
   },
   {
    "code": "GTI-S2045",
-   "function": "irPersistentStorageDiagnostics",
+   "function": "mirPersistentStorageDiagnostics",
    "text": "This call has unresolved GTI storage effects while a borrow of persistent storage is live.|This call accesses persistent storage through an overlapping path while a conflicting borrow is live.",
    "class": "goes",
    "rule": "borrows",
@@ -2047,7 +2114,7 @@
   {
    "code": "GTI-S2045",
    "function": "mirBorrowDiagnostics",
-   "text": "This callable type cannot represent the input lifetimes retained by its target. Use a direct call that preserves the target's retention contract.|The called function's lifetimes let it keep a borrow of an argument here, but nothing keeps that argument's owner unchanged. Pass a local variable kept in another local, or a reference parameter with a matching lifetime.|An override cannot keep text or references it was passed, because a call through the base type cannot tell that it does.|This stores text in something that outlives this function. Static storage requires a view with a static lifetime.|The stored view can outlive its owner. Declare a lifetime that keeps the owner borrowed or store owned text.|This stores a reference in something that outlives this function, but nothing there keeps its referent unchanged. Let the caller make the borrowing object and pass it in.|This call may retain a borrow beyond its owner's lifetime.",
+   "text": "This callable type cannot represent the input lifetimes retained by its target. Use a direct call that preserves the target's retention contract.|The called function's lifetimes let it keep a borrow of an argument here, but nothing keeps that argument's owner unchanged. Pass a local variable kept in another local, or a reference parameter with a matching lifetime.|This callback may keep text or references it is passed, but its callable type cannot tell callers that it does.|An override cannot keep text or references it was passed, because a call through the base type cannot tell that it does.|This stores text in something that outlives this function. Static storage requires a view with a static lifetime.|The stored view can outlive its owner. Declare a lifetime that keeps the owner borrowed or store owned text.|This stores a reference in something that outlives this function, but nothing there keeps its referent unchanged. Let the caller make the borrowing object and pass it in.|This call may retain a borrow beyond its owner's lifetime.",
    "class": "goes",
    "rule": "borrows",
    "verdicts": {
@@ -3126,44 +3193,6 @@
     "rejected": 12,
     "unsupported": 1,
     "internal error": 3
-   }
-  },
-  {
-   "code": "GTI-S2127",
-   "function": "validateReturnedCallRegion",
-   "text": " of parameter '|' borrows |, which is not declared to outlive the result's region '|'.",
-   "class": "goes",
-   "rule": "borrows",
-   "verdicts": {
-    "rejected": 31,
-    "unsupported": 1,
-    "internal error": 4,
-    "stopped earlier": 4
-   }
-  },
-  {
-   "code": "GTI-S2127",
-   "function": "validateReturnedCallRegion",
-   "text": "The returned call's region is supplied by |an argument's region|'|'|, which is not declared to outlive the result's region '|'.",
-   "class": "goes",
-   "rule": "borrows",
-   "verdicts": {
-    "rejected": 31,
-    "unsupported": 1,
-    "internal error": 4,
-    "stopped earlier": 4
-   }
-  },
-  {
-   "code": "GTI-S2127",
-   "function": "validateReturnedCallRegion",
-   "text": "The returned parameter's region '|' is not declared to outlive the result's region '|'.",
-   "class": "goes",
-   "rule": "borrows",
-   "verdicts": {
-    "rejected": 3,
-    "unsupported": 1,
-    "internal error": 2
    }
   },
   {

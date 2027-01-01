@@ -1,0 +1,16 @@
+// The compiler folds the call, so no operation tells which function it runs.
+//! can bring a lifetime
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Counter {
+public:
+  constexpr Counter() {}
+  constexpr int count<T = View<static>>() { return 1; }
+};
+int main() {
+  constexpr Counter counter = Counter();
+  static_assert(counter.count() == 1);
+  return 0;
+}

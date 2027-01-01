@@ -1,0 +1,9 @@
+// Only the check of lifetimes follows this borrow. Without it the shape is refused, not an internal error (#1629).
+import std.string;
+import std.string_view;
+std::string name = std::string("abc");
+std::string_view<static> fine = name.view();
+struct Names {
+  static std::string_view<static> first = name.view();  //~ ERROR GTI-S2045 A static field cannot be initialized with text that is borrowed from another value yet
+};
+int main() { return int(fine.size() + Names::first.size()) - 6; }

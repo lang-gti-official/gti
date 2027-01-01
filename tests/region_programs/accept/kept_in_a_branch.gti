@@ -55,7 +55,7 @@ int after_the_list(bool first) {
   return sum + v.get();
 }
 
-int main() { 
+int main() {
   return run(true) + run(false) + only_one(true) + only_one(false) +
          after_the_list(true) - 8;
  }

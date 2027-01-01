@@ -1,0 +1,38 @@
+// `this.value` in a constructor is the same storage as `value`: a local can
+// refer to it, also below a base or an array.
+//@ run-pass
+import std.string;
+import std.string_view;
+class Base {
+public:
+  mut int low;
+  Base(int low) : low(low) {}
+};
+class Sum : public Base {
+public:
+  mut int high;
+  mut std::string name;
+  mut int total = 0;
+  Sum(int low, int high) : Base(low), high(high), name(std::string("abc")) {
+    int& first = this.low;
+    int& second = this.high;
+    std::string_view text = this.name.view();
+    this.total = first + second + int(text.size());
+    mut int& change = this.high;
+    change = 9;
+  }
+};
+class Kept<T> {
+public:
+  T value;
+  mut T copy;
+  Kept(T value) : value(value), copy(value) {
+    T& read = this.value;
+    this.copy = read;
+  }
+};
+int main() {
+  Sum sum{1, 2};
+  Kept<int> kept{4};
+  return sum.total + sum.high + kept.copy - 19;
+}

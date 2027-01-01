@@ -367,6 +367,8 @@ public:
                                 const RegionSource &fresh);
   WrittenRegions writtenRegions(const SchemeOwner &body, const Expr &expression,
                                 const RegionSource &fresh);
+  std::optional<std::vector<std::optional<WrittenLocal>>>
+  typeDefaults(const SchemeOwner &function, const RegionSource &fresh);
   std::vector<SchemeOwner> intrinsicDeclarations(IntrinsicKind kind);
   std::vector<const Stmt *> regionDeclarations() const;
   std::vector<SchemeOwner> regionSchemeOwners(SourceUnitId unit);
@@ -552,6 +554,8 @@ public:
         visitor.semanticModel.beginInstanceReuseJournal();
       visitor.diagnostics.clear();
       visitor.reanalysisBase = &baseModel;
+      key = instance;
+      enclosingKey = std::exchange(visitor.reanalysisKey, &key);
       // A constant that one of the instance's static assertions requires can
       // need the instance itself (reflecting on its own fields, constructing
       // it), so staging may reanalyse it in a nested worker. The enclosing
@@ -602,6 +606,7 @@ public:
       visitor.nextPlaceSelectionId = savedPlaceSelectionId;
       visitor.instanceBaseModel = nullptr;
       visitor.reanalysisBase = nullptr;
+      visitor.reanalysisKey = enclosingKey;
       visitor.instanceAnalysisActive = false;
       visitor.requestSession.assertionsOwnedUpChain = false;
       if (!nested)
@@ -623,6 +628,8 @@ public:
     ProgramExpressionCache savedProgramExpressionCache;
     std::vector<ProgramFullExpressionState> savedFullExpressionStates;
     std::shared_ptr<std::vector<InstanceAnalysisKey>> openReanalyses;
+    InstanceAnalysisKey key;
+    const InstanceAnalysisKey *enclosingKey = nullptr;
     bool nested = false;
   };
 
@@ -1439,7 +1446,9 @@ private:
 
   void recordDefaultArgumentDependencies(std::span<const Expr *const> defaults);
 
-  void validateDefaultArgumentCycles();
+  // An instance leaves the cycles of field defaults to the program's own pass:
+  // constant evaluation reports a cycle that it ran into by itself.
+  void validateDefaultArgumentCycles(bool reportFieldDefaults = true);
 
   void analyzeParameterDefaults(std::span<const Parameter> parameters,
                                 std::span<const SemanticType> parameterTypes,
@@ -2449,8 +2458,13 @@ private:
     };
     Headroom headroom;
     // The staged evaluations currently being lowered, outermost first, by
-    // target declaration (see stagedNestingLimit); also names a cycle.
-    std::vector<const void *> stagingChain;
+    // target declaration (see stagedNestingLimit); also names a cycle. The
+    // instance is the one whose reanalysis asked for the evaluation.
+    struct StagedTarget {
+      const void *declaration = nullptr;
+      std::optional<InstanceAnalysisKey> instance;
+    };
+    std::vector<StagedTarget> stagingChain;
     // The per-request limit this request last exhausted, and the function
     // executing when it did. Failure-only evidence for the diagnostic.
     struct Exhaustion {
@@ -2698,6 +2712,9 @@ private:
     };
     std::vector<Refused> refused;
     std::size_t callDepth = 0;
+    // Default arguments open around the current expression. They are evaluated
+    // in the caller, whose depth they must not change.
+    std::size_t defaultDepth = 0;
     bool requireMir = false;
     bool recordValues = true;
     bool allowVoidCompletion = false;
@@ -2907,6 +2924,10 @@ private:
                                const ConstexprInterpreter &context) const;
 
   [[nodiscard]] ConstexprEvaluation
+  evaluateConstexprDefaultArgument(const Expr &argument, const Token &callSite,
+                                   ConstexprInterpreter &context);
+
+  [[nodiscard]] ConstexprEvaluation
   evaluateConstexprCall(const Expr &source, const ResolvedCallInfo &resolved,
                         const Expr *receiver,
                         const std::vector<const Expr *> &explicitArguments,
@@ -3079,6 +3100,10 @@ private:
   [[nodiscard]] bool
   nonDecreasingNominalRecurrence(const SemanticType &type,
                                  std::span<const SemanticType> active) const;
+
+  [[nodiscard]] bool
+  growingNominalRecurrence(const SemanticType &type,
+                           std::span<const SemanticType> active) const;
 
   [[nodiscard]] SemanticTypeTraits
   lambdaTraitsForCaptures(std::span<const SemanticType> captureTypes) const;
@@ -5601,22 +5626,36 @@ private:
 
   [[nodiscard]] const ConstantValue *constantFor(const Symbol &symbol) const;
 
-  [[nodiscard]] std::optional<CompileTimeValue>
-  genericValueArgument(const TypeRef &argument) const;
+  // The value of a named integer constant, also where a signature is resolved
+  // and the binding has not been evaluated yet.
+  [[nodiscard]] std::optional<std::uint64_t>
+  namedUnsignedConstant(const Token &name,
+                        const std::vector<std::string> *fromScope) const;
+
+  [[nodiscard]] std::optional<CompileTimeValue> genericValueArgument(
+      const TypeRef &argument,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
   [[nodiscard]] bool
   reportGenericValueArgumentFailure(const TypeRef &argument,
                                     std::string_view context);
 
-  [[nodiscard]] ArrayExtentEvaluation
-  evaluateResolvedArrayExtent(const ArrayExtentExpr &expression) const;
+  [[nodiscard]] ArrayExtentEvaluation evaluateResolvedArrayExtent(
+      const ArrayExtentExpr &expression,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
-  [[nodiscard]] std::optional<CompileTimeValue>
-  resolvedArrayExtent(const ArrayExtentExprPtr &extent) const;
+  [[nodiscard]] std::optional<CompileTimeValue> resolvedArrayExtent(
+      const ArrayExtentExprPtr &extent,
+      const std::vector<std::string> *fromScope = nullptr) const;
 
   void validateArrayExtent(const ArrayExtentExprPtr &extent);
 
   void validateType(const TypeRef &type, bool allowNativeFunctionType = false);
+  // Reports a signature type whose named constant had no value, or another
+  // one, when the signature was resolved.
+  void validateSignatureConstants(const TypeRef &type,
+                                  const SemanticType &resolved,
+                                  const SemanticType &recorded);
   void validateTypeWithSyntax(const TypeRef &type,
                               bool allowNativeFunctionType = false);
 
@@ -5750,10 +5789,12 @@ private:
 
   struct GenericDefaultConstant {
     std::uint64_t value = 0;
+    bool uint64 = false;
     SourceUnitId sourceUnit = 0;
     bool internalLinkage = false;
     std::string qualifiedName;
     Token declaration;
+    const VariableDecl *variable = nullptr;
   };
 
   struct GenericDefaultConstantUse {
@@ -6396,6 +6437,10 @@ private:
   void narrowTaskSuppliers(const Call &call, ResolvedCallInfo &resolved) const;
   void checkTaskLambdaArguments(const Call &call);
   [[nodiscard]] bool lambdaHoldsText(const SemanticType &capture) const;
+  [[nodiscard]] bool storesCapturedText(const SemanticType &type,
+                                        std::size_t depth = 0) const;
+  [[nodiscard]] bool mayHideBorrowedArgument(const SemanticType &type,
+                                             std::size_t depth = 0) const;
   [[nodiscard]] bool storesTextLambda(const SemanticType &type,
                                       std::size_t depth = 0) const;
   // The parameters whose arguments a task of this signature borrows.
@@ -6766,6 +6811,16 @@ private:
   // interfaces, that instantiates class `base`.
   [[nodiscard]] std::optional<SemanticType>
   inheritedClassInstance(const SemanticType &derived, ClassId base) const;
+  // Reports a concrete class whose chain of bases, with the exact
+  // specializations that its arguments select, has one class twice, or whose
+  // virtual methods would come from another class than its generic form's.
+  [[nodiscard]] bool validateSelectedBases(const SemanticType &type,
+                                           const Token &location);
+  // Reports a member that a concrete class lacks, because its arguments
+  // select an exact specialization of the base that declares it.
+  [[nodiscard]] bool validateSelectedMember(const SemanticType &objectType,
+                                            const MemberInfo &member,
+                                            const Token &name);
 
   // The receiver's direct text field, or text payload of a payload-enum
   // field, that every returned reference to text designates, in a
@@ -7189,6 +7244,8 @@ private:
                               const SemanticType &subject) const;
   [[nodiscard]] bool
   metaHasStableDeclarations(const SemanticType &subject) const;
+  [[nodiscard]] bool mayNameLifetime(const SemanticType &type,
+                                     std::vector<SemanticType> &visiting) const;
   [[nodiscard]] std::string
   objectTypeIdentity(const SemanticType &subject) const;
   [[nodiscard]] std::optional<ConstantValue>
@@ -8049,6 +8106,7 @@ private:
 
   [[nodiscard]] PlaceKey placeKey(const SemanticPlace &place) const;
 
+  [[nodiscard]] static bool located(const SemanticPlace &place);
   [[nodiscard]] SemanticPlace semanticPlace(const Expr *expression);
 
   [[nodiscard]] SemanticPlace semanticPlace(const ExprPtr &expression);
@@ -8971,8 +9029,13 @@ private:
         conditionalRelayReturns;
     ValueFlowState valueFlow;
     std::unordered_set<std::string> reportedCompilerPrivateAccess;
-    std::unordered_map<const Expr *, const ParameterDefault *>
-        defaultArgumentSyntax;
+    // Every default that is written once and expanded where it is omitted: the
+    // default of a parameter by its '=', the default of a field by its name.
+    struct DefaultSyntax {
+      Token location;
+      bool field = false;
+    };
+    std::unordered_map<const Expr *, DefaultSyntax> defaultArgumentSyntax;
     std::unordered_map<const Expr *, std::vector<const Expr *>>
         defaultArgumentDependencies;
     std::unordered_set<const Expr *> reportedDefaultArgumentCycles;
@@ -9111,6 +9174,8 @@ private:
     // every kind of concrete reanalysis. instanceBaseModel publishes the
     // same model to function and constructor bodies only.
     const SemanticModel *reanalysisBase = nullptr;
+    // The instance whose reanalysis is running, owned by its scope.
+    const InstanceAnalysisKey *reanalysisKey = nullptr;
     const FunctionDecl *currentFunctionDeclaration = nullptr;
     const ConstructorDecl *currentConstructorDeclaration = nullptr;
     std::optional<SemanticType> contextualInitializerType;
@@ -9296,7 +9361,7 @@ private:
       &genericDefaultConstants = requestSession.genericDefaultConstants;
   std::vector<GenericDefaultConstantUse> &genericDefaultConstantUses =
       requestSession.genericDefaultConstantUses;
-  std::unordered_map<const Expr *, const ParameterDefault *>
+  std::unordered_map<const Expr *, RequestSessionState::DefaultSyntax>
       &defaultArgumentSyntax = requestSession.defaultArgumentSyntax;
   std::unordered_map<const Expr *, std::vector<const Expr *>>
       &defaultArgumentDependencies = requestSession.defaultArgumentDependencies;
@@ -9822,6 +9887,7 @@ private:
   bool &instanceAnalysisActive = requestSession.instanceAnalysisActive;
   const SemanticModel *&instanceBaseModel = requestSession.instanceBaseModel;
   const SemanticModel *&reanalysisBase = requestSession.reanalysisBase;
+  const InstanceAnalysisKey *&reanalysisKey = requestSession.reanalysisKey;
   const FunctionDecl *&currentFunctionDeclaration =
       requestSession.currentFunctionDeclaration;
   const ConstructorDecl *&currentConstructorDeclaration =

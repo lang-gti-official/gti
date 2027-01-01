@@ -1,0 +1,18 @@
+// The call writes `static` for the lifetime that the class gives its base.
+//! main: the end of its storage
+class Keep<lifetime a> {
+public:
+  int&<a> held;
+  Keep(int&<a> held) : held(held) {}
+  static int put(int&<a> value) { return value; }
+  static Keep<a> make(int&<a> value) { return Keep<a>(value); }
+};
+class Pair<lifetime b, lifetime c> : public Keep<c> {
+public:
+  int&<b> own;
+  Pair(int&<b> own, int&<c> value) : Keep(value), own(own) {}
+};
+int main() {
+  int local = 1;
+  return Pair<_, static>::put(local) - 1;
+}

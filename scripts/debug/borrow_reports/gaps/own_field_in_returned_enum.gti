@@ -1,0 +1,7 @@
+// RFC 0021: An enum keeps a borrow of the object's own field, and the result promises the lifetime of what the object holds.
+import std.utility;
+class Own<lifetime a> { public: int&<a> link; mut int count; Own(int&<a> link) : link(link), count(link) {} };
+enum class Slot<lifetime a> { none, some(int&<a> value) };
+Slot<a> of<lifetime a>(int&<a> value) { return Slot<_>::some(value); }
+Slot<a> held<lifetime a>(Own<a>& own) { auto r = of(own.count); return std::move(r); }
+int main() { return 0; }

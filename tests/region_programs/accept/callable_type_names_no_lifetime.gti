@@ -1,0 +1,51 @@
+// A type that names no lifetime is for any, at each call anew. One that names
+// a lifetime gets an argument that has it.
+import std.functional;
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+int any(std::function<int(View<_>)> f) {
+  int local = 3;
+  return f(View<_>(local));
+}
+int text(std::function<int(std::string_view)> f) {
+  std::string local{"abc"};
+  return f(local.view());
+}
+int literal(std::function<int(std::string_view<static>)> f) { return f("abc"); }
+int named<lifetime b>(std::function<int(View<b>)> f, View<b> given) {
+  return f(given);
+}
+int each(std::vector<std::function<int(View<_>)>>& list) {
+  int local = 3;
+  mut int sum = 0;
+  for (auto& f : list) sum = sum + f(View<_>(local));
+  return sum;
+}
+struct Box<T> {
+  std::function<int(T)> f;
+  Box(std::function<int(T)> f) : f(std::move(f)) {}
+  int go(T value) { return this.f(value); }
+};
+int main() {
+  auto read = [](View<_> v) -> int { return v.read(); };
+  auto size = [](std::string_view v) -> int { return int(v.size()); };
+  int number = 3;
+  mut std::vector<std::function<int(View<_>)>> list{};
+  list.push_back(std::function<int(View<_>)>(read));
+  auto box = Box<View<_>>(std::function<int(View<_>)>(read));
+  mut int sum = any(std::function<int(View<_>)>(read));
+  sum = sum + text(std::function<int(std::string_view)>(size));
+  sum = sum + literal(std::function<int(std::string_view<static>)>(size));
+  sum = sum + named(std::function<int(View<_>)>(read), View<_>(number));
+  sum = sum + each(list);
+  { int inner = 3; sum = sum + box.go(View<_>(inner)); }
+  { int inner = 3; sum = sum + box.go(View<_>(inner)); }
+  return sum - 21;
+}

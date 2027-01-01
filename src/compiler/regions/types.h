@@ -132,6 +132,11 @@ struct SignatureShape {
   // Receiver slots that only the signature of a callable names, where a
   // parameter has the lifetime that a call chooses for it.
   std::vector<std::size_t> chosenSlots;
+  // What an argument of such a call or of a virtual one owes the lifetime that
+  // the type of the callable or object names there: the longer and the shorter
+  // one. An argument that gives a borrow has the longer one, one that takes a
+  // borrow the shorter. An override may rely on it.
+  std::vector<std::pair<Region, Region>> askedOfCall;
 
   // LC-7: the lifetimes that an input brings, rather than only the result.
   std::vector<bool> input;
@@ -208,6 +213,8 @@ struct IntrinsicShape {
   std::optional<SignatureShape> signature;
   std::vector<std::pair<Region, Region>> relations;
   std::vector<std::pair<Region, Region>> callableIdentities;
+  // What enters a place, and that place.
+  std::vector<std::pair<Typed, Typed>> moves;
   // The object made from the inputs that follow the first `firstArgument`.
   std::optional<Typed> construction;
   std::size_t firstArgument = 0;

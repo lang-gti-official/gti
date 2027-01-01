@@ -1,0 +1,20 @@
+// Parentheses and an unsafe block around a call that returns a reference do
+// not change which object the reference names.
+//@ run-pass
+import std.memory;
+import std.string_view;
+class Name {
+public:
+  mut std::string_view text;
+  Name(std::string_view text) : text(text) {}
+};
+Name& same(Name& name) { return name; }
+int main() {
+  Name name = Name("abc");
+  std::erased_object& erased = std::erase_ref(name);
+  Name& restored = unsafe { std::restore_ref<Name>(erased) };
+  Name& wrapped = (same(name));
+  mut int steps = 0;
+  Name& after = ((steps = 1, same(name)));
+  return int(restored.text.size() + wrapped.text.size() + after.text.size()) - 8 - steps;
+}

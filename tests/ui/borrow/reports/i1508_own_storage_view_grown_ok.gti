@@ -1,5 +1,5 @@
 // #1508: The function gives out the reference that the owner was given.
-//@ check-pass
+//@ run-pass
 import std.vector;
 class Own<lifetime a> {
 public:

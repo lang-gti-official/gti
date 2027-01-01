@@ -1,0 +1,11 @@
+// The global can get another text while the static field still holds the old one.
+//! A borrow of a mutable global cannot leave this function
+//! native
+import std.string;
+import std.string_view;
+mut std::string name = std::string("a text that is long enough for the heap");
+struct Names { static std::string_view<static> first = name.view(); };
+int main() {
+  name = std::string("short");
+  return int(Names::first.size());
+}

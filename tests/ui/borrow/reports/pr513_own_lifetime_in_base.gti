@@ -1,5 +1,5 @@
 // PR #513: The method promises the lifetime the base class has.
-//@ check-pass
+//@ run-pass
 struct Box { int value; Box(int value) : value(value) {} };
 class Base<lifetime r> {
 public:

@@ -22,7 +22,8 @@ const std::filesystem::path tests =
 // line: only a reason of this checker counts, so that no test passes because
 // of a mistake in it. A program that the compiler refuses to lower without this
 // checker says `//! native`, and is judged as the whole compiler judges it with
-// the checker in force. `part` of `parts` limits how many one case takes.
+// the checker in force. One that starts threads says `//! concurrent`.
+// `part` of `parts` limits how many one case takes.
 int judge(const std::string &kind, std::size_t part, std::size_t parts) {
   std::vector<std::filesystem::path> files;
   for (const auto &entry :
@@ -53,6 +54,13 @@ int judge(const std::string &kind, std::size_t part, std::size_t parts) {
     std::string internal;
     const bool native = source.contains("\n//! native\n");
     options.borrowCheck.enforce |= native;
+    // As a build does, it lowers only what runs, and judges that as well.
+    options.lowerReachableOnly = native;
+    if (source.contains("\n//! concurrent\n")) {
+      options.target = TargetInfo::host();
+      options.target.executionProfile = ExecutionProfile::Concurrent;
+      options.target.runtimeCapabilities.threads = true;
+    }
     // Judge every body once more at the end, as in the other call.
     options.regionObservation = {native, false, native};
     if (!native)

@@ -1,0 +1,44 @@
+// Every initializer of a program ends the borrows that it began, also the
+// borrow of a value that its macro block replaced.
+//@ run-pass
+struct View {
+  int& item;
+  View(int& item) : item(item) {}
+};
+int fixed = 3;
+bool yes = true;
+#macro int look() {
+  mut View view = View(fixed);
+  view = View(fixed);
+  return view.item;
+}
+#macro int choose(bool on) {
+  mut View view = View(fixed);
+  if (on) {
+    view = View(fixed);
+  }
+  return view.item;
+}
+#macro int repeat() {
+  mut View view = View(fixed);
+  mut int count = 0;
+  while (count < 3) {
+    view = View(fixed);
+    count += 1;
+  }
+  return view.item + count;
+}
+int first = look!();
+int second = look!() + look!();
+int third = choose!(yes);
+int fourth = choose!(!yes);
+int fifth = repeat!();
+class Record {
+public:
+  static int left = look!();
+  static int right = look!();
+};
+int main() {
+  return first + second + third + fourth + fifth + Record::left +
+         Record::right - 27;
+}

@@ -1423,6 +1423,7 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
         error.borrow.kind ==
             MirBorrowRejectionKind::ConstructorStoreElementBorrow ||
         error.borrow.kind == MirBorrowRejectionKind::PayloadUnresolvedBorrows ||
+        error.borrow.kind == MirBorrowRejectionKind::PayloadTextOwners ||
         error.borrow.kind == MirBorrowRejectionKind::UnresolvedStore ||
         error.borrow.kind == MirBorrowRejectionKind::CallerReference ||
         error.borrow.kind == MirBorrowRejectionKind::ErasedRetention ||
@@ -1528,6 +1529,19 @@ MirBorrowCheck mirBorrowDiagnostics(const MirLoweringResult &mir,
               "This happens when an object that stores a reference is later "
               "given a text view or another borrow. Store owned text, such as "
               "a std::string, or keep the object outside the enum.");
+        continue;
+      }
+      if (span &&
+          error.borrow.kind == MirBorrowRejectionKind::PayloadTextOwners) {
+        const std::size_t before = check.diagnostics.size();
+        add(*span,
+            "An enum payload cannot hold this text, because it may view the "
+            "text of different owners.",
+            "GTI-S2045");
+        if (check.diagnostics.size() > before)
+          check.diagnostics.back().hints.emplace_back(
+              "Construct the enum in each branch, where the text has one "
+              "owner, or store owned text, such as a std::string.");
         continue;
       }
       if (span && error.borrow.kind ==

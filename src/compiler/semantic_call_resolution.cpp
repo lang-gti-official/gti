@@ -239,6 +239,15 @@ auto SemanticVisitor::Impl::currentReturnBorrowContract() const
                    packSuppliesResultRegion(*function))};
 }
 
+// The boundary that a call through a callable records. Only a confined
+// parameter is a boundary for its calls: its contract lists their signatures.
+// An owned one holds an ordinary value, whose instance obeys the ordinary
+// rules, so calling it is no different from calling a local.
+static auto invocationBoundary(std::optional<CallableBoundary> parameter)
+    -> std::optional<CallableBoundary> {
+  return parameter == CallableBoundary::Confined ? parameter : std::nullopt;
+}
+
 auto SemanticVisitor::Impl::callableParameterContract(
     const ExprPtr &callee) const -> const CallableParameterContract * {
   const Variable *variable = directCallableParameterVariable(callee);
@@ -1044,7 +1053,7 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
         .returnType = lambda->returnType,
         .parameterTypes = lambda->parameterTypes,
         .capability = lambda->capability,
-        .boundary = boundary,
+        .boundary = invocationBoundary(boundary),
         .borrowOrigin = lambda->returnBorrowOrigin,
         .borrowArgument = lambda->returnBorrowParameter,
         .borrowAccess = lambda->returnBorrowAccess,
@@ -1124,8 +1133,8 @@ auto SemanticVisitor::Impl::analyzeNativeIndirectCall(
         .callableBoundary =
             callableParameterContract(call.callee()) == nullptr
                 ? std::nullopt
-                : std::optional{callableParameterContract(call.callee())
-                                    ->boundary},
+                : invocationBoundary(
+                      callableParameterContract(call.callee())->boundary),
         .returnType = *result,
         .parameterTypes = {parameters.begin(), parameters.end()}};
     semanticModel.record(call, resolved);
@@ -7014,7 +7023,7 @@ auto SemanticVisitor::Impl::resolveSymbolicOperator(
       .borrowArguments = selected.returnBorrowParameters,
       .borrowFields = selected.returnBorrowFields,
       .capability = callableInvocationCapability(selected.receiverMutability),
-      .boundary = boundary,
+      .boundary = invocationBoundary(boundary),
       .receiverInfo =
           receiverState && receiverState->info
               ? *receiverState->info
@@ -7236,6 +7245,8 @@ auto SemanticVisitor::Impl::resolveOperator(
     return std::nullopt;
   }
 
+  if (!validateSelectedMember(receiverType, found->second, token))
+    return std::nullopt;
   const Symbol overloadSet =
       substituteSymbol(found->second.symbol, receiverType);
   // A conversion's diagnostics name its target; other operators name their
@@ -7816,7 +7827,7 @@ auto SemanticVisitor::Impl::resolveOperator(
       .borrowArguments = std::move(operatorBorrowParameters),
       .borrowFields = std::move(operatorBorrowFields),
       .capability = callableInvocationCapability(selected.receiverMutability),
-      .boundary = boundary,
+      .boundary = invocationBoundary(boundary),
       .receiverInfo = [&]() {
         if (receiverState && receiverState->info) {
           return *receiverState->info;

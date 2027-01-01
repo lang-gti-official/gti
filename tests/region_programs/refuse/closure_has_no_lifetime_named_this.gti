@@ -1,0 +1,4 @@
+// A closure names the lifetimes of the function around it, and `main` has no `this`.
+//! closure 1: a lifetime written in the body
+struct View<lifetime a> { int&<a> item; View(int&<a> item) : item(item) {} int read() { return this.item; } };
+int main() { int n = 3; auto f = [n]() -> int { View<this> x = View<this>(n); return x.read(); }; return f() - 3; }

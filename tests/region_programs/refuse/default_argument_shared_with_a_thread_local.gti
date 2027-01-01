@@ -1,0 +1,20 @@
+// The function and the initializer run the same default argument. The `static`
+// in it holds for the global that the initializer gives, and not for `local`.
+//! The lifetime named here outlives this function
+//! native
+import std.functional;
+int zero = 0;
+void ignore(int& x) {}
+class Sink<lifetime a> {
+public:
+  std::function_ptr<void(int&<a>)> call;
+  Sink(std::function_ptr<void(int&<a>)> call) : call(call) {}
+};
+Sink<a> none<lifetime a>(int&<a> seed) { return Sink<a>(std::function_ptr<void(int&<a>)>(ignore)); }
+int put<lifetime a>(int&<a> x, Sink<a> sink = none<static>(zero)) { return x; }
+int run() {
+  thread_local int once = put(zero);
+  int local = 1;
+  return put(local) + once;
+}
+int main() { return run() - 1; }

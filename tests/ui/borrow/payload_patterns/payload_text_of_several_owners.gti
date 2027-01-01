@@ -1,0 +1,12 @@
+// An enum payload keeps text of one owner. Text that may view several has no
+// owner that the payload could name.
+import std.string;
+import std.string_view;
+import std.vector;
+enum class Token { none, word(std::string_view text) };
+void keep(mut std::vector<Token>& tokens, mut std::string_view source, bool yes) {
+  std::string local = std::string("abc");
+  if (yes) { source = local.view(); }
+  tokens.push_back(Token::word(source)); //~ ERROR GTI-S2045 may view the text of different owners
+}
+int main() { return 0; }

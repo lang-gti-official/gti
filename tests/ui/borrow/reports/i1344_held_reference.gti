@@ -1,5 +1,5 @@
 // #1344: The same in one statement.
-//@ check-pass
+//@ run-pass
 struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
 struct Pair<lifetime a> { View<a> view; Pair(int&<a> value) : view(View<a>(value)) {} };
 void store<lifetime a>(mut View<a>& out, Pair<a>& pair) {

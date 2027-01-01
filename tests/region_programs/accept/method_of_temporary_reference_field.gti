@@ -1,0 +1,35 @@
+// A method is called on what a reference field of a temporary names.
+//! native
+import std.span;
+import std.vector;
+class Holder {
+public:
+  std::vector<int>& items;
+  Holder(std::vector<int>& items) : items(items) {}
+};
+struct Pack {
+  mut std::vector<int> items;
+  Pack(std::vector<int> items) : items(std::move(items)) {}
+};
+class Whole {
+public:
+  Pack& pack;
+  Whole(Pack& pack) : pack(pack) {}
+};
+std::vector<int> three() {
+  mut std::vector<int> items{};
+  items.push_back(3);
+  return items;
+}
+int first(std::vector<int>& items) {
+  auto span = Holder(items).items.as_span();
+  return span[0u64];
+}
+int main() {
+  std::vector<int> items = three();
+  auto span = Holder(items).items.as_span();
+  int& element = Holder(items).items[0u64];
+  Pack pack = Pack(three());
+  auto inner = Whole(pack).pack.items.as_span();
+  return span[0u64] + element + inner[0u64] + first(items) - 12;
+}

@@ -1,0 +1,24 @@
+// `pointer->method(text)` can store its argument in the object, exactly as
+// `(*pointer).method(text)` can.
+//! native
+import std.string_view;
+import std.vector;
+class Box {
+public:
+  mut std::string_view text;
+  Box() : text("") {}
+  void set(std::string_view next) mut { this.text = next; }
+};
+void put(mut std::vector<std::string_view>* list, std::string_view text) {
+  unsafe { list->push_back(text); }
+}
+void set(mut Box* box, std::string_view text) {
+  unsafe { box->set(text); }
+}
+int main() {
+  mut std::vector<std::string_view> list{};
+  put(&list, "ab");
+  mut Box box{};
+  set(&box, "abc");
+  return int(list[0u64].size() + box.text.size()) - 5;
+}

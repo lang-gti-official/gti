@@ -1456,7 +1456,10 @@ mirExclusiveResultThroughLoans(const MirBody &body, const MirInstruction &call);
 // Body-level refinement: a constructor whose lowering silently transferred a
 // subobject into `this` without arming rollback routes no defined-failure
 // edges at all.
-[[nodiscard]] bool mirBodyRoutesFailureEdges(const MirBody &body);
+// `payloadTransfers` admits a constructor that hands prepared payloads to an
+// enum value. Only the native judgment follows what such a value borrows.
+[[nodiscard]] bool mirBodyRoutesFailureEdges(const MirBody &body,
+                                             bool payloadTransfers = false);
 [[nodiscard]] bool
 requiresMirFailureControlFlow(const MirInstruction &instruction);
 // A read that leaves its place available has nothing for a failure edge to

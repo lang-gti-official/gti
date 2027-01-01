@@ -1,0 +1,18 @@
+// A class that says it can go to another thread holds a callable for `static`
+// text, and the thread gives it its own.
+//! a task that holds a callable
+//! concurrent
+import std.functional;
+import std.thread;
+import std.string;
+import std.string_view;
+int size(std::string_view<static> text) { return int(text.size()); }
+[[unsafe_transfer, unsafe_share]] class H<F> { F p; public: H(F p) : p(p) {} int run() { std::string s{"a local text"}; return this.p(s.view()); } };
+int main() {
+  std::function_ptr<int(std::string_view<static>)> p{size};
+  H<std::function_ptr<int(std::string_view<static>)>> h{p};
+  auto t = std::thread::start([h]() -> void { [[discard]] h.run(); });
+  if (!t) { return 1; }
+  [[discard]] std::move(t).value().join();
+  return 0;
+}

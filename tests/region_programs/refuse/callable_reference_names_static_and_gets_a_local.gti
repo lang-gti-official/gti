@@ -1,0 +1,15 @@
+// A lent callable is asked by the same type, here through another function.
+//! relay: the end of its storage
+import std.functional;
+struct View<lifetime a> {
+  int&<a> item;
+  View(int&<a> item) : item(item) {}
+  int read() { return this.item; }
+};
+using Fn = std::function<int(View<static>)>;
+int last(Fn& f, View<static> v) { return f(v); }
+int relay(Fn& f) {
+  int local = 3;
+  return f(View<_>(local));
+}
+int main() { return 0; }

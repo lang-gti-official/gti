@@ -1,0 +1,56 @@
+// Parts of `resource_vector`, `mutable_span`, `pool` and `transform` with elements that are views. Today's
+// checker refuses them or fails with an internal error; the new one accepts them.
+import std.algorithm;
+import std.memory;
+import std.resource;
+import std.resource_vector;
+import std.span;
+import std.string;
+import std.string_view;
+import std.vector;
+
+int resource_read() {
+  std::string text{"ab"};
+  std::process_resource heap{};
+  auto bound = unsafe { std::bind_resource(heap) };
+  mut std::resource_vector<std::string_view, std::process_resource> c{bound};
+  c.push_back(text.view());
+  mut int n = int(c[0u64].size()) + int(c.front().size()) + int(c.back().size());
+  n += int(c.get(0u64).size());
+  n += int(unsafe { c.get_unchecked(0u64) }.size());
+  unsafe { c.get_unchecked_mut(0u64) = text.view(); }
+  return n;
+}
+
+int span_written() {
+  std::string text{"ab"};
+  mut std::vector<std::string_view<_>> b{};
+  b.push_back(text.view());
+  mut auto c = b.as_mutable_span();
+  c[0u64] = text.view();
+  return int(c[0u64].size());
+}
+
+int pool_visited() {
+  std::string text{"ab"};
+  mut auto made = std::try_make_pool<std::string_view>(4u64);
+  mut auto c = std::move(made).value();
+  [[discard]] c.try_insert(text.view());
+  mut int n = 0;
+  for (auto& x : c) { n += int(x.size()); }
+  for (mut auto& x : c) { x = text.view(); }
+  return n;
+}
+
+int text_replaced() {
+  std::string text{"ab"};
+  std::string_view<_> v = text.view();
+  mut std::vector<std::string_view<_>> from{};
+  from.push_back(v);
+  mut std::vector<std::string_view<_>> to{};
+  to.push_back("");
+  std::transform(from, to, [v](std::string_view<_> x) { return v; });
+  return int(to[0u64].size());
+}
+
+int main() { return resource_read() + span_written() + pool_visited() + text_replaced() - 16; }

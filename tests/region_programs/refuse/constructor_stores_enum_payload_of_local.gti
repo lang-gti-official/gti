@@ -1,0 +1,19 @@
+// The payload that a constructor stores cannot borrow its own local.
+//! GTI-S2045
+//! native
+import std.vector;
+struct View<lifetime a> { int&<a> value; View(int&<a> value) : value(value) {} };
+enum class Wrap<lifetime a> { none, some(View<a> view) };
+class Sink<lifetime a> {
+public:
+  mut std::vector<Wrap<a>> items{};
+  Sink(int&<a> number) {
+    int local = 1;
+    this.items.push_back(Wrap<a>::some(View<a>(local)));
+  }
+};
+int main() {
+  int number = 1;
+  Sink<_> sink{number};
+  return 0;
+}

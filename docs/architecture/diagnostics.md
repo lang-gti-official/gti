@@ -1406,8 +1406,9 @@ fix changes ownership intent. The LSP publishes these same frontend records.
   not need a native-callback, confined-callable or thread-task context merely
   to be formed or stored.
 - `GTI-S2077` owns a syntactically valid but semantically invalid parameter
-  default. Point at the `=` for an unsupported declaration/type or recursive
-  expansion, at the first following required parameter for a non-trailing
+  default, and a field default that a designated initializer would expand
+  without end. Point at the `=` for an unsupported declaration/type or recursive
+  expansion (at the field's name for a field default), at the first following required parameter for a non-trailing
   default suffix, and at the offending expression for an invalid reference or
   type. Relate the start of a non-trailing suffix or the other defaults in a
   cycle, and give a correction-oriented hint. Do not attach a fix-it: moving

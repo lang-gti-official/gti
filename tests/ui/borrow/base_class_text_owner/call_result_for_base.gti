@@ -1,0 +1,25 @@
+// A constructor can give its base text that a call returns.
+//@ run-pass
+import std.string;
+import std.string_view;
+class Base<lifetime a> {
+public:
+  std::string_view<a> text;
+  Base(std::string_view<a> text) : text(text) {}
+};
+class Method<lifetime a> : public Base<a> {
+public:
+  int more;
+  Method(std::string&<a> owner) : Base<a>(owner.view()), more(1) {}
+};
+class Generic<lifetime a, T> : public Base<a> {
+public:
+  T more;
+  Generic(std::string&<a> owner, T more) : Base<a>(owner.view()), more(more) {}
+};
+int main() {
+  std::string owner = std::string("abc");
+  Method<_> method{owner};
+  Generic<_, int> generic{owner, 2};
+  return int(method.text.size() + generic.text.size()) - 3 - method.more - generic.more;
+}
