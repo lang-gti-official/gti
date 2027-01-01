@@ -1,0 +1,5 @@
+// A closure in a default argument has debug information, although no body creates it where it is written.
+$ gti main.gti -g -O0 --progress=never -o debug
+$ ./debug
+$ gti main.gti -g -O1 --progress=never -o optimized
+$ ./optimized

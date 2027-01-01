@@ -10981,6 +10981,8 @@ auto SemanticVisitor::Impl::beginSourceDebugBody(
   tables.kind = kind;
   tables.source = source;
   tables.creator = creator;
+  tables.inDefaultArgument = kind == SourceDebugBodyKind::Lambda &&
+                             creator == nullptr && analyzingDefaultArgument;
   tables.snapshot = semanticModel.placeSnapshot();
   tables.instance = semanticModel.sourceDebug_.tables->instance;
   tables.scopes.push_back({.id = 1,
@@ -11053,8 +11055,6 @@ auto SemanticVisitor::Impl::recordSourceDebugLocal(
                             .declaration = tokenSpan(declaration.name())});
 }
 
-auto SemanticVisitor::Impl::beginScope() -> void {
-  Scope next;
 // A scope's unit names the file its extent is in. While a macro body from
 // another unit expands, the extent still comes from the expansion site in the
 // caller's file.
@@ -11066,6 +11066,8 @@ auto SemanticVisitor::Impl::sourceDebugUnit(const SourceSpan &extent) const
   return unit != 0 ? unit : currentSourceUnit;
 }
 
+auto SemanticVisitor::Impl::beginScope() -> void {
+  Scope next;
   if (auto *active = activeSourceDebugTables()) {
     Scope &parent = scopes.back();
     next.sourceDebugBody = parent.sourceDebugBody;

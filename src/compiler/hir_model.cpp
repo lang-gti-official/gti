@@ -742,7 +742,8 @@ verifyHirSourceDebug(const SemanticModel &semantics,
     if (lambda.body.sourceDebug.tables) {
       const auto &facts = lambda.body.sourceDebug.tables->sourceFacts();
       if (lambda.type.kind != SemanticType::Lambda ||
-          lambda.type.lambdaId != lambda.declaration || !facts.creator)
+          lambda.type.lambdaId != lambda.declaration ||
+          (facts.creator == nullptr) != facts.inDefaultArgument)
         reject(
             "HIR source lambda lacks its exact type/declaration/creator join");
     }
