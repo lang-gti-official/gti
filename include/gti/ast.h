@@ -880,8 +880,7 @@ using ExprList = std::vector<ExprPtr>;
 // function: a declared attribute. `name` resolves to a struct marked
 // `[[attribute]]`; the compiler records the constant that constructing it from
 // `arguments` denotes, and the library that declared the struct gives it
-// meaning. `construction` is the arguments initialize its fields positionally
-// or by designator.
+// meaning. Arguments initialize fields positionally or by designator.
 struct DeclarationAttribute {
   Token open;
   NamePath name;

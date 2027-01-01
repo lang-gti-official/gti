@@ -659,6 +659,11 @@ private:
       return std::make_shared<WhileStmt>(expr(node.condition()),
                                          std::move(body));
     }
+    case StmtKind::UsingDecl: {
+      const auto &node = static_cast<const UsingDecl &>(statement);
+      return std::make_shared<UsingDecl>(
+          tok(node.keyword()), path(node.target()), node.opensNamespace());
+    }
     case StmtKind::AccessSpecifierDecl:
     case StmtKind::ClassDecl:
     case StmtKind::ConceptDecl:
@@ -669,11 +674,6 @@ private:
     case StmtKind::ExternCDecl:
     case StmtKind::FunctionDecl:
     case StmtKind::MutableFieldGroupDecl:
-    case StmtKind::UsingDecl: {
-      const auto &node = static_cast<const UsingDecl &>(statement);
-      return std::make_shared<UsingDecl>(
-          tok(node.keyword()), path(node.target()), node.opensNamespace());
-    }
     case StmtKind::NamespaceAliasDecl:
     case StmtKind::NamespaceDecl:
     case StmtKind::TypeAliasDecl:

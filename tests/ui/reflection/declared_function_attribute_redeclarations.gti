@@ -1,0 +1,18 @@
+// Definitions cannot add library-declared markers or change their constants.
+namespace contract {
+  [[attribute]] struct tag {
+    uint64_t value = 0;
+    public: tag() = default;
+  };
+
+  [[attribute]] struct other {};
+}
+
+[[contract::tag(7u64)]] int first();
+[[contract::tag(8u64)]] int first() { return 8; } //~ ERROR GTI-S2150
+
+[[contract::tag(9u64)]] int second();
+[[contract::other]] int second() { return 9; } //~ ERROR GTI-S2150
+
+int third();
+[[contract::tag(10u64)]] int third() { return 10; } //~ ERROR GTI-S2150

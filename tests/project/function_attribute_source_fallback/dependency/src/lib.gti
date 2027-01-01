@@ -1,0 +1,9 @@
+export module lib;
+export namespace metadata {
+  [[attribute]] struct channel {
+    uint64_t id = 7;
+    public: channel() = default;
+  };
+}
+export [[metadata::channel]]
+int adjusted(int input) { return input + 1; }

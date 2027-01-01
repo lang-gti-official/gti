@@ -1,0 +1,11 @@
+export module markers;
+
+export namespace feature {
+  [[attribute]] struct channel {
+    uint64_t number = 7;
+    bool supported = true;
+    public: channel() = default;
+  };
+
+  [[attribute]] struct independent {};
+}

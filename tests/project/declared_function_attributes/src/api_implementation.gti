@@ -1,0 +1,13 @@
+module api;
+import markers;
+
+[[feature::channel(5u64, true)]]
+int project(int value) { return value + 1; }
+
+int twice(int value) { return value * 2; }
+
+[[environment("service")]]
+int service_only(int value) { return value + 11; }
+
+[[feature::channel(12u64)]] [[environment("desktop")]]
+int desktop_only(int value) { return value + 12; }

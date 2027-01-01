@@ -1,0 +1,2 @@
+import util;
+int main() { return adjusted(5) - 6; }

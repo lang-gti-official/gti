@@ -1,0 +1,13 @@
+// Markers are resolved by type identity and require typed compile-time values.
+namespace contract {
+  [[attribute]] struct tag {
+    uint64_t number = 7;
+    public: tag() = default;
+  };
+  using alias = tag;
+}
+
+uint64_t runtime_number() { return 7u64; }
+
+[[contract::tag, contract::alias]] int repeated() { return 1; } //~ ERROR GTI-S2115
+[[contract::tag(runtime_number())]] int dynamic_tag() { return 2; } //~ ERROR GTI-S2114

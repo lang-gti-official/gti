@@ -1,0 +1,14 @@
+// The contract attribute shape rejects generic, native and instance functions.
+namespace contract {
+  [[attribute]] struct tag {};
+}
+
+[[contract::tag]] T generic<T>(T value) { return value; } //~ ERROR GTI-S2149
+
+extern "C" {
+  [[contract::tag]] int native_value(); //~ ERROR GTI-S2149
+}
+
+struct Object {
+  [[contract::tag]] int method() { return 1; } //~ ERROR GTI-S2149
+};

@@ -1,0 +1,31 @@
+// Function markers use ordinary typed constants and preserve the first declaration.
+//@ run-pass
+import std.async;
+
+namespace contracts {
+  [[attribute]] struct channel {
+    uint64_t number = 1;
+    bool input = true;
+    public: channel() = default;
+  };
+
+  [[attribute]] struct observed {};
+}
+
+constexpr uint64_t channel_number() { return 3u64; }
+
+[[contracts::channel(.number = channel_number() + 4u64), contracts::observed]]
+int count(int value);
+
+[[contracts::channel(7u64, true)]]
+int count(int value) { return value + 1; }
+
+[[contracts::channel(7u64, false)]]
+float count(float value) { return value + 1.0f32; }
+
+[[contracts::channel]]
+async int get_count(int value) { return count(value); }
+
+int main() {
+  return count(2) == 3 && count(2.0f32) == 3.0f32 ? 0 : 1;
+}

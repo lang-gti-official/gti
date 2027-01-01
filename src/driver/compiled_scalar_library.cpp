@@ -619,6 +619,7 @@ struct ScalarSelection {
   std::map<SourceUnitId, std::vector<SourceSpan>> declarations;
   std::vector<std::string> functions;
   bool needsDependencySource = false;
+  bool needsFunctionContractSource = false;
 };
 class ScalarBackend final : public Backend {
 public:
@@ -672,6 +673,10 @@ public:
         std::vector<CompiledScalarImport> exports;
         if (selection) {
           try {
+            if (selection->needsFunctionContractSource)
+              throw std::invalid_argument(
+                  "library-declared function attributes require source "
+                  "interface metadata");
             if (selection->needsDependencySource)
               throw std::invalid_argument(
                   "public library or its implementation requires a dependency "
@@ -1050,6 +1055,46 @@ producerSelection(const FrontendResult &frontend,
             edge.kind == SourceDependencyKind::ExportImport)
           pending.push_back(edge.target);
   }
+  // Legacy scalar interfaces synthesize declarations from a wire signature.
+  // They cannot replay library-declared attribute constants or identity.
+  // Source-bearing package and template archives take their own path.
+  const auto needsContracts =
+      [&](const auto &self, std::span<const StmtPtr> declarations) -> bool {
+    for (const auto &statement : declarations) {
+      if (const auto *space = stmtAs<NamespaceDecl>(statement.get())) {
+        if (self(self, space->declarations()))
+          return true;
+      } else if (const auto *conditional =
+                     stmtAs<ConditionalStmt>(statement.get())) {
+        for (const auto &branch : conditional->branches())
+          if (self(self, branch.statements))
+            return true;
+      } else if (const auto *function = stmtAs<FunctionDecl>(statement.get())) {
+        if (function->declarationAttributes().empty())
+          continue;
+        const auto *info = frontend.semantics.findFunction(*function);
+        if (!info || info->declaration != function ||
+            !graph.isExported(info->sourceUnit, function->name().position))
+          continue;
+        if (selection.functions.empty() ||
+            std::ranges::find(selection.functions, info->qualifiedName) !=
+                selection.functions.end())
+          return true;
+      }
+    }
+    return false;
+  };
+  for (const auto &selected : selection.units) {
+    const auto &unit = *graph.findUnit(selected.sourceUnit);
+    if (needsContracts(
+            needsContracts,
+            std::span(frontend.program.declarations())
+                .subspan(unit.declarationStart, unit.declarationCount))) {
+      selection.needsFunctionContractSource = true;
+      break;
+    }
+  }
+
   return selection;
 }
 

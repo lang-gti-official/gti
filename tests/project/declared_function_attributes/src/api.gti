@@ -1,0 +1,14 @@
+export module api;
+import markers;
+
+[[feature::channel(.number = 5u64), feature::independent]]
+export int project(int value);
+
+export [[feature::channel]]
+int twice(int value);
+
+[[feature::channel(11u64)]] [[environment("service")]]
+export int service_only(int value);
+
+[[environment("desktop")]] [[feature::channel(12u64)]]
+export int desktop_only(int value);

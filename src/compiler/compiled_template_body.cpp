@@ -1203,8 +1203,11 @@ void walkDeclarations(std::span<const StmtPtr> declarations, Visit &visit,
       if (fn->asyncProgramEntry())
         continue;
       block(fn->body());
-      if (lambdas)
+      if (lambdas) {
         lambdas->scan(fn->parameters());
+        for (const auto &attribute : fn->declarationAttributes())
+          lambdas->scan(attribute.arguments);
+      }
     } else if (auto *ctor = stmtAs<ConstructorDecl>(decl.get())) {
       block(ctor->body());
       if (lambdas) {

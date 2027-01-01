@@ -1,0 +1,9 @@
+// Automatic dependencies preserve function markers by retaining the source interface.
+$ cd app
+$ gti run --verbose
+stderr: using source interface for
+$ sh -c "test -z \"\$(find build -name '*.gtilib' -print)\""
+$ cd ../dependency
+$ gti build
+? 65
+stderr: library-declared function attributes require source interface metadata
