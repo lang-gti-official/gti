@@ -1,0 +1,17 @@
+// The same for the value of a task that the callable starts.
+//! f: the result's lifetime must outlive 'a'
+import std.async;
+import std.functional;
+import std.optional;
+import std.string_view;
+class Two<lifetime a, lifetime z> {
+public:
+  std::string_view<a> first;
+  std::string_view<z> second;
+  Two(std::string_view<a> first, std::string_view<z> second)
+      : first(first), second(second) {}
+};
+std::optional<std::function<std::task<Two<a, z>>()>> f<lifetime a, lifetime z>(std::string_view<a> x, std::string_view<z> y) {
+  return std::optional<std::function<std::task<Two<z, a>>()>>();
+}
+int main() { return 0; }

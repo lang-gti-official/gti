@@ -7426,6 +7426,39 @@ int checkEnds(std::string_view what, std::size_t count,
   return failures;
 }
 
+// Each lifetime that the source writes in a callable's result is its own, also
+// where the type is an argument in an expression.
+GTI_UNIT_TEST(region_check_written_result_with_two_lifetimes) {
+  return check("written result", R"(
+import std.async;
+import std.functional;
+import std.optional;
+import std.string_view;
+class Two<lifetime a, lifetime z> {
+public:
+  std::string_view<a> first;
+  std::string_view<z> second;
+  Two(std::string_view<a> first, std::string_view<z> second)
+      : first(first), second(second) {}
+};
+void same<lifetime a, lifetime z>(std::string_view<a> x, std::string_view<z> y) {
+  auto made = std::optional<std::function_ptr<Two<a, z>()>>();
+}
+void task<lifetime a, lifetime z>(std::string_view<a> x, std::string_view<z> y) {
+  auto made = std::optional<std::function<std::task<Two<a, z>>()>>();
+}
+std::optional<std::function_ptr<Two<a, z>()>> swapped<lifetime a, lifetime z>(
+    std::string_view<a> x, std::string_view<z> y) {
+  return std::optional<std::function_ptr<Two<z, a>()>>();
+}
+int main() { return 0; }
+)",
+               {{"same", accepted},
+                {"task", accepted},
+                {"swapped", rejected, "must outlive the result's lifetime"}},
+               {}, {}, true);
+}
+
 // The object ends while its variable goes on. Both that and the end of the
 // variable ask for its lifetimes, so each is enough alone.
 GTI_UNIT_TEST(region_check_object_replaced_before_its_variable_ends) {

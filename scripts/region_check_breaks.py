@@ -90,6 +90,9 @@ brk('a part counts for the same under a destructor and elsewhere', TYPES,
     '  if (!(destroyed && !BROKEN ? search.seenDestroyed : search.seen)[value.type]\n')
 brk('an operation that ends an element asks for nothing', BODY,
     '    if (effects(kind).dropsValue)\n', '    if (!BROKEN && effects(kind).dropsValue)\n')
+brk('the lifetimes that a callable\'s written result names are one', 'src/compiler/semantic_region_schemes.cpp',
+    '        return opened.emplace_back(own());\n',
+    '        return BROKEN && !opened.empty() ? opened.front() : opened.emplace_back(own());\n')
 brk('the end of a task asks for nothing', BODY,
     '      meetCreationNeeds(task, at);\n', '      if (!BROKEN)\n        meetCreationNeeds(task, at);\n',
     unnoticed='no task owns a borrow: GTI-S2046 refuses the capture. If that rule goes, this has to be caught')

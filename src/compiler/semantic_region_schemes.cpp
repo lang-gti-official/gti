@@ -1773,15 +1773,21 @@ auto SemanticVisitor::Impl::RegionSchemes::skeleton(const SemanticType &type,
     const bool open = frame.openResults &&
                       type.kind == SemanticType::FunctionSignature &&
                       type.arguments.front().kind != SemanticType::Reference;
+    std::vector<SchemeRegion> opened;
     inner.elide = [&] {
+      // Two lifetimes of the result can differ in what the source writes.
+      if (open)
+        return opened.emplace_back(own());
       if (!supplied)
-        supplied =
-            open ? own() : signatureResultRegion(parameters, result, frame);
+        supplied = signatureResultRegion(parameters, result, frame);
       return *supplied;
     };
     result.arguments.push_back(
         skeleton(type.arguments.front(), inner,
                  pattern.child(0, type.arguments.front())));
+    for (const SchemeRegion region : opened)
+      if (std::ranges::count(result.arguments.front().regions, region) != 0)
+        supplied = region;
     startAtEachCall(result, parameterRegions, supplied, frame);
     for (RegionType &parameter : parameters)
       result.arguments.push_back(std::move(parameter));
