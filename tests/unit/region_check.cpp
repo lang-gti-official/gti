@@ -7392,46 +7392,342 @@ int read() {
 )");
 }
 
-// Whatever can run a destructor asks what the class of the object says. An
-// operation that is new here needs a place in regions/body.cpp that asks, and a
-// program `object_end_*` that only that place refuses.
-GTI_UNIT_TEST(region_check_every_end_of_a_value_is_known) {
-  const std::set<std::string_view> instructions{
-      name(MirInstructionKind::Drop),                // `end`
-      name(MirInstructionKind::CleanupBeforeAssign), // `end`
-      name(MirInstructionKind::Call),              // the callee's body, and the
-                                                   // call for its signature
-      name(MirInstructionKind::CallBody),          // the same, without inputs
-      name(MirInstructionKind::Lifecycle),         // moves the duty to end it
-      name(MirInstructionKind::EnsureThreadLocal), // globals hold only `static`
-      name(MirInstructionKind::DrainThreadLocals),
-      name(MirInstructionKind::BeginThreadLocals),
-  };
-  // `Generator::intrinsic` asks for each of these by this very effect.
-  const std::set<std::string_view> intrinsics{
-      name(IntrinsicKind::ObjectDestroy),
-      name(IntrinsicKind::OptionalStorageReset),
-      name(IntrinsicKind::PolymorphicStorageReset),
-      name(IntrinsicKind::ConstantDestroyChars),
-  };
+// Whoever ends a value asks what the class of the value says. So every
+// operation of MIR is in one of two lists: it ends a value and asks, or it ends
+// none, and the list says why. A new operation is in neither, and the case
+// fails. One that ends a value needs a place in regions/body.cpp that asks, and
+// a program `object_end_*` that this place refuses.
+template <typename Kind> struct EndsNothing {
+  std::string_view why;
+  std::vector<Kind> kinds;
+};
+template <typename Kind>
+int checkEnds(std::string_view what, std::size_t count,
+              const std::vector<Kind> &asks,
+              const std::vector<EndsNothing<Kind>> &others) {
   int failures = 0;
-  const auto compare = [&](std::string_view what, bool drops, bool known) {
-    if (drops == known)
-      return;
-    std::cerr << what
-              << (drops ? " ends a value, and nothing says who asks\n"
-                        : " ends no value any more\n");
+  const auto fail = [&](Kind kind, std::string_view why) {
+    std::cerr << what << ' ' << name(kind) << ": " << why << '\n';
     ++failures;
   };
-  for (std::size_t i = 0; i < std::size_t(MirInstructionKind::Count); ++i) {
-    const auto kind = static_cast<MirInstructionKind>(i);
-    compare(name(kind), effects(kind).dropsValue,
-            instructions.contains(name(kind)));
+  std::map<Kind, int> listed;
+  for (const Kind kind : asks)
+    ++listed[kind];
+  for (const EndsNothing<Kind> &group : others)
+    for (const Kind kind : group.kinds)
+      ++listed[kind];
+  for (std::size_t i = 0; i < count; ++i) {
+    const auto kind = static_cast<Kind>(i);
+    if (listed[kind] != 1)
+      fail(kind, listed[kind] == 0
+                     ? "does it end a value? It is in neither list"
+                     : "it is listed twice");
   }
+  return failures;
+}
+
+GTI_UNIT_TEST(region_check_every_end_of_a_value_asks) {
+  using M = MirInstructionKind;
+  int failures = checkEnds<M>(
+      "instruction", std::size_t(M::Count),
+      // `Generator::end` asks for the first two, `Generator::store` for what an
+      // assignment replaces.
+      {M::Drop, M::CleanupBeforeAssign, M::Assign},
+      {{"runs a body, which ends its own values; the call answers for its "
+        "signature",
+        {M::Call, M::CallBody, M::Construct, M::InitializeBase}},
+       {"the place is empty before", {M::Initialize, M::AllocateObject}},
+       {"moves the duty to end a value, and does not end it",
+        {M::Move, M::Lifecycle}},
+       {"reads, computes or borrows",
+        {M::Compute, M::Load, M::Borrow, M::ActivateBorrow, M::CallInput,
+         M::EndBorrow, M::ParkRangeCursor, M::RestoreRangeCursor}},
+       {"changes a number or an address", {M::Modify}},
+       {"globals hold only `static`",
+        {M::EnsureThreadLocal, M::DrainThreadLocals, M::BeginThreadLocals}},
+       {"the state of an async frame. Its body ends its variables",
+        {M::AsyncCurrentWaker, M::AsyncLoadState, M::AsyncStoreState,
+         M::AsyncComplete}}});
+  using O = MirOperation;
+  failures += checkEnds<O>(
+      "operation", mirOperationCount, {},
+      {{"computes a value. What it replaces is the instruction's to end",
+        {O::None,
+         O::Literal,
+         O::EnumConstant,
+         O::Aggregate,
+         O::Index,
+         O::Identity,
+         O::Convert,
+         O::Closure,
+         O::NativeCallback,
+         O::FunctionItem,
+         O::PayloadConstruct,
+         O::PayloadExtract,
+         O::AddressOf,
+         O::PointerAdd,
+         O::PointerSubtract,
+         O::PointerDifference,
+         O::Comma,
+         O::Add,
+         O::Subtract,
+         O::Multiply,
+         O::Divide,
+         O::Remainder,
+         O::BitwiseAnd,
+         O::BitwiseOr,
+         O::BitwiseXor,
+         O::ShiftLeft,
+         O::ShiftRight,
+         O::Equal,
+         O::NotEqual,
+         O::Less,
+         O::LessEqual,
+         O::Greater,
+         O::GreaterEqual,
+         O::Positive,
+         O::Negate,
+         O::LogicalNot,
+         O::BitwiseNot,
+         O::Assign,
+         O::AddAssign,
+         O::SubtractAssign,
+         O::MultiplyAssign,
+         O::DivideAssign,
+         O::RemainderAssign,
+         O::BitwiseAndAssign,
+         O::BitwiseOrAssign,
+         O::BitwiseXorAssign,
+         O::ShiftLeftAssign,
+         O::ShiftRightAssign,
+         O::PreIncrement,
+         O::PreDecrement,
+         O::PostIncrement,
+         O::PostDecrement}}});
+  using I = IntrinsicKind;
+  const std::vector<I> asks{I::ObjectDestroy, I::OptionalStorageReset,
+                            I::PolymorphicStorageReset,
+                            I::ConstantDestroyChars};
+  failures += checkEnds<I>(
+      "intrinsic", intrinsicKindCount, asks,
+      {{"no library type has this storage any more, and a program cannot name "
+        "it",
+        {I::OptionalStorageConstruct}},
+       {"runs a body, which ends its own values; the call answers for its "
+        "signature",
+        {I::DefaultTypeParameterConstruction, I::FunctionPointerInvoke,
+         I::ExactTypeParameterConstruction, I::MetaConstruct,
+         I::ObjectConstruct, I::ObjectConstructOwned}},
+       {"the runtime ends the task, and `runTask` asks for it",
+        {I::ThreadSpawn, I::ThreadScope}},
+       {"the task was asked for when it started; its result moves out",
+        {I::ThreadJoin, I::ThreadResultTake, I::ThreadAutoJoin}},
+       {"a class with a borrow cannot be stored there (GTI-S2019)",
+        {I::PolymorphicStorageConstruct}},
+       {"a task runs to its end, where its body ends its variables; a task "
+        "that a group owns borrows nothing (GTI-S2140)",
+        {I::AsyncTaskTake, I::AsyncTaskRelease, I::AsyncTaskAdopt,
+         I::AsyncGroupRelease, I::AsyncWakerResume}},
+       {"moves or exchanges values, and each stays somewhere",
+        {I::Move, I::UniqueOwnerSwap, I::UniqueOwnerUpcast,
+         I::SharedOwnerFromUnique, I::SharedOwnerSwap, I::SharedOwnerUpcast,
+         I::RestoringExchange, I::RestoringSwap, I::RestoringIndexedSwap,
+         I::ObjectRelocate, I::ObjectRelocateRange, I::ObjectTake,
+         I::ObjectInitializeOwned, I::ObjectRelocateOwned}},
+       {"only allocates, or frees bytes without an object",
+        {I::AllocateUniqueOwner, I::ConstantAllocate, I::ConstantRelease}},
+       {"makes a value, a borrow or an address",
+        {I::UniqueOwnerBorrow,
+         I::UniqueOwnerBorrowMut,
+         I::OptionalStorageRead,
+         I::OptionalStorageReadMut,
+         I::PolymorphicStorageRead,
+         I::PolymorphicStorageReadMut,
+         I::EraseReference,
+         I::EraseReferenceMut,
+         I::RestoreReference,
+         I::RestoreReferenceMut,
+         I::FunctionPointerFromItem,
+         I::ThreadHandleEmpty,
+         I::MutexGuardRead,
+         I::MutexGuardReadMut,
+         I::SharedOwnerEmpty,
+         I::SharedOwnerClone,
+         I::SharedOwnerBorrow,
+         I::MetaFieldGet,
+         I::MetaFieldGetMut,
+         I::RawBorrow,
+         I::RawBorrowMut,
+         I::RawPointerConversion,
+         I::TextViewFromAddress,
+         I::CStringFromAddress,
+         I::ObjectBorrowOwned,
+         I::ObjectBorrowOwnedMut,
+         I::TextViewNarrow,
+         I::AsyncTaskFrame,
+         I::AsyncGroupMake,
+         I::AsyncWakerNone,
+         I::ConstantConstructText}},
+       {"numbers, flags and locks only",
+        {I::NumericTypeParameterConversion,
+         I::NumericAliasConversion,
+         I::UniqueOwnerIsNull,
+         I::IntegerWrappingAdd,
+         I::IntegerWrappingSubtract,
+         I::IntegerWrappingMultiply,
+         I::IntegerSaturatingAdd,
+         I::IntegerSaturatingSubtract,
+         I::IntegerSaturatingMultiply,
+         I::IntegerAddOverflows,
+         I::IntegerSubtractOverflows,
+         I::IntegerMultiplyOverflows,
+         I::StorageBoundsCheck,
+         I::OptionalStorageHasValue,
+         I::PolymorphicStorageHasValue,
+         I::StringViewSize,
+         I::StringViewEmpty,
+         I::ArrayRangeBegin,
+         I::ArraySize,
+         I::ThreadJoinable,
+         I::AtomicLoad,
+         I::AtomicStore,
+         I::AtomicExchange,
+         I::AtomicCompareExchange,
+         I::AtomicWait,
+         I::AtomicNotifyOne,
+         I::AtomicNotifyAll,
+         I::MutexLock,
+         I::MutexUnlock,
+         I::MutexGuardActive,
+         I::MutexLockFailure,
+         I::SharedOwnerIsNull,
+         I::SharedOwnerUseCount,
+         I::SimdAdd,
+         I::SimdSubtract,
+         I::SimdMultiply,
+         I::SimdDivide,
+         I::SimdEqual,
+         I::SimdLess,
+         I::EnumUnderlyingValue,
+         I::ObjectSize,
+         I::ObjectAlignment,
+         I::AtomicFetchAddWrapping,
+         I::AtomicFetchSubWrapping,
+         I::AsyncTaskReady,
+         I::AsyncGroupSlot,
+         I::AsyncWakerIsNone,
+         I::AsyncWakerDone,
+         I::AsyncWakerNext,
+         I::AsyncWakerSetNext,
+         I::AsyncWakerWaiter,
+         I::AsyncWakerSetWaiter,
+         I::AsyncWakerWait,
+         I::AsyncWakerSetWait,
+         I::AsyncWakerSibling,
+         I::AsyncWakerSetSibling,
+         I::AsyncWakerFlags,
+         I::AsyncWakerSetFlags,
+         I::AsyncWakerPark,
+         I::AsyncWakerSetPark,
+         I::AsyncWakerWaitToken,
+         I::AsyncWakerSetWaitToken,
+         I::AsyncWakerGroup,
+         I::AsyncWakerSetGroup,
+         I::AsyncReportBegin,
+         I::AsyncWakerReport,
+         I::AsyncFailureCleanupActive}},
+       {"checks something, or ends the program",
+        {I::RequireKey, I::RequireContainerArgument, I::Panic,
+         I::FailEmptyOwner, I::FailInactiveValue, I::FailInactiveError,
+         I::RequireVacantStorage, I::RequireLiveStorage,
+         I::RequireRelocationCapacity, I::RequireRelocationSource,
+         I::RequireRelocationDestination, I::RequireAllocation}},
+       {"a fact of the source, known while compiling",
+        {I::None,
+         I::SyntaxSize,
+         I::SyntaxText,
+         I::SyntaxKind,
+         I::SyntaxAdjacent,
+         I::SyntaxRawText,
+         I::SyntaxInterpolations,
+         I::SyntaxLex,
+         I::SyntaxRawSpan,
+         I::SyntaxSlice,
+         I::SyntaxGroup,
+         I::SyntaxSpan,
+         I::SyntaxLiteral,
+         I::SyntaxStringLiteral,
+         I::SyntaxPunctuation,
+         I::SyntaxIdentifier,
+         I::SyntaxKeyword,
+         I::SyntaxFresh,
+         I::SyntaxReference,
+         I::SyntaxJoin,
+         I::SyntaxParse,
+         I::SyntaxSplice,
+         I::SyntaxFail,
+         I::SyntaxFailRelated,
+         I::SyntaxReadStringLiteral,
+         I::SyntaxStringValue,
+         I::SyntaxSourceSpan,
+         I::MacroCaller,
+         I::MacroDefinition,
+         I::MacroPackageName,
+         I::MacroHasDependency,
+         I::MacroDependency,
+         I::MacroRead,
+         I::MacroFileFound,
+         I::MacroFileContents,
+         I::MacroFilePath,
+         I::MacroFileSpan,
+         I::SourceFileName,
+         I::SourceFunctionName,
+         I::SourceLine,
+         I::SourceColumn,
+         I::SourceExpressionText,
+         I::MetaFieldCount,
+         I::MetaFieldName,
+         I::MetaFieldIsPublic,
+         I::MetaFieldHasDefault,
+         I::MetaTypeName,
+         I::MetaTypeIdentity,
+         I::MetaTypeKind,
+         I::MetaFieldAttributeCount,
+         I::MetaFieldHasAttribute,
+         I::MetaTypeAttributeCount,
+         I::MetaTypeHasAttribute,
+         I::MetaTypeTrait,
+         I::MetaTypeRelation,
+         I::MetaEnumeratorCount,
+         I::MetaEnumeratorName,
+         I::MetaEnumeratorValue,
+         I::MetaPayloadCount,
+         I::MetaPayloadName,
+         I::MetaBaseCount,
+         I::MetaArgumentCount,
+         I::MetaMethodCount,
+         I::MetaMethodName,
+         I::MetaMethodTrait,
+         I::MetaMethodParameterCount,
+         I::MetaParameterName,
+         I::MetaConstructorCount,
+         I::MetaConstructorParameterCount,
+         I::MetaConstructorParameterName,
+         I::MetaDeclarationLine,
+         I::MetaDeclarationFile,
+         I::MetaTypePrimaryName,
+         I::MetaFieldAttribute,
+         I::MetaTypeAttribute,
+         I::MetaFieldDefault,
+         I::ConstantEvaluation}}});
+  // `Generator::intrinsic` asks by this effect.
   for (std::size_t i = 0; i < intrinsicKindCount; ++i) {
-    const auto kind = static_cast<IntrinsicKind>(i);
-    compare(name(kind), effects(kind).dropsValue,
-            intrinsics.contains(name(kind)));
+    const auto kind = static_cast<I>(i);
+    if (effects(kind).dropsValue !=
+        (std::ranges::find(asks, kind) != asks.end())) {
+      std::cerr << name(kind) << ": its effects and the list disagree\n";
+      ++failures;
+    }
   }
   return failures;
 }
