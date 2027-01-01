@@ -86,6 +86,7 @@ struct ProcessedSourceUnit {
   std::optional<SourceSpan> moduleDeclarationSpan;
   std::optional<Token> implementationDeclaration;
   std::optional<SourceSpan> implementationDeclarationSpan;
+  std::optional<EnvironmentAttribute> moduleEnvironment;
   std::vector<Directive> directives;
   std::vector<SourceSpan> inactiveSpans;
   std::vector<ConfigurationToken> configurationTokens;
@@ -104,6 +105,9 @@ struct CachedLexedSource {
 
 struct CachedParsedUnit {
   StmtList declarations;
+  std::vector<EnvironmentDeclaration> environmentDeclarations;
+  std::vector<SourceSpan> environmentInactiveSpans;
+  std::vector<Diagnostic> environmentDiagnostics;
   std::vector<Diagnostic> diagnostics;
   bool hadError = false;
   std::optional<SyntaxCompletionContext> completionContext;

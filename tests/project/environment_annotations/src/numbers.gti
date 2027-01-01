@@ -1,0 +1,6 @@
+export module numbers;
+
+export namespace numbers {
+  using Number = int;
+  using Forwarded = Number;
+}

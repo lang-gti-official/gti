@@ -4,6 +4,7 @@
 #include "gti/compile_limits.h"
 #include "gti/configuration_flags.h"
 #include "gti/diagnostic.h"
+#include "gti/environment.h"
 #include "gti/failure_metadata.h"
 #include "gti/frontend_cache.h"
 #include "gti/frontend_work.h"
@@ -62,6 +63,7 @@ struct FrontendOptions {
   ConfigurationFlags configurationFlags;
   // Declared but possibly inactive switches; this set never selects a branch.
   ConfigurationFlags declaredConfigurationFlags;
+  EnvironmentSelection environment;
   RawPointerAuditMode rawPointerAudit = RawPointerAuditMode::Off;
   // Per-request compile-time resource limits for the whole compilation; they
   // join every semantic cache identity below.
@@ -294,6 +296,7 @@ struct FrontendResult {
   bool sourceValid = false;
   bool hadSuppressedDiagnostics = false;
   bool syntaxValid = false;
+  bool environmentValid = true;
   bool semanticValid = false;
   bool hirValid = false;
   bool failureMetadataValid = false;

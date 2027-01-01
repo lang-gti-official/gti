@@ -862,6 +862,17 @@ ProjectBuildPlan makeBuildPlan(
   }
   outputDirectory /= selectedProfile.name;
   outputDirectory /= targetTriple(resolvedTarget);
+  const auto role =
+      targetEnvironment(workspace.selectedPackage().manifest, selectedTarget);
+  // Preset spelling is provenance. Explicit and named selections with the
+  // same effective inputs must publish the same artifact.
+  std::string variant;
+  if (!role.selected.empty())
+    variant += "\nrole:" + role.selected;
+  for (const auto &feature : workspace.selection().features)
+    variant += "\nfeature:" + feature;
+  if (!variant.empty())
+    outputDirectory /= "selection-" + std::to_string(sourceTextDigest(variant));
   std::string executableName = selectedTarget.name;
   if (selectedTarget.kind == ProjectTargetKind::CompiledLibrary) {
     executableName += ".gtilib";
@@ -900,6 +911,10 @@ ProjectBuildPlan makeBuildPlan(
   nativeInputs.targetPolicy = {.triple = toolchain.nativeTarget,
                                .sysroot = toolchain.sysroot};
   std::string modelIdentity = workspace.modelIdentity();
+  if (!role.selected.empty())
+    modelIdentity += "\nrole:" + role.selected;
+  for (const auto &name : role.vocabulary)
+    modelIdentity += "\nrole-name:" + name;
   if (backend != BackendKind::Cpp)
     modelIdentity += "\nbackend:" + std::string(backendKindName(backend));
   modelIdentity += "\nraw-pointer-audit:" +
@@ -1073,7 +1088,8 @@ ProjectBuildPlan makeBuildPlan(
              rawPointerAuditLibraryFindings, backend,
              selectedTarget.compiledFunctions, std::nullopt, compiledImports,
              selectedTarget.macosBundle, selectedTarget.packageCode)
-      .withCompileLimits(compileLimits);
+      .withCompileLimits(compileLimits)
+      .withEnvironment(role, workspace.selection().features);
 }
 
 std::optional<ProjectBuildPlan> makeCompiledBuildPlan(
@@ -1521,6 +1537,14 @@ ProjectBuildPlan ProjectBuildPlan::withCompiledBuildDependencies(
 }
 
 ProjectBuildPlan
+ProjectBuildPlan::withEnvironment(EnvironmentSelection role,
+                                  std::vector<std::string> features) && {
+  selectedFeatures = std::move(features);
+  environment = std::move(role);
+  return std::move(*this);
+}
+
+ProjectBuildPlan
 ProjectBuildPlan::withCompileLimits(CompileLimits limits) const {
   auto result = *this;
   result.resolvedCompileLimits = limits;
@@ -1579,6 +1603,7 @@ ProjectBuildPlan::compiledImport() const {
 
 ProgramRequest ProjectBuildPlan::programRequest() const {
   ProgramRequest request;
+  request.environment = environment;
   request.testSuite = projectTargetKind == ProjectTargetKind::Test;
   request.kind = projectTargetKind == ProjectTargetKind::Library
                      ? ProgramKind::Library
@@ -1724,9 +1749,12 @@ std::string targetTriple(const TargetInfo &target) {
 ProjectResolutionResult
 resolveProjectBuild(const ProjectBuildRequest &request) {
   ProjectResolutionResult result;
-  WorkspaceResolutionResult resolvedWorkspace = resolveProjectWorkspace(
-      request.startDirectory(), request.packageName(),
-      request.dependencyPolicy(), std::nullopt, request.manifestFeatures());
+  ProjectSelection selection = request.overrides().selection;
+  selection.target = request.targetName();
+  WorkspaceResolutionResult resolvedWorkspace =
+      resolveProjectWorkspace(request.startDirectory(), request.packageName(),
+                              request.dependencyPolicy(), std::nullopt,
+                              request.manifestFeatures(), selection);
   result.sources = std::move(resolvedWorkspace.sources);
   if (!resolvedWorkspace.succeeded()) {
     switch (resolvedWorkspace.status) {
@@ -1753,25 +1781,27 @@ resolveProjectBuild(const ProjectBuildRequest &request) {
   const ProjectWorkspace &workspace = *resolvedWorkspace.workspace;
   const ProjectManifest &manifest = workspace.selectedPackage().manifest;
   const ProjectTarget *selectedTarget = nullptr;
-  if (request.targetName()) {
-    selectedTarget = manifest.findTarget(*request.targetName());
+  if (workspace.selection().target) {
+    selectedTarget = manifest.findTarget(*workspace.selection().target);
     if (selectedTarget == nullptr) {
-      Diagnostic diagnostic =
-          projectDiagnostic("GTI-B1200", manifestSpan(manifest),
-                            "Unknown target '" + *request.targetName() + "'.");
+      Diagnostic diagnostic = projectDiagnostic(
+          "GTI-B1200", manifestSpan(manifest),
+          "Unknown target '" + *workspace.selection().target + "'.");
       if (const std::optional<std::string_view> nearest =
-              nearestName(*request.targetName(), manifest.targets(),
+              nearestName(*workspace.selection().target, manifest.targets(),
                           [](const ProjectTarget &target) -> std::string_view {
                             return target.name;
                           })) {
         diagnostic.hints.push_back("Did you mean '" + std::string(*nearest) +
                                    "'?");
-      } else if (manifest.findProfile(*request.targetName()) != nullptr) {
-        diagnostic.hints.push_back(
-            "'" + *request.targetName() +
-            "' is a profile; select it with --profile " +
-            *request.targetName() +
-            (*request.targetName() == "release" ? " or --release." : "."));
+      } else if (manifest.findProfile(*workspace.selection().target) !=
+                 nullptr) {
+        diagnostic.hints.push_back("'" + *workspace.selection().target +
+                                   "' is a profile; select it with --profile " +
+                                   *workspace.selection().target +
+                                   (*workspace.selection().target == "release"
+                                        ? " or --release."
+                                        : "."));
       }
       result.diagnostics.push_back(std::move(diagnostic));
     }
@@ -1828,6 +1858,16 @@ resolveProjectBuild(const ProjectBuildRequest &request) {
     return result;
   }
 
+  if (!validateProjectDependencyPolicy(workspace, *selectedTarget,
+                                       result.diagnostics)) {
+    result.status = ProjectResolutionStatus::SelectionFailure;
+    return result;
+  }
+  if (request.overrides().inspectSelection)
+    result.selectionJson = projectSelectionJson(
+        workspace, *selectedTarget, selectedProfile->name,
+        request.overrides().configurationFlags, targetTriple(request.target()));
+
   const std::optional<ResolvedProjectToolchain> toolchain =
       resolveBuildToolchain(workspace, manifest, request.target(),
                             request.toolchainPolicy(), result.diagnostics);
@@ -1878,9 +1918,12 @@ resolveProjectBuild(const ProjectBuildRequest &request) {
 ProjectTestResolutionResult
 resolveProjectTests(const ProjectBuildRequest &request) {
   ProjectTestResolutionResult result;
-  WorkspaceResolutionResult resolvedWorkspace = resolveProjectWorkspace(
-      request.startDirectory(), request.packageName(),
-      request.dependencyPolicy(), std::nullopt, request.manifestFeatures());
+  ProjectSelection selection = request.overrides().selection;
+  selection.target = request.targetName();
+  WorkspaceResolutionResult resolvedWorkspace =
+      resolveProjectWorkspace(request.startDirectory(), request.packageName(),
+                              request.dependencyPolicy(), std::nullopt,
+                              request.manifestFeatures(), selection);
   result.sources = std::move(resolvedWorkspace.sources);
   if (!resolvedWorkspace.succeeded()) {
     switch (resolvedWorkspace.status) {
@@ -1907,12 +1950,13 @@ resolveProjectTests(const ProjectBuildRequest &request) {
   const ProjectWorkspace &workspace = *resolvedWorkspace.workspace;
   const ProjectManifest &manifest = workspace.selectedPackage().manifest;
   std::vector<const ProjectTarget *> selectedTargets;
-  if (request.targetName()) {
-    const ProjectTarget *selected = manifest.findTarget(*request.targetName());
+  if (workspace.selection().target) {
+    const ProjectTarget *selected =
+        manifest.findTarget(*workspace.selection().target);
     if (selected == nullptr) {
       Diagnostic diagnostic = projectDiagnostic(
           "GTI-B1200", manifestSpan(manifest),
-          "Unknown test target '" + *request.targetName() + "'.");
+          "Unknown test target '" + *workspace.selection().target + "'.");
       std::vector<const ProjectTarget *> testTargets;
       for (const ProjectTarget &target : manifest.targets()) {
         if (target.kind == ProjectTargetKind::Test) {
@@ -1920,7 +1964,7 @@ resolveProjectTests(const ProjectBuildRequest &request) {
         }
       }
       if (const std::optional<std::string_view> nearest =
-              nearestName(*request.targetName(), testTargets,
+              nearestName(*workspace.selection().target, testTargets,
                           [](const ProjectTarget *target) -> std::string_view {
                             return target->name;
                           })) {
@@ -1961,6 +2005,13 @@ resolveProjectTests(const ProjectBuildRequest &request) {
     result.status = ProjectResolutionStatus::SelectionFailure;
     return result;
   }
+
+  for (const auto *candidate : selectedTargets)
+    if (!validateProjectDependencyPolicy(workspace, *candidate,
+                                         result.diagnostics)) {
+      result.status = ProjectResolutionStatus::SelectionFailure;
+      return result;
+    }
 
   const std::optional<ResolvedProjectToolchain> toolchain =
       resolveBuildToolchain(workspace, manifest, request.target(),
@@ -2031,9 +2082,12 @@ resolveAllProjectTargets(const ProjectBuildRequest &request) {
     return result;
   }
 
-  WorkspaceResolutionResult resolvedWorkspace = resolveProjectWorkspace(
-      request.startDirectory(), request.packageName(),
-      request.dependencyPolicy(), std::nullopt, request.manifestFeatures());
+  ProjectSelection selection = request.overrides().selection;
+  selection.target = request.targetName();
+  WorkspaceResolutionResult resolvedWorkspace =
+      resolveProjectWorkspace(request.startDirectory(), request.packageName(),
+                              request.dependencyPolicy(), std::nullopt,
+                              request.manifestFeatures(), selection);
   result.sources = std::move(resolvedWorkspace.sources);
   if (!resolvedWorkspace.succeeded()) {
     switch (resolvedWorkspace.status) {
@@ -2076,6 +2130,13 @@ resolveAllProjectTargets(const ProjectBuildRequest &request) {
     result.status = ProjectResolutionStatus::SelectionFailure;
     return result;
   }
+
+  for (const auto &candidate : manifest.targets())
+    if (!validateProjectDependencyPolicy(workspace, candidate,
+                                         result.diagnostics)) {
+      result.status = ProjectResolutionStatus::SelectionFailure;
+      return result;
+    }
 
   const std::optional<ResolvedProjectToolchain> toolchain =
       resolveBuildToolchain(workspace, manifest, request.target(),

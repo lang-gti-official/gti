@@ -1179,11 +1179,13 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
   std::optional<Token> implementationDeclaration;
   std::optional<SourceSpan> implementationDeclarationSpan;
   std::size_t moduleHeaderEnd = 0;
+  auto &moduleEnvironment = graph.findUnit(unitId)->moduleEnvironment;
   if (processed) {
     moduleDeclaration = processed->moduleDeclaration;
     moduleDeclarationSpan = processed->moduleDeclarationSpan;
     implementationDeclaration = processed->implementationDeclaration;
     implementationDeclarationSpan = processed->implementationDeclarationSpan;
+    moduleEnvironment = processed->moduleEnvironment;
   } else if (const auto header = parseModuleHeader(lexed)) {
     if (header->interface) {
       moduleDeclaration = header->declaration;
@@ -1193,6 +1195,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
       implementationDeclarationSpan = header->span;
     }
     moduleHeaderEnd = header->tokenEnd;
+    moduleEnvironment = header->environment;
   }
   // `std` names the configured standard library in direct and project
   // compilation alike. A source header outside its roots cannot claim it.
@@ -1518,6 +1521,7 @@ SourceLoader::loadFile(const std::filesystem::path &path, bool isEntry,
          .implementationDeclaration = std::move(implementationDeclaration),
          .implementationDeclarationSpan =
              std::move(implementationDeclarationSpan),
+         .moduleEnvironment = graph.findUnit(unitId)->moduleEnvironment,
          .directives = std::move(directives),
          .inactiveSpans = directiveProcessor.takeInactiveSpans(),
          .configurationTokens = directiveProcessor.takeConfigurationTokens()});

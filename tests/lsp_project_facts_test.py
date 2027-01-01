@@ -584,6 +584,60 @@ def test_scoped_configuration_flags(executable, root):
         session.close()
 
 
+def test_environment_switch(executable, root):
+    project = root / "environment-selection"
+    manifest = 'manifest-version = 1\n[package]\nname = "switcher"\nversion = "0.1.0"\n'
+    for name, role in (("app", "desktop"), ("api", "server")):
+        manifest += (
+            f'[targets.{name}]\nkind = "executable"\nroot = "src/main.gti"\n'
+            f'environment = "{role}"\n[environments.{name}]\ntarget = "{name}"\n'
+        )
+    write(project / "gti.toml", manifest)
+    source = (
+        '[[environment("desktop")]]\nint select_local() { return 0; }\n'
+        '[[environment("server")]]\nint select_other() { return 1; }\n'
+        'int main() { return select_local(); }\n'
+    )
+    write(project / "src/main.gti", source)
+    session = LspSession(executable)
+    try:
+        initialize(session, initialization_options={"environment": "app"})
+        uri = open_document(session, project / "src/main.gti", source)
+        initial = diagnostics_for(session, uri, version=1)
+        assert initial == [], initial
+
+        def query(request_id, method, offset):
+            session.send({
+                "jsonrpc": "2.0", "id": request_id, "method": "textDocument/" + method,
+                "params": {"textDocument": {"uri": uri}, "position": lsp_position(source, offset)}
+            })
+            message = session.receive_until(lambda msg: msg.get("id") == request_id)
+            return message["result"]
+
+        use = source.rindex("select_local")
+        hover = query(2, "hover", use + 2)
+        assert "desktop" in hover["contents"]["value"], hover
+        definition = query(3, "definition", use + 2)
+        assert definition["range"]["start"]["line"] == 1, definition
+        annotation = query(4, "definition", source.index("select_local") + 2)
+        assert annotation["range"]["start"]["line"] == 0, annotation
+
+        def candidates(request_id):
+            result = query(request_id, "completion", use + len("select_"))
+            return {item["label"] for item in result["items"]}
+
+        assert "select_local" in candidates(5) and "select_other" not in candidates(6)
+        for name, active in (("api", "select_other"), ("app", "select_local")):
+            session.send({"jsonrpc": "2.0", "method": "workspace/didChangeConfiguration",
+                          "params": {"settings": {"gti": {"environment": name}}}})
+            items = diagnostics_for(session, uri, predicate=lambda ds: bool(ds) == (name == "api"))
+            if items:
+                assert "server" in json.dumps(items) and "select_local" in json.dumps(items), items
+            assert candidates(7 if name == "api" else 8) & {"select_local", "select_other"} == {active}
+    finally:
+        session.close()
+
+
 def test_standalone_compatibility(executable, root):
     source_path = root / "standalone.gti"
     source = "int standalone_value() { return 1; }\n"
@@ -607,6 +661,7 @@ def main():
         test_dependency_warning_policy(sys.argv[1], root)
         test_read_only_git_failure(sys.argv[1], root)
         test_scoped_configuration_flags(sys.argv[1], root)
+        test_environment_switch(sys.argv[1], root)
         test_standalone_compatibility(sys.argv[1], root)
 
 

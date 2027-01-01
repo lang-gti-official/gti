@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/environment.h"
 #include "gti/frontend.h"
 
 #include <cstddef>
@@ -253,6 +254,7 @@ struct CompletionInput {
   TargetInfo target = TargetInfo::host();
   ConfigurationFlags configurationFlags;
   ConfigurationFlags declaredConfigurationFlags;
+  EnvironmentSelection environment;
   RawPointerAuditMode rawPointerAudit = RawPointerAuditMode::Off;
   TrustedBodyAnalysis trustedBodies = TrustedBodyAnalysis::Complete;
   CompileLimits limits;

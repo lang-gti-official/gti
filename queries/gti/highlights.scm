@@ -38,6 +38,7 @@
   attribute: (identifier) @attribute)
 (class_attribute_list
   capability_parameter: (identifier) @type)
+(environment_attribute "environment" @attribute)
 (function_declaration "unsafe" @keyword)
 (constructor_declaration "implicit" @keyword.modifier)
 (operator_declaration "implicit" @keyword.modifier)

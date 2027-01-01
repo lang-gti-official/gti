@@ -246,7 +246,8 @@ void validateRegistryManifest(const std::filesystem::path &root,
       declared.push_back({dep.alias,
                           {dep.registry->registry, dep.registry->package},
                           dep.registry->requirement,
-                          build});
+                          build,
+                          dep.optional});
     }
   if (declared != metadata.dependencies) {
     throw RegistryError("GTI-B1714",

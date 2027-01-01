@@ -74,6 +74,11 @@ struct ProjectBuildScript {
   std::vector<SourceSpan> inputDeclarations;
 };
 
+struct ProjectCapabilityRequirement {
+  std::string name;
+  SourceSpan declaration;
+};
+
 struct ProjectPackage {
   std::string name;
   std::string version;
@@ -89,6 +94,7 @@ struct ProjectPackage {
       moduleImplementations;
   std::vector<std::pair<std::string, std::filesystem::path>> moduleLookupPaths;
   std::optional<std::string> defaultLibrary;
+  std::vector<ProjectCapabilityRequirement> requiredCapabilities;
 };
 
 // A pinned git dependency source as spelled in the manifest: an exact URL
@@ -118,6 +124,7 @@ struct ProjectDependency {
   std::optional<ProjectRegistryDependencySource> registry;
   SourceSpan declaration;
   SourceSpan pathDeclaration;
+  bool optional = false;
 };
 
 struct ProjectWorkspaceManifest {
@@ -248,6 +255,29 @@ struct ProjectTarget {
   std::string libraryModule;
   bool packageCode = false;
   std::optional<MacosBundleSettings> macosBundle;
+  std::optional<std::string> environment;
+  std::optional<std::string> policy;
+  SourceSpan policyDeclaration;
+};
+
+struct ProjectFeature {
+  std::string name;
+  std::vector<std::string> dependencies;
+  ConfigurationFlags defines;
+  SourceSpan declaration;
+};
+
+struct ProjectEnvironment {
+  std::string name;
+  std::string target;
+  std::vector<std::string> features;
+  SourceSpan declaration;
+};
+
+struct ProjectDependencyPolicy {
+  std::string name;
+  std::vector<std::string> allowedCapabilities;
+  SourceSpan declaration;
 };
 
 struct ProjectProfile {
@@ -314,7 +344,10 @@ public:
       std::vector<ProjectBindgenImport> bindgenImports = {},
       std::vector<ProjectToolchain> toolchains = {},
       ProjectLimitSettings limits = {},
-      std::vector<ProjectDependency> buildDependencies = {});
+      std::vector<ProjectDependency> buildDependencies = {},
+      std::vector<ProjectFeature> features = {},
+      std::vector<ProjectEnvironment> environments = {},
+      std::vector<ProjectDependencyPolicy> policies = {});
 
   [[nodiscard]] const std::filesystem::path &path() const;
   [[nodiscard]] const std::filesystem::path &packageRoot() const;
@@ -335,6 +368,13 @@ public:
   // Only the OS, vendor, and architecture participate.
   [[nodiscard]] const ProjectToolchain *
   findToolchain(const TargetInfo &target) const;
+  [[nodiscard]] const std::vector<ProjectFeature> &features() const;
+  [[nodiscard]] const std::vector<ProjectEnvironment> &environments() const;
+  [[nodiscard]] const ProjectFeature *findFeature(std::string_view name) const;
+  [[nodiscard]] const ProjectEnvironment *
+  findEnvironment(std::string_view name) const;
+  [[nodiscard]] const ProjectDependencyPolicy *
+  findPolicy(std::string_view name) const;
   [[nodiscard]] const ProjectTarget *findTarget(std::string_view name) const;
   [[nodiscard]] const ProjectProfile *findProfile(std::string_view name) const;
 
@@ -351,6 +391,9 @@ private:
   std::vector<ProjectToolchain> projectToolchains;
   ProjectLimitSettings projectLimits;
   std::vector<ProjectDependency> packageBuildDependencies;
+  std::vector<ProjectFeature> projectFeatures;
+  std::vector<ProjectEnvironment> projectEnvironments;
+  std::vector<ProjectDependencyPolicy> projectPolicies;
 };
 
 enum class ManifestDiscoveryStatus {

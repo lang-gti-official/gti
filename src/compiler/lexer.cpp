@@ -301,28 +301,35 @@ std::vector<Token> Lexer::scanModuleHeader(std::string sourceText,
   source = std::move(sourceText);
   if (source_text::hasUtf8Bom(source))
     current = source_text::utf8Bom.size();
-  while (!isAtEnd()) {
-    start = current;
-    const auto before = tokens.size();
-    scanToken();
-    if (hadError())
-      break;
-    if (tokens.size() == before)
-      continue;
+  const auto next = [&]() {
     const auto count = tokens.size();
-    const bool exported = tokens.front().kind == TokenKind::EXPORT;
-    const auto prefix = exported ? 2U : 1U;
-    if (count == 1) {
-      if (!exported && tokens.front().kind != TokenKind::MODULE)
-        break;
-    } else if (exported && count == 2) {
-      if (tokens.back().kind != TokenKind::MODULE)
-        break;
-    } else {
-      const bool identifier = (count - prefix) % 2 == 1;
-      if (tokens.back().kind !=
-          (identifier ? TokenKind::IDENTIFIER : TokenKind::DOT))
-        break;
+    while (!isAtEnd() && !hadError() && tokens.size() == count) {
+      start = current;
+      scanToken();
+    }
+    return tokens.size() == count ? TokenKind::END_OF_FILE : tokens.back().kind;
+  };
+  auto kind = next();
+  const bool exported = kind == TokenKind::EXPORT;
+  if (exported)
+    kind = next();
+  if (kind == TokenKind::LEFT_BRACKET && next() == TokenKind::LEFT_BRACKET &&
+      next() == TokenKind::IDENTIFIER &&
+      tokens.back().lexeme == "environment") {
+    do {
+      kind = next();
+    } while (kind != TokenKind::RIGHT_BRACKET &&
+             kind != TokenKind::END_OF_FILE && kind != TokenKind::SEMICOLON &&
+             kind != TokenKind::LEFT_BRACE);
+    if (kind == TokenKind::RIGHT_BRACKET &&
+        next() == TokenKind::RIGHT_BRACKET) {
+      kind = next();
+      if (!exported && kind == TokenKind::EXPORT)
+        kind = next();
+    }
+  }
+  if (kind == TokenKind::MODULE) {
+    while (next() == TokenKind::IDENTIFIER && next() == TokenKind::DOT) {
     }
   }
   // Validate only the consumed prefix. Unused module bodies are not admitted

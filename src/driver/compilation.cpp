@@ -60,6 +60,7 @@ analyze(const CompilationRequest &request, CompilationInputs inputs,
   options.reportLibraryAuditFindings = request.rawPointerAuditLibraryFindings();
   options.limits = request.compileLimits();
   options.program = request.program();
+  options.environment = request.program().environment;
   options.cache = request.frontendReuse().parses;
   options.mirVerificationCache = request.frontendReuse().mir;
   options.mirLoweringJobs = request.mirLoweringJobs();

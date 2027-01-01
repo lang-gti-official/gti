@@ -443,6 +443,7 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   throwIfCancelled();
   bindOutOfClassDefinitions(declarations, {});
   throwIfCancelled();
+  validateEnvironmentSignatures();
   if (requireFunctionDefinitions) {
     for (const auto &owner : registering(classes, floor.classes)) {
       for (const auto &[name, member] : owner.members) {
@@ -491,6 +492,209 @@ auto SemanticVisitor::Impl::registerDeclarations(const StmtList &declarations)
   for (const auto &owner : classes)
     for (const auto &[_, member] : owner.members)
       checkOverloads(member.symbol);
+}
+
+void SemanticVisitor::Impl::validateEnvironmentSignatures() {
+  if (!sourceGraph || sourceGraph->selectedEnvironment().empty())
+    return;
+
+  struct Written {
+    const EnvironmentDeclaration &declaration;
+    SourceUnitId unit;
+  };
+
+  struct Resolved {
+    std::vector<SemanticType> parameters;
+    std::vector<GenericParameterInfo> generics;
+    std::optional<SemanticType> conversionTarget;
+  };
+
+  std::vector<Written> restrictedTypes;
+  for (const auto &unit : sourceGraph->sourceUnits())
+    for (const auto &entry : unit.environmentDeclarations)
+      if (!entry.function && !entry.roles.empty())
+        restrictedTypes.push_back({entry, unit.id});
+
+  // An excluded signature can be resolved using the selected role only
+  // when its type names see the same role restrictions. In particular, an
+  // active type alias may shadow the alias that the other role would use.
+  // Follow visible aliases to account for indirect spelling as well.
+  const auto changesLookup = [&](const Written &signature,
+                                 const TypeRef &type) {
+    std::unordered_set<TypeAliasId> visiting;
+    const auto changes = [&](const auto &self, const TypeRef &subject,
+                             std::span<const std::string> scope,
+                             SourceUnitId sourceUnit) -> bool {
+      if (subject.qualifiedOwner &&
+          self(self, *subject.qualifiedOwner, scope, sourceUnit))
+        return true;
+      for (const auto &argument : subject.arguments)
+        if (self(self, argument, scope, sourceUnit))
+          return true;
+
+      for (const auto &candidate : restrictedTypes) {
+        const auto &roles = candidate.declaration.roles;
+        if (!std::ranges::any_of(
+                signature.declaration.roles, [&](const std::string &role) {
+                  return (std::ranges::find(roles, role) != roles.end()) !=
+                         candidate.declaration.available;
+                }))
+          continue;
+        if (!sourceGraph->isVisible(sourceUnit, candidate.unit) ||
+            (sourceUnit != candidate.unit &&
+             !sourceGraph->sameModule(sourceUnit, candidate.unit) &&
+             !candidate.declaration.exported))
+          continue;
+
+        std::string writtenPrefix;
+        for (const auto &part : subject.name.segments) {
+          if (!writtenPrefix.empty())
+            writtenPrefix += "::";
+          writtenPrefix += part.lexeme;
+          for (std::size_t depth = scope.size() + 1; depth != 0; --depth) {
+            std::string qualified;
+            for (std::size_t index = 0; index + 1 < depth; ++index)
+              qualified += scope[index] + "::";
+            qualified += writtenPrefix;
+            if (qualified == candidate.declaration.name)
+              return true;
+          }
+        }
+      }
+
+      const std::vector<std::string> fromScope(scope.begin(), scope.end());
+      const SourceUnitId previous =
+          std::exchange(currentSourceUnit, sourceUnit);
+      const auto alias = resolveTypeAliasPath(subject, fromScope);
+      currentSourceUnit = previous;
+      if (!alias || alias->id == 0 || alias->id > typeAliases.size() ||
+          !visiting.insert(alias->id).second)
+        return false;
+      const auto &record = typeAliases[alias->id - 1];
+      const bool affected =
+          record.declaration && self(self, record.declaration->target(),
+                                     record.lookupScope, record.sourceUnit);
+      visiting.erase(alias->id);
+      return affected;
+    };
+    return !signature.declaration.available && !restrictedTypes.empty() &&
+           changes(changes, type, signature.declaration.function->scope,
+                   signature.unit);
+  };
+
+  // Resolve only the written interface in the declaration's own unit. The
+  // existing scope, alias and type machinery determines equality. An
+  // unavailable type or an uninstantiated value need not be valid in this
+  // plan. In that case the written identity check still applies.
+  const auto resolveSignature =
+      [&](const Written &written) -> std::optional<Resolved> {
+    const auto &signature = *written.declaration.function;
+    if ((signature.conversionTarget &&
+         changesLookup(written, *signature.conversionTarget)) ||
+        std::ranges::any_of(signature.parameters, [&](const auto &parameter) {
+          return changesLookup(written, parameter.type);
+        }))
+      return std::nullopt;
+    Resolved result;
+    for (const auto &parameter : signature.generics)
+      result.generics.push_back(
+          {.id = std::numeric_limits<GenericParameterId>::max() -
+                 result.generics.size(),
+           .name = parameter.name,
+           .pack = parameter.pack.has_value(),
+           .value = parameter.valueType.has_value()});
+    const SourceUnitId previous =
+        std::exchange(currentSourceUnit, written.unit);
+    beginTypeParameterScope(result.generics);
+    for (const auto &parameter : signature.parameters) {
+      result.parameters.push_back(
+          typeOf(parameter.type, parameter.mutability, signature.scope));
+    }
+    if (signature.conversionTarget)
+      result.conversionTarget =
+          typeOf(*signature.conversionTarget, signature.scope);
+    endTypeParameterScope();
+    currentSourceUnit = previous;
+
+    const auto unresolved = [](const auto &self,
+                               const SemanticType &type) -> bool {
+      return type.kind == SemanticType::Unknown ||
+             std::ranges::any_of(type.arguments,
+                                 [&](const SemanticType &argument) {
+                                   return self(self, argument);
+                                 });
+    };
+    if ((result.conversionTarget &&
+         unresolved(unresolved, *result.conversionTarget)) ||
+        std::ranges::any_of(result.parameters,
+                            [&](const SemanticType &parameter) {
+                              return unresolved(unresolved, parameter);
+                            }))
+      return std::nullopt;
+    return result;
+  };
+  std::unordered_map<std::string, std::vector<Written>> byName;
+  for (const auto &unit : sourceGraph->sourceUnits()) {
+    for (const auto &entry : unit.environmentDeclarations) {
+      if (!entry.function)
+        continue;
+      throwIfCancelled();
+      const std::string owner =
+          unit.moduleId == 0 || entry.function->sourceLocal
+              ? "unit:" + std::to_string(unit.id)
+              : "module:" + std::to_string(unit.moduleId);
+      auto &otherDeclarations = byName[owner + "/" + entry.name];
+      const Written written{entry, unit.id};
+      for (const Written &other : otherDeclarations) {
+        if (entry.roles == other.declaration.roles ||
+            entry.signature == other.declaration.signature)
+          continue;
+        const auto &left = *entry.function;
+        const auto &right = *other.declaration.function;
+        if (left.receiver != right.receiver ||
+            left.parameterPack != right.parameterPack ||
+            left.parameters.size() != right.parameters.size() ||
+            left.generics.size() != right.generics.size() ||
+            left.conversionTarget.has_value() !=
+                right.conversionTarget.has_value())
+          continue;
+        if (std::ranges::mismatch(left.generics, right.generics,
+                                  [](const auto &first, const auto &second) {
+                                    return first.pack.has_value() ==
+                                               second.pack.has_value() &&
+                                           first.valueType.has_value() ==
+                                               second.valueType.has_value();
+                                  })
+                .in1 != left.generics.end())
+          continue;
+        const auto types = resolveSignature(written);
+        const auto previous = resolveSignature(other);
+        if (!types || !previous)
+          continue;
+        const auto same = [&](const SemanticType &first,
+                              const SemanticType &second) {
+          return sameSignatureType(first, types->generics, second,
+                                   previous->generics);
+        };
+        if ((types->conversionTarget &&
+             !same(*types->conversionTarget, *previous->conversionTarget)) ||
+            std::ranges::mismatch(types->parameters, previous->parameters, same)
+                    .in1 != types->parameters.end())
+          continue;
+        auto diagnostic =
+            makeDiagnostic(DiagnosticId::EnvironmentRedeclarationMismatch,
+                           entry.restriction.source.empty() ? entry.declaration
+                                                            : entry.restriction,
+                           {"Declarations of '" + entry.name +
+                            "' must have the same effective environments."});
+        diagnostic.related.push_back({other.declaration.declaration,
+                                      "The matching declaration is here."});
+        diagnostics.push_back(std::move(diagnostic));
+        break;
+      }
+      otherDeclarations.push_back(written);
+    }
+  }
 }
 
 bool SemanticVisitor::Impl::capturedMemberQuery() const {
@@ -14873,7 +15077,9 @@ auto SemanticVisitor::Impl::visitQualifiedNameExpr(const QualifiedName &expr)
                  "Instance member '" + expr.name().last().lexeme +
                      "' requires an object.",
                  "GTI-S2039");
-        } else {
+        } else if (!reportEnvironmentUnavailable(expr.name().last(),
+                                                 pathSpelling(expr.name()),
+                                                 owner.sourceUnit)) {
           report(expr.name().last(),
                  "Unknown static member '" + expr.name().last().lexeme +
                      "' on '" + owner.name.lexeme + "'.",
@@ -14893,7 +15099,9 @@ auto SemanticVisitor::Impl::visitQualifiedNameExpr(const QualifiedName &expr)
       }
     }
     if (!reportInvisibleSymbol(expr.name().last(), pathSpelling(expr.name()),
-                               resolveQualifiedGlobally(expr.name()))) {
+                               resolveQualifiedGlobally(expr.name())) &&
+        !reportEnvironmentUnavailable(expr.name().last(),
+                                      pathSpelling(expr.name()))) {
       report(expr.name().last(),
              "Undefined qualified name '" + pathSpelling(expr.name()) + "'.");
       diagnostics.back().missingIncludeName = expr.name().last().lexeme;
@@ -15725,7 +15933,8 @@ auto SemanticVisitor::Impl::visitVariableExpr(const Variable &expr) -> void {
             "std::meta::is_same<" +
             expr.name().lexeme + ", U>().");
         diagnostics.emplace_back(std::move(diagnostic));
-      } else {
+      } else if (!reportEnvironmentUnavailable(expr.name(),
+                                               expr.name().lexeme)) {
         report(expr.name(), "Undefined name '" + expr.name().lexeme + "'.",
                "GTI-S2001");
         suggestVisibleLocalName(expr.name(), diagnostics.back());

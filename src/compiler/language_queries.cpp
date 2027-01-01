@@ -2138,6 +2138,7 @@ public:
     FrontendOptions options;
     options.target = input.target;
     options.configurationFlags = input.configurationFlags;
+    options.environment = input.environment;
     options.declaredConfigurationFlags = input.declaredConfigurationFlags;
     options.rawPointerAudit = input.rawPointerAudit;
     options.trustedBodies = input.trustedBodies;

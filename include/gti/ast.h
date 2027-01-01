@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gti/environment.h"
 #include "gti/syntax_capture.h"
 
 #include "gti/diagnostic.h"
@@ -1043,6 +1044,14 @@ public:
   }
   void setExportKeyword(Token keyword) { exportKeyword_ = std::move(keyword); }
 
+  [[nodiscard]] const EnvironmentAttribute *environmentAttribute() const {
+    return environmentAttribute_.get();
+  }
+  void setEnvironmentAttribute(EnvironmentAttribute attribute) {
+    environmentAttribute_ =
+        std::make_unique<const EnvironmentAttribute>(std::move(attribute));
+  }
+
   // The declaration interface may retain expressions (e.g. parameter defaults).
   // A lambda in one of those expressions introduces a separate executable body.
   [[nodiscard]] std::size_t interfaceLambdaCount() const {
@@ -1056,6 +1065,8 @@ private:
   std::optional<SourceSpan> extent_;
   std::optional<std::string> documentationMarkdown_;
   std::optional<Token> exportKeyword_;
+  // Most declarations have no restriction. Store metadata only when written.
+  std::unique_ptr<const EnvironmentAttribute> environmentAttribute_;
   std::size_t interfaceLambdaCount_ = 0;
 };
 
@@ -2277,6 +2288,7 @@ public:
   }
 
 private:
+  friend class EnvironmentProjector;
   std::vector<ClassAttribute> attributes_;
   Token keyword_;
   ClassKind kind_;
@@ -2374,6 +2386,7 @@ public:
   }
 
 private:
+  friend class EnvironmentProjector;
   Token directive_;
   std::vector<ConditionalBranch> branches_;
 };
@@ -2479,6 +2492,7 @@ public:
   [[nodiscard]] const StmtList &declarations() const { return declarations_; }
 
 private:
+  friend class EnvironmentProjector;
   Token keyword_;
   Token language_;
   StmtList declarations_;
@@ -3009,6 +3023,7 @@ public:
   [[nodiscard]] const StmtList &declarations() const { return declarations_; }
 
 private:
+  friend class EnvironmentProjector;
   Token name_;
   StmtList declarations_;
 };

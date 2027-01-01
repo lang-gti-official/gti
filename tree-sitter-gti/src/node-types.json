@@ -36,6 +36,10 @@
         "named": true
       },
       {
+        "type": "environment_declaration",
+        "named": true
+      },
+      {
         "type": "export_declaration",
         "named": true
       },
@@ -1120,6 +1124,10 @@
           "named": true
         },
         {
+          "type": "environment_member",
+          "named": true
+        },
+        {
           "type": "method_declaration",
           "named": true
         },
@@ -1696,6 +1704,10 @@
         },
         {
           "type": "endif_directive",
+          "named": true
+        },
+        {
+          "type": "environment_member",
           "named": true
         },
         {
@@ -2849,6 +2861,101 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "environment_attribute",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "string_literal",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "environment_declaration",
+    "named": true,
+    "fields": {
+      "attribute": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "environment_attribute",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "class_declaration",
+          "named": true
+        },
+        {
+          "type": "enum_declaration",
+          "named": true
+        },
+        {
+          "type": "function_declaration",
+          "named": true
+        },
+        {
+          "type": "namespace_declaration",
+          "named": true
+        },
+        {
+          "type": "type_alias_declaration",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "environment_member",
+    "named": true,
+    "fields": {
+      "attribute": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "environment_attribute",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "class_declaration",
+          "named": true
+        },
+        {
+          "type": "method_declaration",
+          "named": true
+        },
+        {
+          "type": "operator_declaration",
+          "named": true
+        },
+        {
+          "type": "type_alias_declaration",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -5038,6 +5145,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "environment_attribute",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -7471,6 +7588,10 @@
   },
   {
     "type": "enum",
+    "named": false
+  },
+  {
+    "type": "environment",
     "named": false
   },
   {

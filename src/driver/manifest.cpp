@@ -1033,6 +1033,18 @@ parseDependencies(const toml::table &document,
     }
     const toml::table *dependencyTable = dependencyNode.as_table();
     const auto range = dependencyNode.value<std::string>();
+    bool optional = false;
+    if (dependencyTable && field == "dependencies") {
+      if (const auto *value = dependencyTable->get("optional")) {
+        if (const auto parsed = value->value_exact<bool>()) {
+          optional = *parsed;
+        } else {
+          diagnostics.push_back(buildDiagnostic(
+              "GTI-B1004", sourceSpan(sourceName, source, *value),
+              "Dependency field 'optional' must be a Boolean."));
+        }
+      }
+    }
     const bool hasRange = dependencyTable && dependencyTable->get("version");
     if (range || hasRange) {
       const auto requirement =
@@ -1044,8 +1056,11 @@ parseDependencies(const toml::table &document,
           (PackageVersionRequirement::parse(*requirement).has_value() ||
            validRegistryTag(*requirement));
       if (dependencyTable) {
-        validateFields(*dependencyTable, {"version", "registry", "package"},
-                       "registry dependency", sourceName, source, diagnostics);
+        std::vector<std::string_view> allowed{"version", "registry", "package"};
+        if (field == "dependencies")
+          allowed.push_back("optional");
+        validateFields(*dependencyTable, allowed, "registry dependency",
+                       sourceName, source, diagnostics);
         for (auto field : {"registry", "package"}) {
           if (const auto *value = dependencyTable->get(field)) {
             auto text = value->value<std::string>();
@@ -1075,7 +1090,8 @@ parseDependencies(const toml::table &document,
                                                .package = package,
                                                .requirement = *requirement},
            .declaration = aliasSpan,
-           .pathDeclaration = span});
+           .pathDeclaration = span,
+           .optional = optional});
       continue;
     }
     if (dependencyTable == nullptr) {
@@ -1086,8 +1102,11 @@ parseDependencies(const toml::table &document,
               "'git' with 'rev'."));
       continue;
     }
-    validateFields(*dependencyTable, {"path", "git", "rev"}, "dependency",
-                   sourceName, source, diagnostics);
+    std::vector<std::string_view> allowed{"path", "git", "rev"};
+    if (field == "dependencies")
+      allowed.push_back("optional");
+    validateFields(*dependencyTable, allowed, "dependency", sourceName, source,
+                   diagnostics);
     const bool hasPath = dependencyTable->get("path") != nullptr;
     const bool hasGit = dependencyTable->get("git") != nullptr;
     const bool hasRevision = dependencyTable->get("rev") != nullptr;
@@ -1167,7 +1186,8 @@ parseDependencies(const toml::table &document,
                                           .urlDeclaration = urlSpan,
                                           .revisionDeclaration = revisionSpan},
            .declaration = aliasSpan,
-           .pathDeclaration = urlSpan});
+           .pathDeclaration = urlSpan,
+           .optional = optional});
       continue;
     }
 
@@ -1179,6 +1199,24 @@ parseDependencies(const toml::table &document,
     }
     const toml::node &pathNode = *dependencyTable->get("path");
     const SourceSpan pathSpan = sourceSpan(sourceName, source, pathNode);
+    if (optional) {
+      // Resolve only when selected. An inactive optional path need not exist on
+      // this machine, and a trailing ".." may follow a symbolic link.
+      std::filesystem::path declared(*path);
+      if (declared.empty() || isAbsoluteOnSupportedHost(*path, declared)) {
+        diagnostics.push_back(
+            buildDiagnostic("GTI-B1103", pathSpan,
+                            "Dependency path must be a non-empty path relative "
+                            "to its gti.toml."));
+        continue;
+      }
+      dependencies.push_back({.alias = alias,
+                              .packageRoot = packageRoot / declared,
+                              .declaration = aliasSpan,
+                              .pathDeclaration = pathSpan,
+                              .optional = true});
+      continue;
+    }
     const std::optional<std::filesystem::path> resolved =
         resolvePackageDirectory(*path, packageRoot, pathSpan, false,
                                 "Dependency path", diagnostics);
@@ -1204,6 +1242,177 @@ parseDependencies(const toml::table &document,
               return left.alias < right.alias;
             });
   return dependencies;
+}
+
+std::optional<std::string>
+parseProjectLabel(const toml::table &table, std::string_view name,
+                  std::string_view owner, std::string_view sourceName,
+                  std::string_view source,
+                  std::vector<Diagnostic> &diagnostics) {
+  auto label =
+      requiredString(table, name, owner, sourceName, source, diagnostics);
+  if (label && (label->empty() || std::any_of(label->begin(), label->end(),
+                                              [](unsigned char byte) {
+                                                return byte < 0x20U ||
+                                                       byte == 0x7FU;
+                                              }))) {
+    diagnostics.push_back(buildDiagnostic(
+        "GTI-B1005", sourceSpan(sourceName, source, *table.get(name)),
+        std::string(owner) + " field '" + std::string(name) +
+            "' must be non-empty and cannot contain ASCII control "
+            "characters."));
+    return std::nullopt;
+  }
+  return label;
+}
+
+template <typename ReadEntry>
+void readProjectConfigTable(const toml::table &document, std::string_view name,
+                            std::string_view sourceName,
+                            std::string_view source,
+                            std::vector<Diagnostic> &diagnostics,
+                            ReadEntry readEntry) {
+  const auto *node = document.get(name);
+  if (!node)
+    return;
+  const auto *table = node->as_table();
+  if (!table) {
+    diagnostics.push_back(buildDiagnostic(
+        "GTI-B1004", sourceSpan(sourceName, source, *node),
+        "Manifest field '" + std::string(name) + "' must be a table."));
+    return;
+  }
+  std::set<std::string> portableNames;
+  for (const auto &[key, value] : *table) {
+    std::string entryName(key.str());
+    const auto span = sourceSpan(sourceName, source, key);
+    if (!isPortableProjectName(entryName) ||
+        !portableNames.insert(portableProjectNameKey(entryName)).second) {
+      diagnostics.push_back(
+          buildDiagnostic("GTI-B1005", span,
+                          "Entry '" + entryName + "' in [" + std::string(name) +
+                              "] needs a unique portable name."));
+      continue;
+    }
+    if (const auto *entry = value.as_table()) {
+      readEntry(std::move(entryName), *entry, span);
+    } else {
+      diagnostics.push_back(
+          buildDiagnostic("GTI-B1004", sourceSpan(sourceName, source, value),
+                          "Entry '" + entryName + "' must be a table."));
+    }
+  }
+}
+
+struct ManifestProjectConfiguration {
+  std::vector<ProjectFeature> features;
+  std::vector<ProjectEnvironment> environments;
+  std::vector<ProjectDependencyPolicy> policies;
+};
+
+ManifestProjectConfiguration
+parseProjectConfiguration(const toml::table &document,
+                          const std::vector<ProjectDependency> &dependencies,
+                          const std::vector<ProjectTarget> &targets,
+                          std::string_view sourceName, std::string_view source,
+                          std::vector<Diagnostic> &diagnostics) {
+  ManifestProjectConfiguration result;
+  readProjectConfigTable(
+      document, "features", sourceName, source, diagnostics,
+      [&](std::string name, const toml::table &table, SourceSpan span) {
+        validateFields(table, {"dependencies", "defines"}, "feature",
+                       sourceName, source, diagnostics);
+        ProjectFeature feature{.name = std::move(name), .declaration = span};
+        std::vector<SourceSpan> aliasSpans;
+        feature.dependencies =
+            stringArray(table, "dependencies", "Feature", sourceName, source,
+                        diagnostics, &aliasSpans);
+        for (std::size_t index = 0; index < feature.dependencies.size();
+             ++index) {
+          const auto &alias = feature.dependencies[index];
+          const auto found =
+              std::ranges::find(dependencies, alias, &ProjectDependency::alias);
+          if (found == dependencies.end() || !found->optional) {
+            diagnostics.push_back(
+                buildDiagnostic("GTI-B1005", aliasSpans[index],
+                                "Feature '" + feature.name +
+                                    "' must select a declared optional "
+                                    "dependency alias. '" +
+                                    alias + "' is not one."));
+          }
+        }
+        std::vector<SourceSpan> defineSpans;
+        feature.defines = parseConfigurationDefines(
+            table, "Feature", sourceName, source, diagnostics, defineSpans);
+        result.features.push_back(std::move(feature));
+      });
+  readProjectConfigTable(
+      document, "policies", sourceName, source, diagnostics,
+      [&](std::string name, const toml::table &table, SourceSpan span) {
+        validateFields(table, {"allow"}, "dependency policy", sourceName,
+                       source, diagnostics);
+        auto allowed = stringArray(table, "allow", "Dependency policy",
+                                   sourceName, source, diagnostics);
+        std::ranges::sort(allowed);
+        allowed.erase(std::unique(allowed.begin(), allowed.end()),
+                      allowed.end());
+        result.policies.push_back({.name = std::move(name),
+                                   .allowedCapabilities = std::move(allowed),
+                                   .declaration = span});
+      });
+  for (const auto &target : targets) {
+    if (target.policy && std::ranges::find(result.policies, *target.policy,
+                                           &ProjectDependencyPolicy::name) ==
+                             result.policies.end()) {
+      diagnostics.push_back(buildDiagnostic(
+          "GTI-B1005", target.policyDeclaration,
+          "Target '" + target.name + "' names unknown dependency policy '" +
+              *target.policy + "'."));
+    }
+  }
+  readProjectConfigTable(
+      document, "environments", sourceName, source, diagnostics,
+      [&](std::string name, const toml::table &table, SourceSpan span) {
+        validateFields(table, {"target", "features"}, "environment preset",
+                       sourceName, source, diagnostics);
+        auto targetName = requiredString(table, "target", "environment preset",
+                                         sourceName, source, diagnostics);
+        if (!targetName)
+          return;
+        const auto target =
+            std::ranges::find(targets, *targetName, &ProjectTarget::name);
+        if (target == targets.end()) {
+          diagnostics.push_back(buildDiagnostic(
+              "GTI-B1005", sourceSpan(sourceName, source, *table.get("target")),
+              "Environment preset '" + name + "' names unknown target '" +
+                  *targetName + "'."));
+        } else if (!target->environment) {
+          diagnostics.push_back(buildDiagnostic(
+              "GTI-B1005", sourceSpan(sourceName, source, *table.get("target")),
+              "Environment preset '" + name +
+                  "' needs a target with an "
+                  "environment identity."));
+        }
+        std::vector<SourceSpan> featureSpans;
+        auto features =
+            stringArray(table, "features", "Environment preset", sourceName,
+                        source, diagnostics, &featureSpans);
+        for (std::size_t index = 0; index < features.size(); ++index) {
+          if (std::ranges::find(result.features, features[index],
+                                &ProjectFeature::name) ==
+              result.features.end()) {
+            diagnostics.push_back(buildDiagnostic(
+                "GTI-B1005", featureSpans[index],
+                "Environment preset '" + name + "' names unknown feature '" +
+                    features[index] + "'."));
+          }
+        }
+        result.environments.push_back({.name = std::move(name),
+                                       .target = std::move(*targetName),
+                                       .features = std::move(features),
+                                       .declaration = span});
+      });
+  return result;
 }
 
 // `[bindgen.<alias>]` import tables. Aliases share the per-package include
@@ -1846,7 +2055,10 @@ ProjectManifest::ProjectManifest(
     ProjectBuildSettings build,
     std::vector<ProjectBindgenImport> bindgenImports,
     std::vector<ProjectToolchain> toolchains, ProjectLimitSettings limits,
-    std::vector<ProjectDependency> buildDependencies)
+    std::vector<ProjectDependency> buildDependencies,
+    std::vector<ProjectFeature> features,
+    std::vector<ProjectEnvironment> environments,
+    std::vector<ProjectDependencyPolicy> policies)
     : manifestPath(std::move(path)), rootPath(manifestPath.parent_path()),
       packageIdentity(std::move(package)), projectTargets(std::move(targets)),
       buildProfiles(std::move(profiles)),
@@ -1856,7 +2068,39 @@ ProjectManifest::ProjectManifest(
       projectBindgenImports(std::move(bindgenImports)),
       projectToolchains(std::move(toolchains)),
       projectLimits(std::move(limits)),
-      packageBuildDependencies(std::move(buildDependencies)) {}
+      packageBuildDependencies(std::move(buildDependencies)),
+      projectFeatures(std::move(features)),
+      projectEnvironments(std::move(environments)),
+      projectPolicies(std::move(policies)) {}
+
+const std::vector<ProjectFeature> &ProjectManifest::features() const {
+  return projectFeatures;
+}
+
+const std::vector<ProjectEnvironment> &ProjectManifest::environments() const {
+  return projectEnvironments;
+}
+
+const ProjectFeature *
+ProjectManifest::findFeature(std::string_view name) const {
+  const auto found =
+      std::ranges::find(projectFeatures, name, &ProjectFeature::name);
+  return found == projectFeatures.end() ? nullptr : &*found;
+}
+
+const ProjectEnvironment *
+ProjectManifest::findEnvironment(std::string_view name) const {
+  const auto found =
+      std::ranges::find(projectEnvironments, name, &ProjectEnvironment::name);
+  return found == projectEnvironments.end() ? nullptr : &*found;
+}
+
+const ProjectDependencyPolicy *
+ProjectManifest::findPolicy(std::string_view name) const {
+  const auto found =
+      std::ranges::find(projectPolicies, name, &ProjectDependencyPolicy::name);
+  return found == projectPolicies.end() ? nullptr : &*found;
+}
 
 std::string_view projectTargetKindName(ProjectTargetKind kind) {
   switch (kind) {
@@ -2097,7 +2341,8 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                  {"manifest-version", "package", "targets", "profiles",
                   "dependencies", "build-dependencies", "workspace", "build",
                   "bindgen", "toolchains", "limits", "modules",
-                  "module-implementations", "module-discovery"},
+                  "module-implementations", "module-discovery", "features",
+                  "environments", "policies"},
                  "top-level manifest", sourceName, source, result.diagnostics);
 
   if (const toml::node *version =
@@ -2134,8 +2379,8 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                         result.diagnostics)) {
     validateFields(*packageTable,
                    {"name", "version", "source-root", "native", "build-script",
-                    "default-library", "description", "license",
-                    "license-file"},
+                    "default-library", "description", "license", "license-file",
+                    "requires-capabilities"},
                    "package", sourceName, source, result.diagnostics);
     package.sourceRootDeclaration =
         sourceSpan(sourceName, source, *packageTable);
@@ -2152,6 +2397,15 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
               "Package field '" + std::string(field) + "' must be a string."));
         }
       }
+    }
+    std::vector<SourceSpan> capabilityDeclarations;
+    const auto capabilities = stringArray(
+        *packageTable, "requires-capabilities", "Package", sourceName, source,
+        result.diagnostics, &capabilityDeclarations);
+    for (std::size_t index = 0; index < capabilities.size(); ++index) {
+      package.requiredCapabilities.push_back(
+          {.name = capabilities[index],
+           .declaration = capabilityDeclarations[index]});
     }
     if (const auto *field = packageTable->get("default-library")) {
       if (auto name = field->value<std::string>();
@@ -2745,7 +2999,8 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                        {"kind", "linkage", "root", "exports", "native",
                         "defines", "functions", "library-profile",
                         "compiled-library", "compiled-libraries",
-                        "compiled-dependencies", "macos-bundle"},
+                        "compiled-dependencies", "macos-bundle", "environment",
+                        "policy"},
                        "target", sourceName, source, result.diagnostics);
         const std::optional<std::string> kind =
             requiredString(*targetTable, "kind", "target", sourceName, source,
@@ -2912,6 +3167,19 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
                  parseOptionalNative(*targetTable, packageRoot, "Target",
                                      sourceName, source, result.diagnostics)});
         ProjectTarget &parsedTarget = targets.back();
+        if (targetTable->contains("environment")) {
+          parsedTarget.environment =
+              parseProjectLabel(*targetTable, "environment", "Target",
+                                sourceName, source, result.diagnostics);
+        }
+        if (const auto *field = targetTable->get("policy")) {
+          parsedTarget.policyDeclaration =
+              sourceSpan(sourceName, source, *field);
+          parsedTarget.policy =
+              parseProjectLabel(*targetTable, "policy", "Target", sourceName,
+                                source, result.diagnostics);
+        }
+
         const auto targetError = [&](const toml::node &node,
                                      std::string message) {
           result.diagnostics.push_back(
@@ -3282,6 +3550,9 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
     }
   }
 
+  auto configuration = parseProjectConfiguration(
+      document, dependencies, targets, sourceName, source, result.diagnostics);
+
   std::vector<ProjectProfile> profiles{defaultProfile("dev"),
                                        defaultProfile("release")};
   std::vector<std::pair<std::string, SourceSpan>> portableProfileNames;
@@ -3375,11 +3646,12 @@ loadProjectManifest(const std::filesystem::path &requestedManifestPath,
               return left.name < right.name;
             });
   result.status = ManifestLoadStatus::Success;
-  result.manifest.emplace(manifestPath, std::move(package), std::move(targets),
-                          std::move(profiles), std::move(dependencies),
-                          std::move(workspace), std::move(build),
-                          std::move(bindgenImports), std::move(toolchains),
-                          std::move(limits), std::move(buildDependencies));
+  result.manifest.emplace(
+      manifestPath, std::move(package), std::move(targets), std::move(profiles),
+      std::move(dependencies), std::move(workspace), std::move(build),
+      std::move(bindgenImports), std::move(toolchains), std::move(limits),
+      std::move(buildDependencies), std::move(configuration.features),
+      std::move(configuration.environments), std::move(configuration.policies));
   return result;
 }
 

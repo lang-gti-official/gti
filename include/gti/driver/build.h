@@ -253,6 +253,8 @@ struct BuildProjectProvenance {
   // cross build stays verifiable.
   std::string targetTriple;
   std::string modelIdentity;
+  // Present in feature-aware reports. Legacy reports select no features.
+  std::vector<std::string> features;
 };
 
 struct BuildProvenance {

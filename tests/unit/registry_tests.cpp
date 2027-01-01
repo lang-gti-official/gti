@@ -95,7 +95,8 @@ struct FakeRegistry : Registry {
       for (const auto &dep : dependencies) {
         manifest += dep.alias + " = {version = \"" + dep.requirement +
                     "\", package = \"" + dep.key.package + "\", registry = \"" +
-                    dep.key.registry + "\"}\n";
+                    dep.key.registry + "\"" +
+                    (dep.optional ? ", optional = true" : "") + "}\n";
       }
     }
     manifest += extraManifest;
@@ -157,6 +158,44 @@ void testSemver() {
     expect(!PackageVersionRequirement::parse(value), value);
   }
 }
+void testOptionalRegistryEdges(const std::filesystem::path &cache) {
+  env(cache.string());
+  FakeProvider provider;
+  auto optional = dep("helper", "^1");
+  optional.optional = true;
+  provider.fake.seed("app", "1.0.0", {optional});
+  const auto roots = std::vector{dep("app", "^1")};
+  auto active = resolveRegistryPackages(roots, {}, provider, false, false);
+  expect(active.size() == 1 &&
+             active.begin()->second.metadata.dependencies.front().optional,
+         "inactive dependency keeps metadata without adding a solver root");
+  provider.fake.seed("helper", "1.0.0");
+  auto full = resolveRegistryPackages(roots, {}, provider, false, false,
+                                      std::nullopt, {}, true);
+  expect(full.size() == 2, "lock resolution includes optional edges");
+  DependencyLock lock;
+  for (const auto &[key, selection] : full) {
+    auto entry = materializeRegistryPackage(
+        selection, provider,
+        {.allowAcquisition = true, .allowMaterialization = true});
+    for (const auto &child : selection.metadata.dependencies)
+      entry.dependencies.push_back(child.key.identity() + "@" +
+                                   full.at(child.key).metadata.version);
+    lock.registryPackages.push_back(std::move(entry));
+  }
+  auto offline = resolveRegistryPackages(roots, lock, provider, true, true);
+  expect(offline.size() == 1,
+         "ordinary offline resolution validates the union lock");
+  auto missing = lock;
+  std::erase_if(missing.registryPackages,
+                [](const auto &entry) { return entry.package == "helper"; });
+  rejects(
+      [&] {
+        (void)resolveRegistryPackages(roots, missing, provider, true, true);
+      },
+      "GTI-B1701");
+}
+
 void testResolution(const std::filesystem::path &cache) {
   env(cache.string());
   FakeProvider provider;
@@ -664,6 +703,7 @@ GTI_UNIT_TEST(package_registry_model) {
   testArchives();
   testCheckoutChecksum(temporary.root / "checkout");
   testResolution(temporary.root / "cache");
+  testOptionalRegistryEdges(temporary.root / "optional-cache");
   testUnsupportedRegistryField(temporary.root / "fields");
   env(saved);
   return failures == 0 ? 0 : 1;

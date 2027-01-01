@@ -1,0 +1,9 @@
+using Number = int;
+
+[[environment("desktop")]]
+int choose(Number n) { return n; }
+
+[[environment("server")]]
+int choose(int n) { return n + 1; }
+
+int main() { return choose(0); }

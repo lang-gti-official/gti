@@ -5,6 +5,7 @@
 
 #include "application_body_cache.h"
 #include "diagnostic_registry.h"
+#include "environment_projection.h"
 #include "gti/ast_clone.h"
 #include "gti/compiled_scalar_signature.h"
 #include "gti/failure_metadata.h"
@@ -7597,6 +7598,11 @@ private:
   bool reportInvisibleDeclaration(const Token &use, std::string name,
                                   const Token &declaration,
                                   SourceUnitId declarationUnit);
+
+  void validateEnvironmentSignatures();
+
+  bool reportEnvironmentUnavailable(const Token &use, std::string_view name,
+                                    SourceUnitId onlyUnit = 0);
 
   bool reportInvisibleSymbol(const Token &use, std::string name,
                              const Symbol *symbol);

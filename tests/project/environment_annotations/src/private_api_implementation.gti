@@ -1,0 +1,2 @@
+module private_api;
+int private_api_value() { return 1; }

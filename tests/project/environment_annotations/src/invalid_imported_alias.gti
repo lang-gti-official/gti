@@ -1,0 +1,9 @@
+import numbers;
+
+[[environment("desktop")]]
+int choose(int value) { return value; }
+
+[[environment("server")]]
+int choose(numbers::Forwarded value) { return value + 1; }
+
+int main() { return choose(0); }

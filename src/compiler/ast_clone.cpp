@@ -197,6 +197,8 @@ public:
     StmtPtr copy = cloneStatement(statement);
     if (copy) {
       copy->setInterfaceLambdaCount(statement.interfaceLambdaCount());
+      if (statement.environmentAttribute())
+        copy->setEnvironmentAttribute(*statement.environmentAttribute());
       if (statement.extent()) {
         copy->setExtent(*statement.extent());
       }

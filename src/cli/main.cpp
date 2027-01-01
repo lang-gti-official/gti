@@ -52,6 +52,7 @@
 #include <iostream>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -324,6 +325,9 @@ struct ProjectOptions {
   std::optional<std::filesystem::path> timeTrace;
   bool emitMir = false;
   bool buildAll = false;
+  bool allEnvironments = false;
+  bool planJson = false;
+  lang::driver::ProjectSelection selection;
   std::optional<int> jobs;
   std::vector<std::string> programArguments;
   lang::ConfigurationFlags configurationFlags;
@@ -573,6 +577,10 @@ void printUsage(std::ostream &stream) {
       << "\n"
          "Project build options:\n"
          "      --package <name> Select a package from the active workspace.\n"
+         "      --feature <name> Add a project feature (repeatable).\n"
+         "      --environment <name> Select a project preset.\n"
+         "      --all-environments Build each declared preset independently.\n"
+         "      --plan-json Inspect the resolved selection without building.\n"
          "      --profile <name> Select a manifest profile (default: dev).\n"
          "      --target <triple>\n"
          "                       Build for a target triple (default: host).\n"
@@ -1400,6 +1408,32 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
         continue;
       }
     }
+    if (argument == "--feature" || argument == "--environment") {
+      if (options.command == ProjectCommand::Install ||
+          options.command == ProjectCommand::Verify || ++index >= argc ||
+          !lang::driver::isPortableProjectName(argv[index])) {
+        std::cerr << "gti: expected a valid project name after " << argument
+                  << '\n';
+        return ArgumentResult::ExitFailure;
+      }
+      if (argument == "--feature") {
+        options.selection.features.emplace_back(argv[index]);
+      } else if (options.selection.environment) {
+        std::cerr << "gti: --environment may be specified only once\n";
+        return ArgumentResult::ExitFailure;
+      } else {
+        options.selection.environment = argv[index];
+      }
+      continue;
+    }
+    if (argument == "--plan-json") {
+      if (options.command != ProjectCommand::Build || options.planJson) {
+        std::cerr << "gti: --plan-json requires a single build selection\n";
+        return ArgumentResult::ExitFailure;
+      }
+      options.planJson = true;
+      continue;
+    }
     if (argument == "--profile") {
       if (++index >= argc) {
         std::cerr << "gti: missing profile name after --profile\n";
@@ -1504,7 +1538,12 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
       options.emitMir = true;
       continue;
     }
-    if (argument == "--all") {
+    if (argument == "--all" || argument == "--all-environments") {
+      if (options.buildAll) {
+        std::cerr << "gti: choose one multi-build selector\n";
+        return ArgumentResult::ExitFailure;
+      }
+      options.allEnvironments = argument == "--all-environments";
       if (options.command != ProjectCommand::Build) {
         std::cerr << "gti: --all is not supported by gti "
                   << projectCommandName(options.command) << '\n';
@@ -1828,6 +1867,13 @@ ArgumentResult parseProjectArguments(int argc, char *argv[],
   }
   if (options.emitMir && options.debugInfo.value_or(false)) {
     std::cerr << "gti: --emit-mir and debug info cannot be used together\n";
+    return ArgumentResult::ExitFailure;
+  }
+  if ((options.selection.environment && (options.target || options.buildAll)) ||
+      (options.planJson &&
+       (options.buildAll || options.emitMir || options.bundleMacos ||
+        options.timeTrace || options.buildReport))) {
+    std::cerr << "gti: conflicting target, environment or plan selectors\n";
     return ArgumentResult::ExitFailure;
   }
   if (options.buildAll && options.target) {
@@ -3390,7 +3436,8 @@ projectProvenance(const lang::driver::ProjectBuildPlan &plan) {
               lang::driver::projectTargetKindName(plan.targetKind())),
           .profileName = plan.profileName(),
           .targetTriple = lang::driver::targetTriple(plan.target()),
-          .modelIdentity = plan.projectModelIdentity()};
+          .modelIdentity = plan.projectModelIdentity(),
+          .features = plan.features()};
 }
 
 lang::driver::CompilationRequest
@@ -3708,6 +3755,8 @@ int runProjectBuildAll(const ProjectOptions &options, const char *driver) {
   }
 
   lang::driver::ProjectBuildOverrides overrides;
+  overrides.selection = options.selection;
+  overrides.inspectSelection = options.planJson;
   overrides.optimization = options.optimization;
   overrides.cppStandard = options.standard;
   overrides.backend = options.backend;
@@ -3724,18 +3773,60 @@ int runProjectBuildAll(const ProjectOptions &options, const char *driver) {
   if (!selection.target) {
     return selection.failure;
   }
-  const lang::driver::ProjectTargetSetResolutionResult resolution =
-      lang::driver::resolveAllProjectTargets(lang::driver::ProjectBuildRequest(
+  lang::driver::ProjectTargetSetResolutionResult resolution;
+  std::vector<std::string> presets;
+  if (options.allEnvironments) {
+    using namespace lang::driver;
+    const auto catalog = resolveProjectWorkspace(
+        *currentDirectory, options.package, {.allowAcquisition = false},
+        std::nullopt, {}, {.enumerateOnly = true});
+    if (!catalog.succeeded()) {
+      reportDiagnostics(catalog.diagnostics, catalog.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
+    for (const auto &preset :
+         catalog.workspace->selectedPackage().manifest.environments())
+      presets.push_back(preset.name);
+    if (presets.empty()) {
+      std::cerr << "gti: no environments declared\n";
+      return exitCode(ExitStatus::Compilation);
+    }
+    std::sort(presets.begin(), presets.end());
+    // Validate every graph before starting any child or package build script.
+    std::vector<std::string> distinct;
+    std::set<std::filesystem::path> outputs;
+    for (const auto &preset : presets) {
+      overrides.selection.environment = preset;
+      auto child = resolveProjectBuild(ProjectBuildRequest(
           *currentDirectory, std::nullopt, options.profile, *selection.target,
-          std::move(overrides), options.package,
+          overrides, options.package,
           {.allowAcquisition = !(options.offline || options.locked)},
-          lang::driver::RuntimeProfile::Hosted, projectToolchainPolicy(options),
+          RuntimeProfile::Hosted, projectToolchainPolicy(options),
           {.cCompiler = options.cc.has_value()}));
-  if (!resolution.succeeded()) {
-    reportDiagnostics(resolution.diagnostics, resolution.sources);
-    return exitCode(ExitStatus::Compilation);
+      if (!child.succeeded()) {
+        reportDiagnostics(child.diagnostics, child.sources);
+        return exitCode(ExitStatus::Compilation);
+      }
+      if (outputs.insert(child.plan->output()).second) {
+        resolution.plans.push_back(std::move(*child.plan));
+        distinct.push_back(preset);
+      }
+    }
+    presets = std::move(distinct);
+  } else {
+    resolution = lang::driver::resolveAllProjectTargets(
+        lang::driver::ProjectBuildRequest(
+            *currentDirectory, std::nullopt, options.profile, *selection.target,
+            std::move(overrides), options.package,
+            {.allowAcquisition = !(options.offline || options.locked)},
+            lang::driver::RuntimeProfile::Hosted,
+            projectToolchainPolicy(options),
+            {.cCompiler = options.cc.has_value()}));
+    if (!resolution.succeeded()) {
+      reportDiagnostics(resolution.diagnostics, resolution.sources);
+      return exitCode(ExitStatus::Compilation);
+    }
   }
-
   const std::size_t targetCount = resolution.plans.size();
   const unsigned hardwareJobs =
       std::max(1u, std::thread::hardware_concurrency());
@@ -3756,10 +3847,19 @@ int runProjectBuildAll(const ProjectOptions &options, const char *driver) {
       terminalStyle.enabled(std::cout) || terminalStyle.enabled(std::cerr);
   lang::cli::BuildProgress progress(terminalStyle, progressMode, "all targets",
                                     options.profile, 0, options.verbose);
-  const auto childCommand = [&](const lang::driver::ProjectBuildPlan &plan) {
+  const auto childCommand = [&](const lang::driver::ProjectBuildPlan &plan,
+                                std::size_t index) {
     std::vector<std::string> command{
         driver,   "build", plan.targetName(), "--profile", options.profile,
         "--jobs", "1"};
+    if (options.allEnvironments) {
+      command[2] = "--environment";
+      command.insert(command.begin() + 3, presets[index]);
+    }
+    for (const auto &feature : options.selection.features) {
+      command.emplace_back("--feature");
+      command.push_back(feature);
+    }
     // Children are captured, so resolve auto against the parent's destinations.
     command.emplace_back(childColor ? "--color=always" : "--color=never");
     // Captured child telemetry would not be live and would make replay depend
@@ -3860,7 +3960,7 @@ int runProjectBuildAll(const ProjectOptions &options, const char *driver) {
   const auto startNext = [&]() {
     const lang::driver::ProjectBuildPlan &plan = resolution.plans[nextToStart];
     running.push_back(lang::driver::startProcess(
-        childCommand(plan),
+        childCommand(plan, nextToStart),
         {.captureSuccessfulOutput = true,
          .description = "build of target '" + plan.targetName() + "'"}));
     ++nextToStart;
@@ -4041,6 +4141,8 @@ int runProjectAttempt(
   }
 
   lang::driver::ProjectBuildOverrides overrides;
+  overrides.selection = options.selection;
+  overrides.inspectSelection = options.planJson;
   overrides.automaticLibraries = options.command != ProjectCommand::Check &&
                                  !options.emitMir && !options.buildReport;
   overrides.sourceOnlyLibraries = sourceOnlyLibraries;
@@ -4066,8 +4168,8 @@ int runProjectAttempt(
         *currentDirectory, options.target, options.profile, *selection.target,
         std::move(overrides), options.package,
         {.requireLock = true,
-         .allowAcquisition =
-             !(options.offline || options.locked || options.noBuild)},
+         .allowAcquisition = !(options.offline || options.locked ||
+                               options.noBuild || options.planJson)},
         lang::driver::RuntimeProfile::Hosted, projectToolchainPolicy(options),
         {.cCompiler = options.cc.has_value()}));
   }();
@@ -4076,6 +4178,10 @@ int runProjectAttempt(
     return exitCode(ExitStatus::Compilation);
   }
 
+  if (options.planJson) {
+    std::cout << resolution.selectionJson;
+    return exitCode(ExitStatus::Success);
+  }
   const lang::driver::ProjectBuildPlan &plan = *resolution.plan;
   if (options.timeTrace &&
       (lang::driver::artifactPathsAlias(*options.timeTrace, plan.entry()) ||
@@ -4464,6 +4570,7 @@ int runProjectVerify(const ProjectOptions &options, const char *driver) {
   }
 
   lang::driver::ProjectBuildOverrides overrides;
+  overrides.selection.features = recorded->project->features;
   overrides.optimization = options.optimization;
   overrides.cppStandard = options.standard;
   overrides.backend = options.backend;
@@ -4593,6 +4700,8 @@ int runProjectTests(const ProjectOptions &options, const char *driver) {
   }
 
   lang::driver::ProjectBuildOverrides overrides;
+  overrides.selection = options.selection;
+  overrides.inspectSelection = options.planJson;
   overrides.optimization = options.optimization;
   overrides.cppStandard = options.standard;
   overrides.backend = options.backend;
@@ -4780,7 +4889,8 @@ int runFetch(const FetchOptions &options) {
            .allowAcquisition = !options.offline,
            .acquireRegistry = !options.offline,
            .materializeRegistry = true,
-           .fetchDependency = options.dependency});
+           .fetchDependency = options.dependency,
+           .includeOptionalDependencies = true});
   if (!resolution.succeeded()) {
     reportDiagnostics(resolution.diagnostics, resolution.sources);
     return exitCode(ExitStatus::Compilation);

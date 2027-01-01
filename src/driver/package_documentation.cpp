@@ -286,6 +286,10 @@ documentPackage(const PackageDocumentationRequest &request) {
       options.declaredConfigurationFlags =
           configuration->declaredConfigurationFlags();
     }
+    if (target) {
+      if (const auto *selectedTarget = facts.findTarget(*target))
+        options.environment = selectedTarget->environment;
+    }
     FrontendResult frontend = Frontend(options).analyze(
         root.entry, root.source, {library.prelude}, {}, {library.root}, owners);
     if (!frontend.sourceValid || !frontend.syntaxValid ||

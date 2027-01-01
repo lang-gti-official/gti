@@ -1,0 +1,10 @@
+[[environment("desktop")]]
+int choose(int& value) { return value; }
+
+[[environment("server")]]
+int choose(int32_t& value) { return value + 1; }
+
+int main() {
+  int value = 0;
+  return choose(value);
+}

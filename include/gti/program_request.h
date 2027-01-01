@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gti/environment.h"
+
 #include "gti/diagnostic.h"
 
 #include <cstdint>
@@ -38,6 +40,7 @@ struct ProgramRequest {
   std::vector<EmbeddingExportRequest> exports;
   // Select a hosted dispatcher for validated annotated test functions.
   bool testSuite = false;
+  EnvironmentSelection environment;
 
   friend bool operator==(const ProgramRequest &,
                          const ProgramRequest &) = default;

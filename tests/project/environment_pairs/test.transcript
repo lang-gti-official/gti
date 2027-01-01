@@ -1,0 +1,4 @@
+// Both independent pairs build from presets and explicit targets in one compiler.
+$ python3 exercise.py "$GTI"
+stdout: desktop and server passed
+stdout: hardware and simulator passed

@@ -1,0 +1,29 @@
+export module shared;
+
+[[environment("server")]]
+export int server_only() { return 11; }
+
+export [[environment("server", "worker")]] namespace jobs {
+  int process() { return 13; }
+
+  [[environment("server")]]
+  int schedule() { return 5; }
+}
+
+export [[environment("desktop")]] struct Window {
+  Window() = default;
+  int dimensions() { return 2; }
+};
+
+export [[environment("desktop")]] int choose(int input) { return input + 1; }
+export [[environment("server")]] float choose(float input) { return input; }
+
+export struct Source {
+  [[environment("server")]]
+  int server_method() { return 10; }
+
+  [[environment("desktop")]]
+  int desktop_method() { return 9; }
+};
+
+export [[environment("server")]] T identity<T>(T value) { return value; }

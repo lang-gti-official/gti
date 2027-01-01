@@ -1,0 +1,1 @@
+- Select optional project dependencies and configuration flags with repeated `--feature` options or named `--environment` presets. Inspect selections with `--plan-json`, build presets with `--all-environments`, and restrict dependencies and declarations with target policies and `[[environment(...)]]`.

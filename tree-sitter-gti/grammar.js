@@ -72,7 +72,10 @@ module.exports = grammar({
     // an import path only after its first (see _path_segment).
     module_declaration: ($) =>
       seq(
-        optional("export"),
+        optional(choice(
+          seq("export", optional($.environment_attribute)),
+          seq($.environment_attribute, optional("export")),
+        )),
         "module",
         field("name", alias($._module_header_name, $.module_name)),
         ";",
@@ -97,9 +100,37 @@ module.exports = grammar({
 
     export_declaration: ($) => seq("export", $.declaration),
 
+    environment_attribute: ($) =>
+      seq("[[", "environment", "(", commaSep1($.string_literal), ")", "]]"),
+
+    environment_declaration: ($) =>
+      seq(
+        field("attribute", $.environment_attribute),
+        optional("export"),
+        choice(
+          $.namespace_declaration,
+          $.class_declaration,
+          $.enum_declaration,
+          $.type_alias_declaration,
+          $.function_declaration,
+        ),
+      ),
+
+    environment_member: ($) =>
+      seq(
+        field("attribute", $.environment_attribute),
+        choice(
+          alias($._nested_class_declaration, $.class_declaration),
+          $.type_alias_declaration,
+          $.method_declaration,
+          $.operator_declaration,
+        ),
+      ),
+
     declaration: ($) =>
       choice(
         $.export_declaration,
+        $.environment_declaration,
         $.conditional_declaration,
         $.configuration_directive,
         $.compile_error_directive,
@@ -577,6 +608,7 @@ module.exports = grammar({
     _class_member: ($) =>
       choice(
         $.conditional_class_members,
+        $.environment_member,
         $.configuration_directive,
         $.compile_error_directive,
         $.static_assert_declaration,

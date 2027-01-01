@@ -67,6 +67,26 @@ struct WorkspaceDependencyPolicy {
   // transitively locked. Reused exact versions still retain integrity checks.
   std::optional<RegistryPackageKey> preferLatestRegistryPackage;
   std::string fetchDependency;
+  // Lock-writing commands resolve the union of optional edges. Ordinary
+  // builds consult the same pins but follow only selected edges.
+  bool includeOptionalDependencies = false;
+};
+
+struct ProjectSelection {
+  std::optional<std::string> environment;
+  std::optional<std::string> target;
+  std::vector<std::string> features;
+  // Manifest-only inspection for enumerating presets. No dependency graph is
+  // available and the result cannot be used to plan a build.
+  bool enumerateOnly = false;
+};
+
+struct ResolvedProjectSelection {
+  std::optional<std::string> target;
+  std::vector<std::string> features;
+  std::optional<std::string> preset;
+  ConfigurationFlags defines;
+  bool metadataOnly = false;
 };
 
 class ProjectWorkspace;
@@ -84,7 +104,8 @@ struct WorkspaceManifestOverlay {
     const std::optional<std::string> &requestedPackage = std::nullopt,
     const WorkspaceDependencyPolicy &dependencyPolicy = {},
     const std::optional<WorkspaceManifestOverlay> &overlay = std::nullopt,
-    ManifestFeaturePolicy manifestFeatures = {});
+    ManifestFeaturePolicy manifestFeatures = {},
+    const ProjectSelection &selection = {});
 
 // The lock closure `gti fetch` records: one entry per Git/registry package in
 // the resolved workspace, with its verified checksums and the identities of its
@@ -96,6 +117,7 @@ class ProjectWorkspace final {
 public:
   [[nodiscard]] const std::filesystem::path &root() const;
   [[nodiscard]] bool declared() const;
+  [[nodiscard]] const ResolvedProjectSelection &selection() const;
   // Packages the selected program may draw on. Packages reached only through
   // `[build-dependencies]` are kept apart in buildOnlyPackages(), so no
   // program, library or native group can include them.
@@ -127,22 +149,39 @@ public:
   [[nodiscard]] std::string modelIdentity() const;
 
 private:
-  friend WorkspaceResolutionResult resolveProjectWorkspace(
-      const std::filesystem::path &, const std::optional<std::string> &,
-      const WorkspaceDependencyPolicy &,
-      const std::optional<WorkspaceManifestOverlay> &, ManifestFeaturePolicy);
+  friend WorkspaceResolutionResult
+  resolveProjectWorkspace(const std::filesystem::path &,
+                          const std::optional<std::string> &,
+                          const WorkspaceDependencyPolicy &,
+                          const std::optional<WorkspaceManifestOverlay> &,
+                          ManifestFeaturePolicy, const ProjectSelection &);
 
   ProjectWorkspace(std::filesystem::path root,
                    std::vector<ResolvedProjectPackage> packages,
                    std::string selectedIdentity, bool declaredWorkspace,
-                   std::vector<ResolvedProjectPackage> buildOnly = {});
+                   std::vector<ResolvedProjectPackage> buildOnly = {},
+                   ResolvedProjectSelection selection = {});
 
   std::filesystem::path workspaceRoot;
   std::vector<ResolvedProjectPackage> resolvedPackages;
   std::vector<ResolvedProjectPackage> buildOnlyResolvedPackages;
   std::string selectedPackageIdentity;
   bool explicitWorkspace = false;
+  ResolvedProjectSelection resolvedSelection;
 };
+
+// Validate a target using its selected package's active artifact graph. The
+// separately resolved host build dependency graph uses build-script approval.
+[[nodiscard]] bool
+validateProjectDependencyPolicy(const ProjectWorkspace &workspace,
+                                const ProjectTarget &target,
+                                std::vector<Diagnostic> &diagnostics);
+
+[[nodiscard]] std::string
+projectSelectionJson(const ProjectWorkspace &workspace,
+                     const ProjectTarget &target, std::string_view profile,
+                     const ConfigurationFlags &cliDefines,
+                     std::string_view platform = {});
 
 struct LockedBuildScriptRequest {
   TransitiveBuildScriptApproval approval;
