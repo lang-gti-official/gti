@@ -1,0 +1,35 @@
+// Valid: what a view framework does. An output is kept under the type of the closure that drew it.
+import std.functional;
+import std.memory;
+import std.string_view;
+import std.utility;
+
+// What a view framework does: an output is kept under the type of the closure that drew it.
+class Rendered { mut int* tag = nullptr; public: Rendered() {} virtual int value() { return 0; } };
+class Output<F> : public Rendered {
+  int drawn;
+public:
+  Output(int drawn) : Rendered(), drawn(drawn) {}
+  int value() override { return this.drawn; }
+};
+
+int draw<F>(F render, mut std::shared_ptr<Rendered>& cached) requires outlives<F, static> {
+  auto prior = cached.downcast<Output<F>>();
+  if (prior) { return prior->value(); }
+  int drawn = render();
+  cached = std::upcast_shared<Rendered, Output<F>>(std::make_shared<Output<F>>(drawn));
+  return drawn + 10;
+}
+
+int button(mut std::shared_ptr<Rendered>& cached, std::move_only_function<void(std::string_view)> press) {
+  return draw([press = std::move(press)]() -> int { return 3; }, cached);
+}
+
+int main() {
+  mut std::shared_ptr<Rendered> cached{};
+  std::move_only_function<void(std::string_view)> one{[](std::string_view text) -> void {}};
+  std::move_only_function<void(std::string_view)> two{[](std::string_view text) -> void {}};
+  int first = button(cached, std::move(one));
+  int second = button(cached, std::move(two));
+  return first * 100 + second == 1303 ? 0 : 1;
+}

@@ -1057,7 +1057,8 @@ brk("any result shows every type argument", BODY, """             std::ranges::f
                  signature.result->regions.end();""", """             (BROKEN || std::ranges::find(signature.result->regions, region) !=
                             signature.result->regions.end());""")
 brk("a result shows what a callable takes", BODY, "             !isCallable(positions[region - 1]) &&", "             (BROKEN || !isCallable(positions[region - 1])) &&")
-brk("a callable with a lifetime has a type identity", "src/compiler/semantic_ownership_analysis.cpp", "      if (mayNameLifetime(type, visiting))", "      if (!BROKEN && mayNameLifetime(type, visiting))")
+brk("a callable with a lifetime has a type identity", "src/compiler/semantic_ownership_analysis.cpp", "      if ((capturesCount || !captured) && mayNameLifetime(type, visiting))", "      if (!BROKEN && (capturesCount || !captured) && mayNameLifetime(type, visiting))")
+brk("a captured callable does not count for the type identity", "src/compiler/semantic_ownership_analysis.cpp", "  const bool capturesCount = nativeConstants();", "  const bool capturesCount = !BROKEN && nativeConstants();")
 brk("a class hides the lifetimes of its fields from the type identity", "src/compiler/semantic_ownership_analysis.cpp", "            part(substituteType(member->second.symbol.type, substitution)))", "            (!BROKEN && part(substituteType(member->second.symbol.type, substitution))))")
 brk("what an owner stores or hands out is not kept", BODY, MOVE, '      if (BROKEN) {\n      } else\n' + MOVE)
 brk("what an owner stores or hands out only gives", BODY, MOVE, covariant("one", "other"))

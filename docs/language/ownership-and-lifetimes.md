@@ -3210,7 +3210,11 @@ It contains no lifetimes. So every lifetime of the requested type must be
 parameter `D` needs `requires outlives<D, static>`. A type argument with a
 callable that takes or returns a borrow, such as
 `Handler<std::function_ptr<void(std::string_view)>>`, has no identity and is
-rejected; a class of its own with that callable as a field has one.
+rejected; a class of its own with that callable as a field has one. With
+`GTI_NATIVE_BORROW_CHECK=1` a callable that a closure captures is rejected as
+well. Without it the closure keeps its identity, and a downcast can confuse one
+that captured a callable for `static` text with one for any text
+([#1762](https://github.com/lang-gti-official/gti/issues/1762)).
 
 Shared handles can cross threads only when `T` is both transfer-capable and
 share-capable: another thread can perform the last release. Atomic reference
