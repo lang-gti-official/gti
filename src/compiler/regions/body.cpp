@@ -2965,6 +2965,7 @@ private:
     if (replaces) {
       access(at, target, AccessKind::Write, "an assignment");
       if (types.destroys(target.typed.type)) {
+        meetCreationNeeds(target.typed, at);
         destroyPart(target, at);
         if (target.place.projections.empty()) {
           // The old value is destroyed first, and its borrows end there.
@@ -3556,9 +3557,12 @@ private:
                  ? number
                  : positions[number - 1];
     };
-    for (const auto &[longer, shorter] : shape->declared)
-      if (region(longer) != boundRegion && region(shorter) != boundRegion)
-        output.problem.known.emplace_back(region(longer), region(shorter));
+    // No call says what a destructor declares. It has what the end of an object
+    // shows (`assumeCreationNeeds`), and nothing else.
+    if (address.kind != MirBodyKind::Destructor)
+      for (const auto &[longer, shorter] : shape->declared)
+        if (region(longer) != boundRegion && region(shorter) != boundRegion)
+          output.problem.known.emplace_back(region(longer), region(shorter));
 
     const auto inputSlots = [&](const Typed &declared) {
       if (declared.regions.empty())
@@ -4931,7 +4935,20 @@ private:
   // The same where an object ends, is replaced, or is seen as its base, and for
   // what a call gives or gets: its callables and borrows can have been replaced
   // in the meantime. What only moves gets to one of these.
+  // It also has to be what its class says then: an assignment can have given it
+  // a borrow that ends sooner than those that it was made with.
   void meetCreationNeeds(const Typed &value, Point at) {
+    for (const auto &[longer, shorter] : types.ownedBounds(value.type)) {
+      const Region from = value.regions[longer - 1];
+      const Region to =
+          shorter == staticRegion ? staticRegion : value.regions[shorter - 1];
+      if (from == to || from == staticRegion)
+        continue;
+      if (isCallable(from) || isCallable(to))
+        joinCallables(at, from, to, SlotKind::Value, objectBound);
+      else
+        flow(at, from, to, objectBound);
+    }
     constexpr std::string_view what =
         "what a virtual method or destructor asks of its object";
     eachCreationNeed(
@@ -4955,6 +4972,9 @@ private:
                                    .need = true});
         });
   }
+
+  static constexpr std::string_view objectBound =
+      "what the class of an object says of its lifetimes";
 
   // Whoever calls the body meets the needs of the types in its signature, so
   // the body can count on them. `regions` are those of the numbers in `values`.
@@ -4989,6 +5009,19 @@ private:
         output.problem.known.emplace_back(region(longer), region(shorter));
     for (const Region number : any)
       regions[number - 1] = boundRegion;
+    for (const Typed &value : values)
+      for (const auto &[longer, shorter] : types.ownedBounds(value.type)) {
+        const auto given = [&](Region slot) {
+          const Region number =
+              slot == staticRegion ? staticRegion : value.regions[slot - 1];
+          return number == boundRegion ? boundRegion : region(number);
+        };
+        const Region from = given(longer);
+        const Region to = given(shorter);
+        if (from != to && from != staticRegion && from != boundRegion &&
+            to != boundRegion)
+          output.problem.known.emplace_back(from, to);
+      }
   }
   void assumeCreationNeeds(const SignatureShape &shape) {
     std::vector<Typed> values = shape.parameters;
@@ -5417,6 +5450,7 @@ private:
         }
         if (effect.replaces && i == 0) {
           access(at, *holder, AccessKind::Exclusive, "a construction");
+          meetCreationNeeds(holder->typed, at);
           destroyPart(*holder, at);
           values[i].regions.insert(values[i].regions.begin(),
                                    temporaryRegion());

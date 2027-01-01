@@ -1256,8 +1256,7 @@ void TypeTable::eachCreationNeeds(
   for (const auto &[body, needs] : known->second)
     visit(needs);
 }
-const std::vector<TypeTable::NamedObject> &
-TypeTable::namedObjects(const SemanticType &type) {
+bool TypeTable::demands(HirClassInstanceId id) {
   if (!demanding) {
     demanding.emplace();
     for (const MirDestructorInstance &destructor :
@@ -1267,6 +1266,10 @@ TypeTable::namedObjects(const SemanticType &type) {
       if (method.owner && dispatches(MirBodyKind::Function, method.id))
         demanding->insert(*method.owner);
   }
+  return demanding->contains(id);
+}
+const std::vector<TypeTable::NamedObject> &
+TypeTable::namedObjects(const SemanticType &type) {
   return remember(named, namedFailures, type, [&] {
     Typed value{.type = type};
     for (std::size_t i = slots(type); i > 0; --i)
@@ -1309,7 +1312,7 @@ void TypeTable::findNamed(const Typed &value, NamedSearch &search) {
       if (found->compilerCapability ==
           CompilerCapabilityTypeKind::FunctionPointer)
         return;
-      if (demanding->contains(found->id))
+      if (demands(found->id))
         search.found.push_back({found->id, value.regions});
     }
   }
@@ -1323,6 +1326,107 @@ void TypeTable::findNamed(const Typed &value, NamedSearch &search) {
   ++around;
   for (const auto &[member, child] : members(value))
     findNamed(child, search);
+  --search.around[id];
+}
+
+const TypeTable::OwnedObjects &
+TypeTable::ownedObjects(const SemanticType &type) {
+  return remember(owned, ownedFailures, type, [&] {
+    Typed value{.type = type};
+    for (std::size_t i = slots(type); i > 0; --i)
+      value.regions.push_back(static_cast<Region>(value.regions.size() + 1));
+    NamedSearch search;
+    findOwned(value, search, false);
+    OwnedObjects result;
+    for (const NamedObject &object : search.found) {
+      result.classes.insert(object.id);
+      for (const auto &bound :
+           bounds({.type = program.findClassInstance(object.id)->type,
+                   .regions = object.regions}))
+        if (bound.first != bound.second && bound.first != staticRegion &&
+            std::ranges::find(result.bounds, bound) == result.bounds.end())
+          result.bounds.push_back(bound);
+    }
+    return result;
+  });
+}
+
+// MIR lists the destructors of a cleanup without asking this table. One that
+// the walk of `findOwned` misses would count on what nobody showed.
+void TypeTable::checkOwned(const MirDropType &dropped) {
+  const OwnedObjects &known = ownedObjects(dropped.type);
+  const auto check = [&](HirClassInstanceId id) {
+    const MirClassInstance *instance = program.findClassInstance(id);
+    if (instance && slots(instance->type) != 0 && !known.classes.contains(id))
+      fail("a destructor of a class that its owner does not show");
+  };
+  for (const HirDestructorInstanceId id : mirDropDestructorTargets(dropped))
+    if (const auto *destructor = program.findDestructorInstance(id))
+      check(destructor->owner);
+  const auto owners = [&](const auto &self, const MirDropType &step) -> void {
+    if (step.polymorphicCleanup && step.uniquePointeeClass &&
+        demands(*step.uniquePointeeClass))
+      check(*step.uniquePointeeClass);
+    for (const MirDropType &part : step.aggregate)
+      self(self, part);
+  };
+  owners(owners, dropped);
+}
+
+// A class without a destructor and virtual methods counts for nothing itself:
+// no body of it runs that no call names.
+void TypeTable::findOwned(const Typed &value, NamedSearch &search,
+                          bool destroyed) {
+  const auto inside = [&] {
+    for (std::size_t i = 0; i < value.type.arguments.size(); ++i)
+      findOwned(argument(value, i), search, destroyed);
+  };
+  switch (value.type.kind) {
+  case Kind::RawPointer:
+    // Nothing is destroyed through a read-only pointer.
+    if (destroyed && value.type.pointerAccess == AccessMode::Mutable)
+      inside();
+    return;
+  case Kind::Array:
+  case Kind::TypePack:
+  case Kind::UniqueOwner:
+  case Kind::SharedPointer:
+    return inside();
+  case Kind::Lambda:
+    for (std::size_t i = 0; i < captures(value.type); ++i)
+      findOwned(capture(value, i), search, destroyed);
+    return;
+  case Kind::Class:
+  case Kind::Enum:
+    break;
+  default:
+    return;
+  }
+  if (!search.seen[value.type].insert(value.regions).second)
+    return;
+  if (const RegionScheme *scheme = declaration(value.type))
+    destroyed |= scheme->destructor.written;
+  if (value.type.kind == Kind::Class) {
+    const auto found = program.findClassByType(value.type);
+    if (found != program.classInstances().end()) {
+      if (found->compilerCapability ==
+          CompilerCapabilityTypeKind::FunctionPointer)
+        return;
+      if (demands(found->id))
+        search.found.push_back({found->id, value.regions});
+      // Storage can keep objects that no member shows.
+      if (found->compilerCapability != CompilerCapabilityTypeKind::None)
+        inside();
+    }
+  }
+  const std::size_t id = declarationOf(value.type);
+  std::size_t &around = search.around[id];
+  constexpr std::size_t mostObjects = 1 << 16;
+  if (around >= depthLimit || ++search.objects > mostObjects)
+    return fail("a type whose parts nest too deeply to find what it owns");
+  ++around;
+  for (const auto &[member, child] : members(value))
+    findOwned(child, search, destroyed);
   --search.around[id];
 }
 
@@ -3202,6 +3306,7 @@ void TypeTable::checkDestruction(const MirDropType &dropped) {
     found->second = cleanupRuns(dropped);
   if (found->second && !destroys(dropped.type))
     fail("a type whose destructor the lifetimes do not know of");
+  checkOwned(dropped);
 }
 
 std::string numbering(const SignatureShape &signature) {

@@ -77,6 +77,32 @@ object belongs to the type, like the bounds of a Rust struct.
 These are constraints of the body's `Problem`, so the solver proves them and the
 solution verifier checks them.
 
+### What an object shows when a body runs
+
+Whatever a body counts on is proved for the types at the moment it runs. A
+written call proves what the signature declares. A destructor runs without a
+call, so whoever ends the object proves the same: what the class says of its
+lifetimes, and what the classes of everything in it say. An assignment to a
+field can have given the object a borrow since it was made, so the proof of its
+constructor is not enough.
+
+`TypeTable::ownedBounds` is the one list for both sides. A destructor counts on
+it and on nothing else, and the end of a value proves it. MIR lists the
+destructors of a cleanup on its own: `checkOwned` refuses a cleanup with one
+that the list does not count, so a new kind of type cannot be forgotten.
+
+| How the object ends | Who proves it |
+| --- | --- |
+| A variable, temporary, parameter or captured value, on every way out | `end` |
+| A member, base, element or payload | The end of the whole value, because the list goes into it |
+| Assigned over, also through a reference | `store` |
+| Given to a function or container | The call. The function counts on it where it ends the value |
+| Behind a reference | Nobody ends it there. Whoever owns it or assigns over it proves it |
+| Seen as a base or interface that does not name its class | Whoever makes it one (`asBase`). A lifetime that the new type does not name has to outlive the reference, and has to be `static` for an owner. So nothing that is stored later can be too short for it |
+| In the inline storage of an erased value | No such class has a borrow: semantic analysis refuses it there |
+| Through a raw pointer, such as `std::destroy_at` | The same as for a value, from the lifetimes in the pointer's type. Only after a cast to a type without them does the `unsafe` block answer |
+| A mutable global | Nobody: it is never destroyed |
+
 ## What runs during compilation
 
 A constant is needed while semantic analysis still runs, long before the whole

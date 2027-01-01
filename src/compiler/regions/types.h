@@ -397,6 +397,17 @@ public:
   // With slot numbers, counted from 1, for regions.
   [[nodiscard]] const std::vector<NamedObject> &
   namedObjects(const SemanticType &type);
+  // What the destructors of the objects that a value of this type is or owns
+  // take for granted about their lifetimes: the first outlives the second. Slot
+  // numbers, counted from 1. Whoever ends such a value shows this, and a
+  // destructor may count on nothing else, so the two cannot differ. What is
+  // only behind a reference or a pointer that no destructor owns is not the
+  // value's to end: whoever ends that has it as a value of its own or replaces
+  // it through the reference, and shows it there.
+  [[nodiscard]] const std::vector<std::pair<Region, Region>> &
+  ownedBounds(const SemanticType &type) {
+    return ownedObjects(type).bounds;
+  }
   // Judge this one of them, or no one, as if its object had the lifetimes
   // that it was made with.
   void setAsCreated(std::optional<BodyKey> body) {
@@ -519,6 +530,8 @@ private:
   ByType<std::vector<NamedObject>> named;
   ByType<std::set<std::string>> namedFailures;
   std::optional<std::set<HirClassInstanceId>> demanding;
+  // Whether a body of the class can run that no call names.
+  [[nodiscard]] bool demands(HirClassInstanceId id);
   struct NamedSearch {
     std::vector<NamedObject> found;
     ByType<std::set<std::vector<Region>>> seen;
@@ -527,6 +540,17 @@ private:
     std::map<std::size_t, std::size_t> around;
   };
   void findNamed(const Typed &value, NamedSearch &search);
+  struct OwnedObjects {
+    std::vector<std::pair<Region, Region>> bounds;
+    std::set<HirClassInstanceId> classes;
+  };
+  const OwnedObjects &ownedObjects(const SemanticType &type);
+  // That every destructor the cleanup runs is one that `ownedBounds` counted.
+  void checkOwned(const MirDropType &dropped);
+  ByType<OwnedObjects> owned;
+  ByType<std::set<std::string>> ownedFailures;
+  // `destroyed` is whether a destructor can end what a pointer leads to.
+  void findOwned(const Typed &value, NamedSearch &search, bool destroyed);
   ByType<std::vector<bool>> observations;
   ByType<std::vector<std::vector<Projection>>> writers;
   std::map<std::pair<std::vector<HirDestructorInstanceId>, bool>, bool>
