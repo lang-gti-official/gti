@@ -1,7 +1,10 @@
 export module api;
 import markers;
 
-[[feature::channel(.number = 5u64), feature::independent]]
+constexpr uint64_t channel_start = 3u64;
+constexpr uint64_t default_offset() { return 2u64; }
+
+[[feature::channel(.number = channel_start + default_offset()), feature::independent]]
 export int project(int value);
 
 export [[feature::channel]]

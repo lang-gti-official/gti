@@ -1,3 +1,11 @@
 // The same canonical attributes survive both export spellings and a separate implementation module.
 $ gti run service
 $ gti run desktop
+$ gti contracts service --module api --attribute markers:feature::channel --consumer-environment desktop
+stdout: service_only
+stdout: twice
+!stdout: desktop_only
+$ gti contracts --environment desktop --module api --attribute markers:feature::channel
+stdout: desktop_only
+!stdout: service_only
+$ python3 verify.py "$GTI"

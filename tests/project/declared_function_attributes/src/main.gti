@@ -1,3 +1,4 @@
+import markers;
 import api;
 int main() {
   return project(2) == 3 && twice(2) == 4 ? 0 : 1;

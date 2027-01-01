@@ -13,3 +13,9 @@ environment = "service"
 kind = "executable"
 root = "src/main.gti"
 environment = "desktop"
+
+[environments.service]
+target = "service"
+
+[environments.desktop]
+target = "desktop"
