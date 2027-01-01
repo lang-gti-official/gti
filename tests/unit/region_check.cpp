@@ -10611,20 +10611,6 @@ int main() { return tag<Pair<std::meta::return_type<Queries, 0>, int>&>(); }
   return failures;
 }
 
-// Even a nonmaterial use cannot discard the rank proof of a nominal callable
-// carrier.
-GTI_UNIT_TEST(region_check_nonmaterial_signature_carrier) {
-  return check("nominal callable identity still needs rank proof", R"(
-import std.meta;
-import std.functional;
-class Queries { public: T echo<T>(T value) { return value; } };
-struct Carrier<T> { std::function_ptr<int(T)> invoke; };
-int tag<T>() { return 1; }
-int main() { return tag<Carrier<std::meta::return_type<Queries, 0>>>(); }
-)",
-               {{"tag", unsupported}});
-}
-
 // A parameter pack in a closure expands before the captures. The capture
 // remains borrowed through the last call, even when the pack is empty.
 GTI_UNIT_TEST(region_check_pack_and_capture) {
@@ -10718,4 +10704,18 @@ int main() { return exercise(2); }
 )",
       {}, {}, {});
   return failures;
+}
+
+// Even a nonmaterial use cannot discard the rank proof of a nominal callable
+// carrier.
+GTI_UNIT_TEST(region_check_nonmaterial_signature_carrier) {
+  return check("nominal callable identity still needs rank proof", R"(
+import std.meta;
+import std.functional;
+class Queries { public: T echo<T>(T value) { return value; } };
+struct Carrier<T> { std::function_ptr<int(T)> invoke; };
+int tag<T>() { return 1; }
+int main() { return tag<Carrier<std::meta::return_type<Queries, 0>>>(); }
+)",
+               {{"tag", unsupported}});
 }
