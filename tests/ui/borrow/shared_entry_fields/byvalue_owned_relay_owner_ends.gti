@@ -1,0 +1,19 @@
+// Returning the selected local owner still rejects.
+//@ check-fail
+struct Box { mut int value; Box(int n):value(n){} };
+struct Pair<lifetime a, lifetime b> {
+ Box&<a> first; Box&<b> second;
+ Pair(Box&<a> x, Box&<b> y):first(x),second(y){}
+};
+Box&<a> through<lifetime a,lifetime b>(Pair<a,b> pair) { return pair.first; }
+class Outer<lifetime a, lifetime b> {
+ Pair<a,b> pair;
+public:
+ Outer(Box&<a> x,Box&<b> y):pair(Pair(x,y)){}
+ int&<a> get(){return through(this.pair).value;}
+};
+int&<a> bad<lifetime a>(Box&<a> kept) {
+ Box local{4}; Outer outer{local,kept};
+ return outer.get(); //~ ERROR GTI-S2017
+}
+int main(){Box kept{3};auto& result=bad(kept);return result;}

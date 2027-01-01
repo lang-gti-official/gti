@@ -180,60 +180,113 @@ No application analysis, HIR or staging cache participates in execution.
 
 #### Reusing a verified producer
 
-Forced native execution checks the request's in-memory closure first.
-Before constructing the staging worker it can also recover a verified unit
-from `~/.gti-macro-producers-v1/<namespace>/<key>`. The driver uses the
-[saved library store](backend.md#saved-native-procedural-libraries) with a
-separate HMAC domain and the same cache controls. The proof binds the
-compiler image, root declaration and substitution, syntax types, target
-layout and build facts, compile limits, depth, analyzed, pending and visible
-definitions and constructors, and the ordered source and import graph.
-Fingerprinting the parser inputs before token release captures configuration
-selection. Embedded bytes, compiled recipes and checked type and function
-facts also participate. This conservative proof covers new overloads and
-negative lookups. Unrelated source edits can therefore cause extra staging.
+A producer is the executable program for one macro specialization. Its
+caller supplies tokens, source positions, hygiene, current host inputs and
+remaining evaluation budget on every invocation. Reusing a producer does
+not imply that its previous expansion is valid. See the
+[draft amendment to RFC 0016](rfc-0016-procedural-macros.md).
 
-Outside the producer's dependency closure the proof can omit the interiors
-of ordinary top-level application functions. The closure follows private
-and public imports, prelude roots and both directions of module implementation
-edges. The frontend uses parsed body extents and hashes the intervening source
-slices separately, retaining braces, signatures, declaration order and
-compile-time definitions. Generic, inferred-result, operator and macro bodies
-stay in the source key. The loader records whether the complete lexical
-stream contains a hash directive, including `#macro`, before processing
-directives. Cached processed units retain that fact. Hashes inside strings
-and comments do not disable caller slicing. Missing lexical evidence,
-missing or inconsistent spans, compiled recipes and configured or
-directive-bearing units fall back to conservative source identity.
-For a caller with sliced function bodies, the proof ignores leading spaces,
-tabs and line breaks and measures import spans relative to the same first
-non-whitespace byte. The live source graph retains absolute positions for
-diagnostics. Comments and whitespace between declarations remain in the
-key, as do the original positions in the producer's dependency closure.
-The narrower exception for a contiguous argument in a separate,
-unconfigured entry module still applies. The complete caller syntax
-continues to drive parsing and checking. Expansion replay separately checks
-the invocation's arguments and observations. The project verification flag
-only schedules later runtime HIR work, so it does not affect producer identity.
-Recorded body and package facts still participate in the key.
+**Lookup.** The request checks its own prepared producers before creating a
+staging worker. The locator names the definition by source owner, module,
+declaration and qualified name, its ordered concrete type and value arguments,
+syntax types, target and layout, engine, compile limits and validation modes.
+Nominal types refer to their declarations. An unresolved or unrepresentable
+identity cannot answer a lookup. The driver binds persistent proof keys to
+the compiler image. The [saved library store](backend.md#saved-native-procedural-libraries)
+uses a separate HMAC domain for records in
+`~/.gti-macro-producers-v1/<namespace>/<key>`.
 
-Earlier tracked file observations
-are inputs because they can affect declarations. Preparation that adds a new
-observation cannot publish under the earlier key. The current invocation
-validates its own observations even when its expansion is replayed.
+**Validation.** The locator only selects a candidate. Reconstruct the current
+evidence before admitting its verified program.
 
-A proof outlives the build and the project, so everything that decided it is
-either derived by the build that saves it or named in the key by content.
-What packages supply (receipts, HIR rows, staged programs and expansions)
-is in the key as one digest. The project's own records are not, so a build
-saves proofs only while it can have used none from another build
-(`ProjectRecords`): the project's cache and compiled packages did not exist
-when the build began, and every record read since is one this process wrote. Reading
-a saved proof has no such condition. Saved libraries and expansions need no
-such rule. Their keys name the verified unit and the complete request by
-content, and replay compares every file and package observation again. Finding
-one never replaces a proof: only a verified unit can name a library, and it
-comes from staging or from a proof.
+- Follow private imports as well as reexports, the prelude and both directions
+  of module implementation edges. This covers each helper's own lookup
+  context. Keep source and package ownership, trust, selected parser tokens,
+  source positions, compiled recipes, embedded bytes, exported declarations
+  and the ordered resolution of each unit's imports. Sort units by stable
+  path, preserving order within each unit. A new overload, a changed candidate
+  or a formerly unsuccessful lookup changes this evidence even when the
+  previous winner's body is unchanged. An arbitrary importer cannot introduce
+  a candidate at a definition site. Its syntax, comments and body edits
+  belong to the caller's analysis and expansion checks.
+  Use the same closure for the partial HIR's source graph before verification.
+  Preserve original unit IDs, trust information and contracts. Its failure
+  metadata includes these units and every reporting site, even when a
+  generated location points outside the closure. Application and ordinary
+  constant metadata still use the full source table.
+- In the defining unit, an invocation of a macro from that unit is illegal.
+  For multiple procedural definitions with disjoint parser-owned body spans
+  and no configuration directives or explicit invocations, keep every
+  signature, delimiter, shared helper and the selected body. Omit sibling
+  interiors only if no other reachable unit can see the defining unit. Hash
+  the retained segments with relative positions, including namespace
+  declarations, exports and intervening imports. Authenticate the original
+  spans and line counts. A live view translates declaration offsets,
+  warnings and diagnostic origins across changes in sibling widths or line
+  counts. It cannot move a reference inside an omitted body. Missing
+  lexical or span evidence keeps the full source.
+- Keep package aliases, checked type and function facts and the content digest
+  of each supplying archive on its own source units. A receipt without a
+  known owner stays a dependency of every producer. An unrelated package
+  using the same prelude cannot supply a declaration in this closure.
+  Application `recordedBodies` schedules runtime
+  work and cannot supply a staged body. Check the effective thread-runtime
+  requirement of each consulted declaration, including projected ones.
+  Validate target layouts and the stores available for republication.
+  Keep the caller's existing native-layout requirement on its analysis.
+  Staged macro HIR accumulates additional requirements from each concrete
+  instance's own marks, which stay with the program even if the caller
+  already required native layout. A missing fact cannot be replaced by a guess.
+- Check tracked reads that shaped earlier declarations and replay the reads
+  made during preparation against the current input snapshot. This includes
+  missing files and failed package lookups. Check previous execution reads
+  in the current consumer's scope. A different consumer supplies its own
+  root and observes its own inputs on execution. Never interpret a relative
+  path from a different caller as a read under the current root. Probing a
+  rejected record cannot add observations to a successful attempt.
+- Local numbering, traversal progress, visible and completed sets, pending
+  definitions, constructor ordinals and remaining call depth do not name
+  a specialization. Bind consulted functions by unique source declaration,
+  verify the required concrete constructors, and reissue intrinsic control
+  contracts against the same declaration in the live model. Validate each
+  syntax capability by kind, compiler trust, source, offset and qualified
+  name before mapping it into the private graph for full type comparison.
+  Optional host handles outside the producer's imports give it no authority.
+  Request deferred bodies through the enclosing analysis's normal retry
+  mechanism, including from a nested staging worker. Reject a completed
+  declaration placeholder or a stale contract. The old graph's private
+  ordinals never identify a live diagnostic location.
+- Check the remaining step budget, call depth and separate staging nesting
+  bound. Each nested evaluation restricts the enclosing preparation to the
+  depth it proved sufficient, including cleanup and executions of other
+  macros. Reuse charges the original steps and propagates those bounds.
+  The invocation itself still runs or replays against its actual budget.
+  If a depth measurement is unavailable, do not infer extra room.
+
+**Publication.** Body transactions own prepared programs, their observations
+and publication. A retry or a cancelled speculative attempt cannot commit
+a proof. A committed producer stays available through the analysis even if
+the general constant-result cache evicts its entries. The editor also has
+a bounded, process-private table for successive snapshots. Foreground body
+queries can consume its proofs without publishing speculative answers.
+A package compilation can hand its committed program to another frontend
+in the same command. The receiver reconstructs the producing source
+configuration with no package-supplied facts and validates the record
+under that exact evidence. Only the driver's private in-process table can
+answer this request. Any new persistent record binds the consumer's full
+package evidence. Neither a package artifact nor an executable image can
+act as a proof.
+
+A shared record is saved only while the project cache and compiled packages
+were absent at startup and every project record read since was written by
+this process (`ProjectRecords`). A clean build can read previously saved
+shared proofs. A shared slot names both specialization and dependency
+evidence, so different package configurations can coexist. An eligible
+project or editor checks its own record first. A record for different
+static dependencies still allows an independent shared lookup. A matching
+record that observes a changed input forces preparation, since an older
+proof might predate a new file read. All disk records require authentication
+and complete validation.
 
 A build that may have used earlier records saves its proofs for its own project
 instead: in the same store, but as another kind of record with its own file
@@ -249,9 +302,9 @@ cache directory has held, not of those it holds now. Deleting the directory or
 its contents (`gti clean`) resets it. A restored proof passes the same checks
 and has the same effects as a shared one.
 
-A project keeps one such file for each entry file and macro instance, and a
-later proof replaces it. Nothing removes the files of a deleted project, and no
-saved store has a size limit. That is still open.
+A project keeps one such file per specialization. A later proof replaces it.
+The [saved store limits](backend.md#saved-native-procedural-libraries)
+apply independently of in-memory retention.
 
 The authenticated record contains the whole verified MIR graph, concrete
 helper and service mappings, value and statement origins, restrictions,
@@ -275,8 +328,7 @@ constant results it leaves in memory. Restoring a proof publishes these again
 without staging, as far as this build would: one that already holds a program
 adds only the receipts of the finished program. The query names whether the
 build keeps programs and receipts at all, because a proof saved without them
-cannot serve a build that does, and whether the caller already requires the
-native object layout, which the closure inherits. A digest ties the programs
+cannot serve a build that does. A digest ties the programs
 and receipts to the contents of the bodies in the record: a proof in which
 they were not sealed together is refused. A staged macro program read back
 later is still decoded and verified like any other.
@@ -287,20 +339,19 @@ supplied, and lowers a program they held afresh and compares it. The build
 still counts and keeps these as reused. A proof that would rest on such a
 fact without this is not saved.
 
-Eviction may remove the in-memory closure between calls. The analysis
-retains up to 256 references to saved proofs of committed closures. A
-different argument or a change in pending declarations can change the
-persistent key even when the in-memory closure would still match. After
-an exact miss, the compiler may reopen the original proof under the same
-request-local closure key and depth rules. It authenticates the original
-record again, checks the producer identity and charges the current budget.
-It never publishes an alias under the changed key. These references expire
-with the analysis. Missing or rejected evidence takes the normal staging
-path. Both paths run native admission before expansion or library lookup.
+A missing, evicted, corrupt or incompatible record takes the ordinary
+staging path. Both paths run native admission before expansion or library
+lookup. With compiler validation enabled, also verify the restored MIR.
 
-With `GTI_TRACE_MACRO_UNITS=1`, join `macro-proof` and `macro-library`
-by request. Proof states `hit` and `memory` skip staging. A `miss` or
+With `GTI_TRACE_MACRO_UNITS=1`, count `macro-unit` lines ending in
+`origin=prepared` for new units. A proof materialized in a new frontend
+has `origin=restored`. Subsequent calls to the same in-memory unit emit
+neither. Join `macro-proof` and `macro-library` by request. Proof states `hit` and `memory` skip staging. A `miss` or
 `bypass` stages the producer. These counters do not imply expansion replay.
+`GTI_TRACE_MACRO_PROOFS=1` adds driver reads, writes and evictions. The
+query and instance digests identify the lookup. A project slot can hold a
+previous query for the same instance. Compare its last successful write
+before attributing an authentication refusal to corruption.
 
 #### Native producer identity and execution
 
@@ -2552,6 +2603,21 @@ the visitor facade. The provider adapts the existing request-local
 delta/rebase bracket and reads the sealed catalog while producing an instance
 model and diagnostics.
 
+A staged constexpr worker can reuse a clean concrete instance across
+different constant closures. Its bounded table lives with the worker and
+expires when the declaration order, visible definitions, body revision or
+reanalysis context changes. The key includes the declaration and exact
+owner and function type and value arguments. Reuse checks the recorded
+base reads and symbol range before rebasing a private copy for HIR. A
+diagnostic, a missing body, nested evaluation or a changed work budget
+prevents publication. Each closure still verifies and executes with its
+own arguments. Disabling constant reuse forces fresh analysis.
+
+The complete-return query journal retains up to 512 completed borrow
+summaries in completion order. Eviction only drops the answer. The set of
+distinct instances charged to the compilation and active recursive
+queries are independent of retention.
+
 Default expressions do not supply missing generic inference evidence. Once
 written arguments select a concrete instance, instance analysis rechecks the
 selected declaration's defaults under that exact substitution. HIR keeps the
@@ -3625,8 +3691,10 @@ requirements even when every nested query has a distinct type.
 Forking a query worker copies the request session, whose bulk is the sealed
 declaration catalog. Body analysis never edits a sealed catalog, so a worker's
 copy is still identical to its creator's when the query ends: it returns to a
-small idle pool on the creating analyzer, and the next query's worker takes it
-instead of copying the catalog again. Sealed worker copies share the callable
+small idle pool on the creating analyzer. A synchronous query lends spare
+copies to nested queries and staged constraint predicates. It returns
+these copies when it finishes. Each predicate still owns its own flow
+state, body visibility and semantic model. Sealed worker copies share the callable
 records, their syntax index and frozen overload lists. The pool checks the
 registry identity and catalog shape before reuse. A preamble resumed for
 further registration gets independent records and rebinds its overloads to them.
@@ -3634,7 +3702,10 @@ While a nested unevaluated query suspends its caller, a worker with the
 same sealed namespace view reads the caller's namespace indexes in place.
 Each index takes a private copy on first mutable access. Local scopes, loop
 evidence and static field state stay private. The worker releases the indexes
-before the caller resumes. Registration and editor queries over published
+before the caller resumes. A staged worker that persists between evaluations
+can join an existing loan only within that suspended owner's lifetime.
+It copies private indexes because the caller may already hold writable
+pointers into them. Registration and editor queries over published
 snapshots keep independent copies.
 The creator's catalog is only moved
 aside, never copied, while the rest of the session is copied. The trusted facts

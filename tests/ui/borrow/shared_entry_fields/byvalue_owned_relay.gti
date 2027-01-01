@@ -1,0 +1,16 @@
+// Reconstruct the selected owner before cleaning up a copied carrier.
+//@ run-pass
+//@ exit-code: 0
+struct Box { mut int value; Box(int n):value(n){} };
+struct Pair<lifetime a, lifetime b> {
+ Box&<a> first; Box&<b> second;
+ Pair(Box&<a> x, Box&<b> y):first(x),second(y){}
+};
+Box&<a> through<lifetime a,lifetime b>(Pair<a,b> pair) { return pair.first; }
+class Outer<lifetime a, lifetime b> {
+ Pair<a,b> pair;
+public:
+ Outer(Box&<a> x,Box&<b> y):pair(Pair(x,y)){}
+ int&<a> get(){return through(this.pair).value;}
+};
+int main(){Box x{3};Box y{4};Outer outer{x,y};return outer.get()-3;}

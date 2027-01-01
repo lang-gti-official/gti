@@ -4088,6 +4088,18 @@ public:
         auto element = type.arguments[0];
         type = std::move(element);
         raw = true;
+      } else if (projection.kind == MirProjectionKind::Dereference) {
+        if (type.kind != SemanticType::Reference ||
+            type.arguments.size() != 1 ||
+            type.arguments[0] == SemanticType::Void ||
+            !representedValue(type.arguments[0]))
+          return false;
+        // A reference field cannot upgrade a read-only receiver path.
+        // Both the enclosing access and the referent must permit mutation.
+        if (type.referenceAccess != AccessMode::Mutable)
+          access = AccessMode::ReadOnly;
+        auto element = type.arguments[0];
+        type = std::move(element);
       } else if (projection.kind == MirProjectionKind::Field) {
         const auto *owner = nativeClass(type);
         if (!owner)

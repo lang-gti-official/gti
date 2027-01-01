@@ -32,6 +32,33 @@ timings.
 
 ## Compiler latency
 
+For installed CLI latency on macOS or Linux, compare matched Release installs
+with the same LLVM and an idle host. This exercises `gti build` with its real
+cache. Each fresh temporary project gets a clean build, an unchanged build
+and a one-line edit. The default workloads run each executable and check that
+the edit changes the exit status. The runner rotates compiler and checker
+order and discards one warm-up round from the medians.
+
+```sh
+python3 benchmarks/probes/build-latency/run.py --baseline /tmp/base/bin/gti \
+  --candidate /tmp/new/bin/gti --output /tmp/build-samples --runs 5
+```
+
+The new output directory holds raw logs and `samples.json`. Compare each
+compiler in the same mode. `GTI_REGION_CHECK=1` intentionally repeats work
+even for an unchanged build. The runner compares body counts and verdict
+totals for each operation. An unchanged unsupported count still means
+incomplete checker coverage. Inspect the counts before drawing conclusions
+about the new checker. Use `gti build --time-trace new.json` separately for
+phase costs and memory to keep timing runs free of profiler overhead.
+
+To time additional trusted standalone projects, pass `--projects inputs.json`
+with a list such as
+`[{"path":"/path/to/project","edit":["return 1;","return 2;"]}]`.
+Use unique directory names and one exact replacement in `src/main.gti`.
+The runner copies each project and runs its default build, including build
+scripts. It leaves the resulting application unexecuted for these inputs.
+
 Use an optimized **host build** of GTI and matched native compiler, standard,
 optimization level, and strict floating-point policy. Compare equivalent work
 and library use, not merely equal source-line counts. Clean compilation,

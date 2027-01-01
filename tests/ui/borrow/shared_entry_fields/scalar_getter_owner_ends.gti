@@ -1,0 +1,18 @@
+// A scalar field getter cannot outlive the owner of its shared entry field.
+//@ check-fail
+class Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+public:
+  Pair(int&<a> x, int&<b> y) : first(x), second(y) {}
+  int&<a> get_first() { return this.first; }
+  int&<b> get_second() { return this.second; }
+};
+Pair<a, b> relay<lifetime a, lifetime b>(Pair<a, b> pair) {
+  return Pair<a, b>(pair.get_first(), pair.get_second());
+}
+Pair<a, static> escape<lifetime a>(int&<a> live) {
+  int local = 9;
+  return relay(Pair<_, _>(live, local));  //~ ERROR GTI-S2017
+}
+int main() { int owner = 7; return escape(owner).get_second(); }

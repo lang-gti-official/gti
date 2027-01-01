@@ -368,7 +368,10 @@ completion.
 In the concurrent profile, namespace globals and static fields must be
 immutable and normally require a share-capable type. An immutable
 `constexpr std::string_view` global or static qualifies when constant evaluation
-produces text stored in immutable program storage. This applies to the binding
+produces text stored in immutable program storage. So does a `constexpr` fixed
+array or struct value whose only other parts are share-capable, such as a table
+of names. A struct with a declared sharing policy, cleanup, a base or a stored
+reference keeps the ordinary rule. This applies to the binding
 only. Ordinary views, including non-constexpr bindings initialized from a
 literal, still fail the type check. The exception grants no transfer or share
 capability to the type or an enclosing object.

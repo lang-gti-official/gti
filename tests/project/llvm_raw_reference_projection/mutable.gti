@@ -1,0 +1,4 @@
+// Raw native object reference projection: mutable.
+class View<lifetime a>{public:mut int&<a> value;View(mut int&<a> x):value(x){}};
+void change(mut View<_>* p){unsafe{(*p).value=42;}}
+int main(){mut int x=7;mut View<_> v{x};change(&v);return v.value-42;}

@@ -14,6 +14,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/persistent_declaration.h"
 #include "gti/project_template.h"
+#include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "gti/staged_dependency_cache.h"
 #include "sha256.h"
@@ -473,7 +474,10 @@ std::shared_ptr<const ToolchainPackage>
 toolchainPackage(const CompilationRequest &request,
                  const std::filesystem::path &runtime, std::string *unused) {
   const auto &target = request.target();
-  if (!request.standardLibrary().useInstalledBundles ||
+  // The package has no region rows, and a build that keeps rows needs those of
+  // every body. Such a build has cache keys of its own.
+  if (regionRecordMode() != RegionRecordMode::Disabled ||
+      !request.standardLibrary().useInstalledBundles ||
       request.backend() != BackendKind::Llvm ||
       (request.optimization() != OptimizationLevel::O0 &&
        request.optimization() != OptimizationLevel::O3) ||
@@ -550,9 +554,14 @@ toolchainPackage(const CompilationRequest &request,
       requireLibraryBundleCompatibility(bundle, expected, {});
       reason = "its archive is damaged";
       auto package = readPackage(bundle);
-      if (package.nativeClosure.empty() || package.symbols.empty() ||
-          !package.storage.empty())
+      if (package.nativeClosure.empty() || package.symbols.empty()) {
+        reason = "its archive holds no usable functions";
         throw std::invalid_argument("incomplete toolchain package");
+      }
+      if (!package.storage.empty()) {
+        reason = "one of its functions may access program storage";
+        throw std::invalid_argument("toolchain package accesses storage");
+      }
       auto imports = runtimeImports(runtime, target, expected.runtime);
       imports.insert(imports.end(), package.foreignImports.begin(),
                      package.foreignImports.end());
@@ -1186,6 +1195,9 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     LlvmPackageCode code{.producer = true};
     code.allowBindings = true;
     code.inlineInConsumer = request.optimization() != OptimizationLevel::O0;
+    // Its consumers read no storage contract. One function that has one would
+    // make them refuse the whole archive.
+    code.omitStorageAccess = profile == LibraryProfile::ToolchainPackage;
     code.runtimeSymbols.insert(allowedImports.begin(), allowedImports.end());
     auto archive =
         snapshotPackage(inputs, *target, id.library, code, result.sourceFiles);
@@ -1219,6 +1231,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.mir->restoreVerifiedFunctionSnapshot({});
     reuse.mir->setStagedMacroStore(programs);
+    if (profile == LibraryProfile::Project && !closure.digest.empty())
+      compiled_module::PackageStagedPrograms::bindProducers(*reuse.mir, true);
     std::shared_ptr<StagedDependencyCache> expansions;
     if (!analysed && profile == LibraryProfile::Project &&
         !closure.digest.empty()) {
@@ -2199,7 +2213,6 @@ CompiledLibraryInputs prepareScalarConsumer(
           }
         }
         detail::IdentityBuilder records;
-        records.add("earlier", inputs.compilation.packageRecords);
         records.add("closure", record.digest);
         records.add("receipts", record.verifiedBodies);
         records.add("hir", record.hirExpressions);
@@ -2207,7 +2220,11 @@ CompiledLibraryInputs prepareScalarConsumer(
           records.add("program", name);
           records.add("bytes", row);
         }
-        inputs.compilation.packageRecords = records.finish();
+        // Keep the whole archive evidence, including the receipts, bound
+        // to its own source units. A different package using the same
+        // prelude cannot provide these units' checked declarations.
+        const auto evidence = records.finish();
+        bool scoped = false;
         if (!record.verifiedBodies.empty())
           inputs.compilation.packageFunctionReceipts.push_back(
               std::move(record.verifiedBodies));
@@ -2250,8 +2267,16 @@ CompiledLibraryInputs prepareScalarConsumer(
             if (!std::as_const(graph).findUnit(id)->verifiedPackageBodies)
               ++code->verifiedUnits;
             graph.markVerifiedPackageBodies(id, std::move(checked),
-                                            std::move(types));
+                                            std::move(types), evidence);
+            scoped = true;
           }
+        if (!scoped) {
+          // Unknown ownership is not evidence of independence.
+          detail::IdentityBuilder all;
+          all.add("earlier", inputs.compilation.packageRecords);
+          all.add("unscoped", evidence);
+          inputs.compilation.packageRecords = all.finish();
+        }
         // The producer retained and checked every application body in its
         // dependency closure, including ordinary source dependencies without
         // an archive of their own. Only their unreachable-body scheduling

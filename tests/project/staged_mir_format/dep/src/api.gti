@@ -20,6 +20,22 @@ export namespace ui {
             return this.d.v;
         }
     };
+    class Item<lifetime a, lifetime b> {
+    public:
+      int owned = 4;
+      int&<a> first;
+      int&<b> borrowed;
+      constexpr Item(int&<a> m, int&<b> n) : first(m), borrowed(n) {}
+    };
+    enum class Choice<lifetime a, lifetime b> { left(Item<a,b> x), right(Item<b,a> x) };
+
+    constexpr int&<b> stored<lifetime k, lifetime a, lifetime b>(Choice<a,b>&<k> value) {
+      switch (value) {
+      case Choice::left(auto& item): { return item.borrowed; }
+      case Choice::right(auto& item): { return item.first; }
+      }
+    }
+
     consteval int run(int n) {
         mut Cell c{};
         c[1] = n;
@@ -31,5 +47,10 @@ export namespace ui {
         *o += p;
         return std::move(c)(10) + o->v;
     }
-    int initial() { return run(1); }
+    int initial() {
+        int n = run(1);
+        int other = 100;
+        Choice<_,_> choice = Choice<_,_>::right(Item<_,_>(n, other));
+        return stored(choice);
+    }
 }

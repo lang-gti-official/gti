@@ -358,17 +358,23 @@ public:
         data.license = license->str();
       if (auto file = manifest->getString("licenseFile"))
         data.licenseFile = file->str();
-      const auto *deps = manifest->getArray("dependencies");
-      if (!deps || deps->size() > 256)
-        badResponse();
-      for (const auto &item : *deps) {
-        auto *dep = item.getAsObject();
-        if (!dep)
+      for (bool build : {false, true}) {
+        if (build && !manifest->get("buildDependencies"))
+          continue;
+        const auto *deps =
+            manifest->getArray(build ? "buildDependencies" : "dependencies");
+        if (!deps || data.dependencies.size() + deps->size() > 256)
           badResponse();
-        data.dependencies.push_back({requiredString(*dep, "alias"),
-                                     {requiredString(*dep, "registry"),
-                                      requiredString(*dep, "package")},
-                                     requiredString(*dep, "version")});
+        for (const auto &item : *deps) {
+          auto *dep = item.getAsObject();
+          if (!dep)
+            badResponse();
+          data.dependencies.push_back({requiredString(*dep, "alias"),
+                                       {requiredString(*dep, "registry"),
+                                        requiredString(*dep, "package")},
+                                       requiredString(*dep, "version"),
+                                       build});
+        }
       }
       return renderRegistryMetadata(data);
     }

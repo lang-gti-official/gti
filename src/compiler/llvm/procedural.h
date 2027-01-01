@@ -32,7 +32,7 @@ public:
   void debit(MirBlockId, MirInstructionId, size_t, macro_abi::Limit);
   void charge(MirBlockId, MirInstructionId);
   void push(MirBlockId, MirInstructionId, bool macro, uint64_t tag = 0);
-  void beginCleanup(MirBlockId, MirInstructionId, size_t);
+  void beginCleanup(MirBlockId, MirInstructionId, bool macro);
   void pushDestructor(MirBlockId, MirInstructionId, size_t, llvm::Value *);
   // aux: for a payload node, the address of two words naming the enum's
   // address and byte size, so the host can check the variant an address

@@ -39,11 +39,15 @@ with tempfile.TemporaryDirectory(prefix="gti-package-cli-") as directory:
     def preview(*args):
         return subprocess.run([str(GTI),"publish",*args],cwd=package,env=env,
                               input="n\n",capture_output=True,text=True,timeout=30)
-    for flags,visibility in [([], "private"),(["--public"],"public")]:
+    for flags,visibility in [([], "public"),(["--private"],"private"),(["--public"],"public")]:
         candidate=preview("--publisher","acme",*flags,"--dry-run")
         assert candidate.returncode==0, candidate.stderr
         assert "acme/local-package@1.2.3 ("+visibility+")" in candidate.stdout
         assert "src/unit.gti" in candidate.stdout and "untracked.txt" not in candidate.stdout
+    for flags in [("--private","--public"),("--public","--private")]:
+        conflict=preview("--publisher","acme",*flags,"--dry-run")
+        assert conflict.returncode and "cannot be combined" in conflict.stderr
+    assert preview("--registry","official","--private","--dry-run").returncode
     cancelled=preview("--publisher","acme")
     assert cancelled.returncode and "Nothing uploaded" in cancelled.stderr
     for args in [("--publisher","../other"),("--name","acme/wrong"),

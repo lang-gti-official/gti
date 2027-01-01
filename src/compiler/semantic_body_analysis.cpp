@@ -819,6 +819,9 @@ auto SemanticVisitor::Impl::analyzeFunctionInstance(
     concreteFunction.returnBorrowAccess = AccessMode::ReadOnly;
     concreteFunction.returnBorrowPlace.reset();
   }
+  if (concreteFunction.declaration)
+    concreteFunction.referenceResultSuppliers = referenceResultSuppliers(
+        *concreteFunction.declaration, concreteFunction);
   if (const FunctionDecl *syntax = concreteFunction.bodyDeclaration())
     if (auto complete = signatureCompleteReturnBorrow(
             concreteFunction, syntax->receiverMutability(), concreteOwner)) {
@@ -5323,6 +5326,14 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
       .rawProgramStorage = saveRawProgramStorage(),
       .measureTopLevelStatements = measureTopLevelStatements,
       .onDemandBodyAnalysis = onDemandBodyAnalysis,
+      .macroExpansionDepth = macroExpansionDepth,
+      .macroExpandedBodies = macroExpandedBodies,
+      .macroOutermostInvocation = macroOutermostInvocation,
+      .macroLimitReported = macroLimitReported,
+      .macroActiveBodies = std::move(macroActiveBodies),
+      .proceduralActive = std::move(proceduralActive),
+      .proceduralWork = std::move(proceduralWork),
+      .proceduralSyntaxBudget = std::move(proceduralSyntaxBudget),
       .constexprForFrames = std::move(constexprForFrames),
       .constexprForExpandedBodies = constexprForExpandedBodies};
   // The clean state a declaration-level body starts from; keep in step with
@@ -5377,6 +5388,14 @@ auto SemanticVisitor::Impl::captureBodyLocalState() -> BodyLocalState {
   currentProgramEffectOwner = {};
   valueFlow.rawPointerLoops = {};
   measureTopLevelStatements = false;
+  macroExpansionDepth = 0;
+  macroExpandedBodies = 0;
+  macroOutermostInvocation.reset();
+  macroLimitReported = false;
+  macroActiveBodies.clear();
+  proceduralActive.clear();
+  proceduralWork.reset();
+  proceduralSyntaxBudget.reset();
   constexprForFrames.clear();
   constexprForExpandedBodies = 0;
   return state;
@@ -5436,6 +5455,14 @@ auto SemanticVisitor::Impl::restoreBodyLocalState(BodyLocalState state)
   restoreRawProgramStorage(std::move(state.rawProgramStorage));
   measureTopLevelStatements = state.measureTopLevelStatements;
   onDemandBodyAnalysis = state.onDemandBodyAnalysis;
+  macroExpansionDepth = state.macroExpansionDepth;
+  macroExpandedBodies = state.macroExpandedBodies;
+  macroOutermostInvocation = std::move(state.macroOutermostInvocation);
+  macroLimitReported = state.macroLimitReported;
+  macroActiveBodies = std::move(state.macroActiveBodies);
+  proceduralActive = std::move(state.proceduralActive);
+  proceduralWork = std::move(state.proceduralWork);
+  proceduralSyntaxBudget = std::move(state.proceduralSyntaxBudget);
   constexprForFrames = std::move(state.constexprForFrames);
   constexprForExpandedBodies = state.constexprForExpandedBodies;
 }
@@ -16714,6 +16741,8 @@ auto SemanticVisitor::Impl::evaluateConstexprConstruction(
                             "Generated constant construction requires an "
                             "available verified MIR field schedule.");
   }
+  if (!resolved.designatedArguments.empty())
+    return evaluateConstexprDesignated(source, resolved, callSite, context);
   noteConstexprAvailabilityObserved();
   if (declaration == nullptr || !declaration->isConstexpr() ||
       !constexprConstructorsAnalyzed.contains(declaration)) {
@@ -16972,6 +17001,89 @@ auto SemanticVisitor::Impl::evaluateConstexprConstruction(
                    callSite, ConstantEvaluationFailure::UnsupportedExpression,
                    "A statement-owned immediate constructor requires MIR "
                    "execution.");
+}
+
+// Designated construction stores one selected input in each field. Its
+// generated constructor runs no other code, so the object is built directly.
+auto SemanticVisitor::Impl::evaluateConstexprDesignated(
+    const Expr *source, const ResolvedConstructionInfo &resolved,
+    const Token &callSite, ConstexprInterpreter &context)
+    -> ConstexprEvaluation {
+  const auto *initializer =
+      source ? exprAs<DirectInitializer>(source) : nullptr;
+  const SemanticType type = constexprType(resolved.constructedType, context);
+  const ClassInfo *owner =
+      type.kind == SemanticType::Class ? classInfo(type) : nullptr;
+  const auto &inputs = resolved.designatedArguments;
+  if (owner != nullptr && owner->storedReference) {
+    // A reference field keeps its referent's identity, not a copied value.
+    context.expressionNeedsMir = true;
+    return constexprFailure(
+        callSite, ConstantEvaluationFailure::UnsupportedExpression,
+        "Binding a reference field needs verified constexpr execution.");
+  }
+  if (initializer == nullptr || owner == nullptr ||
+      !isSupportedConstexprType(type) || inputs.size() != owner->fields.size())
+    return constexprFailure(callSite,
+                            ConstantEvaluationFailure::UnsupportedType,
+                            "Designated construction does not produce a "
+                            "supported structural aggregate.");
+
+  ConstantAggregate aggregate{.kind = ConstantAggregateKind::Object,
+                              .identity = type.classId,
+                              .exactType =
+                                  std::make_shared<const SemanticType>(type)};
+  aggregate.fields.resize(inputs.size());
+  const GenericSubstitution substitution = classSubstitution(type);
+  // Written inputs run in source order; an empty order is declaration order.
+  const auto order = resolved.designatedEvaluationOrder(*initializer);
+  for (std::size_t step = 0; step < inputs.size(); ++step) {
+    const std::size_t index = order.empty() ? step : order[step];
+    const VariableDecl *field = owner->fields[index].declaration;
+    const BindingInfo *binding =
+        field ? semanticModel.findBinding(*field) : nullptr;
+    if (inputs[index] == nullptr || binding == nullptr || binding->symbol == 0)
+      return constexprFailure(
+          callSite, ConstantEvaluationFailure::UnsupportedExpression,
+          "Designated construction is not available for a constant until the "
+          "struct's definition is complete.");
+    const bool declarationDefault = inputs[index] == field->initializer().get();
+    if (declarationDefault && !owner->genericParameters.empty()) {
+      // An omitted field's default is analyzed once for the open struct. Its
+      // facts for these arguments exist only in the lowered instance.
+      context.expressionNeedsMir = true;
+      return constexprFailure(
+          callSite, ConstantEvaluationFailure::UnsupportedExpression,
+          "A generic field default needs verified constexpr execution.");
+    }
+    // Written inputs nest only as deep as the source. A default can construct
+    // its own struct again, so entering one counts as a call.
+    if (declarationDefault &&
+        context.callDepth >= compileLimits.constexprDepth) {
+      recordLimitExhaustion(context, &CompileLimits::constexprDepth);
+      return constexprFailure(
+          callSite, ConstantEvaluationFailure::ResourceLimit,
+          "The constexpr call depth exceeded the compiler limit of " +
+              std::to_string(compileLimits.constexprDepth) + ".");
+    }
+    context.callDepth += declarationDefault ? 1 : 0;
+    ConstexprEvaluation value =
+        evaluateConstexprExpression(*inputs[index], context);
+    context.callDepth -= declarationDefault ? 1 : 0;
+    if (!value)
+      return value;
+    const auto &member = owner->members.at(field->name().lexeme);
+    ConstantEvaluation converted = convertConstantToType(
+        *value.value, substituteType(member.symbol.type, substitution));
+    if (!converted)
+      return constexprFailure(expressionToken(*inputs[index]),
+                              converted.failure);
+    aggregate.fields[index] = {.symbol = binding->symbol,
+                               .value = *converted.value};
+  }
+  return constexprSuccess(
+      *source, ConstantValue{makeConstantAggregate(std::move(aggregate))},
+      context);
 }
 
 auto SemanticVisitor::Impl::evaluateConstexprExpression(

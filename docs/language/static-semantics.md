@@ -796,6 +796,9 @@ accepted, while transferring a named move-only value requires `std::move`.
 Nonliteral numeric values require the exact field type in this initial slice;
 use an explicit numeric conversion when the types differ. Integer literals
 retain the usual representable-value initialization rules.
+Designated construction is a constant expression when its written inputs and
+the defaults of its omitted fields are, and every field has a supported
+constexpr value type. The struct needs no `constexpr` constructor.
 Written inputs evaluate left to right. Omitted defaults keep their declaration
 slots in the evaluation sequence. For example, given fields x, y, z, writing
 z then x evaluates z, the default for y, then x. The resulting fields retain
@@ -890,7 +893,8 @@ initialization guard.
 Execution-profile selection adds one declaration-wide process-storage rule.
 In the concurrent profile, every namespace global and non-generic class static
 field with process-wide (not `thread_local`) storage must be an immutable binding whose concrete resolved type is
-share-capable. The rule applies equally through aliases, concrete generic
+share-capable, or a `constexpr` value that holds
+[constant text](ownership-and-lifetimes.md). The rule applies equally through aliases, concrete generic
 instances, internal linkage, raw-pointer or borrowed-state carriers, declared
 cleanup, and nominal capability policy. The default single-threaded profile
 continues to permit ordinary mutable globals. An immutable value with a
@@ -1840,6 +1844,11 @@ see [native C interoperation](native-c-interop.md#passive-native-records).
 `GTI-S2066` owns ordinary union declaration-shape failures, while
 the ordinary unsafe diagnostic owns safe member access.
 
+All members of one union are the same memory for borrow checking, also inside
+`unsafe`. While a borrow of one member is live, writing or mutably borrowing
+another member, or a part of one, is `GTI-S2017`. Fields inside the same member
+remain disjoint, as do members of two different unions.
+
 The declaration spellings `enum Name` and `enum class Name` have identical
 meaning. Both declare scoped nominal enums; neither injects enumerators into
 the enclosing namespace or permits implicit conversion to integers.
@@ -2516,7 +2525,8 @@ C++ backend is not an authority for whether an expression is constant.
 
 The evaluator accepts fixed-width integer, `float`, `double`, `bool`, `char`,
 `std::string_view`, and `nullptr_t` literals; exact scoped-enum constants;
-concrete fixed arrays; structural class and struct values; layout-query
+concrete fixed arrays; structural class and struct values, including designated
+construction; layout-query
 constants; earlier constexpr bindings; grouping; supported scalar unary,
 binary, comparison, and short-circuit logical operations; lazy conditional
 expressions; read-only field and fixed-array indexing; literal-backed

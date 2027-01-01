@@ -1,0 +1,61 @@
+// A borrow of one union member conflicts with a write of another one.
+//@ check-fail
+union Number {
+  mut int whole;
+  mut uint32_t bits;
+};
+void set(mut uint32_t& bits) { bits = 7u32; }
+int assigned() {
+  mut Number number{};
+  unsafe {
+    int& whole = number.whole;
+    number.bits = 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int compound() {
+  mut Number number{};
+  unsafe {
+    int& whole = number.whole;
+    number.bits += 2u32; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int incremented() {
+  mut Number number{};
+  unsafe {
+    int& whole = number.whole;
+    number.bits++; //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int passed() {
+  mut Number number{};
+  unsafe {
+    int& whole = number.whole;
+    set(number.bits); //~ ERROR GTI-S2017
+    return whole;
+  }
+}
+int in_loop(int count) {
+  mut Number number{};
+  unsafe {
+    int& whole = number.whole;
+    mut int index = 0;
+    while (index < count) {
+      number.bits = 2u32; //~ ERROR GTI-S2017
+      index = index + 1;
+    }
+    return whole;
+  }
+}
+int in_branch(bool change) {
+  mut Number number{};
+  unsafe {
+    int& whole = number.whole;
+    if (change) {
+      number.bits = 2u32; //~ ERROR GTI-S2017
+    }
+    return whole;
+  }
+}

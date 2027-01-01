@@ -113,6 +113,33 @@ GTI_UNIT_TEST(edit_comparison_canonical_mir) {
   {
     using driver::detail::canonicalMirText;
     PersistentInstanceIdentities part, whole;
+    part.functions = {"first"};
+    whole.functions = {"second", "first"};
+    const auto item = [](int id) {
+      return "type(28;class=0;enum=0;parameter=0;native-c=0;function=" +
+             std::to_string(id) + ";lambda=0)";
+    };
+    // The same declaration may index an unrelated row or no row at all.
+    // Conversely, different declarations must not collapse to the same row.
+    if (canonicalMirText(item(1), part) != canonicalMirText(item(1), whole) ||
+        canonicalMirText(item(2), part) != canonicalMirText(item(2), whole) ||
+        canonicalMirText(item(1), part) == canonicalMirText(item(2), whole) ||
+        canonicalMirText("signature(parameters=[];function=1)", part) !=
+            canonicalMirText("signature(parameters=[];function=2)", whole) ||
+        canonicalMirText("call function=1", part) ==
+            canonicalMirText("call function=1", whole)) {
+      std::cerr << "function declaration confused with an instance\n";
+      return 1;
+    }
+    const std::string cleanup = "step(polymorphic-cleanup=0;field=17;base=-)";
+    if (canonicalMirText("binding=17 " + cleanup, part) !=
+            canonicalMirText("binding=42 " + cleanup, whole) ||
+        canonicalMirText(cleanup, part) ==
+            canonicalMirText("step(polymorphic-cleanup=0;field=18;base=-)",
+                             whole)) {
+      std::cerr << "cleanup field confused with a local binding\n";
+      return 1;
+    }
     part.classes = {"Base", "Other"};
     whole.classes = {"Other", "Base"};
     // A base class is an instance, which each program numbers.
