@@ -1,4 +1,4 @@
-// Protocol concepts: rejected with GTI-S2085.
+// Protocol concepts: a field of a by-value parameter cannot be returned.
 class Reading {
 public:
   int& external;
