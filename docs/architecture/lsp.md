@@ -1470,6 +1470,16 @@ variable. Neovim sends its configured `settings.gti.profile` after startup;
 `:GTIProfile <name>` changes it for servers attached to the current buffer,
 `:GTIProfile!` resets it, and `:GTIProfile`/`:GTIInfo` report the requested choice.
 
+For experimental RFC 0022 projects, select a preset with
+`initializationOptions.environment` or send the full configuration
+`{"gti":{"profile":"dev","environment":"desktop"}}` through
+`workspace/didChangeConfiguration`. The preset selects one target even when
+several targets share a source root. A null or absent environment returns to
+source-based target inference. Switching presets invalidates diagnostics and
+completion snapshots. Hover includes applicable role names. Definition follows
+a reference to the active declaration and a restricted declaration name to
+its annotation. Target identity is independent of conditional flags.
+
 The configuration includes the effective profile name, optimization level,
 debug information setting, test target status, and package and selected-profile
 defines. An ambiguous target defaults to a false `build.test` condition. Driver facts

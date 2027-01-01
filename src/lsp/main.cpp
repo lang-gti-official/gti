@@ -1798,6 +1798,7 @@ struct AnalysisRequest {
   SteadyClock::time_point scheduledAt{};
   std::uint64_t includeDiscoveryGeneration = 0;
   std::optional<std::string> projectProfile;
+  std::optional<std::string> projectEnvironment;
   std::shared_ptr<const AnalysisInputs> inputs;
   // Set when a newer edit supersedes this analysis while it runs; the
   // frontend then stops at its next safe point and nothing is published.
@@ -1817,6 +1818,7 @@ struct CompletionRequest {
   std::uint64_t generation = 0;
   std::size_t byteOffset = 0;
   std::optional<std::string> projectProfile;
+  std::optional<std::string> projectEnvironment;
   std::unordered_map<std::string, std::string> sourceOverrides;
   std::unordered_map<std::string, std::uint64_t> documentGenerations;
   lang::lsp::FrontendSourceSnapshot frontendSources;
@@ -1993,6 +1995,7 @@ savedModuleHeaderDigest(const std::filesystem::path &path) {
 ProjectAnalysisInputs resolveProjectAnalysisInputs(
     const std::filesystem::path &entryPath,
     const std::optional<std::string> &requestedProfile,
+    const std::optional<std::string> &requestedEnvironment,
     std::optional<lang::ExecutionProfile> executionProfileOverride,
     std::optional<lang::RawPointerAuditMode> rawPointerAuditOverride,
     std::optional<std::size_t> errorLimitOverride) {
@@ -2008,8 +2011,9 @@ ProjectAnalysisInputs resolveProjectAnalysisInputs(
 
   if (errorLimitOverride)
     result.compileLimits.errorLimit = *errorLimitOverride;
-  lang::driver::ProjectFactsResult project =
-      lang::driver::resolveProjectFacts(entryPath.parent_path());
+  lang::driver::ProjectFactsResult project = lang::driver::resolveProjectFacts(
+      entryPath.parent_path(), std::nullopt, {},
+      {.environment = requestedEnvironment}, entryPath);
   if (!project.succeeded()) {
     if (project.status != lang::driver::ProjectFactsStatus::DiscoveryFailure) {
       result.sources = std::move(project.sources);
@@ -2046,7 +2050,11 @@ ProjectAnalysisInputs resolveProjectAnalysisInputs(
     result.diagnostics.push_back(std::move(diagnostic));
     return result;
   }
-  const auto *projectTarget = facts.targetForSource(entryPath);
+  const auto *projectTarget =
+      facts.selectedTargetName() ? facts.findTarget(*facts.selectedTargetName())
+                                 : facts.targetForSource(entryPath);
+  if (projectTarget)
+    result.program.environment = projectTarget->environment;
   const std::optional<lang::driver::AnalysisConfiguration>
       projectConfiguration = facts.analysisConfiguration(
           profileName, host, lang::driver::RuntimeProfile::Hosted,
@@ -2272,7 +2280,8 @@ private:
     if (const JsonValue *options = member(params, "initializationOptions")) {
       progressiveOpenDiagnostics =
           boolMember(options, "openFileDiagnostics", false);
-      updateProjectProfile(member(options, "profile"));
+      updateProjectSelection(member(options, "profile"),
+                             member(options, "environment"));
     }
     markdownHover = supportsHoverFormat(params, "markdown");
     markdownCompletionDocumentation =
@@ -2771,7 +2780,7 @@ private:
       reportConfigurationError("GTI settings must be an object.");
       return;
     }
-    updateProjectProfile(member(gti, "profile"));
+    updateProjectSelection(member(gti, "profile"), member(gti, "environment"));
   }
 
   void reportConfigurationError(std::string message) {
@@ -2781,7 +2790,18 @@ private:
         {"params", JsonObject{{"type", 1}, {"message", std::move(message)}}}});
   }
 
-  void updateProjectProfile(const JsonValue *value) {
+  void updateProjectSelection(const JsonValue *value,
+                              const JsonValue *environment) {
+    std::optional<std::string> preset;
+    if (environment && environment->kind() != JsonValue::Null) {
+      const auto name = environment->getAsString();
+      if (!name || !lang::driver::isPortableProjectName(*name)) {
+        reportConfigurationError(
+            "gti.environment must be a preset name or null.");
+        return;
+      }
+      preset = name->str();
+    }
     std::optional<std::string> selected;
     if (value != nullptr && value->kind() != JsonValue::Null) {
       const auto name = value->getAsString();
@@ -2797,10 +2817,11 @@ private:
     std::vector<AnalysisRequest> requests;
     {
       const std::lock_guard lock(stateMutex);
-      if (selected == projectProfile) {
+      if (selected == projectProfile && preset == projectEnvironment) {
         return;
       }
       projectProfile = std::move(selected);
+      projectEnvironment = std::move(preset);
       invalidateProjectSnapshotsLocked(requests);
     }
     rejectPendingSemanticRequests(requests, -32801, "Content modified");
@@ -2917,8 +2938,38 @@ private:
     }
     const lang::SourceUnitId sourceUnit =
         snapshot.frontend->sourceGraph.sourceUnitForPath(snapshot.rootPath);
-    const std::optional<lang::HoverInfo> info = lang::LanguageQueries().hover(
-        *snapshot.frontend, sourceUnit, *byteOffset);
+    auto info = lang::LanguageQueries().hover(*snapshot.frontend, sourceUnit,
+                                              *byteOffset);
+    const auto &graph = snapshot.frontend->sourceGraph;
+    const auto location =
+        graph.selectedEnvironment().empty()
+            ? std::nullopt
+            : lang::LanguageQueries().definition(*snapshot.frontend, sourceUnit,
+                                                 *byteOffset);
+    const auto *unit = graph.findUnit(
+        location ? graph.sourceUnitForPath(location->target.source)
+                 : sourceUnit);
+    if (unit) {
+      for (const auto &decl : unit->environmentDeclarations) {
+        if (decl.roles.empty() || decl.restriction.source.empty())
+          continue;
+        const auto offset = location ? location->target.start : *byteOffset;
+        if (offset < decl.declaration.start || offset >= decl.declaration.end)
+          continue;
+        if (!info && !location)
+          info = lang::HoverInfo{.range = decl.declaration,
+                                 .signature = decl.signature};
+        if (info) {
+          std::string note = "Environment";
+          for (const auto &role : decl.roles)
+            note += " " + role;
+          if (!decl.available)
+            note += " (inactive)";
+          info->notes.push_back(std::move(note));
+        }
+        break;
+      }
+    }
     if (!info) {
       sendJson(response(id, nullptr));
       return;
@@ -3072,9 +3123,20 @@ private:
     }
     const lang::SourceUnitId sourceUnit =
         snapshot.frontend->sourceGraph.sourceUnitForPath(snapshot.rootPath);
-    const std::optional<lang::DefinitionInfo> info =
-        lang::LanguageQueries().definition(*snapshot.frontend, sourceUnit,
-                                           *byteOffset);
+    auto info = lang::LanguageQueries().definition(*snapshot.frontend,
+                                                   sourceUnit, *byteOffset);
+    if (const auto *unit =
+            snapshot.frontend->sourceGraph.findUnit(sourceUnit)) {
+      for (const auto &decl : unit->environmentDeclarations) {
+        if (!decl.roles.empty() && !decl.restriction.source.empty() &&
+            *byteOffset >= decl.declaration.start &&
+            *byteOffset < decl.declaration.end) {
+          info = lang::DefinitionInfo{.origin = decl.declaration,
+                                      .target = decl.restriction};
+          break;
+        }
+      }
+    }
     if (!info) {
       sendJson(response(id, nullptr));
       return;
@@ -3531,6 +3593,7 @@ private:
         request.source = document->second;
         request.generation = generation->second;
         request.projectProfile = projectProfile;
+        request.projectEnvironment = projectEnvironment;
         request.snippetSupport = completionSnippets;
         request.markdownDocumentation = markdownCompletionDocumentation;
         request.frontendSources = frontendSnapshots.capture();
@@ -3786,6 +3849,7 @@ private:
     frontendOptions.analyzeRecoveredSourceGraph = true;
     frontendOptions.requireEntryPoint = project.requireEntryPoint;
     frontendOptions.program = project.program;
+    frontendOptions.environment = project.program.environment;
     frontendOptions.synthesizeTestEntry = false;
     // Editor snapshots run the compiler through MIR, the single owner of
     // body-local borrow and lifetime checking, so the editor publishes the
@@ -4159,6 +4223,7 @@ private:
     }
     request.includeDiscoveryGeneration = includeDiscoveryGeneration;
     request.projectProfile = projectProfile;
+    request.projectEnvironment = projectEnvironment;
     return request;
   }
 
@@ -4509,8 +4574,8 @@ private:
           } else {
             ProjectAnalysisInputs project = resolveProjectAnalysisInputs(
                 request.entryPath, request.projectProfile,
-                executionProfileOverride, rawPointerAuditOverride,
-                errorLimitOverride);
+                request.projectEnvironment, executionProfileOverride,
+                rawPointerAuditOverride, errorLimitOverride);
             if (project.configurationValid) {
               completion = lang::LanguageQueries().complete(
                   {.entryPath = request.entryPath,
@@ -4523,6 +4588,7 @@ private:
                        project.configuration.configurationFlags(),
                    .declaredConfigurationFlags =
                        project.configuration.declaredConfigurationFlags(),
+                   .environment = project.program.environment,
                    // Completion is latency-critical and offers no diagnostics;
                    // the audit is background work (see `runAuditWorker`).
                    .rawPointerAudit = lang::RawPointerAuditMode::Off,
@@ -5006,8 +5072,9 @@ private:
         if (const std::optional<std::filesystem::path> path =
                 filePathFromUri(request.uri)) {
           project = resolveProjectAnalysisInputs(
-              *path, request.projectProfile, executionProfileOverride,
-              rawPointerAuditOverride, errorLimitOverride);
+              *path, request.projectProfile, request.projectEnvironment,
+              executionProfileOverride, rawPointerAuditOverride,
+              errorLimitOverride);
         }
         // A change during project resolution can already have replaced
         // this open. Do not load its obsolete imports and parse the root.
@@ -5955,8 +6022,9 @@ private:
         if (const std::optional<std::filesystem::path> path =
                 filePathFromUri(request.uri)) {
           project = resolveProjectAnalysisInputs(
-              *path, request.projectProfile, executionProfileOverride,
-              rawPointerAuditOverride, errorLimitOverride);
+              *path, request.projectProfile, request.projectEnvironment,
+              executionProfileOverride, rawPointerAuditOverride,
+              errorLimitOverride);
         }
         guarded = runIsolatedAnalysis(request, project);
       } catch (const std::exception &error) {
@@ -6817,6 +6885,7 @@ private:
   std::optional<std::size_t> errorLimitOverride;
   // Protected by stateMutex; workers consume only their captured request value.
   std::optional<std::string> projectProfile;
+  std::optional<std::string> projectEnvironment;
   std::optional<std::filesystem::path> frontendTracePath;
   const std::chrono::steady_clock::time_point serverStart =
       std::chrono::steady_clock::now();
