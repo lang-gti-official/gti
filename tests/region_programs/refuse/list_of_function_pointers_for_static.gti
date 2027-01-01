@@ -1,5 +1,6 @@
 // The second one keeps what it gets for the whole program.
 //! outlives this function
+//! native
 import std.functional;
 import std.memory;
 import std.string;

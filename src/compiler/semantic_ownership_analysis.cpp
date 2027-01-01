@@ -4011,10 +4011,13 @@ auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
       !resolved->borrowFields.empty())
     return false;
   // A function whose text borrows from no input returns static text, or that of
-  // a thread-local variable. Only the lifetime check tells them apart.
+  // a thread-local variable. Only the lifetime check tells them apart. A
+  // consuming method can return the text that its object held.
   if (resolved->borrowOrigin == BorrowOriginKind::None)
     return nativeConstants() && resolved->declaration != nullptr &&
-           !resolved->declaration->hasCLinkage();
+           !resolved->declaration->hasCLinkage() &&
+           resolved->declaration->receiverMutability() !=
+               ReceiverMutability::Consuming;
   if (resolved->borrowOrigin != BorrowOriginKind::Argument)
     return false;
   const auto suppliers = resolved->borrowArguments.empty()

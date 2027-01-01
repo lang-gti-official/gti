@@ -3002,13 +3002,18 @@ mirFieldTypeThroughBases(const MirProgram &program,
             published->kind == MirLoanKind::CallResult &&
             published->source == receiverPlace->id &&
             published->storedDependency != 0;
-        // A consuming method can hand out what the temporary holds, as
+        // A consuming method can hand out text that the temporary holds, as
         // `optional<string_view>::value() &&` does, and no loan here names the
-        // owner of that text. The lifetime check follows it by its type.
+        // owner of that text. The lifetime check follows it by its type, and
+        // judges in the method whether the text can outlive the temporary.
         const bool consumedContents =
             program.requiresNativeBorrowProof() && functionTarget != nullptr &&
-            mutableInput && borrowedCarrier && ownedResult &&
-            functionTarget->receiverMutability == ReceiverMutability::Consuming;
+            mutableInput &&
+            functionTarget->receiverMutability ==
+                ReceiverMutability::Consuming &&
+            (ownedResult ||
+             functionTarget->returnType.kind == SemanticType::StringView ||
+             functionTarget->returnType.kind == SemanticType::CString);
         // Dispatch is exactly the target's own: a virtual member keeps its
         // dynamic dispatch and failure contract over the borrowed temporary,
         // and a non-virtual member is never dispatched through the table.
@@ -3026,7 +3031,7 @@ mirFieldTypeThroughBases(const MirProgram &program,
             (!readObservation && !mutableObservation && !ownedResult &&
              !externalConsumingReference && !argumentTextPublication &&
              !classRegionRelay && !opaqueRelay && !ownerTextRelay &&
-             !taskObservation && !viewObservation) ||
+             !taskObservation && !viewObservation && !consumedContents) ||
             (borrowedCarrier && !mutableObservation &&
              !externalConsumingReference && !textFieldRelay &&
              !classRegionRelay && !opaqueRelay && !ownerTextRelay &&

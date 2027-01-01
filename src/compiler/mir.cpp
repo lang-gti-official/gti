@@ -13092,7 +13092,14 @@ namespace {
       definition->callInputRole == MirCallInputRole::Receiver &&
       definition->callInputKind == HirCallInputKind::MutableTemporaryBorrow) {
     const MirPlace *place = body.findPlace(definition->operands.front().place);
-    if (place != nullptr && place->traits.containsBorrowedState) {
+    // An input that lends nothing has no loan. Its own shape allows that only
+    // for the lifetime check.
+    const bool unloaned =
+        place != nullptr && !definition->loan &&
+        mirUnloanedCarrier(body, *place,
+                           findMirTemporaryMaterialization(
+                               body, *place, definition->hirValue));
+    if (place != nullptr && place->traits.containsBorrowedState && !unloaned) {
       const auto carrier = findMirTemporaryCarrierDependency(body, *place);
       const auto *shell = body.findLoan(definition->loan.value_or(0));
       // The consuming invocation aliases the fresh materialization, never
@@ -17983,7 +17990,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
               : findMirTemporaryMaterialization(body, *place, input.hirValue);
       const MirValue *source = materialization.value;
       const MirInstruction *producer = materialization.producer;
-      if (input.info.traits.containsBorrowedState) {
+      const bool unloaned = native && !input.loan && place != nullptr &&
+                            mirUnloanedCarrier(body, *place, materialization);
+      if (input.info.traits.containsBorrowedState && !unloaned) {
         const auto carrier =
             place == nullptr ? MirTemporaryCarrierDependency{}
                              : findMirTemporaryCarrierDependency(body, *place);
@@ -18384,8 +18393,9 @@ verifyMirBodyImpl(const MirBody &body, std::size_t owner,
           (instruction.destination.has_value() !=
            instruction.preparedParameterDrop.has_value()) ||
           instruction.receiver ||
-          instruction.loan.has_value() !=
-              (temporaryArgument || temporaryCarrierReceiver) ||
+          (instruction.loan.has_value() !=
+               (temporaryArgument || temporaryCarrierReceiver) &&
+           !(native && temporaryCarrierReceiver)) ||
           instruction.functionTarget || instruction.constructorTarget ||
           instruction.lambdaTarget || instruction.fullExpressionEnd != 0 ||
           instruction.cleanupBoundaryEnd != 0 ||
