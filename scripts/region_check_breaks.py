@@ -345,7 +345,7 @@ brk('what only the lowered body shows is not looked at', WRITTEN, 'if (value.sou
 brk('a place in another block is not looked for', CHECK, 'return sourceBeside(body, block.id, written);', 'return BROKEN ? std::nullopt : sourceBeside(body, block.id, written);')
 brk('a temporary ends nowhere', BODY,
     '        if (end.expression == expression) {', '        if (!BROKEN && end.expression == expression) {')
-brk('the text of the checked program is always kept', CHECK, '    if (keepsText)\n', '    if (keepsText || BROKEN)\n')
+brk('the text of the checked program is always kept', CHECK, '      return checkedMirWanted;\n', '      return checkedMirWanted || BROKEN;\n')
 
 # --- what a suggested name must keep
 brk('suggestion: a new name forgets what the result held', CHECK, '    if (renamed.empty())', '    if (BROKEN || renamed.empty())')
