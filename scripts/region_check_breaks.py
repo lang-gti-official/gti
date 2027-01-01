@@ -38,7 +38,8 @@ COVERAGE = {'an alias in an `#if` is overlooked',
             'the type of an object ties a result to the arguments',
             'a variable that a body reads is taken for a type',
             'a defaulted object is free of a callable',
-            'a C callback has to serve a result that borrows from nothing'}
+            'a C callback has to serve a result that borrows from nothing',
+            'a closure that another one captures keeps its pack together'}
 known = {}  # name -> why no test can catch it yet
 pairs = []  # (name, name, case), see region_scheme_breaks.py
 
@@ -1610,6 +1611,9 @@ brk('written: a value argument is read as a type', SCHEMES,
     'if (argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value &&', 'if ((BROKEN || argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value) &&')
 brk('written: a value parameter hides the default of a type', WRITTEN,
     'return bool(parameter.pack);', 'return bool(parameter.pack) || (BROKEN && parameter.valueType);')
+brk('a closure that another one captures keeps its pack together', SCHEMES,
+    '    spreadPacks(region.arguments[index], type.arguments[index]);\n',
+    '    if (!BROKEN)\n      spreadPacks(region.arguments[index], type.arguments[index]);\n')
 
 # The table of these names is kept from one constant to the next.
 brk('written: a kept table forgets which variables it has', WRITTEN,

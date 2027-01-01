@@ -1,0 +1,36 @@
+// A closure inside another may capture an object with a borrow that the outer
+// one captured, by value and by reference, and a closure that has a borrow.
+//! native
+class View<lifetime a> {
+public:
+  int&<a> n;
+  View(int&<a> n) : n(n) {}
+};
+int by_value() {
+  int k = 1;
+  View<_> y{k};
+  auto outer = [y]() {
+    auto inner = [y]() { return y.n; };
+    return inner();
+  };
+  return outer();
+}
+int by_reference() {
+  int k = 2;
+  View<_> y{k};
+  auto outer = [y]() {
+    auto inner = [&y]() { return y.n; };
+    return inner();
+  };
+  return outer();
+}
+int of_a_closure() {
+  int k = 3;
+  auto read = [&k](int more) -> int { return k + more; };
+  auto outer = [read](int more) -> int {
+    auto inner = [read](int last) -> int { return read(last); };
+    return inner(more);
+  };
+  return outer(1);
+}
+int main() { return by_value() + by_reference() + of_a_closure() - 7; }
