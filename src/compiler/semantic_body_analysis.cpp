@@ -954,6 +954,8 @@ auto SemanticVisitor::Impl::analyzeDestructorInstance(
   }
 
   prepareInstanceAnalysis();
+  instanceAnalysisActive = true;
+  instanceBaseModel = &scope.baseModel;
   if (!prepareClassInstanceContext(classId, classTypeArguments,
                                    classValueArguments)) {
     return scope.finish();
@@ -962,6 +964,8 @@ auto SemanticVisitor::Impl::analyzeDestructorInstance(
       classId, classTypeArguments, classValueArguments);
   beginAssertionTracking();
   lifecycle->declaredDestructor->declaration->accept(*this);
+  validateDefaultArgumentCycles(false);
+  semanticModel.finalizeCallableArguments();
   endAssertionTracking(ownerRejected);
   finishClassInstanceContext();
   return scope.finish();
@@ -982,6 +986,8 @@ auto SemanticVisitor::Impl::analyzeClassFieldInitializers(
   }
 
   prepareInstanceAnalysis();
+  instanceAnalysisActive = true;
+  instanceBaseModel = &scope.baseModel;
   if (!prepareClassInstanceContext(classId, classTypeArguments,
                                    classValueArguments)) {
     return scope.finish();
@@ -1095,6 +1101,8 @@ auto SemanticVisitor::Impl::analyzeClassFieldInitializers(
       field.declaration->accept(*this);
     }
   }
+  validateDefaultArgumentCycles(false);
+  semanticModel.finalizeCallableArguments();
   endAssertionTracking(false);
   finishClassInstanceContext();
   return scope.finish();

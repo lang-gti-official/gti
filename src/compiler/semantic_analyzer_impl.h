@@ -9237,7 +9237,7 @@ private:
     const SemanticModel *instanceBaseModel = nullptr;
     // The detached canonical model of the open InstanceAnalysisScope, for
     // every kind of concrete reanalysis. instanceBaseModel publishes the
-    // same model to function and constructor bodies only.
+    // same model once the instance's own context is prepared.
     const SemanticModel *reanalysisBase = nullptr;
     // The instance whose reanalysis is running, owned by its scope.
     const InstanceAnalysisKey *reanalysisKey = nullptr;
