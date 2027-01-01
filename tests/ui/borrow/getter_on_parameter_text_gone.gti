@@ -57,7 +57,7 @@ int nested(mut Outer outer) {
 }
 int by_reference(mut Keep& keep) {
   std::string owner{"abc"};
-  keep.set(owner.view());  //~ ERROR GTI-S2017
+  keep.set(owner.view());  //~ ERROR GTI-S2045
   return size(keep.get());
 }
 
