@@ -451,6 +451,7 @@ question and were not tried like this.
 | `frontend.cpp` | `verifyLowering` | 4 | New: judges the program and reports the errors. It looks at the whole program, and not at a part that is lowered first | accepted programs | New | every program in `refuse` |
 | `frontend.cpp` | `verifyLowering` | 1 | New: refuses a build that also has an observer, which could change what was judged | accepted programs | New, without the setting | none found |
 | `frontend.cpp` | `retainNativeRegionProof` | 5 | New: verifies the final pair and issues the proof | accepted programs | New, without the setting | `native_verification_context` |
+| `frontend.cpp` | `judgeWithImports` | 6 | New: judges an open file once more with the bodies of its imports if they decide its errors. The rules of its lowering and the hints of its errors are those of `verifyLowering` | errors in an editor | New, without the setting | `region_imported_bodies_and_the_proof` |
 | `frontend.cpp` | `checkEdit` | 1 | Old: an edit of one body is judged by itself. New: the full analysis has to answer | only a cache | New, until the check can judge one body of an open document. The editor is slower until then | `tests/lsp/diagnostics/edited_body_lifetime_check.jsonl` |
 
 Some questions could go before the old checker does. For the rows in
