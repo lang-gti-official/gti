@@ -1761,8 +1761,18 @@
    "report": "#1573"
   },
   {
+   "name": "i1573_swapped_enum_alias_ok",
+   "got": "reject",
+   "report": "#1573"
+  },
+  {
    "name": "i1573_swapped_enum_alias_of_parameter",
    "got": "accept",
+   "report": "#1573"
+  },
+  {
+   "name": "i1573_swapped_enum_alias_of_parameter_ok",
+   "got": "reject",
    "report": "#1573"
   },
   {
