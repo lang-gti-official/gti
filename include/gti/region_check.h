@@ -275,6 +275,9 @@ struct RegionCheckReport {
   std::vector<std::string> uninstantiated;
   // False when the program was rejected before it had MIR.
   bool hasMir = false;
+  // With `RegionProgram::Part`: how often a body was judged without code that
+  // the rest of the program can have. The judgment is final if this is zero.
+  std::size_t openQuestions = 0;
   // All of the check, its shared tables included.
   double microseconds = 0;
   std::map<std::pair<MirBodyKind, std::size_t>, RegionClassQueries>
@@ -287,17 +290,23 @@ struct RegionCheckObservation {
   std::string mir;
 };
 
-[[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
-                                             const MirProgram &mir,
-                                             RegionSchemeProvider &schemes,
-                                             bool digests = false,
-                                             bool programFollows = false);
+// What is judged. A program is judged with all bodies of its libraries, and
+// knows the code that a callback, a virtual call or a destructor runs.
+enum class RegionProgram {
+  Whole,
+  // A library that GTI programs use. A conflict with nothing but code that the
+  // program chooses is left to it, and counted in `leftToProgram`.
+  Library,
+  // Some files of the program are not lowered, as in an editor. The same, and
+  // `openQuestions` also counts what else those files could change.
+  Part
+};
 
-// With `programFollows`, this is a library that GTI programs use. A program is
-// judged with all bodies of its libraries, and knows the code that a callback,
-// a virtual call or a destructor runs. A conflict with nothing but such code is
-// then left to it, and counted in `leftToProgram`.
-//
+[[nodiscard]] RegionCheckReport
+checkRegions(const HirProgram &hir, const MirProgram &mir,
+             RegionSchemeProvider &schemes, bool digests = false,
+             RegionProgram judged = RegionProgram::Whole);
+
 // A declaration location shared by the diagnostic and comparison paths.
 [[nodiscard]] std::optional<SourceSpan>
 regionDeclaration(const HirProgram &hir, MirBodyAddress address);

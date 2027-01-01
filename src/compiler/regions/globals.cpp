@@ -1048,14 +1048,14 @@ bool ClosedCalls::stopsAt(const MirConstructorInstance &callee) const {
 }
 
 ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program,
-                         bool staged)
+                         bool staged, bool part)
     : program(program), staged(staged) {
   const auto omitted = [](const auto &instances) {
     return std::ranges::any_of(instances,
                                [](const auto &one) { return one.bodyOmitted; });
   };
   const auto &assumed = program.assumedPointerTargets();
-  complete = program.hostedStartupPlan().has_value() &&
+  complete = !part && program.hostedStartupPlan().has_value() &&
              program.incompleteBodies().empty() && assumed.empty() &&
              assumed.recorded.empty() && !omitted(hir.functionInstances()) &&
              !omitted(hir.constructorInstances()) &&

@@ -100,8 +100,9 @@ public:
   // `staged` says that the program is one of a constant. A record of a function
   // or constructor whose body it does not have then says that a call of it
   // never returns.
+  // `part` says that files of the program are not lowered.
   ClosedCalls(const HirProgram &hir, const MirProgram &program,
-              bool staged = false);
+              bool staged = false, bool part = false);
   [[nodiscard]] bool stopsAt(const MirFunctionInstance &callee) const;
   [[nodiscard]] bool stopsAt(const MirConstructorInstance &callee) const;
   // False if another compilation can add an override, take the address of a

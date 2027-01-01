@@ -2747,6 +2747,7 @@ bool TypeTable::fixes(std::size_t carrier) {
       found = found || kinds[region - 1] != SlotKind::Value;
   });
   report = outer;
+  belowAnswers += result.below && !found;
   if (trackClasses && (result.incomplete || !result.queries.empty()))
     lookups.emplace(carrier, std::move(result));
   fixing.emplace(carrier, found);
@@ -2837,6 +2838,7 @@ void TypeTable::findFixed(const Typed &value, bool base,
 void TypeTable::findFixedBelow(const Typed &value, std::vector<Typed> &met,
                                Lookup &result,
                                const std::function<void(Region)> &mark) {
+  result.below = true;
   // open() established this exact instance. Record even a negative lookup.
   auto *implementations =
       trackClasses ? &result.queries[program.findClassByType(value.type)->id]

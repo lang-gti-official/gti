@@ -6567,6 +6567,8 @@ private:
         {"semanticLateDemandMicroseconds",
          static_cast<std::int64_t>(metrics.semanticLateDemandMicroseconds)},
         {"hirMicroseconds", static_cast<std::int64_t>(metrics.hirMicroseconds)},
+        {"importedBodyPasses",
+         static_cast<std::int64_t>(metrics.importedBodyPasses)},
         {"hirBodyReuses", static_cast<std::int64_t>(metrics.hirBodyReuses)},
         {"hirFunctionInstances",
          static_cast<std::int64_t>(metrics.hirFunctionInstances)},
@@ -6720,6 +6722,8 @@ private:
         record["mirVerified"] = analysis->frontend->mirValid;
         record["frontendDiagnosticCount"] =
             static_cast<std::int64_t>(analysis->frontend->diagnostics.size());
+        record["leftToBuild"] =
+            static_cast<std::int64_t>(analysis->frontend->leftToBuild);
       }
     }
     if (retainedFrontends) {

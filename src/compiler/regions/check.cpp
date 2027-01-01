@@ -139,10 +139,11 @@ public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes, bool digests,
                const NativeConstantCoverage *constantCoverage = nullptr,
-               bool programFollows = false, bool staged = false)
+               RegionProgram judged = RegionProgram::Whole, bool staged = false)
       : hir(hir), program(program), schemes(schemes), digests(digests),
-        constantCoverage(constantCoverage), programFollows(programFollows),
-        closedCalls(hir, program, staged), types(program, schemes, digests),
+        constantCoverage(constantCoverage), judged(judged),
+        closedCalls(hir, program, staged, judged == RegionProgram::Part),
+        types(program, schemes, digests),
         writtenTypes(schemes.declarations(), hir, program.target()) {
     types.staged = staged;
     for (const MirBodyAddress &address : program.incompleteBodies())
@@ -238,6 +239,8 @@ public:
         if (const auto found = globalRows.find(key); found != globalRows.end())
           report.row.globals = found->second;
       }
+    if (judged == RegionProgram::Part)
+      result.openQuestions = openQuestions();
     for (const Key &key : listed) {
       blameCallable(reports.at(key));
       result.bodies.push_back(std::move(reports.at(key)));
@@ -261,7 +264,7 @@ private:
   RegionSchemeProvider &schemes;
   const bool digests;
   const NativeConstantCoverage *constantCoverage;
-  const bool programFollows;
+  const RegionProgram judged;
   const ClosedCalls closedCalls;
   TypeTable types;
   InferredTable inferred;
@@ -632,6 +635,28 @@ private:
     }
   }
   std::set<Key> acceptedTwice;
+
+  // How often files that are not here could change an answer. They can have
+  // code that a call runs without naming it, an override that asks its callers
+  // for something, and a class behind an owner of its base.
+  std::size_t openQuestions() {
+    std::size_t open = types.answeredByDerived();
+    for (const auto &[key, report] : reports)
+      open += report.leftToProgram;
+    for (const MirBodyAddress &address : enumerateMirBodyAddresses(program))
+      if (const MirBody *body = findMirBody(program, address))
+        for (const MirBlock &block : body->blocks)
+          for (const MirInstruction &one : block.instructions) {
+            if (one.tombstone || one.dispatch == CallDispatch::Static ||
+                !one.functionTarget)
+              continue;
+            const SignatureShape *const shape =
+                methodShape({MirBodyKind::Function, *one.functionTarget});
+            if (!shape || shape->mayBeDoubted())
+              ++open;
+          }
+    return open;
+  }
 
   // Whoever calls the method that this one overrides is asked for its needs.
   bool askedOfBases(const Key &key, const InferredRelations &needs) {
@@ -1654,7 +1679,8 @@ private:
 
     for (const Conflict &conflict : solution.conflicts) {
       const FlowOrigin &access = generated.accesses[conflict.access];
-      if (programFollows && access.what == codeChosenElsewhere) {
+      if (judged != RegionProgram::Whole &&
+          access.what == codeChosenElsewhere) {
         ++report.leftToProgram;
         continue;
       }
@@ -3414,10 +3440,10 @@ private:
 
 RegionCheckReport checkRegions(const HirProgram &hir, const MirProgram &mir,
                                RegionSchemeProvider &schemes, bool digests,
-                               bool programFollows) {
+                               RegionProgram judged) {
   const auto start = Clock::now();
   RegionCheckReport report =
-      ProgramCheck(hir, mir, schemes, digests, nullptr, programFollows).run();
+      ProgramCheck(hir, mir, schemes, digests, nullptr, judged).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
@@ -3427,8 +3453,9 @@ RegionCheckReport regions::checkStaged(const HirProgram &hir,
                                        const MirProgram &mir,
                                        RegionSchemeProvider &schemes) {
   const auto start = Clock::now();
-  RegionCheckReport report =
-      ProgramCheck(hir, mir, schemes, false, nullptr, false, true).run();
+  RegionCheckReport report = ProgramCheck(hir, mir, schemes, false, nullptr,
+                                          RegionProgram::Whole, true)
+                                 .run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
@@ -3436,10 +3463,10 @@ RegionCheckReport regions::checkStaged(const HirProgram &hir,
 
 RegionCheckReport checkRegionsWithConstantCoverage(
     const HirProgram &hir, const MirProgram &mir, RegionSchemeProvider &schemes,
-    const NativeConstantCoverage *coverage, bool programFollows) {
+    const NativeConstantCoverage *coverage, RegionProgram judged) {
   const auto start = Clock::now();
   RegionCheckReport report =
-      ProgramCheck(hir, mir, schemes, false, coverage, programFollows).run();
+      ProgramCheck(hir, mir, schemes, false, coverage, judged).run();
   report.hasMir = true;
   report.microseconds = since(start);
   return report;
