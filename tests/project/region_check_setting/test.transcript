@@ -47,6 +47,14 @@ env GTI_NATIVE_BORROW_CHECK=on
 $ gti main.gti --emit-mir -o out.mir
 ? 64
 stderr: gti: unknown value 'on' of GTI_NATIVE_BORROW_CHECK; use 1 for the lifetime check of RFC 0021 or 0 for the earlier borrow checker
+env GTI_NATIVE_BORROW_CHECK=off
+$ gti main.gti --emit-mir -o out.mir
+? 64
+stderr: gti: unknown value 'off' of GTI_NATIVE_BORROW_CHECK
+env GTI_NATIVE_BORROW_CHECK=2
+$ gti main.gti --emit-mir -o out.mir
+? 64
+stderr: gti: unknown value '2' of GTI_NATIVE_BORROW_CHECK
 env GTI_NATIVE_BORROW_CHECK=
 $ gti main.gti --emit-mir -o out.mir
 ? 64
