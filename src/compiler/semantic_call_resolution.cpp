@@ -1053,6 +1053,7 @@ auto SemanticVisitor::Impl::analyzeLambdaCall(
       recordAsyncLambdaCall(call, calleeType, lambda->returnBorrowAccess,
                             resolved);
     semanticModel.recordLambdaCall(call, std::move(resolved));
+    recordComparisonCallSuppliers(call);
   }
   currentType =
       valid ? callExpressionType(lambda->returnType) : SemanticType::Unknown;
@@ -5954,11 +5955,12 @@ auto SemanticVisitor::Impl::consumingResultCarriesBorrow(
 
 auto SemanticVisitor::Impl::reportConsumingBorrowedResult(
     const CallableCandidate &function, const Token &paren) -> void {
-  report(paren,
-         "A consuming method cannot return a reference or tracked borrowed "
-         "state; this call returns '" +
-             typeSpelling(function.returnType) + "'.",
-         "GTI-S2022");
+  reportBorrowConstraint(
+      paren,
+      "A consuming method cannot return a reference or tracked borrowed "
+      "state; this call returns '" +
+          typeSpelling(function.returnType) + "'.",
+      "GTI-S2022");
 }
 
 auto SemanticVisitor::Impl::validateSelectedFunction(
@@ -7893,6 +7895,9 @@ auto SemanticVisitor::Impl::resolveOperator(
     semanticModel.recordProjectionOperator(site, std::move(resolved));
   } else {
     semanticModel.recordOperator(site, std::move(resolved));
+    if (kind == OverloadedOperator::Call)
+      if (const auto *call = exprAs<Call>(&site))
+        recordComparisonCallSuppliers(*call);
   }
   return selected;
 }
@@ -9063,6 +9068,7 @@ auto SemanticVisitor::Impl::recordResolvedCall(
     }
   }
   recordSelectedCallOccurrence(call, std::move(resolved));
+  recordComparisonCallSuppliers(call);
 }
 
 auto SemanticVisitor::Impl::callExpressionType(const SemanticType &returnType)

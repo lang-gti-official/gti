@@ -19,6 +19,7 @@
 #include "gti/test_case.h"
 #include "gti/work_census.h"
 #include "semantic_body_context.h"
+#include "semantic_comparison_suppliers.h"
 #include "semantic_declaration_index.h"
 #include "semantic_diagnostics.h"
 #include "semantic_overload_set.h"
@@ -395,6 +396,11 @@ public:
   // Whether specializedLambdaCalls is filled.
   bool recordsLambdaSchemes = false;
   bool recordsProjectedStores = false;
+  bool recordsComparisonSuppliers = false;
+  void setComparisonSupplierRecording(bool record) {
+    recordsComparisonSuppliers = record;
+    comparisonCallSuppliers.clear();
+  }
   void setProjectedStoreRecording(bool record) {
     recordsProjectedStores = record;
     semanticModel.projectedStores_.rows.clear();
@@ -1076,7 +1082,9 @@ public:
                                                   const FunctionInfo &info);
   ApplicationBodyRequest *applicationBodies = nullptr;
   bool analyzeApplicationReturn(const FunctionDecl &stmt);
-  void analyzeFunctionBody(const FunctionDecl &stmt,
+  // True only when a primary source body completed without deferred flow
+  // or a missing structural prerequisite. This is not a borrow verdict.
+  bool analyzeFunctionBody(const FunctionDecl &stmt,
                            const FunctionInfo *functionInfo,
                            bool declarationErrors,
                            bool constexprDeclarationValid,
@@ -2839,12 +2847,14 @@ private:
   // The caller still enforces ordinary child-loan escape and availability.
   [[nodiscard]] std::optional<FunctionBorrowDependencySummary>
   normalizedCompleteReturnBorrow(const FunctionInfo &function,
-                                 const SemanticBorrowDependencySet &complete);
+                                 const SemanticBorrowDependencySet &complete,
+                                 DiagnosticContinuation *refusal = nullptr);
   [[nodiscard]] std::optional<FunctionBorrowDependencySummary>
   normalizedCompleteBorrow(const FunctionInfo &function,
                            std::span<const Parameter> parameters,
                            ReceiverMutability receiverMutability,
-                           const SemanticBorrowDependencySet &complete);
+                           const SemanticBorrowDependencySet &complete,
+                           DiagnosticContinuation *refusal = nullptr);
   void recordCompleteConstructorBorrow(const ConstructorDecl &constructor);
   std::optional<FunctionBorrowDependencySummary>
   completeConstructorBorrow(const ResolvedConstructionInfo &construction,
@@ -3829,6 +3839,17 @@ private:
   // Constructors GTI-S2045 rejects for not binding a borrowed field from an
   // exact parameter; their field initializers are not checked again.
   std::unordered_set<const ConstructorDecl *> unboundBorrowConstructors;
+  // A nested carrier can also be constructed in place. Remember the
+  // declaration refusal until this exact initializer has been resolved.
+  struct NestedCarrierRefusal {
+    const VariableDecl *field;
+    std::size_t index;
+    Diagnostic original;
+  };
+  std::unordered_map<const ConstructorDecl *, NestedCarrierRefusal>
+      nestedCarrierRefusals;
+  std::unordered_map<const VariableDecl *, NestedCarrierRefusal>
+      arrayFieldRefusals;
   // The lambda a call invokes: written in place, or through a local in scope.
   const Lambda *calledLambda(const Call &call);
   // A result in a region the class stores is supplied by the references the
@@ -3986,8 +4007,9 @@ private:
   // Whether the selected callable of this call (a lambda value or function
   // item) publishes a result-origin contract its reference result relays.
   [[nodiscard]] bool callableResultOriginContract(const Call &call) const;
-  void reportMissingFunctionReturnBorrowSummary(const FunctionDecl &function,
-                                                const FunctionInfo &info);
+  void reportMissingFunctionReturnBorrowSummary(
+      const FunctionDecl &function, const FunctionInfo &info,
+      const BlockStmt *analyzedBody = nullptr);
 
   [[nodiscard]] AccessMode borrowAccess(const SemanticType &type) const;
 
@@ -4416,6 +4438,18 @@ private:
   };
   [[nodiscard]] std::optional<ReturnBorrowContract>
   currentReturnBorrowContract() const;
+  [[nodiscard]] bool comparisonStorageInventory(const BindingInfo *binding,
+                                                const SemanticType &type);
+
+  // Replay only direct typed source identities. This is comparison evidence,
+  // not a replacement for the lambda's caller contract or complete MIR proof.
+  [[nodiscard]] bool
+  lambdaComparisonReturnBindings(const Lambda &lambda,
+                                 const SemanticType &result,
+                                 std::span<const SemanticType> parameters,
+                                 std::span<const LambdaCaptureInfo> captures,
+                                 ProgramEffectOwner sourceOwner) const;
+
   struct LambdaReturnContext {
     const Lambda *declaration = nullptr;
     BorrowOriginKind origin = BorrowOriginKind::None;
@@ -4427,6 +4461,9 @@ private:
     bool capturedText = false;
     // The body moves out of an owned capture, so it can run only once.
     bool consumesCapture = false;
+    // Exact producer receipts. A changed/removed diagnostic cannot acquire
+    // evidence accidentally through a recycled vector position.
+    std::vector<std::pair<std::size_t, Diagnostic>> comparisonRefusals;
   };
   // Set while a lambda body is analyzed, even when the lambda returns an
   // owned value, so returns inside it never read the enclosing function.
@@ -5123,6 +5160,19 @@ private:
   [[nodiscard]] static std::optional<SemanticCallGeometry>
   callArgumentGeometry(const Call &call);
 
+  // Only final owning call producers issue these comparison-only receipts.
+  // Reanalysis of a call replaces or erases the old receipt.
+  std::unordered_map<const Call *, detail::ComparisonCallSuppliers>
+      comparisonCallSuppliers;
+  [[nodiscard]] std::optional<detail::ComparisonCallSuppliers>
+  comparisonCallSupplierSelection(const Call &call) const;
+  [[nodiscard]] bool comparisonCallTargetInProgress(
+      const detail::ComparisonCallSuppliers &selection) const;
+  void recordComparisonCallSuppliers(const Call &call);
+  [[nodiscard]] bool
+  comparisonCallHasSuppliers(const Call &call,
+                             const SemanticType &returnType) const;
+
   void recordProceduralUse(const Token &site);
   void recordSelectedCallOccurrence(const Call &call,
                                     ResolvedCallInfo resolved);
@@ -5505,11 +5555,12 @@ private:
   [[nodiscard]] std::optional<GenericParameterId>
   activeTypePackIdentity(const TypeRef &type) const;
 
-  void validateReferencePlacement(const TypeRef &type, bool allowTopLevel,
-                                  std::string_view context,
-                                  bool allowRvalueReference = false,
-                                  bool typeMetadata = false,
-                                  bool contractedReferenceResult = false);
+  enum class ReferencePlacement { Other, InstanceField, ConstructorParameter };
+  void validateReferencePlacement(
+      const TypeRef &type, bool allowTopLevel, std::string_view context,
+      bool allowRvalueReference = false, bool typeMetadata = false,
+      bool contractedReferenceResult = false,
+      ReferencePlacement placement = ReferencePlacement::Other);
 
   void validateReferenceReferent(const SemanticType &type, const Token &site);
 
@@ -8028,6 +8079,10 @@ private:
 
   void report(const Token &token, std::string message,
               std::string code = "GTI-S2000");
+  // Only post-resolution constraints: this diagnostic must not replace a
+  // missing type, adaptation, selected declaration or dependency mapping.
+  void reportBorrowConstraint(const Token &token, std::string message,
+                              std::string code);
 
   void requireUnsafe(const Expr &expression, UnsafeOperationKind operation,
                      const Token &token, std::string_view description);

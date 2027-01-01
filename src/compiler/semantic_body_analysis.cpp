@@ -572,7 +572,19 @@ auto SemanticVisitor::Impl::check(const Expr &expr) -> bool {
 }
 
 auto SemanticVisitor::Impl::settleOmittedRefusals() -> void {
-  if (hadError()) {
+  // An unexpanded macro remains structurally incomplete even if its only
+  // explanatory error may later be removed for borrow comparison. Only a
+  // retained structural error may stand in for the native refusal.
+  const bool structurallyExplained =
+      !recordsComparisonSuppliers
+          ? hadError()
+          : std::ranges::any_of(diagnostics, [](const Diagnostic &diagnostic) {
+              return !diagnostic.omittedRefusal &&
+                     diagnostic.severity == DiagnosticSeverity::Error &&
+                     diagnostic.continuation ==
+                         DiagnosticContinuation::RequiresStructure;
+            });
+  if (structurallyExplained) {
     std::erase_if(diagnostics, std::mem_fn(&Diagnostic::omittedRefusal));
     return;
   }
@@ -2455,25 +2467,17 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
       validateOwningPayloadEnumByValueBoundary(
           parameterType, parameter.type.name.last(), "constructor parameter",
           directOwningPayloadTransport);
-      validateReferencePlacement(parameter.type, true, "constructor parameter",
-                                 constructorInfo != nullptr &&
-                                     constructorInfo->kind ==
-                                         ConstructorKind::Move,
-                                 false);
+      validateReferencePlacement(
+          parameter.type, true, "constructor parameter",
+          constructorInfo != nullptr &&
+              constructorInfo->kind == ConstructorKind::Move,
+          false, false, ReferencePlacement::ConstructorParameter);
     }
     const bool trustedGuardSpecialMember =
         isDefaultLibraryMutexGuardCarrier(owner) &&
         constructorInfo != nullptr &&
         (constructorInfo->kind == ConstructorKind::Copy ||
          constructorInfo->kind == ConstructorKind::Move);
-    if (!checked && nestsBorrowedState(parameterType) &&
-        !trustedGuardSpecialMember &&
-        !isBorrowedCarrierReference(parameterType)) {
-      report(parameter.sourceAnchor(),
-             "Constructor parameters cannot nest borrowed state in the "
-             "current lifetime model.",
-             "GTI-S2045");
-    }
     const SymbolId parameterSymbol =
         recordParameterBinding(parameter, parameterType);
     BindingInfo parameterInfo =
@@ -2486,6 +2490,18 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
     }
     parameterInfo.symbol = parameterSymbol;
     semanticModel.record(parameter, std::move(parameterInfo));
+    if (!checked && nestsBorrowedState(parameterType) &&
+        !trustedGuardSpecialMember &&
+        !isBorrowedCarrierReference(parameterType)) {
+      Diagnostic diagnostic = makeDiagnostic(
+          "GTI-S2045", DiagnosticPhase::Semantics, parameter.sourceAnchor(),
+          "Constructor parameters cannot nest borrowed state in the "
+          "current lifetime model.");
+      if (comparisonStorageInventory(semanticModel.findBinding(parameter),
+                                     parameterType))
+        diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+      diagnostics.push_back(std::move(diagnostic));
+    }
     if (parameterType == SemanticType::Void) {
       report(parameter.type.name.last(),
              "Constructor parameters cannot have type void.");
@@ -2862,6 +2878,124 @@ auto SemanticVisitor::Impl::visitConstructorDecl(const ConstructorDecl &stmt)
         else
           assignRawPointerFields(fieldPlace,
                                  initializer.arguments.front().get());
+      }
+      // Compare an in-place carrier only once its field, constructor and
+      // exact argument supplier exist. This does not fill in a missing
+      // borrowParameter on the enclosing constructor.
+      if (const auto found = nestedCarrierRefusals.find(&stmt);
+          found != nestedCarrierRefusals.end() && fieldSymbol &&
+          found->second.field == field && initializer.arguments.size() == 1 &&
+          found->second.index < diagnostics.size() &&
+          diagnostics[found->second.index] == found->second.original) {
+        const Expr *argument = initializer.arguments.front().get();
+        const auto *nested = semanticModel.findConstruction(*argument);
+        const auto *target =
+            nested && nested->declaration
+                ? semanticModel.findConstructor(*nested->declaration)
+                : nullptr;
+        // Compare against the declaration's instantiated formals, never a
+        // second copy of the selected parameterTypes. Reuse the substitutions
+        // that own constructor selection; pack expansion needs a separate
+        // canonical inventory and remains outside this single-supplier path.
+        std::optional<ConstructorInfo> canonicalTarget;
+        if (nested && target && !target->parameterPack &&
+            nested->constructedType.kind == SemanticType::Class &&
+            target->owner == nested->constructedType.classId) {
+          auto substitution = classSubstitution(nested->constructedType);
+          std::size_t typeIndex = 0;
+          std::size_t valueIndex = 0;
+          bool complete = true;
+          for (const auto &parameter : target->genericParameters) {
+            if (parameter.pack) {
+              complete = false;
+              break;
+            }
+            if (parameter.value) {
+              if (valueIndex == nested->valueArguments.size()) {
+                complete = false;
+                break;
+              }
+              substitution.values.insert_or_assign(
+                  parameter.id, nested->valueArguments[valueIndex++]);
+            } else {
+              if (typeIndex == nested->typeArguments.size()) {
+                complete = false;
+                break;
+              }
+              substitution.types.insert_or_assign(
+                  parameter.id, nested->typeArguments[typeIndex++]);
+            }
+          }
+          complete = complete && typeIndex == nested->typeArguments.size() &&
+                     valueIndex == nested->valueArguments.size();
+          if (complete) {
+            canonicalTarget = *target;
+            for (auto &parameter : canonicalTarget->parameterTypes) {
+              parameter = substituteType(parameter, substitution);
+              complete = complete && parameter != SemanticType::Unknown &&
+                         !containsOpenTypeParameter(parameter);
+            }
+            if (!complete)
+              canonicalTarget.reset();
+          }
+        }
+        if (nested && canonicalTarget && nested->constructedType == fieldType &&
+            detail::comparisonSingleConstructionSupplier(
+                *nested, *canonicalTarget,
+                nested->declaration == currentConstructorDeclaration)) {
+          const auto inputs = constructionArguments(argument, nested);
+          const auto *source = inputs.argument(nested->borrowArgument);
+          const auto *place = source && *source
+                                  ? semanticModel.findExpression(**source)
+                                  : nullptr;
+          const auto &parameter =
+              nested->parameterTypes[nested->borrowArgument];
+          bool complete = inputs.size() == nested->parameterTypes.size();
+          std::vector<const ExprPtr *> arguments;
+          for (std::size_t i = 0; complete && i < inputs.size(); ++i) {
+            const auto *input = inputs.argument(i);
+            const auto *typed = input && *input
+                                    ? semanticModel.findExpression(**input)
+                                    : nullptr;
+            complete = typed && typed->type != SemanticType::Unknown &&
+                       callArgumentMatches(nested->parameterTypes[i],
+                                           typed->type, *input);
+            arguments.push_back(input);
+          }
+          if (complete && (!nested->borrowFields.empty() ||
+                           nested->contextualBorrowDependencies)) {
+            // An attached contextual set is not itself a complete supplier
+            // proof. Replay the canonical constructor contract against every
+            // actual and require exactly the recorded set.
+            if (!target->completeBorrow) {
+              complete = false;
+            } else {
+              ResolvedCallInfo selected{.returnType = nested->constructedType,
+                                        .parameterTypes =
+                                            nested->parameterTypes};
+              bool noNormal = false;
+              const auto replay = instantiateCompleteBorrowArguments(
+                  selected, *target->completeBorrow, arguments, nullptr,
+                  &noNormal);
+              complete = replay && !noNormal;
+              if (complete && nested->contextualBorrowDependencies)
+                complete =
+                    replay->dependencies ==
+                        nested->contextualBorrowDependencies->dependencies &&
+                    replay->possibleAlternatives ==
+                        nested->contextualBorrowDependencies
+                            ->possibleAlternatives;
+            }
+          }
+          if (complete && place && place->category == ValueCategory::Place &&
+              parameter.kind == SemanticType::Reference &&
+              parameter.arguments.size() == 1 &&
+              parameter.arguments.front() == place->type &&
+              (parameter.referenceAccess != AccessMode::Mutable ||
+               place->access == AccessMode::Mutable))
+            diagnostics[found->second.index].continuation =
+                DiagnosticContinuation::BorrowConstraintOnly;
+        }
       }
       std::optional<std::size_t> ownedParameter;
       if (const ExprPtr *moved =
@@ -4333,6 +4467,13 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     return lifetime.classBinder ||
            lifetime.kind == ExplicitLifetimeResult::Kind::Static;
   };
+  std::vector<std::pair<std::size_t, Diagnostic>> consumptionRefusals;
+  const auto consumptionRefusal = [&](std::string message) {
+    const auto index = diagnostics.size();
+    report(stmt.name(), std::move(message), "GTI-S2022");
+    if (diagnostics.size() == index + 1)
+      consumptionRefusals.emplace_back(index, diagnostics.back());
+  };
   if (!checked && stmt.receiverMutability() == ReceiverMutability::Consuming &&
       !consumedStoredResult()) {
     const SemanticType result =
@@ -4346,11 +4487,10 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
           functionInfo->returnBorrowOrigin != BorrowOriginKind::None &&
           !receiverTextFieldResult(result, functionInfo->returnBorrowOrigin,
                                    functionInfo->returnBorrowFields)))) {
-      report(stmt.name(),
-             std::string("A consuming ") +
-                 (stmt.operatorName() ? "operator" : "method") +
-                 " cannot return a reference or tracked borrowed state.",
-             "GTI-S2022");
+      consumptionRefusal(
+          std::string("A consuming ") +
+          (stmt.operatorName() ? "operator" : "method") +
+          " cannot return a reference or tracked borrowed state.");
     }
   }
   // A consumed receiver's cleanup runs after its result is published. When
@@ -4373,14 +4513,13 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
               !field->type().referenceLifetime ||
               field->type().referenceLifetime->name.lexeme != lifetime.region)
             continue;
-          report(stmt.name(),
-                 "A consuming method of a class whose cleanup uses its "
-                 "stored references cannot return a borrow in region '" +
-                     lifetime.region +
-                     "': cleanup still holds the exclusive "
-                     "reference '" +
-                     field->name().lexeme + "' while the result is live.",
-                 "GTI-S2022");
+          consumptionRefusal(
+              "A consuming method of a class whose cleanup uses its "
+              "stored references cannot return a borrow in region '" +
+              lifetime.region +
+              "': cleanup still holds the exclusive "
+              "reference '" +
+              field->name().lexeme + "' while the result is live.");
           break;
         }
   if (!stmt.body() || !requirementsValid ||
@@ -4428,8 +4567,24 @@ auto SemanticVisitor::Impl::visitFunctionDecl(const FunctionDecl &stmt)
     endTypeParameterScope();
     return;
   }
-  analyzeFunctionBody(stmt, functionInfo, declarationErrors,
-                      constexprDeclarationValid, explainMissingReturnAfterBody);
+  const bool completed = analyzeFunctionBody(
+      stmt, functionInfo, declarationErrors, constexprDeclarationValid,
+      explainMissingReturnAfterBody);
+  // The consumed receiver and cleanup restrictions above describe the
+  // lifetime of a typed result. A declaration alone cannot witness the
+  // return path. Keep deferred and incomplete bodies structurally refused.
+  if (completed && !consumptionRefusals.empty() && !stmt.isMacro() &&
+      !stmt.operatorName()) {
+    const auto *resolved = semanticModel.findFunction(stmt);
+    if (resolved && resolved->bodyDeclaration() == &stmt &&
+        resolved->ownerClass &&
+        resolved->returnType.kind == SemanticType::Reference &&
+        !containsOpenTypeParameter(resolved->returnType))
+      for (const auto &[index, original] : consumptionRefusals)
+        if (index < diagnostics.size() && diagnostics[index] == original)
+          diagnostics[index].continuation =
+              DiagnosticContinuation::BorrowConstraintOnly;
+  }
   endRequirementScope();
   endTypeParameterScope();
 }
@@ -4887,7 +5042,7 @@ bool SemanticVisitor::Impl::analyzeApplicationReturn(const FunctionDecl &stmt) {
 auto SemanticVisitor::Impl::analyzeFunctionBody(
     const FunctionDecl &stmt, const FunctionInfo *functionInfo,
     bool declarationErrors, bool constexprDeclarationValid,
-    bool explainMissingReturnAfterBody, const BlockStmt *editedBody) -> void {
+    bool explainMissingReturnAfterBody, const BlockStmt *editedBody) -> bool {
   SyntaxTypeScope syntaxScope{allowProceduralSyntaxType,
                               allowProceduralSyntaxType};
   allowProceduralSyntaxType = stmt.isProceduralMacro() || stmt.isConstexpr();
@@ -5020,7 +5175,10 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     analyze(statements);
   }
   if (explainMissingReturnAfterBody && functionInfo != nullptr)
-    reportMissingFunctionReturnBorrowSummary(stmt, *functionInfo);
+    reportMissingFunctionReturnBorrowSummary(
+        stmt, *functionInfo,
+        bodyFlow.deferredGenericFlow || editedBody ? nullptr
+                                                   : stmt.body().get());
   const FlowSummary functionFlow = summarizeFlow(statements);
   const bool canFallThrough = functionFlow.canFallThrough;
   if (functionInfo != nullptr && functionInfo->neverReturns &&
@@ -5059,11 +5217,12 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
         !containsOpenTypeParameter(currentReturnType)) {
       const auto *checked = semanticModel.findFunction(stmt);
       if (!checked || !checked->completeReturnBorrow)
-        report(stmt.name(),
-               "A consuming reference result must preserve a complete checked "
-               "external dependency; the consumed receiver cannot own its "
-               "storage.",
-               "GTI-S2022");
+        reportBorrowConstraint(
+            stmt.name(),
+            "A consuming reference result must preserve a complete checked "
+            "external dependency; the consumed receiver cannot own its "
+            "storage.",
+            "GTI-S2022");
     }
   }
   endScope();
@@ -5077,6 +5236,17 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
   if (completesTrackedBody)
     requestSession.bodyContext->markAnalysed(
         stmt, stmt.isConstexpr() || stmt.isProceduralMacro());
+  // Read this body's state before restoring the enclosing flow. Entry
+  // registration alone does not prove that dependent branches were visited.
+  const bool completed =
+      !editedBody && !bucketForPreamble && !instanceAnalysisActive &&
+      !bodyFlow.deferredGenericFlow && functionInfo && !canFallThrough &&
+      bodyDiagnosticStart <= diagnostics.size() &&
+      std::ranges::none_of(std::span(diagnostics).subspan(bodyDiagnosticStart),
+                           [](const Diagnostic &d) {
+                             return d.severity == DiagnosticSeverity::Error &&
+                                    !permitsBorrowComparisonContinuation(d);
+                           });
   --functionDepth;
   currentReceiverMutability = enclosingReceiverMutability;
   loanFlow = std::move(enclosingLoanFlow);
@@ -5102,6 +5272,7 @@ auto SemanticVisitor::Impl::analyzeFunctionBody(
     diagnostics.resize(bodyDiagnosticStart);
     requestSession.preambleBodyOrder.push_back(&stmt);
   }
+  return completed;
 }
 
 // The reachable policy can also defer checked package definitions that
@@ -6826,10 +6997,11 @@ auto SemanticVisitor::Impl::visitReturnStmt(const ReturnStmt &stmt) -> void {
       use != requestSession.textDependentValues.end() &&
       !use->second.consumed && !use->second.relayed && !use->second.diagnosed &&
       !containsBorrowedState(currentReturnType)) {
-    report(use->second.location,
-           "The returned value holds a view whose owner is not covered by "
-           "the result lifetime.",
-           "GTI-S2017");
+    reportBorrowConstraint(
+        use->second.location,
+        "The returned value holds a view whose owner is not covered by "
+        "the result lifetime.",
+        "GTI-S2017");
     use->second.diagnosed = true;
   }
   const bool contextualInitialization =
@@ -8091,7 +8263,10 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
   validateReferencePlacement(
       stmt.type(), localReference || instanceField,
       localReference ? "local binding"
-                     : (instanceField ? "instance field" : "storage"));
+                     : (instanceField ? "instance field" : "storage"),
+      false, false, false,
+      instanceField ? ReferencePlacement::InstanceField
+                    : ReferencePlacement::Other);
   const SemanticType declaredType =
       typeOf(stmt.type(),
              stmt.isMutable() ? Mutability::Mutable : Mutability::Immutable);
@@ -8245,12 +8420,24 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
                        return diagnostic.code == "GTI-S2045" &&
                               diagnostic.primary == tokenSpan(stmt.name());
                      })) {
-      report(stmt.name(),
-             "Borrowed field state must use checked stored-reference paths "
-             "through ordinary nominal fields; fallible and other non-nominal "
-             "carriers cannot be stored as fields.",
-             "GTI-S2045");
+      Diagnostic diagnostic = makeDiagnostic(
+          "GTI-S2045", DiagnosticPhase::Semantics, stmt.name(),
+          "Borrowed field state must use checked stored-reference paths "
+          "through ordinary nominal fields; fallible and other non-nominal "
+          "carriers cannot be stored as fields.");
+      if (comparisonStorageInventory(semanticModel.findBinding(stmt),
+                                     declaredType))
+        diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+      diagnostics.push_back(std::move(diagnostic));
     }
+    if (const auto found = arrayFieldRefusals.find(&stmt);
+        found != arrayFieldRefusals.end() &&
+        found->second.index < diagnostics.size() &&
+        diagnostics[found->second.index] == found->second.original &&
+        comparisonStorageInventory(semanticModel.findBinding(stmt),
+                                   declaredType))
+      diagnostics[found->second.index].continuation =
+          DiagnosticContinuation::BorrowConstraintOnly;
   } else if (declaredType.kind == SemanticType::Reference && !initializer &&
              !instanceField) {
     report(stmt.name(), "Reference bindings require an initializer.",
@@ -8374,6 +8561,7 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
       diagnostic.hints.emplace_back(
           "Make the field an owning std::string, or initialize it with "
           "static text such as a string literal.");
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
       diagnostics.emplace_back(std::move(diagnostic));
     }
     BindingInfo updated = *semanticModel.findBinding(stmt);
@@ -9444,6 +9632,7 @@ auto SemanticVisitor::Impl::analyzeEmbedBytes(const Call &call,
 }
 
 auto SemanticVisitor::Impl::visitCallExpr(const Call &expr) -> void {
+  comparisonCallSuppliers.erase(&expr);
   // Once the call is analyzed, its arguments meet the regions its explicit
   // region arguments or its receiver's written element type give them.
   struct CallRegionCoercions {
@@ -13432,8 +13621,12 @@ auto SemanticVisitor::Impl::checkLambda(
     lambdaReturn.origin = borrow.origin;
     lambdaReturn.parameter = borrow.parameter;
     lambdaReturn.access = borrow.access;
-    if (borrow.origin == BorrowOriginKind::None && !lambdaReturn.deferred)
+    if (borrow.origin == BorrowOriginKind::None && !lambdaReturn.deferred) {
+      const auto index = diagnostics.size();
       reportMissingLambdaReturnBorrowSummary(expr, borrow.summary);
+      if (diagnostics.size() == index + 1)
+        lambdaReturn.comparisonRefusals.emplace_back(index, diagnostics[index]);
+    }
   }
   currentLambdaReturn = std::move(lambdaReturn);
   analyze(expr.body());
@@ -13468,6 +13661,22 @@ auto SemanticVisitor::Impl::checkLambda(
           "select between two lambdas.");
     }
     consumesCapture = declared;
+  }
+  // Keep the original diagnostic and analysis ordering. Only after this
+  // exact body's bindings exist may an unchanged producer receipt gain
+  // comparison evidence. Missing bindings leave its refusal untouched.
+  if (!bodyFlow.deferredGenericFlow &&
+      !currentLambdaReturn->comparisonRefusals.empty() &&
+      lambdaComparisonReturnBindings(expr, returnType, parameterTypes, captures,
+                                     enclosingEffectOwner)) {
+    for (const auto &[index, original] :
+         currentLambdaReturn->comparisonRefusals) {
+      if (index >= diagnostics.size() || diagnostics[index] != original)
+        continue;
+      Diagnostic proved = original;
+      proved.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+      diagnostics[index] = std::move(proved);
+    }
   }
   currentLambdaReturn = enclosingLambdaReturn;
   if (returnType != SemanticType::Void && returnType != SemanticType::Unknown &&

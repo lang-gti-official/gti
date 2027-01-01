@@ -143,6 +143,14 @@ or an error disqualifies the result. `second`, `beside-errors` and
 `past-refusals` can still print observations. Their comparison builds use a
 separate cache key and never publish rows from the diagnostic analysis.
 
+For `past-refusals`, the semantic check that emits a diagnostic must identify
+a resolved borrow constraint before analysis can continue past it. A diagnostic
+code alone cannot establish that the argument, binding or owner was resolved.
+Concrete generic instances follow the same rule. When an inspection omits an
+error, the entire report is marked `NOT JUDGED`. No body counts toward coverage
+or supplies a record, including callers of a function with no result contract.
+Ordinary builds retain the error.
+
 `records` also reports which derived class instances each callable
 lifetime check consulted. A lookup that found no implementations still
 counts. Each consumer records the lookup even when another body already

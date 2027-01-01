@@ -72,6 +72,10 @@ struct FixIt {
   friend bool operator==(const FixIt &, const FixIt &) = default;
 };
 
+// Producer evidence for diagnostic-only region comparison. This does not
+// authorize ordinary acceptance or stand in for HIR/MIR verification.
+enum class DiagnosticContinuation { RequiresStructure, BorrowConstraintOnly };
+
 struct Diagnostic {
   std::string code;
   DiagnosticPhase phase = DiagnosticPhase::Semantics;
@@ -98,9 +102,22 @@ struct Diagnostic {
   // It is a warning only while the analysis runs, so that it moves and leaves
   // with the list; settleOmittedRefusals then drops it or makes it the error.
   bool omittedRefusal = false;
+  // Default closed, including diagnostics reconstructed without this evidence.
+  DiagnosticContinuation continuation =
+      DiagnosticContinuation::RequiresStructure;
 
   friend bool operator==(const Diagnostic &, const Diagnostic &) = default;
 };
+
+// A caller's filter cannot override structural refusals. In particular, a
+// fallback for an unexpanded macro must survive even a catch-all callback.
+[[nodiscard]] inline bool
+permitsBorrowComparisonContinuation(const Diagnostic &diagnostic) {
+  return diagnostic.severity == DiagnosticSeverity::Error &&
+         diagnostic.phase == DiagnosticPhase::Semantics &&
+         diagnostic.continuation ==
+             DiagnosticContinuation::BorrowConstraintOnly;
+}
 
 [[nodiscard]] inline bool
 hasErrorDiagnostics(std::span<const Diagnostic> diagnostics) {

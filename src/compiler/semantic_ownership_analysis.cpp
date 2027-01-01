@@ -5868,21 +5868,29 @@ auto SemanticVisitor::Impl::completeBorrowQuery(
 }
 
 auto SemanticVisitor::Impl::normalizedCompleteReturnBorrow(
-    const FunctionInfo &function, const SemanticBorrowDependencySet &complete)
+    const FunctionInfo &function, const SemanticBorrowDependencySet &complete,
+    DiagnosticContinuation *refusal)
     -> std::optional<FunctionBorrowDependencySummary> {
+  if (refusal)
+    *refusal = DiagnosticContinuation::RequiresStructure;
   const auto *syntax = function.bodyDeclaration();
   if (!syntax || function.parameterPack ||
       syntax->parameters().size() != function.parameterTypes.size())
     return std::nullopt;
   return normalizedCompleteBorrow(function, syntax->parameters(),
-                                  syntax->receiverMutability(), complete);
+                                  syntax->receiverMutability(), complete,
+                                  refusal);
 }
 
 auto SemanticVisitor::Impl::normalizedCompleteBorrow(
     const FunctionInfo &function, std::span<const Parameter> parameters,
     ReceiverMutability receiverMutability,
-    const SemanticBorrowDependencySet &complete)
+    const SemanticBorrowDependencySet &complete,
+    DiagnosticContinuation *refusal)
     -> std::optional<FunctionBorrowDependencySummary> {
+  if (refusal)
+    *refusal = DiagnosticContinuation::RequiresStructure;
+  bool escapesLocalCleanup = false;
   if (parameters.size() != function.parameterTypes.size())
     return std::nullopt;
   const bool directReference =
@@ -6104,8 +6112,13 @@ auto SemanticVisitor::Impl::normalizedCompleteBorrow(
       pending.pop_back();
       if (!loan || !checked.insert(loan.get()).second)
         continue;
-      if (loan->lifecycleBound && !loan->entry)
-        return std::nullopt;
+      if (loan->lifecycleBound && !loan->entry) {
+        if (!refusal)
+          return std::nullopt;
+        // Keep checking every alternative and origin. Only a fully resolved
+        // result rejected solely for cleanup can be compared independently.
+        escapesLocalCleanup = true;
+      }
       pending.push_back(loan->parent);
       pending.push_back(loan->storedDependency);
       for (const auto &additional : loan->additionalDependencies)
@@ -6130,6 +6143,10 @@ auto SemanticVisitor::Impl::normalizedCompleteBorrow(
     if (std::find(summary.dependencies.begin(), summary.dependencies.end(),
                   normalized) == summary.dependencies.end())
       summary.dependencies.push_back(std::move(normalized));
+  }
+  if (escapesLocalCleanup) {
+    *refusal = DiagnosticContinuation::BorrowConstraintOnly;
+    return std::nullopt;
   }
   return summary;
 }
@@ -8318,6 +8335,240 @@ auto SemanticVisitor::Impl::resolveGenericReturnBorrowContract(
   }
 }
 
+auto SemanticVisitor::Impl::comparisonStorageInventory(
+    const BindingInfo *binding, const SemanticType &type) -> bool {
+  if (!binding || !binding->symbol || binding->type != type ||
+      binding->foreignStorage || binding->staticStorage ||
+      binding->threadLocal || binding->internalLinkage ||
+      !isConcreteExactSpecializationType(type))
+    return false;
+  const auto *record = semanticModel.database().findSymbol(binding->symbol);
+  if (!record || record->id != binding->symbol || record->type != type)
+    return false;
+  // Both complete queries are necessary, including an enum's empty variants.
+  // An empty path list alone is never evidence that an alternative is known.
+  // The fixed dimensions are homogeneous. Verify the full element
+  // inventory once without expanding the array or inventing field IDs.
+  const SemanticType *element = &type;
+  while (element->kind == SemanticType::Array) {
+    if (element->arguments.size() != 1 || !element->arrayLength ||
+        element->arrayLengthParameterId)
+      return false;
+    element = &element->arguments.front();
+  }
+  const auto paths = storedReferenceInventory(*element);
+  const auto alternatives = storedBorrowAlternativeInventory(*element);
+  if (!paths || !alternatives || paths->empty())
+    return false;
+  for (const auto &path : *paths) {
+    if (path.reference.kind != SemanticType::Reference ||
+        path.reference.arguments.size() != 1 ||
+        !isConcreteExactSpecializationType(path.reference) ||
+        path.reference.arguments.front().kind == SemanticType::Void ||
+        path.reference.arguments.front().kind == SemanticType::Reference)
+      return false;
+    const auto fields = storedFieldSymbols(*element, path.fields);
+    if (fields.size() != path.fields.size() ||
+        std::ranges::any_of(fields,
+                            [&](SymbolId id) {
+                              const auto *field =
+                                  semanticModel.database().findSymbol(id);
+                              return !id || !field || field->id != id;
+                            }) ||
+        !storedConditionSymbols(*element, path.conditions))
+      return false;
+  }
+  return true;
+}
+
+auto SemanticVisitor::Impl::lambdaComparisonReturnBindings(
+    const Lambda &lambda, const SemanticType &result,
+    std::span<const SemanticType> parameters,
+    std::span<const LambdaCaptureInfo> captures,
+    ProgramEffectOwner sourceOwner) const -> bool {
+  if (lambda.isAsync() || lambda.parameters().size() != parameters.size() ||
+      lambda.captures().size() != captures.size())
+    return false;
+  const bool reference = result.kind == SemanticType::Reference;
+  if ((!reference && result.kind != SemanticType::StringView &&
+       result.kind != SemanticType::CString) ||
+      (reference && result.arguments.size() != 1))
+    return false;
+  const auto &returned = reference ? result.arguments.front() : result;
+  if (!isConcreteExactSpecializationType(returned) ||
+      returned.kind == SemanticType::Void ||
+      returned.kind == SemanticType::Reference)
+    return false;
+  const auto unref = [](const SemanticType &type) -> const SemanticType & {
+    return type.kind == SemanticType::Reference && type.arguments.size() == 1
+               ? type.arguments.front()
+               : type;
+  };
+  struct Source {
+    SemanticType type;
+    AccessMode access;
+  };
+  std::unordered_map<SymbolId, Source> sources;
+  std::unordered_set<SymbolId> receiverCaptures;
+  const auto add = [&](SymbolId id, const SemanticType &type,
+                       AccessMode access) {
+    const auto *record = semanticModel.database().findSymbol(id);
+    if (!id || !record || record->id != id || record->type != type ||
+        !isConcreteExactSpecializationType(type) || record->threadLocal ||
+        record->internalLinkage)
+      return false;
+    return sources.emplace(id, Source{type, access}).second;
+  };
+  for (std::size_t index = 0; index < parameters.size(); ++index) {
+    const auto &parameter = lambda.parameters()[index];
+    const auto *binding = semanticModel.findBinding(parameter);
+    if (parameter.pack || !binding || binding->type != parameters[index] ||
+        binding->foreignStorage || binding->staticStorage ||
+        binding->threadLocal || binding->internalLinkage ||
+        !add(binding->symbol, binding->type, binding->access))
+      return false;
+  }
+  for (std::size_t index = 0; index < captures.size(); ++index) {
+    const auto &capture = captures[index];
+    if (!capture.initializer ||
+        capture.initializer != lambda.captures()[index].initializer.get() ||
+        !capture.bindingSymbol || capture.bindingSymbol == capture.sourceSymbol)
+      return false;
+    const Expr *sourceExpression = capture.initializer;
+    while (const auto *group = exprAs<Grouping>(sourceExpression))
+      sourceExpression = group->expression().get();
+    const auto *sourceVariable = exprAs<Variable>(sourceExpression);
+    const bool receiver = exprAs<This>(sourceExpression) != nullptr;
+    const auto *initializer =
+        semanticModel.findExpression(*capture.initializer);
+    if (!initializer || unref(initializer->type) != unref(capture.type))
+      return false;
+    if (receiver) {
+      // declareReceiverState deliberately has no source binding SymbolId.
+      // Its identity is the exact enclosing method plus the recorded receiver
+      // place; the environment binding remains an ordinary nonzero symbol.
+      const auto *function =
+          sourceOwner.kind == ProgramEffectOwnerKind::Function && sourceOwner.id
+              ? semanticModel.findFunction(sourceOwner.id)
+              : nullptr;
+      const auto *place = semanticModel.findPlace(*sourceExpression);
+      if (!function || function->id != sourceOwner.id ||
+          !currentFunctionDeclaration ||
+          function->bodyDeclaration() != currentFunctionDeclaration ||
+          function->staticMember || !currentClass ||
+          function->ownerClass != *currentClass ||
+          capture.capture.kind != TokenKind::THIS ||
+          !isBorrowingCapture(capture.mode) || capture.sourceSymbol != 0 ||
+          capture.type.kind != SemanticType::Reference ||
+          capture.type.arguments.size() != 1 ||
+          capture.type.arguments.front().kind != SemanticType::Class ||
+          capture.type.arguments.front().classId != *currentClass || !place ||
+          !place->domain.snapshot ||
+          place->domain.snapshot != semanticModel.placeSnapshot() ||
+          !place->receiver || place->root != 0 || !place->projections.empty())
+        return false;
+    } else {
+      // Zero here still means missing evidence: only the actual This case
+      // above has the compiler's anonymous receiver representation.
+      if (!capture.sourceSymbol || !sourceVariable ||
+          semanticModel.findResolvedSymbol(*sourceVariable) !=
+              capture.sourceSymbol)
+        return false;
+      const auto *source =
+          semanticModel.database().findSymbol(capture.sourceSymbol);
+      if (!source || source->id != capture.sourceSymbol ||
+          source->type.kind == SemanticType::Unknown ||
+          unref(source->type) != unref(capture.type))
+        return false;
+    }
+    const auto access = capture.type.kind == SemanticType::Reference
+                            ? capture.type.referenceAccess
+                        : lambda.captures()[index].mutKeyword.has_value()
+                            ? AccessMode::Mutable
+                            : AccessMode::ReadOnly;
+    if (!add(capture.bindingSymbol, capture.type, access))
+      return false;
+    if (receiver)
+      receiverCaptures.insert(capture.bindingSymbol);
+  }
+  std::vector<const ExprPtr *> returns;
+  std::vector<const VariableDecl *> locals;
+  for (const auto &statement : lambda.body())
+    collectBorrowReturnExpressions(statement.get(), returns, &locals);
+  for (const auto *local : locals) {
+    const auto *binding = semanticModel.findBinding(*local);
+    if (!binding || binding->foreignStorage || binding->staticStorage ||
+        binding->threadLocal || binding->internalLinkage ||
+        !add(binding->symbol, binding->type, binding->access))
+      return false;
+  }
+  if (returns.empty())
+    return false;
+  for (const auto *value : returns) {
+    const Expr *expression = value ? value->get() : nullptr;
+    while (const auto *group = exprAs<Grouping>(expression))
+      expression = group->expression().get();
+    const Source *source = nullptr;
+    SemanticType sourceType;
+    if (const auto *variable = exprAs<Variable>(expression)) {
+      const auto found =
+          sources.find(semanticModel.findResolvedSymbol(*variable));
+      if (found == sources.end())
+        return false;
+      source = &found->second;
+      sourceType = unref(source->type);
+    } else if (const auto *get = exprAs<Get>(expression)) {
+      // Only an exact recorded owned-field projection of the explicit this
+      // capture. No spelling fallback, raw dereference, operator or index.
+      if (get->access().kind != TokenKind::DOT || !get->object() ||
+          !exprAs<This>(get->object().get()) ||
+          semanticModel.findOperator(*get))
+        return false;
+      const auto *alias = semanticModel.findExpressionAlias(*get->object());
+      const auto *variable = exprAs<Variable>(alias);
+      if (!variable)
+        return false;
+      const auto id = semanticModel.findResolvedSymbol(*variable);
+      const auto found = sources.find(id);
+      const auto *root = semanticModel.findPlace(*variable);
+      const auto *place = semanticModel.findPlace(*get);
+      if (!receiverCaptures.contains(id) || found == sources.end() || !root ||
+          !place || !root->domain.snapshot ||
+          root->domain.snapshot != semanticModel.placeSnapshot() ||
+          root->receiver || root->root != id || !root->projections.empty() ||
+          place->domain != root->domain || place->receiver ||
+          place->root != id || place->projections.size() != 1 ||
+          place->projections.front().kind != PlaceProjectionKind::Field)
+        return false;
+      const auto *member = findMember(unref(found->second.type), get->name());
+      if (!member || member->symbol.staticMember ||
+          member->symbol.type.kind == SemanticType::Reference ||
+          symbolForDeclaration(member->symbol.declaration) !=
+              place->projections.front().field)
+        return false;
+      const auto *field =
+          semanticModel.database().findSymbol(place->projections.front().field);
+      if (!field || !field->id ||
+          field->id != place->projections.front().field ||
+          field->type != member->symbol.type)
+        return false;
+      source = &found->second;
+      sourceType = member->symbol.type;
+    } else {
+      return false;
+    }
+    const auto *info = semanticModel.findExpression(*expression);
+    if (!source || !info || sourceType != returned ||
+        unref(info->type) != returned ||
+        (reference && info->category != ValueCategory::Place) ||
+        (reference && result.referenceAccess == AccessMode::Mutable &&
+         (source->access != AccessMode::Mutable ||
+          info->access != AccessMode::Mutable)))
+      return false;
+  }
+  return true;
+}
+
 auto SemanticVisitor::Impl::reportMissingLambdaReturnBorrowSummary(
     const Lambda &lambda, const FunctionReturnBorrowSummary &summary) -> void {
   const Token location = lambda.returnType().name.last();
@@ -8351,6 +8602,191 @@ auto SemanticVisitor::Impl::reportMissingLambdaReturnBorrowSummary(
   diagnostics.emplace_back(std::move(diagnostic));
 }
 
+auto SemanticVisitor::Impl::comparisonCallSupplierSelection(
+    const Call &call) const -> std::optional<detail::ComparisonCallSuppliers> {
+  detail::ComparisonCallSuppliers proof;
+  proof.call = &call;
+  proof.snapshot = semanticModel.placeSnapshot();
+  const auto input = [&](const Expr &expression, const ExpressionInfo &typed) {
+    detail::ComparisonCallInput result{&expression, typed.type, typed.category,
+                                       typed.access};
+    result.symbol = semanticModel.findResolvedSymbol(expression);
+    if (const auto *place = semanticModel.findPlace(expression))
+      result.place = *place;
+    return result;
+  };
+  const ExprPtr *receiver = nullptr;
+  if (const auto *op = semanticModel.findOperator(call)) {
+    if (op->kind != OverloadedOperator::Call || op->operandArguments)
+      return std::nullopt;
+    proof.selection = detail::comparisonOperatorSupplierSelection(*op);
+    receiver = &call.callee();
+    const auto *typed = semanticModel.findExpression(**receiver);
+    if (!typed || typed->type != op->receiverInfo.type ||
+        typed->category != op->receiverInfo.category ||
+        typed->access != op->receiverInfo.access)
+      return std::nullopt;
+  } else if (const auto *lambdaCall = semanticModel.findLambdaCall(call)) {
+    const auto lambda = lambdaInfoFor(lambdaCall->type);
+    if (!lambda || lambda->async || lambdaCall->taskCall ||
+        lambdaCall->capturedTextResult ||
+        lambdaCall->type != semanticModel.typeOf(*call.callee()) ||
+        lambda->returnType != lambdaCall->returnType ||
+        lambda->parameterTypes != lambdaCall->parameterTypes ||
+        lambda->returnBorrowOrigin != lambdaCall->borrowOrigin ||
+        lambda->returnBorrowParameter != lambdaCall->borrowArgument ||
+        lambda->returnBorrowAccess != lambdaCall->borrowAccess ||
+        lambda->returnBorrowParameters != lambdaCall->borrowArguments)
+      return std::nullopt;
+    proof.lambdaType = lambdaCall->type;
+    proof.selection = {.returnType = lambdaCall->returnType,
+                       .parameterTypes = lambdaCall->parameterTypes,
+                       .borrowOrigin = lambdaCall->borrowOrigin,
+                       .borrowArgument = lambdaCall->borrowArgument,
+                       .borrowAccess = lambdaCall->borrowAccess,
+                       .borrowArguments = lambdaCall->borrowArguments,
+                       .dispatchOwner = lambdaCall->type,
+                       .receiverMode = CallReceiverMode::ReadOnlyPlace};
+    receiver = &call.callee();
+  } else if (const auto *resolved = semanticModel.findCall(call)) {
+    proof.selection = *resolved;
+    if (const auto *member = exprAs<Get>(call.callee().get());
+        member && resolved->receiverMode != CallReceiverMode::None)
+      receiver = &member->object();
+  } else {
+    return std::nullopt;
+  }
+  const auto &selected = proof.selection;
+  if (proof.lambdaType == SemanticType::Unknown) {
+    const auto *target = semanticModel.findFunction(selected.function);
+    if (!target && instanceBaseModel)
+      target = instanceBaseModel->findFunction(selected.function);
+    if (!target || !selected.function || !selected.declaration ||
+        target->declaration != selected.declaration || target->isAsync ||
+        target->neverReturns)
+      return std::nullopt;
+  }
+  if (!validResolvedCallArguments(call, &selected) ||
+      resolvedCallArgumentCount(call, &selected) !=
+          selected.parameterTypes.size())
+    return std::nullopt;
+  for (std::size_t i = 0; i < selected.parameterTypes.size(); ++i) {
+    const auto *argument = resolvedCallArgument(call, &selected, i);
+    const auto *typed = argument && *argument
+                            ? semanticModel.findExpression(**argument)
+                            : nullptr;
+    if (!typed || typed->type == SemanticType::Unknown ||
+        selected.parameterTypes[i] == SemanticType::Unknown ||
+        !callArgumentMatches(selected.parameterTypes[i], typed->type,
+                             *argument))
+      return std::nullopt;
+    proof.arguments.push_back(input(**argument, *typed));
+  }
+  if (receiver) {
+    const auto *typed =
+        *receiver ? semanticModel.findExpression(**receiver) : nullptr;
+    if (!typed || typed->type == SemanticType::Unknown ||
+        typed->type != selected.dispatchOwner)
+      return std::nullopt;
+    proof.receiver = input(**receiver, *typed);
+  }
+  return proof;
+}
+
+auto SemanticVisitor::Impl::comparisonCallTargetInProgress(
+    const detail::ComparisonCallSuppliers &selection) const -> bool {
+  if (selection.lambdaType != SemanticType::Unknown) {
+    const auto lambda = lambdaInfoFor(selection.lambdaType);
+    return !lambda || (currentLambdaReturn &&
+                       currentLambdaReturn->declaration == lambda->declaration);
+  }
+  const auto *target = semanticModel.findFunction(selection.selection.function);
+  if (!target && instanceBaseModel)
+    target = instanceBaseModel->findFunction(selection.selection.function);
+  return !target || (target->bodyDeclaration() &&
+                     bodiesInProgress.contains(target->bodyDeclaration()));
+}
+
+auto SemanticVisitor::Impl::recordComparisonCallSuppliers(const Call &call)
+    -> void {
+  if (!recordsComparisonSuppliers)
+    return;
+  comparisonCallSuppliers.erase(&call);
+  const auto *ordinary = semanticModel.findCall(call);
+  const auto *op = semanticModel.findOperator(call);
+  const auto *lambda = semanticModel.findLambdaCall(call);
+  if (!(op && op->borrowOrigin != BorrowOriginKind::None) &&
+      !(lambda && lambda->borrowOrigin != BorrowOriginKind::None) &&
+      !(ordinary && ordinary->borrowOrigin != BorrowOriginKind::None))
+    return;
+  auto proof = comparisonCallSupplierSelection(call);
+  if (!proof || !detail::comparisonSupplierFlagsComplete(
+                    proof->selection, comparisonCallTargetInProgress(*proof)))
+    return;
+  const auto &selected = proof->selection;
+  const auto global = [&](SymbolId root) {
+    const auto *symbol =
+        root ? semanticModel.database().findSymbol(root) : nullptr;
+    return symbol && symbol->kind == SymbolKind::GlobalVariable;
+  };
+  const auto supplier = [&](BorrowOriginKind origin, std::size_t parameter,
+                            SymbolId root) {
+    switch (origin) {
+    case BorrowOriginKind::Argument:
+      return parameter < proof->arguments.size();
+    case BorrowOriginKind::Receiver:
+      return proof->receiver.expression != nullptr &&
+             selected.receiverMode != CallReceiverMode::None;
+    case BorrowOriginKind::Global:
+      return global(root);
+    case BorrowOriginKind::None:
+      return false;
+    }
+    return false;
+  };
+  if (!supplier(selected.borrowOrigin, selected.borrowArgument,
+                selected.borrowPlace ? selected.borrowPlace->root : 0))
+    return;
+  for (const auto index : selected.borrowArguments)
+    if (!supplier(BorrowOriginKind::Argument, index, 0))
+      return;
+  std::vector<const ExprPtr *> arguments;
+  for (std::size_t i = 0; i < proof->arguments.size(); ++i)
+    arguments.push_back(resolvedCallArgument(call, &selected, i));
+  const ExprPtr *receiver = nullptr;
+  if (proof->receiver.expression == call.callee().get())
+    receiver = &call.callee();
+  else if (const auto *member = exprAs<Get>(call.callee().get());
+           member && proof->receiver.expression == member->object().get())
+    receiver = &member->object();
+  // Reuse the complete supplier instantiator, one canonical mapping at a time:
+  // a successful alternative cannot hide another unknown input's mapping.
+  for (const auto &field : selected.borrowFields) {
+    if (!supplier(field.origin, field.parameter, field.globalRoot))
+      return;
+    bool noNormal = false;
+    const auto source = instantiateCompleteBorrowArguments(
+        selected, {.dependencies = {field}}, arguments, receiver, &noNormal);
+    if (!source || noNormal || source->dependencies.empty())
+      return;
+  }
+  comparisonCallSuppliers.emplace(&call, std::move(*proof));
+}
+
+auto SemanticVisitor::Impl::comparisonCallHasSuppliers(
+    const Call &call, const SemanticType &returnType) const -> bool {
+  if (!recordsComparisonSuppliers)
+    return false;
+  const auto receipt = comparisonCallSuppliers.find(&call);
+  if (receipt == comparisonCallSuppliers.end())
+    return false;
+  const auto current = comparisonCallSupplierSelection(call);
+  return current && current->selection.returnType == returnType &&
+         detail::comparisonSupplierReceiptMatches(
+             receipt->second, *current,
+             comparisonCallTargetInProgress(*current));
+}
+
 auto SemanticVisitor::Impl::callableResultOriginContract(const Call &call) const
     -> bool {
   const SemanticType callee = semanticModel.typeOf(*call.callee());
@@ -8374,7 +8810,8 @@ auto SemanticVisitor::Impl::callableResultOriginContract(const Call &call) const
 }
 
 auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
-    const FunctionDecl &function, const FunctionInfo &info) -> void {
+    const FunctionDecl &function, const FunctionInfo &info,
+    const BlockStmt *analyzedBody) -> void {
   const FunctionReturnBorrowSummary summary = functionReturnBorrowSummary(
       info.returnType, info.parameterTypes, info.ownerClass, info.staticMember,
       info.intrinsic, std::nullopt, false, &function);
@@ -8403,7 +8840,202 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
   if (info.returnType.kind == SemanticType::Reference &&
       summary.eligibleParameters == 0 && function.body()) {
     std::vector<const ExprPtr *> returns;
-    collectBorrowReturnExpressions(function.body().get(), returns);
+    std::vector<const VariableDecl *> locals;
+    collectBorrowReturnExpressions(function.body().get(), returns, &locals);
+    // A body can demonstrate an escape even when no caller contract exists.
+    // Only inspect resolved places or exact automatic bindings in this
+    // analysis. Generic definitions must agree on the very same type variable.
+    // Each concrete instance must independently pass this check again.
+    const auto resolvedResults = [&] {
+      if (analyzedBody != function.body().get() || returns.empty() ||
+          info.returnType.arguments.size() != 1 ||
+          function.parameters().size() != info.parameterTypes.size())
+        return false;
+      const auto &referent = info.returnType.arguments.front();
+      if (!isConcreteExactSpecializationType(referent) &&
+          !(referent.kind == SemanticType::TypeParameter &&
+            referent.genericParameterId != 0 && !instanceAnalysisActive))
+        return false;
+      std::unordered_map<SymbolId, const BindingInfo *> automatic;
+      const auto add = [&](const BindingInfo *binding) {
+        if (!binding || !binding->symbol || binding->foreignStorage ||
+            binding->staticStorage || binding->threadLocal ||
+            binding->internalLinkage ||
+            binding->type.kind == SemanticType::Reference ||
+            binding->type != referent ||
+            (summary.access == AccessMode::Mutable &&
+             binding->access != AccessMode::Mutable))
+          return;
+        if (!automatic.emplace(binding->symbol, binding).second)
+          automatic[binding->symbol] = nullptr;
+      };
+      for (const auto *local : locals)
+        add(semanticModel.findBinding(*local));
+      for (std::size_t i = 0; i < function.parameters().size(); ++i) {
+        const auto &parameter = function.parameters()[i];
+        const auto *binding = semanticModel.findBinding(parameter);
+        if (!parameter.pack && binding &&
+            binding->type == info.parameterTypes[i])
+          add(binding);
+      }
+      // A fully recorded projection may be compared without inventing the
+      // missing caller summary. Replay each step from actual body bindings;
+      // typed shape or field spelling alone does not identify its source.
+      std::unordered_map<SymbolId, const BindingInfo *> projectionRoots;
+      const auto addProjectionRoot = [&](const BindingInfo *binding) {
+        if (!binding || !binding->symbol || binding->foreignStorage ||
+            binding->staticStorage || binding->threadLocal ||
+            binding->internalLinkage ||
+            !isConcreteExactSpecializationType(binding->type))
+          return;
+        const auto *record =
+            semanticModel.database().findSymbol(binding->symbol);
+        if (!record || record->id != binding->symbol ||
+            record->type != binding->type)
+          return;
+        if (!projectionRoots.emplace(binding->symbol, binding).second)
+          projectionRoots[binding->symbol] = nullptr;
+      };
+      for (const auto *local : locals)
+        addProjectionRoot(semanticModel.findBinding(*local));
+      for (std::size_t index = 0; index < function.parameters().size();
+           ++index) {
+        const auto &parameter = function.parameters()[index];
+        const auto *binding = semanticModel.findBinding(parameter);
+        if (!parameter.pack && binding &&
+            binding->type == info.parameterTypes[index])
+          addProjectionRoot(binding);
+      }
+      const auto unref = [](const SemanticType &type) -> const SemanticType & {
+        return type.kind == SemanticType::Reference &&
+                       type.arguments.size() == 1
+                   ? type.arguments.front()
+                   : type;
+      };
+      const auto projected = [&](const auto &self, const Expr *expression,
+                                 std::size_t depth) -> bool {
+        if (!expression || depth > 64 ||
+            semanticModel.findExpressionAlias(*expression) ||
+            semanticModel.findOperator(*expression))
+          return false;
+        const auto *typed = semanticModel.findExpression(*expression);
+        const auto *place = semanticModel.findPlace(*expression);
+        if (!typed || !place || !place->domain.snapshot ||
+            place->domain.snapshot != semanticModel.placeSnapshot() ||
+            place->receiver || !place->root ||
+            !isConcreteExactSpecializationType(typed->type))
+          return false;
+        if (const auto *group = exprAs<Grouping>(expression)) {
+          const auto *inner =
+              semanticModel.findExpression(*group->expression());
+          const auto *key = semanticModel.findPlace(*group->expression());
+          return inner && key && *key == *place && inner->type == typed->type &&
+                 inner->category == typed->category &&
+                 inner->access == typed->access &&
+                 self(self, group->expression().get(), depth + 1);
+        }
+        if (const auto *variable = exprAs<Variable>(expression)) {
+          const auto id = semanticModel.findResolvedSymbol(*variable);
+          const auto found = projectionRoots.find(id);
+          return id && found != projectionRoots.end() && found->second &&
+                 place->root == id && place->projections.empty() &&
+                 typed->type == found->second->type &&
+                 typed->category == ValueCategory::Place;
+        }
+        const Expr *object = nullptr;
+        const Get *field = exprAs<Get>(expression);
+        const Unary *dereference = exprAs<Unary>(expression);
+        if (field && field->access().kind == TokenKind::DOT)
+          object = field->object().get();
+        else if (dereference && dereference->oper().kind == TokenKind::STAR &&
+                 !dereference->rangeObject() &&
+                 semanticModel.unsafeOperation(*dereference) ==
+                     UnsafeOperationKind::RawDereference)
+          object = dereference->right().get();
+        if (!object || !self(self, object, depth + 1))
+          return false;
+        const auto *parent = semanticModel.findPlace(*object);
+        const auto *objectInfo = semanticModel.findExpression(*object);
+        if (!parent || !objectInfo || place->domain != parent->domain ||
+            place->root != parent->root ||
+            place->projections.size() != parent->projections.size() + 1 ||
+            !std::equal(parent->projections.begin(), parent->projections.end(),
+                        place->projections.begin()) ||
+            typed->category != ValueCategory::Place)
+          return false;
+        const auto &step = place->projections.back();
+        if (dereference) {
+          const auto &pointer = objectInfo->type;
+          return pointer.kind == SemanticType::RawPointer &&
+                 pointer.arguments.size() == 1 &&
+                 pointer.arguments.front().kind != SemanticType::Void &&
+                 typed->type == pointer.arguments.front() &&
+                 typed->access == pointer.pointerAccess &&
+                 step.kind == PlaceProjectionKind::Dereference && !step.field &&
+                 !step.index && !step.selection;
+        }
+        if (step.kind != PlaceProjectionKind::Field || !step.field ||
+            step.index || step.selection ||
+            semanticModel.findResolvedSymbol(*field) != step.field)
+          return false;
+        const auto &owner = unref(objectInfo->type);
+        if (owner.kind != SemanticType::Class || !owner.classId)
+          return false;
+        const auto *catalog = semanticModel.findClassType(owner.classId);
+        if (!catalog || catalog->id != owner.classId || !catalog->declaration)
+          return false;
+        const BindingInfo *selected = nullptr;
+        for (const auto &member : catalog->fields) {
+          if (!member.declaration)
+            return false;
+          const auto *binding = semanticModel.findBinding(*member.declaration);
+          if (!binding || binding->symbol != step.field)
+            continue;
+          const auto *record =
+              semanticModel.database().findSymbol(binding->symbol);
+          if (selected || binding->staticStorage || binding->foreignStorage ||
+              binding->threadLocal || !record ||
+              record->id != binding->symbol || record->type != binding->type ||
+              binding->type != member.type ||
+              !isConcreteExactSpecializationType(binding->type) ||
+              (binding->type.kind == SemanticType::Reference &&
+               binding->type.arguments.size() != 1) ||
+              unref(binding->type) != typed->type)
+            return false;
+          selected = binding;
+        }
+        return selected != nullptr;
+      };
+      return std::ranges::all_of(returns, [&](const ExprPtr *value) {
+        const Expr *expression = value ? value->get() : nullptr;
+        while (const auto *group = exprAs<Grouping>(expression))
+          expression = group->expression().get();
+        // A resolved enumerator or reference-returning call has its own
+        // typed place. Its lifetime may be too short, even though no
+        // adaptation or missing argument must be guessed to inspect it.
+        const auto *typed =
+            expression ? semanticModel.findExpression(*expression) : nullptr;
+        if (typed && typed->type == referent &&
+            typed->category == ValueCategory::Place &&
+            (summary.access != AccessMode::Mutable ||
+             typed->access == AccessMode::Mutable)) {
+          if (const auto *name = exprAs<QualifiedName>(expression))
+            return semanticModel.findEnumerator(*name) != nullptr;
+          if (exprAs<Get>(expression) && projected(projected, expression, 0))
+            return true;
+          if (const auto *call = exprAs<Call>(expression))
+            return comparisonCallHasSuppliers(*call, info.returnType);
+        }
+        const auto *variable = exprAs<Variable>(expression);
+        if (!variable)
+          return false;
+        const auto found =
+            automatic.find(semanticModel.findResolvedSymbol(*variable));
+        return found != automatic.end() && found->second;
+      });
+    };
+    if (resolvedResults())
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
     bool explainedLocal = false;
     for (const auto *value : returns) {
       const Expr *expression = value ? value->get() : nullptr;
@@ -8422,6 +9054,7 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
       Diagnostic escape = makeDiagnostic(
           code, DiagnosticPhase::Semantics, variable->name(),
           "Cannot return a reference to local value '" + local->name + "'.");
+      escape.continuation = diagnostic.continuation;
       escape.related.push_back(
           {local->nameSpan,
            "This local's storage ends when the function returns."});
@@ -8434,6 +9067,7 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
     if (explainedLocal)
       return;
   }
+  const auto continuation = diagnostic.continuation;
   if (summary.eligibleParameters > 1) {
     const std::string dependencyDescription =
         summary.access == AccessMode::Mutable
@@ -8504,6 +9138,7 @@ auto SemanticVisitor::Impl::reportMissingFunctionReturnBorrowSummary(
         "read-only source parameter, or make this an instance method whose "
         "result borrows from its receiver.");
   }
+  diagnostic.continuation = continuation;
   diagnostics.emplace_back(std::move(diagnostic));
 }
 
@@ -11356,10 +11991,11 @@ auto SemanticVisitor::Impl::reportCommaTransientConflict(
       (left->access == AccessMode::Mutable ||
        right->access == AccessMode::Mutable) &&
       loanPlacesOverlap(left->place, right->place)) {
-    report(location,
-           "A comma expression creates overlapping transient borrowed "
-           "results while at least one result is mutable.",
-           "GTI-S2017");
+    reportBorrowConstraint(
+        location,
+        "A comma expression creates overlapping transient borrowed "
+        "results while at least one result is mutable.",
+        "GTI-S2017");
     return true;
   }
 
@@ -11370,10 +12006,11 @@ auto SemanticVisitor::Impl::reportCommaTransientConflict(
                     [&](const SemanticLoanPlace &mutation) {
                       return loanPlacesOverlap(left->place, mutation);
                     })) {
-      report(location,
-             "The right side of a comma expression mutates storage "
-             "borrowed by its left side within the same full expression.",
-             "GTI-S2017");
+      reportBorrowConstraint(
+          location,
+          "The right side of a comma expression mutates storage "
+          "borrowed by its left side within the same full expression.",
+          "GTI-S2017");
       return true;
     }
   }
@@ -11429,6 +12066,7 @@ auto SemanticVisitor::Impl::validateSequencedTransientLoans(
       diagnostic.hints.emplace_back(
           "Finish the first operation in a separate statement before "
           "accessing the owner again.");
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
       diagnostics.emplace_back(std::move(diagnostic));
       return;
     }
@@ -11649,6 +12287,7 @@ auto SemanticVisitor::Impl::validateCallPlaceExclusivityImpl(
     diagnostic.hints.emplace_back(
         "Complete the mutation before creating the borrow, or finish "
         "using the borrow in a separate statement first.");
+    diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
     diagnostics.emplace_back(std::move(diagnostic));
   };
   for (std::size_t index = 0; index < count; ++index) {
@@ -11763,10 +12402,11 @@ auto SemanticVisitor::Impl::validateCallPlaceExclusivityImpl(
                       places[right].origins.end(), [&](const auto &origin) {
                         return overlaps(places[left], origin);
                       })) {
-        report(location,
-               "Call creates overlapping reference accesses while at least "
-               "one access is mutable.",
-               "GTI-S2017");
+        reportBorrowConstraint(
+            location,
+            "Call creates overlapping reference accesses while at least "
+            "one access is mutable.",
+            "GTI-S2017");
         return;
       }
     }
@@ -11879,6 +12519,7 @@ auto SemanticVisitor::Impl::validateCallPlaceExclusivityImpl(
             "the container once instead of borrowing an overlapping "
             "iterator from it.");
       }
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
       diagnostics.emplace_back(std::move(diagnostic));
       return;
     }

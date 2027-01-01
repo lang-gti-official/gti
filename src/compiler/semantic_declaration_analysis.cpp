@@ -8271,6 +8271,13 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
             "through ordinary nominal fields; fallible and other non-nominal "
             "carriers cannot be stored as fields.",
             "GTI-S2045");
+        if (member->second.symbol.type.kind == SemanticType::Array &&
+            !diagnostics.empty() && diagnostics.back().code == "GTI-S2045" &&
+            diagnostics.back().primary == tokenSpan(field.declaration->name()))
+          arrayFieldRefusals.emplace(
+              field.declaration,
+              NestedCarrierRefusal{field.declaration, diagnostics.size() - 1,
+                                   diagnostics.back()});
       }
     }
     if (!owner.storedReference) {
@@ -8296,6 +8303,12 @@ auto SemanticVisitor::Impl::validateStoredReferenceContracts() -> void {
                    "must initialize its borrowed field directly from one "
                    "exact carrier parameter, optionally using std::move.",
                    "GTI-S2045");
+            if (!path->fields.empty() && path->fields.front().declaration)
+              nestedCarrierRefusals.emplace(
+                  constructor.declaration,
+                  NestedCarrierRefusal{path->fields.front().declaration,
+                                       diagnostics.size() - 1,
+                                       diagnostics.back()});
             unboundBorrowConstructors.insert(constructor.declaration);
           }
         }

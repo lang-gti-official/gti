@@ -7,6 +7,7 @@
 #include "gti/frontend.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -10623,4 +10624,573 @@ int tag<T>() { return 1; }
 int main() { return tag<Carrier<std::meta::return_type<Queries, 0>>>(); }
 )",
                {{"tag", unsupported}});
+}
+
+// Public codes never attest that missing semantic structure can be recovered.
+GTI_UNIT_TEST(region_check_structural_refusal_continuation_evidence) {
+  int failures = 0;
+  for (const auto *code : {"GTI-S2017", "GTI-S2045", "GTI-S2127"}) {
+    Diagnostic diagnostic;
+    diagnostic.code = code;
+    failures += permitsBorrowComparisonContinuation(diagnostic);
+    diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+    failures += !permitsBorrowComparisonContinuation(diagnostic);
+    Diagnostic copied = diagnostic;
+    failures += !(copied == diagnostic);
+    failures += !permitsBorrowComparisonContinuation(copied);
+    // Diagnostic equality is also used by HIR library-report merging. A
+    // structural report must never merge into an otherwise identical marked
+    // report and inherit permission to disappear at a later filtering pass.
+    copied.continuation = DiagnosticContinuation::RequiresStructure;
+    failures += copied == diagnostic;
+    copied = diagnostic;
+    copied.primary.line += 1; // Reanchoring changes the site, not its evidence.
+    failures += !permitsBorrowComparisonContinuation(copied);
+    copied = diagnostic;
+    copied.phase = DiagnosticPhase::Parsing;
+    failures += permitsBorrowComparisonContinuation(copied);
+    copied = diagnostic;
+    copied.severity = DiagnosticSeverity::Warning;
+    failures += permitsBorrowComparisonContinuation(copied);
+  }
+  return failures;
+}
+
+namespace {
+// Compare the complete multiset, including duplicate reports at the same site.
+// Presentation order and unrelated marked constraints are not identities.
+std::vector<Diagnostic> structuralBorrowErrors(const FrontendResult &result) {
+  std::vector<Diagnostic> errors;
+  for (const auto &diagnostic : result.diagnostics)
+    if (diagnostic.severity == DiagnosticSeverity::Error &&
+        !permitsBorrowComparisonContinuation(diagnostic))
+      errors.push_back(diagnostic);
+  return errors;
+}
+
+bool sameStructuralBorrowErrors(const FrontendResult &ordinary,
+                                const FrontendResult &comparison) {
+  const auto expected = structuralBorrowErrors(ordinary);
+  const auto actual = structuralBorrowErrors(comparison);
+  if (expected.empty() || expected.size() != actual.size())
+    return false;
+  std::vector<bool> matched(actual.size(), false);
+  for (const auto &diagnostic : expected) {
+    bool found = false;
+    for (std::size_t index = 0; index < actual.size(); ++index) {
+      const auto &other = actual[index];
+      if (matched[index] || other.code != diagnostic.code ||
+          other.message != diagnostic.message ||
+          other.primary != diagnostic.primary)
+        continue;
+      matched[index] = true;
+      found = true;
+      break;
+    }
+    if (!found)
+      return false;
+  }
+  return true;
+}
+
+bool hasInternalDiagnostic(const FrontendResult &result) {
+  return std::any_of(
+      result.diagnostics.begin(), result.diagnostics.end(),
+      [](const auto &diagnostic) { return diagnostic.code == "GTI-B0001"; });
+}
+} // namespace
+
+// These are the six archived cases where code-only suppression lost the real
+// error and attempted HIR with a missing type/adaptation. Reuse exact sources.
+GTI_UNIT_TEST(region_check_structural_refusals_stay_errors) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto library = root / "stdlib";
+  const std::vector<std::string> paths{
+      "tests/ui/expected/borrowed_extraction/negative_13.gti",
+      "tests/ui/ownership/text_provenance/ownerless/"
+      "captured_text_escapes_5.gti",
+      "tests/ui/ownership/text_provenance/ownerless/"
+      "invocation_pointer_text_targets_2.gti",
+      "tests/ui/ownership/text_provenance/ownerless/"
+      "invocation_pointer_text_targets_3.gti",
+      "tests/ui/ownership/text_provenance/ownerless/"
+      "invocation_pointer_text_targets_4.gti",
+      "tests/ui/ownership/text_provenance/ownerless/"
+      "invocation_pointer_text_targets_5.gti"};
+  int failures = 0;
+  for (const auto &relative : paths) {
+    const auto path = root / relative;
+    std::ifstream input(path);
+    if (!input) {
+      std::cerr << "missing structural refusal fixture: " << path << '\n';
+      ++failures;
+      continue;
+    }
+    const std::string source((std::istreambuf_iterator<char>(input)), {});
+    const auto ordinary = Frontend().analyze(
+        path, source, {library / "prelude.gti"}, {}, {library});
+    FrontendOptions options;
+    bool invokedWithStructural = false;
+    bool inspectedMir = false;
+    options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                             const MirProgram &) { inspectedMir = true; };
+    options.overlook = [&](const Diagnostic &diagnostic) {
+      invokedWithStructural |= !permitsBorrowComparisonContinuation(diagnostic);
+      return true; // An overbroad consumer must not erase a structural refusal.
+    };
+    const auto comparison = Frontend(options).analyze(
+        path, source, {library / "prelude.gti"}, {}, {library});
+    if (!sameStructuralBorrowErrors(ordinary, comparison) ||
+        ordinary.semanticValid || comparison.semanticValid ||
+        comparison.hirValid || inspectedMir || invokedWithStructural ||
+        hasInternalDiagnostic(ordinary) || hasInternalDiagnostic(comparison)) {
+      std::cerr << "structural refusal not retained: " << path << '\n';
+      ++failures;
+    }
+  }
+  return failures;
+}
+
+// Both concrete and generic returns have a complete, selected input contract;
+// the error is returning the wrong known source, not a missing signature.
+GTI_UNIT_TEST(region_check_resolved_return_conflicts_still_compare) {
+  return check("resolved return source conflict", R"(
+int& wrong(int& source, int value) { return value; }
+T& wrongGeneric<T>(T& source, T value) { return value; }
+int main() {
+  int source = 1;
+  [[discard]] wrong(source, 2);
+  [[discard]] wrongGeneric<int>(source, 3);
+  return 0;
+}
+)",
+               {{"wrong", rejected}, {"wrongGeneric", rejected}}, {}, {}, true);
+}
+
+// A concrete instance can contain both a removable resolved borrow conflict
+// and an unrepresentable binding. Its structural error must survive ordinary
+// and trusted-library reanchoring and prevent the MIR inspection callback.
+GTI_UNIT_TEST(region_check_mixed_instance_structural_refusal) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto library = root / "stdlib";
+  const auto path =
+      std::filesystem::current_path() / "mixed-instance-refusal.gti";
+  const std::string body = R"(
+int& mixed<T>(int& owner, int value) {
+  if constexpr (std::meta::is_same<T, int>()) {
+    int& invalid = 1;
+    return value;
+  }
+  return owner;
+}
+)";
+  int failures = 0;
+  for (const bool trusted : {false, true}) {
+    // Use the same stdlib overlay convention as check(), with a real module
+    // path. The trusted source owns only this fixture, not modified disk text.
+    const auto modulePath =
+        std::filesystem::weakly_canonical(library / "std/array.gti");
+    std::unordered_map<std::string, std::string> overlay;
+    if (trusted)
+      overlay.emplace(
+          modulePath.string(),
+          "export module array;\nimport std.meta;\nnamespace std {\nexport " +
+              body + "}\n");
+    const std::string source =
+        (trusted ? "import std.array;\n" : "import std.meta;\n" + body) +
+        "int main() { int owner = 1; [[discard]] " +
+        (trusted ? "std::mixed<int>" : "mixed<int>") +
+        "(owner, 2); return 0; }\n";
+    const auto ordinary = Frontend().analyze(
+        path, source, {library / "prelude.gti"}, overlay, {library});
+    bool inspectedMir = false;
+    bool invokedWithStructural = false;
+    std::size_t marked = 0;
+    FrontendOptions options;
+    options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                             const MirProgram &) { inspectedMir = true; };
+    options.overlook = [&](const Diagnostic &diagnostic) {
+      invokedWithStructural |= !permitsBorrowComparisonContinuation(diagnostic);
+      if (diagnostic.continuation !=
+          DiagnosticContinuation::BorrowConstraintOnly)
+        return false;
+      ++marked;
+      return true;
+    };
+    const auto comparison = Frontend(options).analyze(
+        path, source, {library / "prelude.gti"}, overlay, {library});
+    bool ordinaryMarked = false;
+    for (const auto &diagnostic : ordinary.diagnostics)
+      ordinaryMarked |= diagnostic.continuation ==
+                        DiagnosticContinuation::BorrowConstraintOnly;
+    bool instantiated = false;
+    bool reanchored = false;
+    for (const auto &diagnostic : structuralBorrowErrors(comparison)) {
+      for (const auto &related : diagnostic.related) {
+        instantiated |=
+            related.message == "Concrete generic instance requested here.";
+        reanchored |=
+            related.message == "Reported inside this library instance." &&
+            related.span.source == modulePath.string() &&
+            diagnostic.primary.source == path.string();
+      }
+    }
+    const bool markedSurvived =
+        std::any_of(comparison.diagnostics.begin(),
+                    comparison.diagnostics.end(), [](const auto &diagnostic) {
+                      return diagnostic.continuation ==
+                             DiagnosticContinuation::BorrowConstraintOnly;
+                    });
+    if (!sameStructuralBorrowErrors(ordinary, comparison) || !ordinaryMarked ||
+        markedSurvived || marked == 0 || !instantiated ||
+        (trusted && !reanchored) || comparison.hirValid || inspectedMir ||
+        invokedWithStructural || hasInternalDiagnostic(ordinary) ||
+        hasInternalDiagnostic(comparison)) {
+      std::cerr << "mixed instance lost structural evidence (trusted="
+                << trusted << ")\n";
+      ++failures;
+    }
+  }
+  return failures;
+}
+
+// A failed capture lookup must not be promoted by a later lambda result policy
+// diagnostic; no typed source binding exists for the direct returned name.
+GTI_UNIT_TEST(region_check_closure_comparison_requires_return_binding) {
+  FrontendOptions options;
+  bool inspected = false;
+  bool marked = false;
+  options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                           const MirProgram &) { inspected = true; };
+  options.overlook = [&](const Diagnostic &diagnostic) {
+    marked |=
+        diagnostic.continuation == DiagnosticContinuation::BorrowConstraintOnly;
+    return diagnostic.continuation ==
+           DiagnosticContinuation::BorrowConstraintOnly;
+  };
+  const auto result = Frontend(options).analyze("missing-capture.gti", R"(
+int main() {
+  auto f = [&missing]() -> int& { return missing; };
+  return 0;
+}
+)");
+  const bool retained =
+      std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+        return diagnostic.code == "GTI-S2017" &&
+               diagnostic.continuation ==
+                   DiagnosticContinuation::RequiresStructure;
+      });
+  if (inspected || marked || result.hirValid || !retained) {
+    std::cerr << "a missing closure binding acquired comparison evidence\n";
+    return 1;
+  }
+  return 0;
+}
+
+GTI_UNIT_TEST(region_check_direct_closure_sources_compare) {
+  return check("direct closure return binding proof", R"(
+class M<lifetime a> { public: mut int&<a> n; M(mut int&<a> n) : n(n) {} };
+int kept() {
+  int source = 1;
+  auto f = [&source]() -> int& { return source; };
+  int result = f();
+  return result;
+}
+int changed() {
+  mut int source = 1;
+  mut auto f = [mut &source]() -> mut int& { return source; };
+  mut M<_> view = M<_>(f());
+  source = 2;
+  view.n = 4;
+  return source;
+}
+int main() { return 0; }
+)",
+               {{"kept", accepted}, {"changed", rejected}}, {}, {}, true);
+}
+
+// A complete enum inventory includes its empty alternative. No missing
+// parameter/field fact is replaced by dropping the old nested-state policy.
+GTI_UNIT_TEST(region_check_conditional_storage_comparison) {
+  return check("complete conditional storage remains borrowed", R"(
+import std.utility;
+class Ref<lifetime a> { public: int&<a> value; Ref(int&<a> value) : value(value) {} };
+enum class Maybe<lifetime a> { none, some(Ref<a> value) };
+class Hold<lifetime a> {
+  Maybe<a> value;
+public:
+  Hold(Maybe<a> value) : value(std::move(value)) {}
+  int read() {
+    switch (this.value) {
+    case Maybe::some(auto& r): return r.value;
+    case Maybe::none: return 0;
+    }
+  }
+};
+int kept() { int x = 1; Hold<_> h{Maybe::some(Ref<_>(x))}; return h.read(); }
+int escaped() {
+  mut Hold<_> h{Maybe::none};
+  { int x = 1; h = Hold<_>(Maybe::some(Ref<_>(x))); }
+  return h.read();
+}
+int main() { return 0; }
+)",
+               {{"kept", accepted}, {"escaped", rejected}}, {}, {}, true);
+}
+
+GTI_UNIT_TEST(region_check_exact_receiver_capture_projection) {
+  return check(
+      "typed this capture projection", R"(
+class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
+class Box {
+public:
+  mut int value = 4;
+  Box() = default;
+  int& via() { auto f = [&this]() -> int& { return this.value; }; return f(); }
+};
+int kept() { Box b{}; int value = b.via(); return value; }
+int escaped() {
+  int source = 1;
+  mut V<_> view{source};
+  { Box b{}; view = V<_>(b.via()); }
+  return view.n;
+}
+int main() { return 0; }
+)",
+      {{"Box::via", accepted}, {"kept", accepted}, {"escaped", rejected}}, {},
+      {}, true);
+}
+
+// Capturing another object of the same class never creates a this capture.
+GTI_UNIT_TEST(region_check_receiver_comparison_requires_exact_capture) {
+  FrontendOptions options;
+  bool inspected = false;
+  bool marked = false;
+  options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                           const MirProgram &) { inspected = true; };
+  options.overlook = [&](const Diagnostic &diagnostic) {
+    marked |=
+        diagnostic.continuation == DiagnosticContinuation::BorrowConstraintOnly;
+    return diagnostic.continuation ==
+           DiagnosticContinuation::BorrowConstraintOnly;
+  };
+  const auto result =
+      Frontend(options).analyze("wrong-receiver-capture.gti", R"(
+class Box {
+public:
+  int value = 1;
+  Box() = default;
+  int wrong(Box& other) {
+    auto f = [&other]() -> int& { return this.value; };
+    return 0;
+  }
+};
+int main() { return 0; }
+)");
+  const bool retained =
+      std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+        return diagnostic.code == "GTI-S2017" &&
+               diagnostic.continuation ==
+                   DiagnosticContinuation::RequiresStructure;
+      });
+  if (inspected || marked || result.hirValid || !retained) {
+    std::cerr << "a same-typed object replaced the missing receiver capture\n";
+    return 1;
+  }
+  return 0;
+}
+
+// A complete payload path still cannot outlive the local guard's cleanup.
+GTI_UNIT_TEST(region_check_conditional_cleanup_comparison) {
+  return check("conditional result through a local guard", R"(
+class Guard<lifetime a> {
+public:
+  mut int&<a> owner;
+  Guard(mut int&<a> owner) : owner(owner) {}
+  ~Guard() { this.owner = 0; }
+};
+class View<lifetime a> {
+public:
+  int&<a> at;
+  View(int&<a> at) : at(at) {}
+};
+enum Found<lifetime a> { some(View<a> view), none };
+Found<a> escaped<lifetime a>(mut int&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return Found<a>::some(View<a>(v.owner));
+}
+Found<a> kept<lifetime a>(int&<a> s) {
+  return Found<a>::some(View<a>(s));
+}
+int main() { return 0; }
+)",
+               {{"kept", accepted}, {"escaped", rejected}}, {}, {}, true);
+}
+
+// Both retained regression inputs use the same fully resolved raw dereference
+// and field; changing the owner's extent must still change the borrow judgment.
+GTI_UNIT_TEST(region_check_raw_projection_return_comparison) {
+  return check("raw projection return source", R"(
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+int& at(const View<_>* item) { unsafe { return (*item).value; } }
+int kept() {
+  int first = 1;
+  int own = 2;
+  mut View<_> out = View<_>(first);
+  View<_> v = View<_>(own);
+  unsafe { out = View<_>(at(&v)); }
+  return out.value - 2;
+}
+int ended() {
+  int first = 1;
+  mut View<_> out = View<_>(first);
+  { int own = 2; View<_> v = View<_>(own); unsafe { out = View<_>(at(&v)); } }
+  return out.value - 2;
+}
+int main() { return 0; }
+)",
+               {{"kept", accepted}, {"ended", rejected}}, {}, {}, true);
+}
+
+GTI_UNIT_TEST(region_check_raw_projection_requires_resolved_field) {
+  const std::string common = R"(
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+)";
+  int failures = 0;
+  for (const auto *body :
+       {"int& at(const View<_>* item) { unsafe { return (*item).absent; } }",
+        "int& at(const View<_>* item) { unsafe { return item[0].value; } }"}) {
+    FrontendOptions options;
+    bool inspected = false;
+    bool marked = false;
+    options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                             const MirProgram &) { inspected = true; };
+    options.overlook = [&](const Diagnostic &diagnostic) {
+      marked |= diagnostic.continuation ==
+                DiagnosticContinuation::BorrowConstraintOnly;
+      return diagnostic.continuation ==
+             DiagnosticContinuation::BorrowConstraintOnly;
+    };
+    const auto result = Frontend(options).analyze(
+        "unproved-raw-field.gti",
+        common + body + "\nint main() { return 0; }\n");
+    const bool retained =
+        std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+          return diagnostic.code == "GTI-S2017" &&
+                 diagnostic.continuation ==
+                     DiagnosticContinuation::RequiresStructure;
+        });
+    if (result.hirValid || inspected || marked || !retained) {
+      std::cerr
+          << "an unproved raw projection acquired continuation evidence\n";
+      ++failures;
+    }
+  }
+  return failures;
+}
+
+// The represented element/field policy is distinct from resolving construction
+// of an array-containing aggregate. A removed policy cannot explain an Unknown
+// constructor result: keep an explicit structural refusal until it is resolved.
+GTI_UNIT_TEST(region_check_array_construction_keeps_structural_refusal) {
+  const auto library = std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib";
+  FrontendOptions options;
+  bool inspected = false;
+  bool removedFieldPolicy = false;
+  options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                           const MirProgram &) { inspected = true; };
+  options.overlook = [&](const Diagnostic &diagnostic) {
+    const bool marked =
+        diagnostic.continuation == DiagnosticContinuation::BorrowConstraintOnly;
+    removedFieldPolicy |=
+        marked && diagnostic.code == "GTI-S2045" &&
+        diagnostic.message.starts_with("Borrowed field state must use checked");
+    return marked;
+  };
+  const auto result =
+      Frontend(options).analyze("array-construction.gti", R"(
+import std.array;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+};
+int main() {
+  int value = 1;
+  std::array<View<_>, 1> slots{View<_>(value)};
+  return 0;
+}
+)",
+                                {library / "prelude.gti"}, {}, {library});
+  const bool structural =
+      std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+        return diagnostic.code == "GTI-S2045" &&
+               diagnostic.continuation ==
+                   DiagnosticContinuation::RequiresStructure;
+      });
+  const bool construction =
+      std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+        return diagnostic.code == "GTI-S2045" &&
+               diagnostic.continuation ==
+                   DiagnosticContinuation::RequiresStructure &&
+               diagnostic.message.starts_with(
+                   "A borrowed aggregate must contain checked");
+      });
+  const bool internal =
+      std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+        return diagnostic.code == "GTI-B0001";
+      });
+  if (inspected || result.hirValid || !structural || internal ||
+      (removedFieldPolicy && !construction)) {
+    std::cerr << "array construction lost its unresolved-structure refusal\n";
+    return 1;
+  }
+  return 0;
+}
+
+// Selecting a text accessor does not establish the enclosing closure's return
+// source.
+GTI_UNIT_TEST(region_check_lambda_accessor_needs_result_proof) {
+  const auto library = std::filesystem::path(__FILE__)
+                           .parent_path()
+                           .parent_path()
+                           .parent_path() /
+                       "stdlib";
+  FrontendOptions options;
+  bool inspected = false;
+  options.inspectMir = [&](RegionSchemeProvider &, const HirProgram &,
+                           const MirProgram &) { inspected = true; };
+  options.overlook = [](const Diagnostic &) { return true; };
+  const auto result =
+      Frontend(options).analyze("lambda-text.gti", R"(
+import std.string;
+int main() {
+  std::string owner{"text"};
+  auto view = [&owner]() -> std::string_view { return owner.view(); };
+  return 0;
+}
+)",
+                                {library / "prelude.gti"}, {}, {library});
+  for (const auto &diagnostic : result.diagnostics)
+    if (!inspected && !result.hirValid && diagnostic.code == "GTI-S2045" &&
+        diagnostic.message.find("without one exact owner dependency") !=
+            std::string::npos &&
+        diagnostic.continuation == DiagnosticContinuation::RequiresStructure)
+      return 0;
+  for (const auto &diagnostic : result.diagnostics)
+    std::cerr << diagnostic.code << " " << diagnostic.message << '\n';
+  std::cerr
+      << "lambda text result without an established return source, inspected="
+      << inspected << '\n';
+  return 1;
 }

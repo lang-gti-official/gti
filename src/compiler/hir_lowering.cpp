@@ -3111,7 +3111,8 @@ private:
         diagnostic.related.push_back(
             {*origin, "First required by this non-generic use."});
       }
-      if (overlook && overlook(diagnostic))
+      if (permitsBorrowComparisonContinuation(diagnostic) && overlook &&
+          overlook(diagnostic))
         continue;
       failed |= diagnostic.severity == DiagnosticSeverity::Error;
       if (!reanchored || !mergeLibraryReport(diagnostic))

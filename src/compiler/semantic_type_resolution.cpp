@@ -2085,16 +2085,20 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
   }
   if (candidateProbe == nullptr && containsBorrowedState(constructedType) &&
       storedReferencePaths(constructedType).empty()) {
-    const bool fieldAlreadyRejected = std::any_of(
-        owner.fields.begin(), owner.fields.end(), [&](const FieldInfo &field) {
-          return field.declaration != nullptr &&
-                 std::any_of(diagnostics.begin(), diagnostics.end(),
-                             [&](const Diagnostic &diagnostic) {
-                               return diagnostic.code == "GTI-S2045" &&
-                                      diagnostic.primary ==
-                                          tokenSpan(field.declaration->name());
-                             });
-        });
+    // This exit leaves construction unresolved. If the earlier field
+    // diagnostic explains it, that diagnostic must survive comparison too.
+    bool fieldAlreadyRejected = false;
+    for (const auto &field : owner.fields) {
+      if (!field.declaration)
+        continue;
+      for (auto &diagnostic : diagnostics) {
+        if (diagnostic.code == "GTI-S2045" &&
+            diagnostic.primary == tokenSpan(field.declaration->name())) {
+          diagnostic.continuation = DiagnosticContinuation::RequiresStructure;
+          fieldAlreadyRejected = true;
+        }
+      }
+    }
     if (!fieldAlreadyRejected) {
       report(paren,
              "A borrowed aggregate must contain checked stored-reference "
@@ -5643,7 +5647,7 @@ auto SemanticVisitor::Impl::activeTypePackIdentity(const TypeRef &type) const
 auto SemanticVisitor::Impl::validateReferencePlacement(
     const TypeRef &type, bool allowTopLevel, std::string_view context,
     bool allowRvalueReference, bool typeMetadata,
-    bool contractedReferenceResult) -> void {
+    bool contractedReferenceResult, ReferencePlacement placement) -> void {
   const SemanticType resolved = typeOf(type);
   if (resolved.kind == SemanticType::FunctionSignature) {
     report(type.name.last(),
@@ -5654,11 +5658,26 @@ auto SemanticVisitor::Impl::validateReferencePlacement(
   }
   if (resolved.kind == SemanticType::Reference && !type.reference &&
       !typeMetadata && !contractedReferenceResult) {
-    report(type.name.last(),
-           "A reference type substituted into a " + std::string(context) +
-               " requires an explicit reference declarator; keep the generic "
-               "argument as the referent type and write '&' at the binding.",
-           "GTI-S2017");
+    Diagnostic diagnostic = makeDiagnostic(
+        "GTI-S2017", DiagnosticPhase::Semantics, type.name.last(),
+        "A reference type substituted into a " + std::string(context) +
+            " requires an explicit reference declarator; keep the generic "
+            "argument as the referent type and write '&' at the binding.");
+    // This spelling restriction does not change the resolved reference used
+    // by field and constructor parameter binding. Only a permitted
+    // top-level placement with a concrete referent can be compared past it.
+    // Referent validation and constructor/owner checks remain independent;
+    // this marker supplies none of their missing facts.
+    if ((placement == ReferencePlacement::InstanceField ||
+         placement == ReferencePlacement::ConstructorParameter) &&
+        allowTopLevel && resolved.arguments.size() == 1 &&
+        isConcreteExactSpecializationType(resolved) &&
+        resolved.arguments.front().kind != SemanticType::Void &&
+        resolved.arguments.front().kind != SemanticType::Reference &&
+        resolved.arguments.front().kind != SemanticType::FunctionSignature &&
+        !isDirectOwnerType(resolved.arguments.front()))
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+    diagnostics.push_back(std::move(diagnostic));
   }
   if (type.reference) {
     if (type.reference->kind == TokenKind::AND && !allowRvalueReference) {
@@ -5782,10 +5801,16 @@ auto SemanticVisitor::Impl::validateReferenceBinding(
   }
   if (!expressionNeverReturns(initializer.get()) &&
       !hasStableBorrowStorage(initializer)) {
-    report(expressionToken(initializer),
-           "Reference initializer is derived from temporary storage that "
-           "does not outlive the binding.",
-           "GTI-S2017");
+    Diagnostic diagnostic = makeDiagnostic(
+        "GTI-S2017", DiagnosticPhase::Semantics, expressionToken(initializer),
+        "Reference initializer is derived from temporary storage that "
+        "does not outlive the binding.");
+    if (reference.arguments.size() == 1 &&
+        reference.arguments.front() == info->type &&
+        (reference.referenceAccess != AccessMode::Mutable ||
+         info->access == AccessMode::Mutable))
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+    diagnostics.emplace_back(std::move(diagnostic));
     return;
   }
   if (reference.referenceAccess == AccessMode::Mutable &&
@@ -5979,10 +6004,11 @@ auto SemanticVisitor::Impl::validateStoredBorrowInitialization(
     return temporary ? &member->object() : nullptr;
   }();
   if (temporaryReceiverStorage && !hasStableBorrowStorage(initializer)) {
-    report(expressionToken(initializer),
-           "Stored-reference value is derived from temporary storage that "
-           "does not outlive the binding.",
-           "GTI-S2045");
+    reportBorrowConstraint(
+        expressionToken(initializer),
+        "Stored-reference value is derived from temporary storage that "
+        "does not outlive the binding.",
+        "GTI-S2045");
     diagnostics.back().related.push_back(
         {tokenSpan(expressionToken(*temporaryReceiverStorage)),
          "This temporary owns the borrowed storage and is destroyed at the "
@@ -6015,13 +6041,16 @@ auto SemanticVisitor::Impl::validateStoredBorrowReturn(
     const auto complete = completeBorrowDependencySet(value);
     const auto *function =
         currentLambdaReturn ? nullptr : currentFunctionInfo();
+    DiagnosticContinuation refusal = DiagnosticContinuation::RequiresStructure;
     if (complete && function &&
-        normalizedCompleteReturnBorrow(*function, *complete))
+        normalizedCompleteReturnBorrow(*function, *complete, &refusal))
       return;
-    report(expressionToken(value),
-           "A borrowed return requires a complete dependency set preserving "
-           "every caller-owned origin, access mode and active alternative.",
-           "GTI-S2045");
+    auto diagnostic = makeDiagnostic(
+        "GTI-S2045", DiagnosticPhase::Semantics, expressionToken(value),
+        "A borrowed return requires a complete dependency set preserving "
+        "every caller-owned origin, access mode and active alternative.");
+    diagnostic.continuation = refusal;
+    diagnostics.push_back(std::move(diagnostic));
     return;
   }
   if (!isDirectStoredReferenceType(returnType)) {
@@ -6122,6 +6151,31 @@ auto SemanticVisitor::Impl::validateOwnerDependentTextReturn(
               "to this method's receiver or one exact read-only parameter."
             : "Return a literal-backed view, or relay a view tied to this "
               "method's receiver or one exact read-only parameter.");
+    // Check the lifetime of an already selected text-producing call.
+    // Do not invent a supplier on the enclosing function.
+    if (const auto *call = exprAs<Call>(value.get());
+        call && !currentLambdaReturn) {
+      if (comparisonCallHasSuppliers(*call, info->type))
+        diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
+    }
+    if (!currentLambdaReturn && function && function->declaration) {
+      if (const auto *variable = exprAs<Variable>(value.get())) {
+        const auto id = semanticModel.findResolvedSymbol(*variable);
+        for (const auto &parameter : function->declaration->parameters()) {
+          const auto *binding = semanticModel.findBinding(parameter);
+          if (id && binding && binding->symbol == id &&
+              binding->type == info->type && !parameter.pack)
+            diagnostic.continuation =
+                DiagnosticContinuation::BorrowConstraintOnly;
+        }
+      }
+    }
+    // A lambda's value-text result is proved only after its exact body and
+    // capture bindings exist, by the same replay as reference results. No
+    // function-level missing-owner diagnostic receives this capability.
+    if (currentLambdaReturn && currentLambdaReturn->declaration)
+      currentLambdaReturn->comparisonRefusals.emplace_back(diagnostics.size(),
+                                                           diagnostic);
     diagnostics.emplace_back(std::move(diagnostic));
     return;
   }
@@ -6368,6 +6422,7 @@ auto SemanticVisitor::Impl::validateReferenceReturn(
     diagnostic.hints.emplace_back(
         "Bind the guard in a lexical scope and copy or move the protected "
         "value before that scope exits.");
+    diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
     diagnostics.emplace_back(std::move(diagnostic));
     return;
   }
@@ -6546,6 +6601,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
           "Every argument a returned call result borrows, directly or through "
           "a local reference bound to it, must be one of the result's "
           "suppliers; return a value that borrows only those.");
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
       diagnostics.emplace_back(std::move(diagnostic));
       return;
     }
@@ -6627,6 +6683,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
               : "Return an owned value, or borrow from storage that "
                 "outlives the call. An external dependency does not extend "
                 "the containing object's lifetime.");
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
       diagnostics.emplace_back(std::move(diagnostic));
       return;
     }
@@ -6687,6 +6744,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
         "Return the parameter or a place reached through it; local reference "
         "aliases may relay that parameter, but local objects, copies, captures "
         "and temporaries cannot provide a lambda's borrowed result.");
+    diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
     diagnostics.emplace_back(std::move(diagnostic));
     return;
   }
@@ -6758,6 +6816,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
       diagnostic.hints.emplace_back(
           "Return a value borrowed from 'this'; locals, parameters, "
           "temporaries, and global storage cannot provide this result.");
+      diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
       diagnostics.emplace_back(std::move(diagnostic));
     }
     return;
@@ -6786,6 +6845,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
     diagnostic.hints.emplace_back(
         "Return the same global or static place on every path; locals, "
         "parameters, temporaries, and unrelated storage cannot escape.");
+    diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
     diagnostics.emplace_back(std::move(diagnostic));
     return;
   }
@@ -6836,6 +6896,7 @@ auto SemanticVisitor::Impl::validateCurrentReturnBorrowSource(
       "Return the parameter, a checked projection of it, or a borrowed "
       "value constructed from it; local, temporary, global, and unrelated "
       "parameter storage cannot escape.");
+  diagnostic.continuation = DiagnosticContinuation::BorrowConstraintOnly;
   diagnostics.emplace_back(std::move(diagnostic));
 }
 
