@@ -396,7 +396,7 @@ private:
             if (found == conflicts.end())
               continue;
             error.kind = kindOf(trial->body, *found->second);
-            error.path = explain(trial->body, found->second->path);
+            error.path = explain(key, trial->body, found->second->path);
           }
         }
       }
@@ -468,6 +468,9 @@ private:
     for (const auto &one : constants->missingFrom(hir)) {
       RegionBodyReport body;
       body.address.kind = MirBodyKind::Function;
+      body.missingConstant = std::visit(
+          [](const auto *source) { return tokenSpan(source->name()); },
+          one.source);
       body.name =
           "constant " + std::visit(
                             [](const auto *source) {
@@ -809,15 +812,16 @@ private:
     return std::nullopt;
   }
 
-  std::vector<std::string> explain(const GeneratedBody &generated,
-                                   const std::vector<FlowIndex> &path) const {
-    std::vector<std::string> steps;
+  std::vector<RegionCheckStep>
+  explain(const Key &key, const GeneratedBody &generated,
+          const std::vector<FlowIndex> &path) const {
+    std::vector<RegionCheckStep> steps;
     for (const FlowIndex index : path) {
       const FlowOrigin &origin = generated.flows[index];
-      std::string step(origin.what);
-      step += " (i" + std::to_string(origin.instruction) + ")";
-      if (steps.empty() || steps.back() != step)
-        steps.push_back(std::move(step));
+      if (steps.empty() || steps.back().instruction != origin.instruction ||
+          steps.back().what != origin.what)
+        steps.push_back({std::string(origin.what), origin.instruction,
+                         sourceOf(key, origin.instruction)});
     }
     return steps;
   }
@@ -887,7 +891,7 @@ private:
                       std::to_string(generated.loans[conflict.loan]),
            .instruction = access.instruction,
            .source = sourceOf(key, access.instruction),
-           .path = explain(generated, conflict.path)});
+           .path = explain(key, generated, conflict.path)});
       RegionCheckError &error = report.errors.back();
       // A compiler-made operand is written where its operation is; what a
       // scope's end destroys has no place, so the borrow stands for it.
@@ -1956,7 +1960,7 @@ private:
          .instruction = at,
          .source = std::move(source),
          .borrow = std::move(origin),
-         .path = explain(generated, missing.path)});
+         .path = explain(key, generated, missing.path)});
   }
 };
 
@@ -1989,11 +1993,49 @@ std::string formatRegionSummary(const RegionCheckReport &report) {
   return out.str();
 }
 
+std::string regionProofFile(std::string_view compilation) {
+  static constexpr char digits[] = "0123456789abcdef";
+  std::string encoded;
+  encoded.reserve(compilation.size() * 2);
+  for (const char character : compilation) {
+    const auto byte = static_cast<unsigned char>(character);
+    encoded += digits[byte >> 4];
+    encoded += digits[byte & 15];
+  }
+  return encoded.empty() ? "-" : encoded;
+}
+
+std::string formatRegionProofIdentity(MirBodyAddress address,
+                                      std::string_view compilation) {
+  return "compilation=" + regionProofFile(compilation) +
+         " body-kind=" + std::to_string(static_cast<unsigned>(address.kind)) +
+         " body-owner=" + std::to_string(address.owner);
+}
+
 std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
                                const SourceManager *sources,
-                               const std::set<std::string> &foreign) {
+                               const std::set<std::string> &foreign,
+                               std::string_view compilation) {
   std::ostringstream out;
   out << formatRegionSummary(report);
+  if (everyBody)
+    for (const auto &[key, name] : report.names) {
+      using Coverage = RegionCheckReport::Name::Coverage;
+      static constexpr const char *coverage[] = {
+          "judged", "empty", "startup", "external", "omitted", "unjudged"};
+      out << (name.coverage == Coverage::Judged
+                  ? "region-check instance: "
+                  : "region-check other-instance: ")
+          << "body-kind=" << static_cast<unsigned>(key.first)
+          << " body-owner=" << key.second
+          << " file=" << regionProofFile(name.place ? name.place->source : "")
+          << " offset=" << (name.place ? name.place->start : 0)
+          << " instance=" << regionProofFile(name.instance)
+          << " constant=" << (name.evaluated ? "yes" : "no")
+          << " omitted=" << (name.omitted ? "yes" : "no")
+          << " coverage=" << coverage[static_cast<std::size_t>(name.coverage)]
+          << '\n';
+    }
   std::map<std::string, std::size_t> reasons;
   std::size_t counts[3] = {};
   RegionBodyReport total;
@@ -2031,8 +2073,9 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
       if (error.source)
         out << " at line " << error.source->line;
       out << ": " << error.message << '\n';
-      for (const std::string &step : error.path)
-        out << "    through " << step << '\n';
+      for (const RegionCheckStep &step : error.path)
+        out << "    through " << step.what << " (i" << step.instruction << ")"
+            << '\n';
     }
     if (body.suggestion)
       for (const std::string &callee : body.suggestion->callees)
@@ -2081,6 +2124,9 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
              << " column=" << column << " borrow-line=" << borrowLine
              << " borrow-column=" << borrowColumn
              << " file=" << (error.source ? error.source->source : "") << '\n';
+        text << "region-check origin: borrow-file="
+             << regionProofFile(error.borrow ? error.borrow->source : "")
+             << '\n';
         if (lines.insert(text.str()).second)
           out << text.str();
       }
@@ -2094,6 +2140,14 @@ std::string formatRegionReport(const RegionCheckReport &report, bool everyBody,
           << '\n';
     for (const auto &[reason, count] : body.unsupported)
       out << "  unsupported: " << reason << " x" << count << '\n';
+    if (body.missingConstant)
+      out << "region-check missing-constant: file="
+          << regionProofFile(body.missingConstant->source)
+          << " offset=" << body.missingConstant->start << '\n';
+    out << "region-check proof: "
+        << formatRegionProofIdentity(body.address, compilation)
+        << " verdict=" << verdicts[static_cast<std::size_t>(body.verdict)]
+        << '\n';
   }
   std::size_t accounted = report.bodies.size();
   for (const auto &[reason, count] : report.skipped)
@@ -2224,6 +2278,9 @@ std::set<std::string> foreignFiles(const SourceGraph &graph) {
 std::string formatRegionCheck(const FrontendResult &result,
                               const RegionCheckReport *report, bool everyBody,
                               bool besideErrors) {
+  const SourceUnit *entry =
+      result.sourceGraph.findUnit(result.sourceGraph.entryUnit());
+  const std::string compilation = entry ? entry->path.string() : std::string();
   // After an internal error nobody knows whether the check read the program's
   // real MIR. After an ordinary one, lowering marks what it left incomplete.
   const Diagnostic *internal = nullptr, *first = nullptr;
@@ -2251,10 +2308,11 @@ std::string formatRegionCheck(const FrontendResult &result,
       return text + "beside-error NO MIR\n";
     // No line may look like one that a tool counts as a verdict.
     return text + marked(formatRegionReport(*report, everyBody, &result.sources,
-                                            foreign),
+                                            foreign, compilation),
                          "beside-error ");
   }
-  return formatRegionReport(*report, everyBody, &result.sources, foreign);
+  return formatRegionReport(*report, everyBody, &result.sources, foreign,
+                            compilation);
 }
 
 bool regionCheckRequested() {
