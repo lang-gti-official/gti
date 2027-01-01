@@ -2376,8 +2376,8 @@ struct ConstexprForExpansion {
   std::vector<ConstexprForIteration> iterations;
 };
 
-// One `[[ns::name(args)]]` application on a field or class-like declaration,
-// evaluated to the constant object its arguments denote. The compiler gives
+// One `[[ns::name(args)]]` application on a declaration, evaluated to the
+// constant object its arguments denote. The compiler gives
 // it no meaning; libraries read it through <std/meta>.
 struct ResolvedDeclarationAttribute {
   ClassId type = 0;

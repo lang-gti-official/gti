@@ -369,6 +369,24 @@
     "arguments": 1
   },
   {
+    "id": "UnsupportedDeclaredFunctionAttribute",
+    "code": "GTI-S2149",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "function-contracts",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
+    "id": "DeclaredFunctionAttributeMismatch",
+    "code": "GTI-S2150",
+    "phase": "Semantics",
+    "severity": "Error",
+    "group": "function-contracts",
+    "format": "{0}",
+    "arguments": 1
+  },
+  {
     "id": "AnalysisErrorLimit",
     "code": "GTI-D0002",
     "phase": "Driver",

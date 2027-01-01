@@ -4569,21 +4569,104 @@ auto SemanticVisitor::Impl::analyzeDeclarationAttributes() -> void {
       continue;
     }
     enterDeclarationContext(scope, unit, std::nullopt);
-    analyzeDeclarationAttributeList(declaration->declarationAttributes(),
-                                    *declaration);
+    auto attributes =
+        analyzeDeclarationAttributeList(declaration->declarationAttributes());
+    if (!attributes.empty())
+      semanticModel.recordDeclarationAttributes(*declaration,
+                                                std::move(attributes));
     for (const VariableDecl *field : fields) {
-      analyzeDeclarationAttributeList(field->declarationAttributes(), *field);
+      auto attributes =
+          analyzeDeclarationAttributeList(field->declarationAttributes());
+      if (!attributes.empty())
+        semanticModel.recordDeclarationAttributes(*field,
+                                                  std::move(attributes));
     }
     exitDeclarationContext(std::nullopt);
   }
+  analyzeFunctionDeclarationAttributes();
   currentNamespace = enclosingNamespace;
   currentSourceUnit = enclosingUnit;
   currentClass = enclosingClass;
 }
 
+void SemanticVisitor::Impl::analyzeFunctionDeclarationAttributes() {
+  // Argument evaluation may demand constexpr bodies. Hold only canonical
+  // syntax and scope facts from the sealed callable registry while computing
+  // the constants. A definition never owns a queryable attribute vector.
+  const auto &records = catalog.callables().records;
+  for (const auto &record : records) {
+    const FunctionDecl *declaration = record->syntax;
+    const FunctionDecl *definition = record->definition;
+    if (!declaration ||
+        (declaration->declarationAttributes().empty() &&
+         (!definition || definition->declarationAttributes().empty())) ||
+        !analyzedDeclarationAttributeOwners.insert(declaration).second)
+      continue;
+    throwIfCancelled();
+
+    const bool unsupported =
+        record->ownerClass != 0 || declaration->definitionOwner() ||
+        declaration->hasCLinkage() || declaration->runtimeBinding() ||
+        declaration->isMacro() || declaration->isProceduralMacro() ||
+        !record->genericParameters.empty() || record->parameterPack;
+    if (unsupported) {
+      const auto &attributes = declaration->declarationAttributes().empty()
+                                   ? definition->declarationAttributes()
+                                   : declaration->declarationAttributes();
+      diagnostics.push_back(makeDiagnostic(
+          DiagnosticId::UnsupportedDeclaredFunctionAttribute,
+          attributes.front().name.last(),
+          {"Library-declared function attributes require an ordinary GTI "
+           "namespace-scope function without type or value parameters or "
+           "variadic packs."}));
+      continue;
+    }
+
+    const auto analyze = [&](const FunctionDecl &owner, SourceUnitId unit) {
+      enterDeclarationContext(record->namespaceScope, unit, std::nullopt);
+      auto attributes =
+          analyzeDeclarationAttributeList(owner.declarationAttributes());
+      exitDeclarationContext(std::nullopt);
+      return attributes;
+    };
+    const auto errorsBefore = errorDiagnosticCount(diagnostics);
+    auto declared = analyze(*declaration, record->sourceUnit);
+    const bool validDeclaration =
+        errorDiagnosticCount(diagnostics) == errorsBefore;
+    if (definition && !definition->declarationAttributes().empty()) {
+      auto repeated = analyze(*definition, sourceUnitFor(definition->name()));
+      // A mistaken canonical application already has its own diagnostic.
+      if (validDeclaration) {
+        for (const auto &attribute : repeated) {
+          const auto original = std::ranges::find(
+              declared, attribute.type, &ResolvedDeclarationAttribute::type);
+          if (original != declared.end() && original->value == attribute.value)
+            continue;
+          auto diagnostic = makeDiagnostic(
+              DiagnosticId::DeclaredFunctionAttributeMismatch, attribute.span,
+              {original == declared.end()
+                   ? "A separate definition cannot add a library-declared "
+                     "function attribute. Put the attribute on its declaration."
+                   : "A repeated library-declared function attribute must "
+                     "match the constant value on its declaration."});
+          diagnostic.related.push_back(
+              {original == declared.end() ? tokenSpan(declaration->name())
+                                          : original->span,
+               original == declared.end() ? "Canonical declaration is here."
+                                          : "Canonical attribute is here."});
+          diagnostics.push_back(std::move(diagnostic));
+        }
+      }
+    }
+    if (!declared.empty())
+      semanticModel.recordDeclarationAttributes(*declaration,
+                                                std::move(declared));
+  }
+}
+
 auto SemanticVisitor::Impl::analyzeDeclarationAttributeList(
-    const std::vector<DeclarationAttribute> &attributes, const Stmt &owner)
-    -> void {
+    const std::vector<DeclarationAttribute> &attributes)
+    -> std::vector<ResolvedDeclarationAttribute> {
   std::vector<ResolvedDeclarationAttribute> resolved;
   for (const DeclarationAttribute &syntax : attributes) {
     const Token &anchor = syntax.name.last();
@@ -4594,6 +4677,7 @@ auto SemanticVisitor::Impl::analyzeDeclarationAttributeList(
     if (type == SemanticType::Unknown) {
       continue;
     }
+    recordTypeUse(reference);
     const ClassInfo *attribute =
         type.kind == SemanticType::Class ? classInfo(type) : nullptr;
     if (attribute == nullptr || !attribute->attributeType) {
@@ -4689,36 +4773,65 @@ auto SemanticVisitor::Impl::analyzeDeclarationAttributeList(
     if (!valid) {
       continue;
     }
+    // Argument analysis can instantiate classes and invalidate a pointer into
+    // the class catalog. Retain the field syntax, exact type and symbol first.
+    struct AttributeField {
+      const VariableDecl *declaration;
+      SemanticType type;
+      SymbolId symbol;
+    };
+    const ClassId attributeId = attribute->id;
+    std::vector<AttributeField> fields;
+    fields.reserve(attribute->fields.size());
+    for (const auto &entry : attribute->fields) {
+      const auto member =
+          entry.declaration == nullptr
+              ? attribute->members.end()
+              : attribute->members.find(entry.declaration->name().lexeme);
+      if (member != attribute->members.end())
+        fields.push_back({entry.declaration, member->second.symbol.type,
+                          toolingSymbolFor(member->second.symbol)});
+    }
+    if (fields.size() != attribute->fields.size()) {
+      invalidArguments(anchor,
+                       "Attribute type '" + spelling +
+                           "' has a field the compiler could not resolve.");
+      continue;
+    }
     ConstexprInterpreter context = makeConstexprInterpreter();
     ConstantAggregate aggregate{.kind = ConstantAggregateKind::Object,
-                                .identity = attribute->id,
+                                .identity = attributeId,
                                 .exactType =
                                     std::make_shared<const SemanticType>(type)};
-    aggregate.fields.reserve(attribute->fields.size());
-    for (std::size_t index = 0; index < attribute->fields.size(); ++index) {
-      const VariableDecl *field = attribute->fields[index].declaration;
-      const auto member = field == nullptr
-                              ? attribute->members.end()
-                              : attribute->members.find(field->name().lexeme);
-      if (member == attribute->members.end()) {
-        invalidArguments(anchor, "Attribute type '" + spelling +
-                                     "' has a field the compiler could not "
-                                     "resolve.");
-        valid = false;
-        break;
-      }
-      const SemanticType fieldType = member->second.symbol.type;
+    aggregate.fields.reserve(fields.size());
+    for (std::size_t index = 0; index < fields.size(); ++index) {
+      const VariableDecl *field = fields[index].declaration;
+      const SemanticType &fieldType = fields[index].type;
+      const auto invalidField = [&](const Token &at, std::string message) {
+        auto diagnostic = makeDiagnostic(
+            "GTI-S2114", DiagnosticPhase::Semantics, at, std::move(message));
+        diagnostic.related.push_back(
+            {tokenSpan(field->name()), "Field declared here."});
+        diagnostics.push_back(std::move(diagnostic));
+      };
       std::optional<ConstantValue> value;
       if (inputs[index] != nullptr) {
         const ExprPtr &argument = *inputs[index];
-        if (analyzeInitializer(argument, fieldType) == SemanticType::Unknown) {
+        const auto firstDiagnostic = diagnostics.size();
+        const auto actual = analyzeInitializer(argument, fieldType);
+        for (std::size_t index = firstDiagnostic; index < diagnostics.size();
+             ++index)
+          if (diagnostics[index].severity == DiagnosticSeverity::Error)
+            diagnostics[index].related.push_back(
+                {tokenSpan(field->name()), "Attribute field declared here."});
+        if (actual == SemanticType::Unknown) {
           valid = false;
           break;
         }
         ConstexprEvaluation evaluated =
             evaluateConstexprExpression(*argument, context);
         if (!evaluated) {
-          invalidArguments(
+          invalidField(
               evaluated.location.lexeme.empty() ? expressionToken(*argument)
                                                 : evaluated.location,
               "The argument for attribute field '" + field->name().lexeme +
@@ -4730,11 +4843,11 @@ auto SemanticVisitor::Impl::analyzeDeclarationAttributeList(
         const ConstantEvaluation converted =
             convertConstantToType(*evaluated.value, fieldType);
         if (!converted) {
-          invalidArguments(expressionToken(*argument),
-                           "The argument for attribute field '" +
-                               field->name().lexeme +
-                               "' is not a constant of type '" +
-                               typeSpelling(fieldType) + "'.");
+          invalidField(expressionToken(*argument),
+                       "The argument for attribute field '" +
+                           field->name().lexeme +
+                           "' is not a constant of type '" +
+                           typeSpelling(fieldType) + "'.");
           valid = false;
           break;
         }
@@ -4743,9 +4856,9 @@ auto SemanticVisitor::Impl::analyzeDeclarationAttributeList(
         const Expr *initializer = field->initializer().get();
         const auto *literal = exprAs<LiteralExpr>(initializer);
         if (initializer == nullptr) {
-          invalidArguments(syntax.paren,
-                           "Attribute field '" + field->name().lexeme +
-                               "' has no argument and no declaration default.");
+          invalidField(syntax.paren,
+                       "Attribute field '" + field->name().lexeme +
+                           "' has no argument and no declaration default.");
           valid = false;
           break;
         }
@@ -4767,32 +4880,29 @@ auto SemanticVisitor::Impl::analyzeDeclarationAttributeList(
             evaluated ? convertConstantToType(*evaluated.value, fieldType)
                       : evaluated;
         if (!converted) {
-          invalidArguments(field->name(),
-                           "The declaration default of attribute field '" +
-                               field->name().lexeme +
-                               "' is not a constant of its type.");
+          invalidField(field->name(),
+                       "The declaration default of attribute field '" +
+                           field->name().lexeme +
+                           "' is not a constant of its type.");
           valid = false;
           break;
         }
         value = *converted.value;
       }
       aggregate.fields.push_back(
-          {.symbol = toolingSymbolFor(member->second.symbol),
-           .value = std::move(*value)});
+          {.symbol = fields[index].symbol, .value = std::move(*value)});
     }
     if (!valid) {
       continue;
     }
     resolved.push_back(
-        {.type = attribute->id,
+        {.type = attributeId,
          .exactType = type,
          .value = ConstantValue{makeConstantAggregate(std::move(aggregate))},
          .span = tokenSpan(anchor),
          .syntax = &syntax});
   }
-  if (!resolved.empty()) {
-    semanticModel.recordDeclarationAttributes(owner, std::move(resolved));
-  }
+  return resolved;
 }
 
 auto SemanticVisitor::Impl::compileTimeSequenceElements(

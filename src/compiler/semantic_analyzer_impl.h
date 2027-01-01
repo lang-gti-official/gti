@@ -7158,8 +7158,10 @@ private:
   // Evaluates every `[[ns::name(args)]]` application once per declaration at
   // the start of the body phase, before any body can query it.
   void analyzeDeclarationAttributes();
-  void analyzeDeclarationAttributeList(
-      const std::vector<DeclarationAttribute> &attributes, const Stmt &owner);
+  [[nodiscard]] std::vector<ResolvedDeclarationAttribute>
+  analyzeDeclarationAttributeList(
+      const std::vector<DeclarationAttribute> &attributes);
+  void analyzeFunctionDeclarationAttributes();
   std::unordered_set<const Stmt *> analyzedDeclarationAttributeOwners;
   // The attributes of class `subject`, or of its instance field `index`;
   // nullptr when `subject` is not a class or the index is out of range, and a

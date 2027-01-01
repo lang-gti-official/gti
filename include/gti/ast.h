@@ -876,11 +876,12 @@ template <typename Expression>
 using ExprPtr = std::unique_ptr<Expr>;
 using ExprList = std::vector<ExprPtr>;
 
-// `[[ns::name(arguments)]]` on a field or class-like declaration: a declared
-// attribute. `name` resolves to a struct marked `[[attribute]]`; the compiler
-// records the constant that constructing it from `arguments` denotes, and the
-// library that declared the struct gives it meaning. `construction` is the
-// arguments initialize its fields positionally or by designator.
+// `[[ns::name(arguments)]]` on a field, class-like declaration or free
+// function: a declared attribute. `name` resolves to a struct marked
+// `[[attribute]]`; the compiler records the constant that constructing it from
+// `arguments` denotes, and the library that declared the struct gives it
+// meaning. `construction` is the arguments initialize its fields positionally
+// or by designator.
 struct DeclarationAttribute {
   Token open;
   NamePath name;
@@ -2692,6 +2693,18 @@ public:
     visitor.visitFunctionDecl(*this);
   }
 
+  [[nodiscard]] const std::vector<DeclarationAttribute> &
+  declarationAttributes() const {
+    static const std::vector<DeclarationAttribute> empty;
+    return declarationAttributes_ ? *declarationAttributes_ : empty;
+  }
+  void setDeclarationAttributes(std::vector<DeclarationAttribute> attributes) {
+    if (!attributes.empty())
+      declarationAttributes_ =
+          std::make_unique<const std::vector<DeclarationAttribute>>(
+              std::move(attributes));
+  }
+
   [[nodiscard]] const TypeRef &returnType() const { return returnType_; }
   [[nodiscard]] const std::optional<TypeRef> &definitionOwner() const {
     return definitionOwner_;
@@ -2849,6 +2862,9 @@ private:
   std::optional<NativeCArrayAttribute> nativeCArray_;
   std::optional<NativeLinkNameAttribute> nativeLinkName_;
   std::optional<Token> unsafeKeyword_;
+  // Most functions do not write a library-defined contract.
+  std::unique_ptr<const std::vector<DeclarationAttribute>>
+      declarationAttributes_;
   std::vector<FunctionAttribute> functionAttributes_;
   std::optional<TypeRef> definitionOwner_;
   bool generatedTestEntry_ = false;

@@ -410,8 +410,7 @@ private:
     return startsEnvironmentAttribute(std::span(tokens).subspan(current));
   }
 
-  StmtPtr environmentDeclaration(ItemContext context, StmtList &usingMembers) {
-    const auto nesting = enterNesting(peek());
+  EnvironmentAttribute parseEnvironmentGroup() {
     std::size_t failure = 0;
     const char *message = nullptr;
     auto parsed = parseEnvironmentAttribute(std::span(tokens).subspan(current),
@@ -419,8 +418,12 @@ private:
     if (!parsed)
       throw error(peekAt(failure), message);
     current += parsed->tokenEnd;
-    StmtPtr result = itemWithoutExtent(context, usingMembers);
-    const Token &name = parsed->attribute.name;
+    return std::move(parsed->attribute);
+  }
+
+  StmtPtr attachEnvironmentAttribute(StmtPtr result,
+                                     EnvironmentAttribute attribute) {
+    const Token &name = attribute.name;
     if (result->environmentAttribute())
       throw error(name, "A declaration cannot repeat '[[environment]]'.");
     switch (result->stmtKind()) {
@@ -429,7 +432,7 @@ private:
     case StmtKind::ClassDecl:
     case StmtKind::EnumDecl:
     case StmtKind::TypeAliasDecl:
-      result->setEnvironmentAttribute(std::move(parsed->attribute));
+      result->setEnvironmentAttribute(std::move(attribute));
       return result;
     default:
       throw error(name, "'[[environment]]' requires a module, namespace, "
@@ -437,25 +440,41 @@ private:
     }
   }
 
+  StmtPtr environmentDeclaration(ItemContext context, StmtList &usingMembers) {
+    const auto nesting = enterNesting(peek());
+    auto attribute = parseEnvironmentGroup();
+    return attachEnvironmentAttribute(itemWithoutExtent(context, usingMembers),
+                                      std::move(attribute));
+  }
+
   StmtPtr declarationWithoutExtent(StmtList &usingMembers) {
     if (atEnvironmentAttribute())
       return environmentDeclaration(ItemContext::Declaration, usingMembers);
-    if (const std::optional<std::size_t> offset = misplacedExportOffset()) {
-      // Recover as though 'export' had been written first, so tooling keeps
-      // the exported declaration while the syntax error prevents generation.
-      const Token keyword = peekAt(*offset);
-      reportMisplacedExport(*offset);
-      if (peekAt(*offset + 1).kind == TokenKind::EXPORT) {
-        throw redundantTokenError(peekAt(*offset + 1),
+    if (const auto placement = misplacedExportOffset()) {
+      const std::size_t offset = placement->offset;
+      const Token keyword = peekAt(offset);
+      auto diagnostic = misplacedExportDiagnostic(offset);
+      if (!placement->functionContract)
+        diagnostics.emplace_back(std::move(diagnostic));
+      if (peekAt(offset + 1).kind == TokenKind::EXPORT) {
+        throw redundantTokenError(peekAt(offset + 1),
                                   "A declaration cannot repeat 'export'.");
       }
+      // Parse as though export appeared first. A prefix of library-declared
+      // groups may precede export on a function. Other declarations keep
+      // their original diagnostics.
       tokens.erase(tokens.begin() +
-                   static_cast<std::ptrdiff_t>(current + *offset));
+                   static_cast<std::ptrdiff_t>(current + offset));
       StmtPtr result = declaration(usingMembers);
       usingMembers.clear();
       if (result->exportKeyword()) {
         throw redundantTokenError(keyword,
                                   "A declaration cannot repeat 'export'.");
+      }
+      if (placement->functionContract) {
+        const auto *function = stmtAs<FunctionDecl>(result.get());
+        if (!function || function->declarationAttributes().empty())
+          diagnostics.emplace_back(std::move(diagnostic));
       }
       result->setExportKeyword(keyword);
       return result;
@@ -535,11 +554,15 @@ private:
                         "interface, union, function, or variable declaration.");
   }
 
-  // 'export' publishes a whole declaration, so it precedes the attribute
-  // lists, '@' bindings and specifiers that belong to the declared entity.
-  // Returns the offset of an 'export' written after at least one of them.
-  [[nodiscard]] std::optional<std::size_t> misplacedExportOffset() const {
+  struct ExportPlacement {
+    std::size_t offset;
+    bool functionContract;
+  };
+
+  [[nodiscard]] std::optional<ExportPlacement> misplacedExportOffset() const {
     std::size_t offset = 0;
+    bool declaredGroupsOnly = true;
+    bool hasDeclaredGroup = false;
     // A prefix never contains a statement or body delimiter, so an unclosed
     // list stops at the declaration rather than scanning the rest of the unit.
     const auto skipBalanced = [&](TokenKind open, TokenKind close) {
@@ -560,12 +583,21 @@ private:
       const TokenKind kind = peekAt(offset).kind;
       if (kind == TokenKind::LEFT_BRACKET &&
           peekAt(offset + 1).kind == TokenKind::LEFT_BRACKET) {
+        const bool declared =
+            peekAt(offset + 2).kind == TokenKind::IDENTIFIER &&
+            peekAt(offset + 3).kind == TokenKind::SCOPE;
+        const bool environment =
+            peekAt(offset + 2).kind == TokenKind::IDENTIFIER &&
+            peekAt(offset + 2).lexeme == "environment";
+        hasDeclaredGroup |= declared;
+        declaredGroupsOnly &= declared || environment;
         if (!skipBalanced(TokenKind::LEFT_BRACKET, TokenKind::RIGHT_BRACKET)) {
           return std::nullopt;
         }
       } else if (kind == TokenKind::AT &&
                  peekAt(offset + 1).kind == TokenKind::IDENTIFIER &&
                  peekAt(offset + 2).kind == TokenKind::LEFT_PAREN) {
+        declaredGroupsOnly = false;
         offset += 2;
         if (!skipBalanced(TokenKind::LEFT_PAREN, TokenKind::RIGHT_PAREN)) {
           return std::nullopt;
@@ -574,6 +606,7 @@ private:
                  kind == TokenKind::STATIC || kind == TokenKind::THREAD_LOCAL ||
                  kind == TokenKind::CONSTEXPR || kind == TokenKind::CONSTEVAL ||
                  kind == TokenKind::ASYNC || kind == TokenKind::MUT) {
+        declaredGroupsOnly = false;
         ++offset;
       } else {
         break;
@@ -582,10 +615,10 @@ private:
     if (offset == 0 || peekAt(offset).kind != TokenKind::EXPORT) {
       return std::nullopt;
     }
-    return offset;
+    return ExportPlacement{offset, hasDeclaredGroup && declaredGroupsOnly};
   }
 
-  void reportMisplacedExport(std::size_t offset) {
+  Diagnostic misplacedExportDiagnostic(std::size_t offset) {
     const Token &keyword = peekAt(offset);
     Diagnostic diagnostic = makeDiagnostic(
         "GTI-P0001", DiagnosticPhase::Parsing, keyword,
@@ -628,7 +661,7 @@ private:
                                first.position, prefixEnd - first.position)),
            .message = "Move 'export' to the start of the declaration"});
     }
-    diagnostics.emplace_back(std::move(diagnostic));
+    return diagnostic;
   }
 
   StmtPtr attributedDeclaration() {
@@ -1363,8 +1396,7 @@ private:
             "Expect ']]' after declaration attributes.");
   }
 
-  // Attaches declared attributes to the declaration they precede; only
-  // fields and class-like declarations accept them in this slice.
+  // Attach library-defined attributes independently of compiler attributes.
   StmtPtr attachDeclaredAttributes(StmtPtr declaration,
                                    std::vector<DeclarationAttribute> declared) {
     if (declared.empty()) {
@@ -1379,9 +1411,13 @@ private:
       classDecl->setDeclarationAttributes(std::move(declared));
       return declaration;
     }
+    if (auto *function = dynamic_cast<FunctionDecl *>(declaration.get())) {
+      function->setDeclarationAttributes(std::move(declared));
+      return declaration;
+    }
     throw error(declared.front().open,
-                "Declared attributes apply to fields and to class, struct, "
-                "interface, or union declarations.");
+                "Declared attributes require a function, class-like "
+                "declaration, or instance field.");
   }
 
   // Concepts, and so `[[unsatisfied(...)]]`, are declared only at namespace
@@ -1392,7 +1428,21 @@ private:
     std::optional<NativeLinkNameAttribute> nativeLinkName;
     std::vector<FunctionAttribute> functionAttributes;
     std::vector<DeclarationAttribute> declared;
+    std::optional<EnvironmentAttribute> environment;
     bool parsedNativeFunctionAttribute = false;
+    std::optional<Token> declaredAfterCompiler;
+    auto finish = [&](StmtPtr declaration) {
+      if (declaredAfterCompiler && stmtAs<FunctionDecl>(declaration.get()))
+        throw error(*declaredAfterCompiler,
+                    "Library-declared function attributes must precede "
+                    "compiler attribute groups.");
+      auto result =
+          attachDeclaredAttributes(std::move(declaration), std::move(declared));
+      if (environment)
+        return attachEnvironmentAttribute(std::move(result),
+                                          std::move(*environment));
+      return result;
+    };
     while (true) {
       const Token opening = peek();
       consume(TokenKind::LEFT_BRACKET,
@@ -1400,27 +1450,35 @@ private:
       consume(TokenKind::LEFT_BRACKET,
               "Expect '[[' before declaration attributes.");
       if (declaredAttributeAhead()) {
+        if ((!functionAttributes.empty() || parsedNativeFunctionAttribute) &&
+            !declaredAfterCompiler)
+          declaredAfterCompiler = opening;
         parseDeclaredAttributeGroup(opening, declared);
+        while (atEnvironmentAttribute()) {
+          auto group = parseEnvironmentGroup();
+          if (environment)
+            throw error(group.name,
+                        "A declaration cannot repeat '[[environment]]'.");
+          environment = std::move(group);
+        }
         if (check(TokenKind::LEFT_BRACKET) &&
             peekAt(1).kind == TokenKind::LEFT_BRACKET) {
           continue;
         }
         if (match({TokenKind::CLASS, TokenKind::STRUCT, TokenKind::INTERFACE,
                    TokenKind::UNION})) {
-          return attachDeclaredAttributes(classDeclaration({}, previous()),
-                                          std::move(declared));
+          return finish(classDeclaration({}, previous()));
         }
         if (!isTypedDeclaration()) {
           throw error(peek(),
-                      "Declared attributes must annotate a field or a "
-                      "class, struct, interface, or union declaration.");
+                      "Declared attributes require a function, class-like "
+                      "declaration, or instance field.");
         }
-        return attachDeclaredAttributes(
+        return finish(
             typedDeclaration(true, std::nullopt, currentClassName.has_value(),
                              currentClassName.has_value(), linkage,
                              std::move(nativeCArray), std::move(nativeLinkName),
-                             std::nullopt, std::move(functionAttributes)),
-            std::move(declared));
+                             std::nullopt, std::move(functionAttributes)));
       }
       if (match({TokenKind::UNSAFE})) {
         Token keyword = previous();
@@ -1519,10 +1577,10 @@ private:
           throw error(peek(), "A native function attribute must annotate a "
                               "function declaration.");
         }
-        return typedDeclaration(true, std::nullopt, false, false, linkage,
-                                std::move(nativeCArray),
-                                std::move(nativeLinkName), std::nullopt,
-                                std::move(functionAttributes));
+        return finish(typedDeclaration(true, std::nullopt, false, false,
+                                       linkage, std::move(nativeCArray),
+                                       std::move(nativeLinkName), std::nullopt,
+                                       std::move(functionAttributes)));
       }
       if (parsedNativeFunctionAttribute && first.lexeme != "discardable") {
         throw error(first,
@@ -1672,20 +1730,17 @@ private:
           return macroDeclaration(previous(), std::move(functionAttributes));
         }
         if (currentClassName && isLifecycleDeclarationStart()) {
-          return attachDeclaredAttributes(
-              lifecycleDeclaration(std::move(functionAttributes)),
-              std::move(declared));
+          return finish(lifecycleDeclaration(std::move(functionAttributes)));
         }
         if (!isTypedDeclaration()) {
           throw error(peek(), "Function attributes require a function "
                               "declaration.");
         }
-        return attachDeclaredAttributes(
+        return finish(
             typedDeclaration(true, std::nullopt, currentClassName.has_value(),
                              currentClassName.has_value(), linkage,
                              std::move(nativeCArray), std::move(nativeLinkName),
-                             std::nullopt, std::move(functionAttributes)),
-            std::move(declared));
+                             std::nullopt, std::move(functionAttributes)));
       }
       if (!match({TokenKind::CLASS, TokenKind::STRUCT, TokenKind::INTERFACE,
                   TokenKind::UNION})) {
@@ -1699,9 +1754,7 @@ private:
              .capabilityParameter = std::move(attribute.argument),
              .capabilityPredicate = std::move(attribute.capabilityPredicate)});
       }
-      return attachDeclaredAttributes(
-          classDeclaration(std::move(classAttributes), previous()),
-          std::move(declared));
+      return finish(classDeclaration(std::move(classAttributes), previous()));
     }
   }
 
