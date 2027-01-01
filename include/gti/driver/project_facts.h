@@ -88,6 +88,9 @@ struct ProjectFactsProfile {
 };
 
 // One declared target of the selected package.
+[[nodiscard]] EnvironmentSelection
+targetEnvironment(const ProjectManifest &manifest, const ProjectTarget &target);
+
 struct ProjectFactsTarget {
   std::string name;
   ProjectTargetKind kind = ProjectTargetKind::Executable;
@@ -96,10 +99,14 @@ struct ProjectFactsTarget {
   std::filesystem::path root;
   std::vector<ProjectExport> exports;
   ConfigurationFlags defines;
+  EnvironmentSelection environment;
 };
 
 class ProjectFacts final {
 public:
+  [[nodiscard]] const std::optional<std::string> &selectedTargetName() const {
+    return selectedTarget;
+  }
   [[nodiscard]] const std::filesystem::path &workspaceRoot() const;
   // True when a `[workspace]` table declared the members; false for a
   // standalone package that is its own workspace root.
@@ -181,6 +188,7 @@ private:
       resolvedBuildPrograms;
   std::vector<ProjectFactsProfile> resolvedProfiles;
   std::string resolvedDefaultProfile;
+  std::optional<std::string> selectedTarget;
   std::vector<ProjectFactsTarget> resolvedTargets;
   ConfigurationFlags resolvedConfigurationFlags;
   ConfigurationFlags resolvedDeclaredConfigurationFlags;
@@ -212,7 +220,9 @@ struct ProjectFactsResult {
 [[nodiscard]] ProjectFactsResult resolveProjectFacts(
     const std::filesystem::path &startDirectory,
     const std::optional<std::string> &requestedPackage = std::nullopt,
-    ManifestFeaturePolicy manifestFeatures = {});
+    ManifestFeaturePolicy manifestFeatures = {},
+    const ProjectSelection &selection = {},
+    const std::filesystem::path &analysisSource = {});
 
 // Describes an already-resolved workspace. Callers that have resolved a
 // workspace for another purpose reuse it instead of resolving twice.

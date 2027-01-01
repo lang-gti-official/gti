@@ -229,6 +229,20 @@ ProjectFacts::packageWarnings(std::string_view profileName) const {
                               std::move(dependencies));
 }
 
+EnvironmentSelection targetEnvironment(const ProjectManifest &manifest,
+                                       const ProjectTarget &target) {
+  EnvironmentSelection result;
+  result.selected = target.environment.value_or("");
+  for (const auto &candidate : manifest.targets())
+    if (candidate.environment)
+      result.vocabulary.push_back(*candidate.environment);
+  std::sort(result.vocabulary.begin(), result.vocabulary.end());
+  result.vocabulary.erase(
+      std::unique(result.vocabulary.begin(), result.vocabulary.end()),
+      result.vocabulary.end());
+  return result;
+}
+
 ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
   ProjectFacts facts;
   facts.resolvedWorkspaceRoot = workspace.root();
@@ -277,6 +291,7 @@ ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
                             .defines = profile.defines});
   }
 
+  facts.selectedTarget = workspace.selection().target;
   facts.resolvedTargets.reserve(manifest.targets().size());
   for (const ProjectTarget &target : manifest.targets()) {
     facts.resolvedTargets.push_back(
@@ -285,7 +300,8 @@ ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
                            .linkage = target.linkage,
                            .root = target.root,
                            .exports = target.exports,
-                           .defines = target.defines});
+                           .defines = target.defines,
+                           .environment = targetEnvironment(manifest, target)});
   }
   return facts;
 }
@@ -293,14 +309,16 @@ ProjectFacts projectFactsFromWorkspace(const ProjectWorkspace &workspace) {
 ProjectFactsResult
 resolveProjectFacts(const std::filesystem::path &startDirectory,
                     const std::optional<std::string> &requestedPackage,
-                    ManifestFeaturePolicy manifestFeatures) {
+                    ManifestFeaturePolicy manifestFeatures,
+                    const ProjectSelection &selection,
+                    const std::filesystem::path &analysisSource) {
   ProjectFactsResult result;
   // The read-only policy `gti metadata` uses: a stored checkout is still
   // checksum-verified and gti.lock remains the coverage authority, but no git
   // process runs and nothing is acquired.
   WorkspaceResolutionResult resolved = resolveProjectWorkspace(
       startDirectory, requestedPackage, {.allowAcquisition = false},
-      std::nullopt, manifestFeatures);
+      std::nullopt, manifestFeatures, selection);
   result.sources = std::move(resolved.sources);
   result.diagnostics = std::move(resolved.diagnostics);
   if (!resolved.succeeded()) {
@@ -326,6 +344,18 @@ resolveProjectFacts(const std::filesystem::path &startDirectory,
 
   result.status = ProjectFactsStatus::Success;
   result.facts = projectFactsFromWorkspace(*resolved.workspace);
+  if (!analysisSource.empty() && !result.facts->selectedTargetName() &&
+      !result.facts->buildProgramSourceRoots(analysisSource)) {
+    if (const auto *inferred = result.facts->targetForSource(analysisSource)) {
+      const auto &manifest = resolved.workspace->selectedPackage().manifest;
+      if (!validateProjectDependencyPolicy(*resolved.workspace,
+                                           *manifest.findTarget(inferred->name),
+                                           result.diagnostics)) {
+        result.status = ProjectFactsStatus::SelectionFailure;
+        result.facts.reset();
+      }
+    }
+  }
   return result;
 }
 

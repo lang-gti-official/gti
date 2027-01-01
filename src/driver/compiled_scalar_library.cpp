@@ -443,6 +443,14 @@ environment(const CompilationRequest &request,
     field(config, std::to_string(request.declaredConfigurationFlags().size()));
     for (const auto &flag : request.declaredConfigurationFlags())
       field(config, flag);
+    const auto &role = request.program().environment;
+    if (!role.vocabulary.empty()) {
+      field(config, "environment");
+      field(config, role.selected);
+      field(config, std::to_string(role.vocabulary.size()));
+      for (const auto &name : role.vocabulary)
+        field(config, name);
+    }
   }
   field(config, std::to_string(static_cast<unsigned>(request.optimization())));
   field(config, request.target().runtimeCapabilities.threads ? "threads"

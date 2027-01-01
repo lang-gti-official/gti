@@ -2070,6 +2070,11 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   for (const auto &flag : request.compilation().declaredConfigurationFlags()) {
     identity.add("configuration.declared-flag", flag);
   }
+  const auto &role = request.compilation().program().environment;
+  if (!role.selected.empty())
+    identity.add("environment.selected", role.selected);
+  for (const auto &name : role.vocabulary)
+    identity.add("environment.name", name);
 
   const TargetInfo &target = request.compilation().target();
   identity.add("target.os", target.os);

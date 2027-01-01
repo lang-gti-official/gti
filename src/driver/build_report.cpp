@@ -840,6 +840,17 @@ std::string serializeBuildProvenanceJson(const BuildProvenance &provenance) {
     writeJsonString(stream, provenance.project->targetTriple);
     stream << ",\n    \"model_identity\":";
     writeJsonString(stream, provenance.project->modelIdentity);
+    if (!provenance.project->features.empty()) {
+      stream << ",\n    \"features\": [";
+      bool first = true;
+      for (const auto &feature : provenance.project->features) {
+        if (!first)
+          stream << ", ";
+        writeJsonString(stream, feature);
+        first = false;
+      }
+      stream << ']';
+    }
     stream << "\n  }";
   } else {
     stream << "null";
@@ -1059,6 +1070,21 @@ parseBuildProvenanceJson(std::string_view text, std::string &errorMessage) {
         !requireString(*project, "model_identity", "report.project",
                        recorded.modelIdentity, errorMessage)) {
       return std::nullopt;
+    }
+    if (const auto *features = project->member("features")) {
+      if (features->kind != JsonValue::Kind::Array) {
+        errorMessage = "'report.project.features' must be an array";
+        return std::nullopt;
+      }
+      for (const auto &feature : features->elements) {
+        if (feature.kind != JsonValue::Kind::String || feature.text.empty() ||
+            (!recorded.features.empty() &&
+             recorded.features.back() >= feature.text)) {
+          errorMessage = "expected sorted unique project feature names";
+          return std::nullopt;
+        }
+        recorded.features.push_back(feature.text);
+      }
     }
     provenance.project = std::move(recorded);
   } else if (project->kind != JsonValue::Kind::Null) {

@@ -59,6 +59,11 @@ CheckedLibrary::CheckedLibrary(const ExecutableBuildRequest &request)
   addNumber(compilation.llvmInstrumentation());
   addAll(compilation.configurationFlags());
   addAll(compilation.declaredConfigurationFlags());
+  const auto &role = compilation.program().environment;
+  if (!role.vocabulary.empty()) {
+    add(role.selected);
+    addAll(role.vocabulary);
+  }
   for (const auto &import : request.compiledImports()) {
     add(import.package);
     add(import.target);

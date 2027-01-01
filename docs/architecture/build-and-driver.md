@@ -2550,6 +2550,21 @@ building. The versioned output shows the preset, effective target environment,
 profile and platform, expanded explicit command, active features and flags,
 artifact dependencies, host edges, and target policy.
 
+Run `gti build --all-environments --jobs 2` to validate every preset before
+starting any child build. The parent orders presets by name and schedules
+one child per distinct output. Explicit builds and presets with the same
+target and feature set share the same output. Targets with a role or features
+put artifacts under `build/gti/<profile>/<triple>/selection-<digest>/`
+within the package's output tree. An unconfigured target without features
+keeps its existing location. A build report records the normalized features
+so `gti verify --build-report <path>` can replay the selection.
+
+A preset name and an explicit target cannot be supplied together. Additional
+`--feature` flags augment the preset. `--all` remains the target enumeration
+command and does not implicitly activate preset features. An ordinary
+`gti build api` that imports an optional adapter still needs the matching
+`--feature storage` unless its import is conditionally disabled.
+
 ### Cross Compilation
 
 `gti build`, `check`, `run`, and `test` accept `--target <triple>`. Omitting

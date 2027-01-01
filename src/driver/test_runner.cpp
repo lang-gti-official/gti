@@ -32,7 +32,8 @@ TestSuiteDiscovery::excludedSuite(const CompilationRequest &request,
   const auto context = frontendCacheContext(
       {.target = request.target(),
        .configurationFlags = request.configurationFlags(),
-       .declaredConfigurationFlags = request.declaredConfigurationFlags()});
+       .declaredConfigurationFlags = request.declaredConfigurationFlags(),
+       .environment = request.program().environment});
   SourceLoader loader(nullptr, cache, nullptr, nullptr, context);
   loader.cacheFilesByContent();
   const auto inputs = loadCompilationInputs(request, loader, nullptr, {});

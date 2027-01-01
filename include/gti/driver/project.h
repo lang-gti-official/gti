@@ -27,6 +27,8 @@ struct ProjectBuildOverrides {
   std::optional<BackendKind> backend;
   // Command-line limit settings; they override the root package's [limits].
   CompileLimitOverrides compileLimits;
+  ProjectSelection selection;
+  bool inspectSelection = false;
 };
 
 // Native compiler selections supplied by the caller rather than the
@@ -193,6 +195,12 @@ public:
   }
   [[nodiscard]] ProjectBuildPlan
   withCompiledBuildDependencies(std::vector<ProjectBuildPlan> plans) const;
+  [[nodiscard]] ProjectBuildPlan
+  withEnvironment(EnvironmentSelection role,
+                  std::vector<std::string> features) &&;
+  [[nodiscard]] const std::vector<std::string> &features() const {
+    return selectedFeatures;
+  }
   [[nodiscard]] ProjectBuildPlan withCompileLimits(CompileLimits limits) const;
   // Resolved per-request limits for this compilation: command line over the
   // root (selected) package's [limits] table over defaults. They are part of
@@ -247,6 +255,8 @@ private:
   std::filesystem::path projectWorkspaceRoot;
   std::string projectPackageName;
   std::string projectPackageVersion;
+  EnvironmentSelection environment;
+  std::vector<std::string> selectedFeatures;
   std::string projectTargetName;
   ProjectTargetKind projectTargetKind;
   ProjectTargetLinkage projectTargetLinkage;
@@ -307,6 +317,7 @@ enum class ProjectResolutionStatus {
 };
 
 struct ProjectResolutionResult {
+  std::string selectionJson;
   ProjectResolutionStatus status = ProjectResolutionStatus::DiscoveryFailure;
   std::optional<ProjectBuildPlan> plan;
   SourceManager sources;
