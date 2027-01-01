@@ -1,4 +1,5 @@
 // A package's function is judged as its source is, in every kind of build: one that stores the caller's text through a raw pointer is rejected, and one that only reads there or stores other text is not.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ gti run --verbose
 ? 9
 stderr: imported 1 checked package instances

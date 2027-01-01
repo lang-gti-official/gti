@@ -24,12 +24,11 @@ stderr: error[GTI-S2045]: This call accesses persistent storage through an overl
 $ gti build --no-cache
 ? 65
 stderr: error[GTI-S2045]: This call accesses persistent storage through an overlapping path
-// An omitted application lambda lacks the retained owner facts required
-// to verify an incremental invocation.
+// What an omitted application lambda uses is recorded.
 $ cp application.gti src/main.gti
 $ gti run
 ? 8
 $ python3 edit.py "int result = 8;" "int result = callback(9);"
 $ gti run --verbose
 ? 9
-stderr: compiled every function
+stderr: compiled only

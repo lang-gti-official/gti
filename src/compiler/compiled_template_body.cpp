@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <climits>
 #include <filesystem>
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/BLAKE3.h>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -19,10 +22,27 @@ namespace {
 constexpr std::size_t byteLimit = compiledTemplateSyntaxLimit;
 constexpr std::string_view installedTemplateMagic = "gti.template-unit.6\n";
 constexpr unsigned itemLimit = 65536;
+// Syntax by its distance from one of its tokens.
+struct Placed {
+  const Token &from;
+  LambdaSyntax &result;
+  const ExpansionContext &context;
+  // Each macro's expansion has a number that depends on all before it.
+  std::map<std::uint32_t, std::size_t> expansions;
+  // So does each place in its own file.
+  std::map<std::size_t, std::size_t> starts = {}, ends = {};
+  static std::size_t number(std::map<std::size_t, std::size_t> &known,
+                            std::size_t at) {
+    return known.try_emplace(at, known.size()).first->second;
+  }
+};
 struct Output {
   std::string bytes;
   std::size_t limit = byteLimit;
   const StagedSyntaxOrigins *origins = nullptr;
+  Placed *placed = nullptr;
+  // Whether this is only to compare, and never to be read back.
+  [[nodiscard]] bool compares() const { return origins || placed; }
   void number(std::size_t value) {
     if (value > UINT32_MAX || bytes.size() > limit - 4)
       invalid("field exceeds limit");
@@ -170,8 +190,64 @@ Token implicitToken(TokenKind kind, std::string spelling, const Token &anchor) {
           anchor.line, anchor.source,       false, true};
 }
 
+void putPlace(Output &out, std::string_view source, std::size_t start,
+              std::size_t end, int line) {
+  auto &placed = *out.placed;
+  auto &result = placed.result;
+  const bool own = source == placed.from.source.text();
+  out.number(own);
+  if (own) {
+    result.start = std::min(result.start, start);
+    result.end = std::max(result.end, end);
+    out.number(Placed::number(placed.starts, start));
+    out.number(Placed::number(placed.ends, end));
+  } else {
+    out.text(source);
+    out.number(start);
+    out.number(static_cast<std::uint32_t>(line));
+    out.number(end - start);
+  }
+}
+void putPlaced(Output &out, const Token &token) {
+  auto &expansions = out.placed->expansions;
+  out.number(static_cast<unsigned>(token.kind));
+  out.text(token.lexeme);
+  const std::size_t size =
+      token.sourceLength ? token.sourceLength : token.lexeme.size();
+  if (token.source.text() == out.placed->from.source.text())
+    out.placed->result.tokens.push_back({token.position, size, token.line});
+  putPlace(out, token.source.text(), token.position, token.position + size,
+           token.line);
+  out.number(unsigned(token.generated) | unsigned(token.completion) << 1 |
+             unsigned(token.proceduralSource) << 2 |
+             unsigned(token.configurationFlagReference) << 3 |
+             unsigned(token.configurationFlagDefined.value_or(false)) << 4 |
+             unsigned(token.numericSuffix) << 8);
+  if (token.expansion == 0) {
+    out.number(0);
+  } else {
+    const auto [known, first] =
+        expansions.try_emplace(token.expansion, expansions.size() + 1);
+    out.number(known->second);
+    if (first) {
+      const auto context = out.placed->context(token.expansion);
+      if (!context)
+        invalid("an expansion with a context of its own");
+      out.text(*context);
+    }
+  }
+  out.number(token.literal.index());
+  if (const auto *text = std::get_if<std::string>(&token.literal))
+    out.text(*text);
+  else if (const auto *number = std::get_if<std::uint64_t>(&token.literal))
+    out.text(std::to_string(*number));
+  if (token.kind == TokenKind::IDENTIFIER)
+    out.placed->result.names.insert(token.lexeme);
+}
 template <class T> void put(Output &out, const T &value) {
   if constexpr (std::is_same_v<T, Token>) {
+    if (out.placed)
+      return putPlaced(out, value);
     if (out.origins)
       out.origins->token(value);
     else if (value.generated || value.completion || value.expansion ||
@@ -351,7 +427,9 @@ void writeOrigin(Output &out, const SourceSpan *s) {
   if (s && out.origins)
     out.origins->span(*s);
   out.number(s != nullptr);
-  if (s) {
+  if (s && out.placed) {
+    putPlace(out, s->source, s->start, s->end, s->line);
+  } else if (s) {
     out.number(s->start);
     out.number(s->end);
     out.number(s->line);
@@ -431,6 +509,20 @@ void writeMacroCapture(Output &out, const Call &call) {
   if (!call.capturedArguments() || !call.macroArgumentErrors().empty())
     invalid("unsupported macro capture with speculative argument diagnostics");
   const auto &capture = *call.capturedArguments();
+  if (out.placed) {
+    put(out, capture.tokens);
+    out.text(capture.text);
+    out.number(Placed::number(out.placed->starts, capture.start));
+    out.number(capture.origins.size());
+    for (const auto &origin : capture.origins)
+      writeOrigin(out, &origin);
+    out.number(capture.textRanges.size());
+    for (const auto &[start, end] : capture.textRanges) {
+      out.number(start);
+      out.number(end);
+    }
+    return;
+  }
   if (capture.tokens.empty())
     invalid("empty macro capture");
   const auto &start = capture.tokens.front();
@@ -486,6 +578,10 @@ void readMacroCapture(Input &in, Call &call) {
     invalid("invalid macro argument delimiters");
   if (in.macroSource)
     in.macroSource->restore(start, text);
+  // The opening delimiter is one token of both.
+  auto delimiter = *call.leftParen();
+  delimiter.proceduralSource = capture.tokens.front().proceduralSource;
+  call.setArgumentGeometry(std::move(delimiter), call.argumentCommas());
   call.setCapturedArguments(
       std::make_shared<SyntaxCapture>(std::move(capture)));
   call.setMacroBang(std::move(*bang));
@@ -496,7 +592,7 @@ void writeExpr(Output &out, const Expr &e) {
   if (const auto *u = exprAs<Unary>(&e)) {
     // A staged key also visits the synthetic dereference in a lowered
     // range binding. Its range owner is separate from the iterator operand.
-    if (out.origins) {
+    if (out.compares()) {
       out.number(bool(u->rangeObject()));
       if (u->rangeObject())
         put(out, u->rangeObject());
@@ -803,6 +899,8 @@ void writeStmt(Output &out, const Stmt &s) {
   case StmtKind::WhileStmt:
     break;
   case StmtKind::StructuredBindingDecl:
+    if (out.placed)
+      break;
     invalid("unsupported structured binding in compiled body");
   case StmtKind::CompileErrorDirective:
     invalid("unsupported #error directive in compiled body");
@@ -841,7 +939,7 @@ void writeStmt(Output &out, const Stmt &s) {
         v->linkage() != LanguageLinkage::Gti ||
         !v->declarationAttributes().empty())
       invalid("unsupported local declaration");
-    if (out.origins) {
+    if (out.compares()) {
       if (v->nativeLinkName())
         invalid("unsupported staged local linkage");
       // Generated declarations can also occur inside the lowered loop body.
@@ -888,9 +986,12 @@ void writeStmt(Output &out, const Stmt &s) {
     if (!loop->sourceBody() || !loop->ownerBinding() ||
         !loop->ownerBinding()->initializer())
       invalid("range loop lacks written operands");
-    if (!loop->syntaxOrdinal())
-      invalid("range loop lacks a parser identity");
-    out.number(loop->syntaxOrdinal());
+    // It counts the loops of the whole file.
+    if (!out.placed) {
+      if (!loop->syntaxOrdinal())
+        invalid("range loop lacks a parser identity");
+      out.number(loop->syntaxOrdinal());
+    }
     put(out, loop->keyword());
     out.number(loop->bindingMutability() == Mutability::Mutable);
     fields(out, loop->bindingType(), loop->bindingName(), loop->colon(),
@@ -923,6 +1024,16 @@ void writeStmt(Output &out, const Stmt &s) {
   }
   if (auto *empty = stmtAs<EmptyStmt>(&s))
     return put(out, empty->semicolon());
+  if (auto *parts = stmtAs<StructuredBindingDecl>(&s)) {
+    fields(out, parts->autoKeyword(), parts->leftBracket());
+    out.number(parts->bindings().size());
+    for (const auto &binding : parts->bindings())
+      writeStmt(out, binding);
+    fields(out, parts->rightBracket(), parts->equal());
+    putMaybe(out, parts->initializer());
+    out.number(parts->isRangeProjection());
+    return;
+  }
   if (auto *choice = stmtAs<SwitchStmt>(&s)) {
     fields(out, choice->keyword(), choice->expression(),
            choice->closingBrace());
@@ -1554,5 +1665,23 @@ stagedSyntaxBytes(const Stmt &statement, const StagedSyntaxOrigins &origins) {
   } catch (const std::invalid_argument &) {
     return std::nullopt;
   }
+}
+std::optional<LambdaSyntax> lambdaSyntax(const Lambda &lambda,
+                                         const ExpansionContext &context) {
+  const auto &from = lambda.bracket();
+  LambdaSyntax result{
+      .start = from.position, .end = from.position, .line = from.line};
+  Placed placed{
+      .from = from, .result = result, .context = context, .expansions = {}};
+  Output out;
+  out.placed = &placed;
+  try {
+    writeExpr(out, lambda);
+  } catch (const std::invalid_argument &) {
+    return std::nullopt;
+  }
+  result.digest = llvm::toHex(
+      llvm::BLAKE3::hash(llvm::arrayRefFromStringRef(out.bytes)), true);
+  return result;
 }
 } // namespace lang

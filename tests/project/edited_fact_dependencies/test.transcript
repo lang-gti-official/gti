@@ -56,7 +56,7 @@ $ gti run
 $ python3 edit.py "  ~Guard() {}" "  ~Guard() { g = g + 1; }"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a constructor or destructor does changed
+stderr: compiled every function, because an edited function has errors
 stderr: error[GTI-S2045]
 // So does a constructor; one edited without changing what it does is compiled alone.
 $ cp construct.gti src/main.gti
@@ -69,7 +69,7 @@ stderr: compiled only 1 edited function
 $ python3 edit.py "    int y = x;" "    g = g + 1;@@    int y = x;"
 $ gti build --verbose
 ? 65
-stderr: compiled every function, because what a constructor or destructor does changed
+stderr: compiled every function, because an edited function has errors
 stderr: error[GTI-S2045]
 // A constant function's callers see its new value.
 $ cp constant.gti src/main.gti
@@ -83,5 +83,5 @@ stderr: compiled only
 $ python3 edit.py "int spare() { return 1; }" "int spare() { return 2; }"
 $ gti run --verbose
 ? 8
-stderr: compiled only 3 edited functions
+stderr: compiled only 1 edited function
 stderr: gti edit compare: 1 edited bodies a whole build does not reach

@@ -1,0 +1,61 @@
+import std.string;
+
+#macro int twice(int value) { return value + value; }
+
+struct Kept {
+  int slot;
+  std::string_view name;
+  Kept(int slot, std::string_view name) : slot(slot), name(name) {}
+};
+
+// Calls a function further down, so that one is checked first. Those between
+// them call this one, and need to know that its result holds the text.
+Kept make(std::string_view name) { return Kept(late(1), name); }
+Kept relay(std::string_view name) { return make(name); }
+Kept outer(std::string_view name) { return relay(name); }
+int user(int extra) {
+  std::string owned = std::string("four");
+  Kept kept = make(owned.view());
+  return int(kept.name.size()) + extra;
+}
+Kept first(std::string_view name, int n) { return Kept(n, name); }
+Kept between(std::string_view name) { return first(name, 0); }
+int lambdas() {
+  auto read = [](std::string_view name) -> int { return first(name, 0).slot; };
+  std::string owned = std::string("four");
+  return read(owned.view());
+}
+int late(int value) { return value; }
+
+// A macro makes two of this lambda. Only it asks for the last function.
+int apply<F>(F change) { return change(1); }
+int copied(int start) {
+  int both = twice!(apply([](int value) -> int { return last(value); }));
+  return both + start;
+}
+
+// These call each other. The first is not finished when the second is checked.
+Kept tie(std::string_view name, int n) {
+  if (n > 0) { return Kept(knot(n - 1), name); }
+  return Kept(n, name);
+}
+int knot(int n) {
+  std::string owned = std::string("four");
+  Kept kept = tie(owned.view(), n);
+  return int(kept.name.size()) + kept.slot;
+}
+Kept back(std::string_view name, int n) {
+  if (n > 0) { return forth(name, n - 1); }
+  return Kept(n, name);
+}
+Kept forth(std::string_view name, int n) { return back(name, n); }
+
+int main() {
+  std::string owned = std::string("four");
+  Kept one = relay(owned.view());
+  Kept two = outer(owned.view());
+  return int(one.name.size() + two.name.size()) + two.slot + user(1) +
+             knot(1) + back(owned.view(), 2).slot + lambdas() +
+             between(owned.view()).slot + copied(0) - 4;
+}
+int last(int value) { return value * 2; }

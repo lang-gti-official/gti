@@ -212,6 +212,9 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
   const auto noDefinedFailureDestructor = [&](HirDestructorInstanceId id) {
     const MirDestructorInstance *destructor =
         program.findDestructorInstance(id);
+    if (destructor &&
+        program.importedFailureFree({MirBodyKind::Destructor, id}))
+      return true;
     if (destructor == nullptr || destructor->id != id ||
         destructor->owner == 0 ||
         destructor->definitionKind != MirDefinitionKind::Source ||
@@ -733,6 +736,12 @@ static std::vector<bool> deriveMirFunctionDefinedFailureEffects(
     state = State::Visiting;
 
     const MirFunctionInstance &function = program.functionInstances()[id - 1];
+    // The producer of a body that is not here proved it.
+    if (program.importedFailureFree({MirBodyKind::Function, id})) {
+      state = State::Complete;
+      mayRaise[id - 1] = false;
+      return true;
+    }
     if (classDefaultCleanupNoFailure(function)) {
       state = State::Complete;
       mayRaise[id - 1] = false;
@@ -2512,6 +2521,11 @@ bool MirOwnedFailureClosure::proveDestructor(HirDestructorInstanceId id) {
   if (state == State::Visiting) {
     return false;
   }
+  if (program.importedFailureFree({MirBodyKind::Destructor, id})) {
+    state = State::Complete;
+    effects.destructors[id - 1] = false;
+    return true;
+  }
   state = State::Visiting;
   const MirDestructorInstance &destructor =
       program.destructorInstances()[id - 1];
@@ -2538,6 +2552,11 @@ bool MirOwnedFailureClosure::proveConstructor(HirConstructorInstanceId id) {
   }
   if (state == State::Visiting) {
     return false;
+  }
+  if (program.importedFailureFree({MirBodyKind::Constructor, id})) {
+    state = State::Complete;
+    effects.constructors[id - 1] = false;
+    return true;
   }
   state = State::Visiting;
   const MirConstructorInstance &constructor =

@@ -1,0 +1,24 @@
+// What a function does can change without its declaration. Its callers are then
+// found by what they call, however they write it.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 11 2 7 105
+// A method. Another class has one with the same name.
+$ python3 edit.py src/main.gti "return key + 10;" "return key + 10 + locks();"
+$ gti run --verbose
+stdout: 12 2 7 105
+stderr: compiled only 3 edited functions
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// A macro makes the name of the callee, and generic code could use it so.
+$ python3 edit.py src/leaf.gti "return value + 100;" "return value + 100 + locks();"
+$ gti run --verbose
+stdout: 12 2 7 106
+stderr: equal a whole build
+!stderr: compiled every function
+// An operator.
+$ python3 edit.py src/main.gti "return this.keys + by;" "return this.keys + by + locks();"
+$ gti run --verbose
+stdout: 12 2 8 106
+stderr: equal a whole build
+!stderr: compiled every function

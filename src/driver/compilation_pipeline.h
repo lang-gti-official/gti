@@ -29,8 +29,8 @@ bindApplicationRegionLinkSelection(const RegionLinkRecords &,
 class ApplicationRecords;
 // Compiles only what was edited since a recorded build. Nothing if that does
 // not suffice.
-std::optional<CompilationResult> compileEdited(const CompilationRequest &,
-                                               CompilationInputs,
-                                               ProgressObserver *,
-                                               ApplicationRecords &);
+std::optional<CompilationResult>
+compileEdited(const CompilationRequest &, CompilationInputs, ProgressObserver *,
+              ApplicationRecords &,
+              const std::optional<std::string> &writtenEntry);
 } // namespace lang::driver::detail

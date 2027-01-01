@@ -1,4 +1,5 @@
 // Optional conversion inventories survive authenticated package transport;
+// those of an earlier format go with its native code;
 // absence stays unknown and malformed checked metadata is never installed.
 #include "../../src/driver/compiled_module_archive.h"
 #include "gti/compiled_interface_names.h"
@@ -126,16 +127,20 @@ GTI_UNIT_TEST(region_global_link_inventory_package) {
   if (!rejected(noNativeWire))
     return 9;
 
-  // C lacks the new field but retains the same existing complete-store facts.
-  auto legacy = replaceField("");
-  legacy.interfaceMetadata.replace(0, package::packageMagic.size(),
-                                   package::completeStoresPackageMagic);
-  const auto old =
-      package::readPackage(decodeLibraryBundle(encodeLibraryBundle(legacy)));
-  if (old.regionLinkInventory || !old.regionLinkRows.empty() ||
-      old.nativeClosure != archive.nativeClosure ||
-      old.relations != archive.relations)
-    return 10;
+  // Earlier formats do not say what a package keeps of text, so that only their
+  // source is used. C lacks the inventory too.
+  for (const auto &[magic, wire] :
+       {std::pair{package::completeStoresPackageMagic, std::string()},
+        std::pair{package::inventoryPackageMagic, framed}}) {
+    auto legacy = replaceField(wire);
+    legacy.interfaceMetadata.replace(0, package::packageMagic.size(), magic);
+    const auto old =
+        package::readPackage(decodeLibraryBundle(encodeLibraryBundle(legacy)));
+    if (old.regionLinkInventory || !old.regionLinkRows.empty() ||
+        !old.nativeClosure.empty() || !old.relations.empty() ||
+        old.sources != archive.sources)
+      return 10;
+  }
 
   // Paired checked records cannot omit, add or misdescribe an inventory body.
   for (unsigned mutation = 0; mutation != 7; ++mutation) {

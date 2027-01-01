@@ -1,0 +1,10 @@
+import std.io;
+import "library.gti";
+
+int expanded() { return identity!({40}); }
+int plain() { return 2; }
+
+int main() {
+  std::println(expanded() + plain());
+  return 0;
+}

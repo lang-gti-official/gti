@@ -1,0 +1,9 @@
+import kit;
+
+int seen(std::string_view text) {
+  return kit::score(text) + (kit::matches(text, "abc") ? 1 : 0);
+}
+
+int main() {
+  return seen("abcd") * 10 + seen("abd");
+}

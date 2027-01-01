@@ -1505,7 +1505,8 @@ lowered_detail::verifyLoweredProgramContents(const LoweredProgram &program) {
          owner->defaultConstructor != SpecialMemberStatus::Generated ||
          !mir.parameterTypes.empty() || !mir.typeArguments.empty() ||
          !mir.valueArguments.empty() || !mir.parameterBindings.empty() ||
-         mir.definitionKind != MirDefinitionKind::Source)) {
+         (mir.definitionKind != MirDefinitionKind::Source &&
+          !program.packageConstructors().contains(mir.id)))) {
       addIssue(
           issues, LoweredProgramIssueKind::InvalidInstanceInventory,
           "generated constructor instance has an invalid structural schedule");

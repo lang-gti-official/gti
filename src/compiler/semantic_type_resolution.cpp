@@ -553,8 +553,7 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
         return false;
       // The contract is a body-derived fact: resolve the body first so
       // a deferred or later declaration cannot change which items match.
-      ensureBodyAnalyzed(*info);
-      (void)requireBody(info->bodyDeclaration());
+      requireBodyFacts(*info);
       const CallableParameterContract *current =
           callableParameterContract(function, parameterIndex);
       if (current != nullptr && current->boundary != CallableBoundary::Confined)
@@ -593,17 +592,22 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
       if (instanceBaseModel != nullptr)
         appendPending(*instanceBaseModel);
       for (const auto &edge : edges) {
-        const ResolvedCallInfo *call =
+        const ResolvedCallInfo *resolved =
             edge.source == nullptr ? nullptr
                                    : semanticModel.findCall(*edge.source);
-        if (call == nullptr && edge.source != nullptr &&
+        if (resolved == nullptr && edge.source != nullptr &&
             instanceBaseModel != nullptr)
-          call = instanceBaseModel->findCall(*edge.source);
+          resolved = instanceBaseModel->findCall(*edge.source);
+        const CallableForwardingInstance *call = edge.recorded.get();
+        std::optional<CallableForwardingInstance> selected;
+        if (resolved != nullptr && resolved->function == edge.function)
+          call = &selected.emplace(resolved->dispatchOwner,
+                                   resolved->typeArguments,
+                                   resolved->valueArguments);
         const FunctionInfo *callee = semanticModel.findFunction(edge.function);
         if (callee == nullptr && instanceBaseModel != nullptr)
           callee = instanceBaseModel->findFunction(edge.function);
-        if (call == nullptr || call->function != edge.function ||
-            callee == nullptr)
+        if (call == nullptr || callee == nullptr)
           return false;
         const SemanticType owner =
             substituteType(call->dispatchOwner, substitution);
@@ -669,13 +673,11 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
       continue;
     }
     if (const FunctionInfo *info = semanticModel.findFunction(target.id)) {
-      ensureBodyAnalyzed(*info);
-      (void)requireBody(info->bodyDeclaration());
+      requireBodyFacts(*info);
     } else if (instanceBaseModel != nullptr) {
       if (const FunctionInfo *base =
               instanceBaseModel->findFunction(target.id)) {
-        ensureBodyAnalyzed(*base);
-        (void)requireBody(base->bodyDeclaration());
+        requireBodyFacts(*base);
       }
     }
     const CallableParameterContract *contract =
@@ -734,12 +736,31 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
               substitutedArguments.push_back(
                   substituteType(parameter, substitution));
             }
-            const auto concreteArguments =
+            // A recorded call has no expressions here, only their places.
+            const bool recorded =
+                signature.source == nullptr &&
+                signature.places.size() == substitutedArguments.size();
+            std::vector<std::size_t> written;
+            auto concreteArguments =
                 signature.source == nullptr
                     ? std::nullopt
                     : concreteCallArguments(substitutedArguments,
                                             signature.source->arguments());
-            if (!concreteArguments && signature.source != nullptr &&
+            if (recorded) {
+              static const ExprPtr unchecked;
+              concreteArguments.emplace();
+              for (std::size_t at = 0; at < substitutedArguments.size(); ++at) {
+                if (!appendConcreteCallArgument(substitutedArguments[at],
+                                                unchecked,
+                                                *concreteArguments)) {
+                  concreteArguments.reset();
+                  break;
+                }
+                written.resize(concreteArguments->size(), at);
+              }
+            }
+            if (!concreteArguments &&
+                (signature.source != nullptr || recorded) &&
                 std::any_of(substitutedArguments.begin(),
                             substitutedArguments.end(),
                             [](const SemanticType &argument) {
@@ -764,6 +785,11 @@ auto SemanticVisitor::Impl::contextualizeFunctionItemArguments(
                         ? forwardedPackArgumentMatches(
                               candidate.parameterTypes[parameter],
                               argument.type)
+                    : recorded
+                        ? callArgumentMatches(
+                              candidate.parameterTypes[parameter],
+                              argument.type, nullptr,
+                              signature.places[written[parameter]], false)
                         : callArgumentMatches(
                               candidate.parameterTypes[parameter],
                               argument.type, *argument.expression))) {
@@ -1107,6 +1133,19 @@ auto SemanticVisitor::Impl::callArgumentMatches(const SemanticType &parameter,
                                                 const ExprPtr &expression,
                                                 bool allowValueAssignment) const
     -> bool {
+  const ExpressionInfo *info =
+      expression ? semanticModel.findExpression(*expression) : nullptr;
+  return callArgumentMatches(
+      parameter, argument, expression.get(),
+      info ? std::optional(CallableArgumentPlace{info->category, info->access})
+           : std::nullopt,
+      allowValueAssignment);
+}
+
+auto SemanticVisitor::Impl::callArgumentMatches(
+    const SemanticType &parameter, const SemanticType &argument,
+    const Expr *expression, const std::optional<CallableArgumentPlace> &place,
+    bool allowValueAssignment) const -> bool {
   if (parameter == SemanticType::Unknown || argument == SemanticType::Unknown) {
     return true;
   }
@@ -1127,39 +1166,34 @@ auto SemanticVisitor::Impl::callArgumentMatches(const SemanticType &parameter,
              argument == SemanticType::NullPtr;
     }
     if (parameter.kind == SemanticType::RawPointer) {
-      return isAssignable(parameter, argument, expression.get());
+      return isAssignable(parameter, argument, expression);
     }
     if (parameter.kind == SemanticType::NativeFunction) {
-      return isAssignable(parameter, argument, expression.get());
+      return isAssignable(parameter, argument, expression);
     }
-    if (parameter == argument && expression &&
+    if (parameter == argument && place &&
         parameter.kind != SemanticType::TypePack) {
-      const ExpressionInfo *info = semanticModel.findExpression(*expression);
-      if (info != nullptr) {
-        const SemanticTypeTraits traits = typeTraits(parameter);
-        if ((info->category == ValueCategory::Value && !traits.movable) ||
-            (info->category == ValueCategory::Place && !traits.copyable)) {
-          return false;
-        }
+      const SemanticTypeTraits traits = typeTraits(parameter);
+      if ((place->category == ValueCategory::Value && !traits.movable) ||
+          (place->category == ValueCategory::Place && !traits.copyable)) {
+        return false;
       }
     }
-    return allowValueAssignment
-               ? isAssignable(parameter, argument, expression.get())
-               : parameter == argument;
+    return allowValueAssignment ? isAssignable(parameter, argument, expression)
+                                : parameter == argument;
   }
-  if (parameter.arguments.size() != 1 || !expression) {
+  if (parameter.arguments.size() != 1) {
     return false;
   }
   const SemanticType &referent = parameter.arguments[0];
   if (referent != argument && !isPublicBaseConversion(argument, referent)) {
     return false;
   }
-  const ExpressionInfo *info = semanticModel.findExpression(*expression);
-  if (info == nullptr || info->category != ValueCategory::Place) {
+  if (!place || place->category != ValueCategory::Place) {
     return false;
   }
   return parameter.referenceAccess != AccessMode::Mutable ||
-         info->access == AccessMode::Mutable;
+         place->access == AccessMode::Mutable;
 }
 
 auto SemanticVisitor::Impl::ephemeralBorrowResultSupported(
@@ -1251,8 +1285,7 @@ auto SemanticVisitor::Impl::ephemeralTemporaryArgumentMatches(
     if (!target && instanceBaseModel)
       target = instanceBaseModel->findFunction(function.id);
     if (target) {
-      ensureBodyAnalyzed(*target);
-      (void)requireBody(target->bodyDeclaration());
+      requireBodyFacts(*target);
     }
   }
   return ephemeralBorrowTargetSupported(function, parameterIndex) &&

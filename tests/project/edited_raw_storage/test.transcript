@@ -1,0 +1,26 @@
+$ gti run
+// Functions that the edits keep put what they are given in raw storage. An edit
+// that hands one of them text that dies first is refused, as in a whole build.
+$ python3 edit.py src/main.gti "std::move(one)" "std::move(two)"
+$ gti run --verbose
+? 65
+stderr: incremental analysis only
+stderr: error[GTI-S2045]
+$ python3 edit.py src/main.gti "std::move(two)" "std::move(one)"
+$ python3 edit.py src/main.gti "box.note(\"literal\")" "box.note(text)"
+$ gti run --verbose
+? 65
+stderr: incremental analysis only
+stderr: error[GTI-S2017]
+$ python3 edit.py src/main.gti "box.note(text)" "box.note(\"literal\")"
+// One that puts no text there is given such text without a refusal.
+$ python3 edit.py src/main.gti "return 1;" "return 2;"
+$ gti run --verbose
+stderr: 0 redone needlessly
+!stderr: compiled every function
+// An override that keeps it is refused too, which a kept function calls.
+$ python3 edit.py src/main.gti "note(\"none\")" "note(value)"
+$ gti run --verbose
+? 65
+stderr: incremental analysis only
+stderr: error[GTI-S2017]

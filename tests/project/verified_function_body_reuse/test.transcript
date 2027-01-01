@@ -4,8 +4,7 @@ $ gti run --verbose
 $ python3 edit.py entry
 $ gti run --verbose
 ? 7
-stderr: verified function bodies
-!stderr: reused 0 verified function bodies
+stderr: redid 1 and reused 3 functions; 0 redone needlessly
 $ python3 edit.py overlap
 $ gti build
 ? 65

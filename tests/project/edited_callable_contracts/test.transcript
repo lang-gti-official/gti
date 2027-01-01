@@ -1,0 +1,27 @@
+// What a function does with a callable that it is given is part of its record,
+// so an edited caller does not check the function again. The functions below
+// call it, hand it on, and keep it.
+$ gti run
+? 0
+stdout: 20
+$ python3 edit.py src/main.gti "return box.changed" "return 1 + box.changed"
+env GTI_EDIT_COMPARE=1
+$ gti run --verbose
+? 0
+stdout: 21
+stderr: compiled only 1 edited function
+stderr: redid 1 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
+unset GTI_EDIT_COMPARE
+$ python3 edit.py src/main.gti "return 1 + box.changed" "return 2 + box.changed"
+$ gti run --verbose
+? 0
+stdout: 22
+stderr: redid 1 and
+stderr: 0 redone needlessly
+// A callable that the function cannot call is still an error.
+$ python3 edit.py src/main.gti "kit::relayed(more, value)" "kit::relayed([](kit::Box<int>& box) -> int { return 1; }, value)"
+$ gti build
+? 65
+stderr: GTI-S2003

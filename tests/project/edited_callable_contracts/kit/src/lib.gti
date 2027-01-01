@@ -1,0 +1,32 @@
+export module kit;
+
+export namespace kit {
+class Box<T> {
+  T value;
+
+public:
+  Box(T value) : value(value) {}
+  // Calls what it is given, with a type that the class names.
+  T changed<F>(F change) { return change(this.value); }
+};
+
+class Held<F> {
+  F change;
+
+public:
+  Held(F change) : change(std::move(change)) {}
+  int call(int value) { return this.change(value); }
+};
+
+// Hands it to a method of another instance.
+int relayed<F>(F change, int value) {
+  Box<int> box{value};
+  return box.changed(change);
+}
+int twice<F>(F change, int value) {
+  return relayed(change, relayed(change, value));
+}
+// Keeps it.
+Held<F> held<F>(F change) { return Held<F>(std::move(change)); }
+F same<F>(F change) { return std::move(change); }
+}

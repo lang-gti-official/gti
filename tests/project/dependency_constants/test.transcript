@@ -1,4 +1,7 @@
 // Reuse imported constant calls and structural results only with matching inputs and limits.
+// An edit can change a dependency that is compiled from source, and what a
+// saved constant ran is not recorded.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 // What a later build reuses is the subject. A build that enforces the lifetime
 // check reuses none of it, so the earlier checker makes these builds. The other
 // one makes the same program after each edit.

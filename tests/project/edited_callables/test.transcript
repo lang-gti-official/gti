@@ -1,0 +1,19 @@
+// A function that calls a parameter is reused like any other: the record says how it uses the callable, which is what its callers read.
+env GTI_EDIT_COMPARE=1
+$ gti run --verbose
+? 0
+stdout: 19 4
+!stderr: redid
+$ python3 edit.py main.gti "return value + 1; }" "return value + 2; }"
+$ gti run --verbose
+? 0
+stdout: 19 5
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// Its own edit reaches a caller only by changing how it uses the callable.
+$ python3 edit.py parts.gti "return std::move(change)(value); }" "int done = change(value); return done; }"
+$ gti run --verbose
+? 0
+stdout: 19 5
+stderr: equal a whole build

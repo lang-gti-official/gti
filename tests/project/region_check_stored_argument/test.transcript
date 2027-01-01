@@ -2,6 +2,7 @@
 // say so. Today's checker refuses the method after its MIR is complete, so the
 // RFC 0021 check judges it and tells its callers which relation it needs. The
 // build stops there, and the client is then not judged instead of accepted.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 env GTI_REGION_CHECK=all
 $ cd app
 $ gti build client

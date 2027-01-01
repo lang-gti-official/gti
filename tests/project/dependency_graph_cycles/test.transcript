@@ -4,7 +4,7 @@ $ gti run --verbose
 $ sh -c "sed 's/return apply/return other() + apply/' main.gti > next && mv next main.gti"
 $ gti run --verbose
 ? 5
-stderr: compiled only 1 edited function
+stderr: compiled only 2 edited functions
 $ sh -c "sed 's/return other() + apply(3)/return apply(6)/' main.gti > next && mv next main.gti"
 $ gti run --verbose
 ? 6

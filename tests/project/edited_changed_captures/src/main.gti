@@ -1,0 +1,41 @@
+import std.format;
+import std.source_location;
+import std.string;
+
+int divide(int left, int right) { return left / right; }
+constexpr int limit = 0;
+int helper(int value) { return value; }
+
+int captures() {
+  // Here.
+  int count = 4;
+  auto times = [count](int value) -> int { return value * int(count); };
+  return times(2);
+}
+
+int text(int extra) {
+  std::string owned{"abcd"};
+  std::string_view word = "abc";
+  auto length = [word]() -> int { return int(word.size()); };
+  return length() + int(owned.size()) + extra;
+}
+
+int lines() {
+  int offset = 0;
+  auto line = []() -> int {
+    std::source_location at = std::source_location::current();
+    return int(at.line());
+  };
+  return line() + offset;
+}
+
+int calls() {
+  int base = 1;
+  auto run = [](int value) -> int { return helper(value) + limit; };
+  return run(base);
+}
+
+int main() {
+  std::println("{} {} {} {}", captures(), text(0), lines(), calls());
+  return divide(0, 1);
+}

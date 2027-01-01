@@ -1,0 +1,10 @@
+import kit;
+import std.string;
+import std.utility;
+
+int main() {
+    std::string local{"on the heap, because it is long enough"};
+    kit::Named named{local.view(), 1};
+    mut int number = 1;
+    return kit::count(std::move(named), number);
+}

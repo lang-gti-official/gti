@@ -1,0 +1,46 @@
+import std.io;
+import std.memory;
+
+interface Shape {
+  int area();
+};
+
+class Square : public Shape {
+  mut int side;
+public:
+  Square(int side) : side(side) {}
+  ~Square() { this.halve(); }
+  int area() override { return this.side; }
+  // Destroys another one.
+  void halve() mut {
+    if (this.side > 1) {
+      auto rest = std::make_unique<Square>(this.side / 2);
+      this.side = 0;
+    }
+  }
+};
+
+struct Page {
+  int width;
+};
+
+std::unique_ptr<Shape> shape(int side) {
+  return std::upcast_unique<Shape, Square>(std::make_unique<Square>(side));
+}
+
+struct Frame {
+  std::unique_ptr<Shape> content;
+  std::shared_ptr<Page> page;
+};
+
+int fill(std::shared_ptr<Page> page) {
+  Frame frame = {.content = shape(3), .page = page.clone()};
+  return frame.page->width + 3;
+}
+
+int main() {
+  Page first = {.width = 4};
+  auto page = std::make_shared<Page>(first);
+  std::println(fill(page.clone()));
+  return 0;
+}

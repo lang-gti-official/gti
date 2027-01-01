@@ -293,6 +293,14 @@ struct MirRetainingStoreEffects {
 [[nodiscard]] std::optional<std::string>
 packageRetention(const MirProgram &program, const MirFunctionInstance &function,
                  const MirRetainingStoreEffects &effects);
+// The same, whatever a caller may need the body for. With `statics`, a store
+// into static storage names it as `mir_detail::renameStatics` expects.
+[[nodiscard]] std::optional<std::string>
+retentionRecord(const MirFunctionInstance &function,
+                const MirRetainingStoreEffects &effects, bool statics = false);
+[[nodiscard]] std::optional<std::string>
+retentionRecord(const MirConstructorInstance &constructor,
+                const MirRetainingStoreEffects &effects, bool statics = false);
 
 struct MirConservativeRetention {
   std::vector<HirBindingId> carriers;
@@ -423,6 +431,28 @@ struct MirOpaqueBorrowMemo;
 bool mirRememberedOpaqueResult(
     const MirProgram &program, const SemanticType &type,
     const std::function<bool(mir_detail::MirOpaqueBorrowMemo &)> &compute);
+// The views of whose implementations an analysis asks whether they hold a
+// borrow, and what destroying them does. Not those that the implementations
+// hold or destroy in turn.
+struct MirUsedViews {
+  std::set<HirClassInstanceId> holds, destroys;
+};
+// The destructors that a cleanup may run.
+struct MirCleanup {
+  std::vector<HirDestructorInstanceId> destructors;
+  // What those do that an edited program does not have.
+  std::set<std::string_view> omitted;
+};
+// What destroying a view runs for the implementations that a program has.
+struct MirViewCleanup {
+  // All of it, with what the program leaves out, stays inside the object.
+  bool isPrivate = false;
+  // Whether the rest covers each of those implementations.
+  bool known = true;
+  std::vector<HirDestructorInstanceId> destructors;
+  // The views that they destroy in turn.
+  std::set<HirClassInstanceId> views;
+};
 class MirCarrierAnalysis {
 public:
   explicit MirCarrierAnalysis(const MirProgram &program);
@@ -458,10 +488,15 @@ public:
   // itself.
   [[nodiscard]] std::vector<std::size_t>
   unkeptParameters(HirFunctionInstanceId function);
-  // Every destructor that cleanup of `recipe` may run, or nullopt if that is
-  // unknown.
-  [[nodiscard]] std::optional<std::vector<HirDestructorInstanceId>>
-  cleanupDestructors(const MirDropType &recipe);
+  // What cleanup of `recipe`, or of an implementation of `view`, may run.
+  // Nullopt if that is unknown.
+  [[nodiscard]] std::optional<MirCleanup>
+  cleanupRuns(const MirDropType &recipe);
+  [[nodiscard]] std::optional<MirCleanup> cleanupRuns(HirClassInstanceId view);
+  [[nodiscard]] MirViewCleanup viewCleanup(HirClassInstanceId view);
+  // Adds what the analysis may ask because of a value of a type, or a cleanup.
+  void usedViews(const SemanticType &type, MirUsedViews &uses);
+  void usedViews(const MirDropType &recipe, MirUsedViews &uses);
   // Whether a call of this lambda returns at most what its closure and
   // arguments hold: true if a result may hold some of it, false if none does.
   // Nullopt when that is unknown.
@@ -477,6 +512,9 @@ public:
   packageConstructor(HirConstructorInstanceId constructor);
   // Whether a destructor writes only the object and its own storage.
   [[nodiscard]] bool packageDestructor(HirDestructorInstanceId destructor);
+  // Where it may leave a borrow, as `functionTargets` says for a function.
+  [[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+  destructorTargets(HirDestructorInstanceId destructor);
 
 private:
   friend class MirLowerer;

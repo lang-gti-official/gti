@@ -59,6 +59,19 @@ std::string dispatchTable(const MirClassInstance &row,
 
 } // namespace
 
+// An edit can move code without changing it. The table of failure
+// sites says where it is now, so this leaves that out.
+MirBody withoutPlaces(MirBody body) {
+  for (auto &block : body.blocks)
+    for (auto &instruction : block.instructions) {
+      for (auto &origin : instruction.definedFailure.localOrigins)
+        origin.sourceUnit = origin.start = origin.end = origin.line = 0;
+      if (instruction.callerLocation)
+        instruction.callerLocation = CallerLocationOrigin{};
+    }
+  return body;
+}
+
 void ProgramData::describe(const std::vector<LlvmStorage> &rows,
                            const PersistentInstanceIdentities &ids) {
   std::map<SymbolId, const LlvmStorage *> found;
@@ -113,7 +126,8 @@ std::string ProgramData::differs(const ProgramData &whole) const {
       if (rows[i]->facts.empty() || rows[i]->facts != found->second[i]->facts)
         return "the static storage of " + rows[i]->name;
   }
-  if (initializers.empty() || initializers != whole.initializers)
+  if (initializers.empty() ||
+      (initializers != unknownCode && initializers != whole.initializers))
     return "the initialization of static storage";
   if (!sameDispatch(whole))
     return "a dispatch table";
@@ -135,12 +149,16 @@ ProgramData programData(const FrontendResult &built,
   }
   const auto canonical = [&](const MirBody &body) {
     bool known = true;
-    const auto text = canonicalMirText(
-        MirPrinter().print(body), ids, [&](std::size_t id) -> std::string {
-          const auto found = lambdas.find(id);
-          known &= found != lambdas.end() && !found->second.empty();
-          return found == lambdas.end() ? std::string() : found->second;
-        });
+    const auto text = nameDeclarations(
+        canonicalMirText(MirPrinter().print(withoutPlaces(body)), ids,
+                         [&](std::size_t id) -> std::string {
+                           const auto found = lambdas.find(id);
+                           known &=
+                               found != lambdas.end() && !found->second.empty();
+                           return found == lambdas.end() ? std::string()
+                                                         : found->second;
+                         }),
+        built);
     return known ? digest(text) : std::string();
   };
   std::map<SymbolId, ProgramData::Datum> storage;
@@ -153,9 +171,14 @@ ProgramData programData(const FrontendResult &built,
       return;
     datum.file = symbol->nameSpan.source;
     datum.function = functionAt(datum.file, symbol->nameSpan.start);
+    datum.threadLocal = symbol->threadLocal;
     // Copies of one expansion share a name and keep their order.
     datum.name =
         symbol->qualifiedName.empty() ? symbol->name : symbol->qualifiedName;
+    const auto *unit = built.sourceGraph.findUnit(symbol->sourceUnit);
+    if (const auto embedded =
+            unit ? unit->embeddedStorage(symbol->name) : std::nullopt)
+      datum.name = "embedded file " + std::to_string(*embedded);
     if (symbol->expansion || symbol->generated)
       datum.name += " generated";
     if (owner) {

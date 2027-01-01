@@ -1,0 +1,50 @@
+// The last build found no error in any function, so an edit with one in it is
+// only checked. Its errors are those of a whole build, and the record stays as
+// it was.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 8 3 1
+$ python3 edit.py src/main.gti "return half(value) * 4;" "return hlaf(value) * 4;"
+$ gti build --verbose
+? 65
+stderr: checked only 1 edited function, because the program has errors
+stderr: the errors equal a whole build's
+stderr: error[GTI-S2001]
+// The next edit is compared with the last build that succeeded.
+$ python3 edit.py src/main.gti "return hlaf(value) * 4;" "return half(value) * 6;"
+$ gti run --verbose
+stdout: 12 3 1
+stderr: compiled only 1 edited function;
+stderr: 0 redone needlessly
+// An error in a constructor, a lambda, generic code and a new function.
+$ python3 edit.py src/main.gti "value(half(value)) {}" "value(half(\"six\")) {}"
+$ gti build --verbose
+? 65
+stderr: checked only 1 edited function,
+stderr: the errors equal a whole build's
+$ python3 edit.py src/main.gti "value(half(\"six\")) {}" "value(half(value)) {}"
+$ python3 edit.py src/main.gti "return twice(value); };" "return twise(value); };"
+$ gti build --verbose
+? 65
+stderr: checked only 1 edited function,
+stderr: the errors equal a whole build's
+$ python3 edit.py src/main.gti "return twise(value); };" "return twice(value); };"
+$ python3 edit.py src/main.gti "{ return value; }" "{ return valeu; }"
+$ gti build --verbose
+? 65
+stderr: checked only 1 edited function,
+stderr: the errors equal a whole build's
+$ python3 edit.py src/main.gti "{ return valeu; }" "{ return value; }"
+$ python3 edit.py src/main.gti "class Count {" "int third(int value) { return \"\"; }|class Count {"
+$ gti build --verbose
+? 65
+stderr: checked only 1 edited function,
+stderr: the errors equal a whole build's
+$ python3 edit.py src/main.gti "int third(int value) { return \"\"; }" ""
+// A constant that needs a function declared after it. How that is reported
+// depends on what else is checked.
+$ python3 edit.py src/main.gti "near() { return 1; }" "near() { return later(); }"
+$ gti build --verbose
+? 65
+stderr: compiled every function, because
+stderr: must be available before this constant-evaluated call

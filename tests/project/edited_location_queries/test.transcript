@@ -1,22 +1,69 @@
-// Only the edited body and the function that embeds the moved line are rebuilt.
+// The edit adds lines in a body, so only the function that embeds the line that
+// moved is rebuilt.
 env GTI_EDIT_COMPARE=1
 $ gti run
 ? 5
 $ python3 edit.py
 $ gti run --verbose
 ? 7
-stderr: compiled only 2 edited functions
+stderr: compiled only 1 edited function;
 $ gti run --no-cache
 ? 7
-// A lambda has no independently replaceable observer declaration.
-// Start a new full baseline with the location inside the lambda.
+// A lambda, a method and a generic instance that read it are rebuilt too, and
+// nothing else.
 $ rm -rf build/gti/cache/records-v1
 $ cp lambda.gti src/main.gti
 $ gti run
-? 6
+? 66
 $ python3 edit.py
 $ gti run --verbose
-? 8
-stderr: compiled every function, because code that reads its own line number moved
+? 74
+stderr: redid 5 and
+stderr: 0 redone needlessly
+stderr: equal a whole build
 $ gti run --no-cache
-? 8
+? 74
+// The instance is gone, and so are the lines that it read.
+$ python3 edit.py leave
+$ gti run --verbose
+? 50
+stderr: 0 redone needlessly
+stderr: equal a whole build
+// An edit compiles a function that nothing calls.
+$ rm -rf build/gti/cache/records-v1
+$ cp unused.gti src/main.gti
+$ gti run
+? 3
+$ python3 edit.py unused
+$ gti run --verbose
+? 3
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py pad
+$ gti run --verbose
+? 3
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py use
+$ gti run --verbose
+? 9
+stderr: equal a whole build
+// Its code stays for an edit that calls it again, with the line where it is
+// then.
+$ python3 edit.py unuse
+$ gti run --verbose
+? 4
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py more
+$ gti run --verbose
+? 4
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ python3 edit.py again
+$ gti run --verbose
+? 10
+stderr: 0 redone needlessly
+stderr: equal a whole build
+$ gti run --no-cache
+? 10

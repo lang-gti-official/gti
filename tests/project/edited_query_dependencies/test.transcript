@@ -11,7 +11,8 @@ $ gti run --verbose
 ? 70
 stderr: compiled only 4 edited functions
 stderr: GTI-R0002
-// The macro generates the callee name. An effect change needs a full build.
+// The macro generates the callee name. Its caller is the entry, and the code
+// that starts the program follows what that can do.
 $ cp generated.gti src/main.gti
 $ python3 edit.py "return 10 / divisor;" "return 10;"
 $ gti run
@@ -19,9 +20,10 @@ $ gti run
 $ python3 edit.py "return 10;" "return 10 / divisor;"
 $ gti run --verbose
 ? 70
-stderr: compiled every function, because a generated or implicit call uses an edited function
+stderr: compiled only 2 edited functions
+stderr: ; 0 redone needlessly
 stderr: GTI-R0002
-// A generated function item passed through a generic is still an opaque use.
+// A generated function item passed through a generic is a use like any other.
 $ cp item.gti src/main.gti
 $ python3 edit.py "return 10 / divisor;" "return 10;"
 $ gti run
@@ -29,7 +31,7 @@ $ gti run
 $ python3 edit.py "return 10;" "return 10 / divisor;"
 $ gti run --verbose --progress=never
 ? 70
-stderr: compiled every function, because a generated or implicit call uses an edited function
+stderr: compiled only 2 edited functions
 stderr: GTI-R0002
 // A long chain propagates the new failure fact. The distinct overload stays green.
 $ cp deep.gti src/main.gti

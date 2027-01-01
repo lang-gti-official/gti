@@ -223,6 +223,7 @@ analyzeOnce(const CompilationRequest &request, CompilationInputs inputs,
   auto *const unitQueries = inputs.unitQueries;
   const bool trySources = artifact && !sourceBodies &&
                           !request.applicationBodies() && unitQueries &&
+                          !unitQueries->packageSources &&
                           !unitQueries->previousSourceRetry.empty() &&
                           std::ranges::none_of(inputs.sourceGraph.sourceUnits(),
                                                [](const auto &unit) {
@@ -243,6 +244,7 @@ analyzeOnce(const CompilationRequest &request, CompilationInputs inputs,
     queries.schedule(result);
     options.preferPackageSources =
         trySources && queries.previousSourceRetry == queries.sourceOutline;
+    options.packageSources = queries.packageSources;
     auto snapshot = result.sourceGraph.sharedMacroInputs();
     std::optional<MacroInputSnapshot::Checkpoint> checkpoint;
     if (options.preferPackageSources && snapshot)
@@ -1048,14 +1050,6 @@ compileToSelectedBackend(const CompilationRequest &request,
   auto compile = request.withDefinitionClosure();
   auto packageCode = inputs.packageCode;
   if (records) {
-    // The region check judges every body from its source, so nothing is taken
-    // from the records and such an analysis could not match them.
-    if (!request.borrowCheck().needsProof() && records->load(inputs)) {
-      if (auto result =
-              detail::compileEdited(compile, inputs, progress, *records))
-        return std::move(*result);
-    }
-    inputs.recordWrittenUses = records->canSave();
     std::optional<std::string> writtenEntry;
     if (compile.program().testSuite) {
       const auto &graph = inputs.sourceGraph;
@@ -1063,6 +1057,14 @@ compileToSelectedBackend(const CompilationRequest &request,
         if (const auto *source = inputs.sources.find(entry->path.string()))
           writtenEntry = *source;
     }
+    // The region check judges every body from its source, so nothing is taken
+    // from the records and such an analysis could not match them.
+    if (!request.borrowCheck().needsProof() && records->load(inputs)) {
+      if (auto result = detail::compileEdited(compile, inputs, progress,
+                                              *records, writtenEntry))
+        return std::move(*result);
+    }
+    inputs.recordWrittenUses = records->canSave();
     auto frontend =
         detail::analyzeForArtifact(compile, std::move(inputs), progress);
     LlvmBaseDefinitions definitions;
@@ -1099,7 +1101,8 @@ compileToSelectedBackend(const CompilationRequest &request,
 std::optional<CompilationResult>
 detail::compileEdited(const CompilationRequest &request,
                       CompilationInputs inputs, ProgressObserver *progress,
-                      ApplicationRecords &records) {
+                      ApplicationRecords &records,
+                      const std::optional<std::string> &writtenEntry) {
   const auto packageCode = inputs.packageCode;
   FrontendResult frontend;
   std::optional<LlvmReplacement> replacement;
@@ -1107,42 +1110,117 @@ detail::compileEdited(const CompilationRequest &request,
   // Each change to what the callers of a function rely on adds them.
   // Bound expensive frontend retries. If the precise rounds still
   // propagate new facts, check the rest of the caller closure together.
-  constexpr int preciseRounds = 4;
-  for (int round = 0; !replacement; ++round) {
+  constexpr int preciseRounds = 8;
+  int round = 0;
+  std::vector<LlvmStorage> storage;
+  CompilationResult result;
+  FrontendResult built;
+  std::vector<std::string> symbols;
+  std::set<std::string> data;
+  std::set<HirClassInstanceId> allocated;
+  inputs.recordWrittenUses = true;
+  for (;; ++round) {
     if (round > preciseRounds)
       return records.miss("too many functions depend on the edited ones"),
              std::nullopt;
     application = records.entries();
     frontend = analyzeForArtifact(request, inputs, progress, application);
     if (!frontend.canGenerateCode() ||
-        !ApplicationRecords::recordable(frontend.diagnostics))
-      return records.missForDiagnostics(frontend), std::nullopt;
+        !ApplicationRecords::recordable(frontend.diagnostics)) {
+      if (!records.settles(frontend))
+        return records.missForDiagnostics(frontend), std::nullopt;
+      result.status = CompilationStatus::FrontendFailure;
+      result.sources = std::move(frontend.sources);
+      result.testCases = std::move(frontend.testCases);
+      result.diagnostics = records.refuse(std::move(frontend));
+      if (detail::compareEdits())
+        detail::compareRefusedEdit(request, std::move(inputs), *application,
+                                   result.diagnostics, progress);
+      return result;
+    }
     const PhaseTimeScope timeScope("gti-match-records");
     replacement = records.replacement(frontend, round + 1 == preciseRounds);
-    if (!replacement && !records.widened())
+    if (!replacement) {
+      if (!records.widened())
+        return std::nullopt;
+      continue;
+    }
+    records.explain(frontend, round + 1);
+    std::vector<std::string> missing;
+    replacement->missing = &missing;
+    replacement->symbols = &symbols;
+    allocated.clear();
+    replacement->allocated = &allocated;
+    data.clear();
+    replacement->data = &data;
+    auto options = llvmBackendOptions(request);
+    options.codegen = {.threads = options.codegen.threads};
+    options.packageCode = packageCode.get();
+    options.replacement = &*replacement;
+    storage.clear();
+    options.storage = &storage;
+    LlvmBackend backend(options);
+    result = generateArtifact(request, std::move(frontend), backend, progress,
+                              &built);
+    replacement->missing = nullptr;
+    if (missing.empty()) {
+      if (!result.succeeded() || records.keepsStorage(storage))
+        break;
+      if (!records.widened())
+        return std::nullopt;
+      replacement.reset();
+      continue;
+    }
+    if (!records.compileFirst(missing))
       return std::nullopt;
+    replacement.reset();
   }
-  auto options = llvmBackendOptions(request);
-  options.codegen = {};
-  options.packageCode = packageCode.get();
-  options.replacement = &*replacement;
-  std::vector<LlvmStorage> storage;
-  options.storage = &storage;
-  LlvmBackend backend(options);
-  auto result =
-      generateArtifact(request, std::move(frontend), backend, progress);
-  if (!result.succeeded() || result.artifact->objects.size() != 1)
-    return records.miss("an edited function needs more than its own code"),
-           std::nullopt;
-  if (!records.keepsStorage(storage))
-    return std::nullopt;
+  if (!result.succeeded() || result.artifact->objects.empty()) {
+    std::string reason = "an edited function needs more than its own code";
+    if (result.backendFailureDetails) {
+      const auto &details = *result.backendFailureDetails;
+      constexpr std::string_view label = "Detail: ";
+      if (const auto at = details.find(label); at != std::string::npos)
+        reason +=
+            ": " + details.substr(at + label.size(),
+                                  details.find('\n', at) - at - label.size());
+    } else if (!result.mirErrors.empty()) {
+      reason += ": " + result.mirErrors.front().message;
+    } else if (!result.diagnostics.empty()) {
+      reason += ": " + result.diagnostics.front().message;
+    }
+    return records.miss(reason), std::nullopt;
+  }
+  records.adoptStorage(*replacement);
   result.diagnostics = records.warnings(std::move(result.diagnostics));
+  std::optional<FrontendResult> whole;
   if (detail::compareEdits())
-    detail::compareAcceptedEdit(
+    whole = detail::compareAcceptedEdit(
         request, inputs, std::move(application), *replacement, records.data(),
-        records.functionAt(), result.diagnostics, progress);
+        records.functionAt(), result.diagnostics, records.packageSources(),
+        progress);
   result.artifact->objects =
-      records.link(std::move(result.artifact->objects.front()));
+      records.link(std::move(result.artifact->objects), std::move(symbols));
+  {
+    const PhaseTimeScope timeScope("gti-save-records");
+    if (records.canSave()) {
+      // Without it, the next edit would redo what changed in this one as well,
+      // and report it as its own.
+      if (!records.advance(built, *replacement, storage, result.diagnostics,
+                           result.testCases, writtenEntry))
+        return records.miss("the edited program cannot be recorded"),
+               std::nullopt;
+      if (whole) {
+        records.compareCode(*whole, built, *replacement);
+        records.compare(*whole, built, *replacement, result.testCases,
+                        writtenEntry);
+        records.writeCode(*whole);
+      } else {
+        records.dropCode();
+      }
+      records.write();
+    }
+  }
   return result;
 }
 

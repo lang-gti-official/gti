@@ -21,6 +21,13 @@ public:
   };
 
   void setProjectUnits(std::vector<ProjectUnit> units);
+  // Those that neither are nor import source that an edit can change.
+  void setUneditable(std::vector<bool> units) {
+    uneditableUnits = std::move(units);
+  }
+  [[nodiscard]] bool uneditable(std::size_t unit) const {
+    return unit && unit < uneditableUnits.size() && uneditableUnits[unit];
+  }
   // The driver authenticates this table independently of target-wide host
   // inputs. Only expansions whose reads will be revalidated can use it.
   void prepareObservedExpansions(std::string_view authenticated,
@@ -61,7 +68,7 @@ public:
 
 private:
   std::string identity;
-  std::vector<bool> fixedUnits, programUnits;
+  std::vector<bool> fixedUnits, programUnits, uneditableUnits;
   std::vector<ProjectUnit> projectUnits;
   std::unordered_map<std::size_t, std::string> projectMacroInputs;
   using Rows = std::unordered_map<std::string, std::string>;

@@ -1,0 +1,46 @@
+import std.io;
+
+mut int total = 100;
+
+int counted() {
+  static mut int count = 10;
+  count += 1;
+  total += 1;
+  return count;
+}
+int chosen(int index) {
+  static int limit = 5;
+  static mut int reads = 0;
+  auto plain = [index](int value) { return value + index; };
+  reads += 1;
+  return reads * 100 + limit * 10 + plain(1);
+}
+int other(int value) { return value + 1; }
+
+// Two functions, two blocks and two overloads can use one name.
+int block(int value) {
+  if (value > 1) {
+    static mut int count = 100;
+    count += value;
+    return count;
+  }
+  static mut int count = 200;
+  count += value;
+  return count;
+}
+int block(int64_t value) {
+  static mut int count = 300;
+  count += int(value);
+  return count;
+}
+
+int main() {
+  std::println(counted());
+  std::println(counted());
+  std::println(chosen(1));
+  std::println(chosen(2));
+  std::println(total);
+  std::println(block(1) + block(2) * 1000);
+  std::println(block(3i64));
+  return other(0) - 1;
+}

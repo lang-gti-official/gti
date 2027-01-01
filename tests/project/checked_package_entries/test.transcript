@@ -1,4 +1,5 @@
 // An automatic generic package supplies its own concrete instance and caller. A consumer-only type, changed dependency and escaping borrow still need checking.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ gti run --verbose
 stderr: imported 4 checked package instances before body lowering
 $ sh -c "sed 's/pass(7) == 7/pass(9) == 9/' src/main.gti > edit && mv edit src/main.gti"

@@ -2,6 +2,7 @@
 #include "../../src/driver/source_changes.h"
 #include "unit_test.h"
 
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -115,8 +116,61 @@ GTI_UNIT_TEST(source_changes_selected_procedural_groups) {
           ? compareSources(*oldInitializer, initializer, *newInitializer,
                            changedInitializer)
           : std::nullopt;
-  if (!initializerEdit || !initializerEdit->initializers) {
+  if (!initializerEdit || initializerEdit->initializers.size() != 1) {
     std::cerr << "A source macro in a constructor initializer was missed.\n";
+    return 1;
+  }
+  return 0;
+}
+
+GTI_UNIT_TEST(source_changes_space_in_bodies) {
+  using namespace lang::driver::detail;
+  const auto compare = [](const std::string &before, const std::string &after,
+                          std::vector<std::size_t> oldGroups = {},
+                          std::vector<std::size_t> newGroups = {}) {
+    const auto then = readSource(before, "space.gti", oldGroups);
+    const auto now = readSource(after, "space.gti", newGroups);
+    return then && now ? compareSources(*then, before, *now, after)
+                       : std::nullopt;
+  };
+  const std::string before = "int one(int a) { return a + 1; }\n"
+                             "int two() { return one(2); }\n";
+  const std::string after =
+      "int one(int a) { // Adds.\n  return a /* it */ + 1;"
+      " }\nint two() { return one(2); }\n";
+  const auto spaced = compare(before, after);
+  if (!spaced || !spaced->edited.empty() || spaced->respaced.size() != 1 ||
+      !spaced->respaced.contains(before.find("one"))) {
+    std::cerr << "A comment in a body was an edit of its code.\n";
+    return 1;
+  }
+  // Each token is found where it now is.
+  for (const auto *token : {"return a", "+ 1", "two", "one(2)"}) {
+    const auto was = before.find(token), now = after.find(token);
+    const auto part = std::ranges::find_if(spaced->moved, [&](const auto &row) {
+      return row.start <= was && was < row.end;
+    });
+    if (part == spaced->moved.end() ||
+        was + static_cast<std::size_t>(part->bytes) != now ||
+        lineAt(before, was) + part->lines != lineAt(after, now)) {
+      std::cerr << "'" << token << "' was not found where it moved.\n";
+      return 1;
+    }
+  }
+  const auto changed = compare(before, "int one(int a) { return a +  2; }\n"
+                                       "int two() { return one(2); }\n");
+  if (!changed || changed->edited.size() != 1 || !changed->respaced.empty()) {
+    std::cerr << "Changed code was only other space.\n";
+    return 1;
+  }
+  // A macro can read the space in its argument.
+  const std::string macro = "int main() { return text! { a b }; }\n";
+  const std::string wide = "int main() { return text! { a  b }; }\n";
+  const std::vector<std::size_t> group{macro.find("{ a")};
+  const auto argument = compare(macro, wide, group, group);
+  if (!argument || argument->edited.size() != 1 ||
+      !argument->respaced.empty()) {
+    std::cerr << "Other space in a macro's argument was not an edit.\n";
     return 1;
   }
   return 0;

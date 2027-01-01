@@ -1,0 +1,32 @@
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 25
+// An edit of a constexpr function redoes what works out a constant with it.
+// What calls it as the program runs, or only has the same name, is kept.
+$ python3 edit.py src/sizes.gti "return 3;" "return 4;"
+$ gti run --verbose
+? 31
+stderr: redid 6 and reused
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+stderr: kept bodies is that of the last build
+// Also when the file that uses it is edited too.
+$ python3 edit.py src/sizes.gti "return 4;" "return 5;"
+$ python3 edit.py src/main.gti "int size = 4;" "int size = 5; int more = 0;"
+$ gti run --verbose
+? 37
+stderr: redid 7 and reused
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// One that no constant uses is like any other function.
+$ python3 edit.py src/sizes.gti "return 1;" "return 2;"
+$ gti run --verbose
+? 38
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// The program of a macro is in no record.
+$ python3 edit.py src/library.gti "return 0u64;" "return 0u64 + 0u64;"
+$ gti run --verbose
+? 38
+stderr: compiled every function, because a macro may use an edited constexpr function

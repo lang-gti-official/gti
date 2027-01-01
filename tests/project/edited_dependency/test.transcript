@@ -1,0 +1,53 @@
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 40
+// An edit of the program keeps what it takes from a package on this machine.
+$ python3 edit.py src/main.gti "counter.add(2)" "counter.add(3)"
+$ gti run --verbose
+? 41
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// An edit in the package redoes only what it affects: a function,
+$ python3 edit.py kit/src/lib.gti "value + 10" "value + 20"
+$ gti run --verbose
+? 61
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// a method,
+$ python3 edit.py kit/src/lib.gti "total += value;" "total += value + 1;"
+$ gti run --verbose
+? 62
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// a constructor,
+$ python3 edit.py kit/src/lib.gti "start + 1" "start + 2"
+$ gti run --verbose
+? 63
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// a lambda,
+$ python3 edit.py kit/src/lib.gti "value * 2" "value * 3"
+$ gti run --verbose
+? 66
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// and generic code.
+$ python3 edit.py kit/src/lib.gti "return left;" "return right;"
+$ gti run --verbose
+? 67
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+// Its callers follow what it can do.
+$ python3 edit.py kit/src/lib.gti "int by) {@@    return value;" "int by) {@@    return value / by;"
+$ gti run --verbose
+? 70
+stderr: compiled only 2 edited function
+stderr: ; 0 redone needlessly
+stderr: equal a whole build
+stderr: GTI-R0002

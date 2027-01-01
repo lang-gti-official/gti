@@ -1,0 +1,44 @@
+import std.memory;
+import std.string;
+import std.vector;
+
+// `early` is ready before `limit`, so that nothing it is made from may read it.
+int scale(int value) { return value * 2; }
+int through(int value) { return scale(value) + 1; }
+int early = through(4);
+int count(int value) { return value; }
+mut int limit = count(20);
+int late() { return limit; }
+
+interface Shape { int sides(); };
+class Square : public Shape {
+  mut std::vector<int> corners{};
+
+public:
+  Square(int first) {
+    for (mut int at = 0; at < 4; at++) this.corners.push_back(first + at);
+  }
+  ~Square() { this.corners.clear(); }
+  int sides() override { return int(this.corners.size()); }
+};
+
+concept Ordered<T> = std::vector_element<T> && requires(T& a, T& b) { { a < b } -> bool; };
+T hand<T>(T value) { return std::move(value); }
+int most<Ordered T>(std::vector<T>& values, T bound) {
+  mut int found = 0;
+  for (T& value : values)
+    if (value < bound) found = found + 1;
+  return found;
+}
+
+int kept() {
+  mut std::vector<int> values{};
+  values.push_back(3);
+  values.push_back(30);
+  std::unique_ptr<Shape> shape = std::upcast_unique<Shape, Square>(std::make_unique<Square>(1));
+  std::string name = hand(std::string("four"));
+  return most(values, 10) + shape->sides() + int(name.size());
+}
+int edited(int value) { return value + 1; }
+
+int main() { return kept() + edited(1) + early - limit; }

@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "program_warnings"
+version = "1.0.0"

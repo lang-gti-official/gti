@@ -14,7 +14,7 @@ $ gti run
 $ sh -c "sed 's/slots.right/slots.left/' src/main.gti > edit && mv edit src/main.gti"
 $ gti build --verbose
 ? 65
-stderr: a callback adapter's storage effects changed
+stderr: compiled every function, because an edited function has errors
 stderr: error[GTI-S2045]
 $ gti build --no-cache
 ? 65

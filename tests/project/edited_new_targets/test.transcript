@@ -1,0 +1,34 @@
+// Edits that give the program its first use of a class behind an interface, or of a function behind a pointer. A call through either may do anything already, so that no unedited function relies on what there is to call.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 6
+$ python3 edit.py src/main.gti "page) { return 0; }" "page) { page.add([](int at) { return at + 10; }); return 0; }"
+$ gti run --verbose
+? 17
+stderr: compiled only
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "third() { return 0; }" "third() { auto run = [](int value) -> int { return value * 2; }; std::function_ref<int(int)> call{run}; return ask(call); }"
+$ gti run --verbose
+? 27
+stderr: compiled only
+stderr: equal a whole build
+// Another in front of one that is there. Each lambda is numbered by the order in which its function creates it.
+$ python3 edit.py src/main.gti "page.add([](int at) { return at + 1; });" "page.add([](int at) { return at + 3; });@@  page.add([](int at) { return at + 1; });"
+$ gti run --verbose
+? 32
+stderr: compiled only
+stderr: equal a whole build
+// And without it again.
+$ python3 edit.py src/main.gti "page.add([](int at) { return at + 3; });@@" ""
+$ gti run --verbose
+? 27
+stderr: compiled only 1 edited function
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+// What destroying a view does is worked out from all that there is to destroy. A class whose cleanup reaches outside of its object changes that for each function that destroys the view.
+$ python3 edit.py src/main.gti "int third() {" "int third() { mut std::vector<std::string_view> log{}; { Report last{log, \"end\"}; if (last.draw(0) != 100) return 1; }"
+$ gti run --verbose
+? 27
+stderr: compiled only
+stderr: equal a whole build

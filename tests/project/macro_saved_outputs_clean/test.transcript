@@ -2,4 +2,5 @@
 // writes or reports: a package library, its consumer, and every build record.
 // Off, cold and warm here; the modes that read the stores are in
 // macro_saved_outputs_stores.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ python3 check.py "$GTI" clean-early

@@ -1,5 +1,6 @@
 // Four compiled package reads can access a sibling field during a mutable
 // borrow. A warm application edit executes the new body. Overlap fails.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 env GTI_TRACE_PACKAGE_SOURCE_RETRY=1
 $ gti run --incremental --verbose
 ? 16
@@ -9,11 +10,12 @@ stderr: imported 1 checked package instances before body lowering
 stderr: demandFallbacks=0
 !stderr: gti package source retry: complete
 // Keep the package and application caches. Only the application body changes.
+// The four are reused as the last build compiled them.
 $ sh -c "sed 's/return observed + live;/return observed + live + 1;/' src/main.gti > edit && mv edit src/main.gti"
 $ gti run --incremental --verbose
 ? 17
-stderr: gti package source retry: selective bodies=4
-!stderr: gti package source retry: complete
+stderr: ; 0 redone needlessly
+!stderr: gti package source retry
 $ gti check --verbose
 $ rm -rf build/gti
 $ sh -c "sed 's/slots.left/slots.right/' src/main.gti > edit && mv edit src/main.gti"

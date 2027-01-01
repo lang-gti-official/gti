@@ -1,0 +1,28 @@
+// The lambdas of an edited function keep their names, wherever they move. So
+// neither they nor the generic instances that name them are redone.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: table 403020
+$ python3 edit.py "// Here." "  auto zero = [](int value) -> int { return value; };@@  int none = zero(0);"
+$ gti run --verbose
+stdout: table 403020
+stderr: compiled only
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: gti edit compare:
+// One more in the middle, which has instances of its own that are new.
+$ python3 edit.py "int second" "int more = through(1, [](int value) -> int { return value + 9; });@@  int second"
+$ gti run --verbose
+stdout: table 403020
+stderr: 2 redone needlessly: 2 (the last build did not compile it)
+stderr: gti edit compare:
+// Then the first is gone, and the last does something else.
+$ python3 edit.py "auto zero = [](int value) -> int { return value; };" ""
+$ python3 edit.py "zero(0)" "0"
+$ python3 edit.py "value + 3" "value + 4"
+$ gti run --verbose
+stdout: table 503020
+stderr: compiled only
+stderr: redid 2 and
+stderr: 0 redone needlessly;
+stderr: gti edit compare:

@@ -1,0 +1,9 @@
+import "parts.gti";
+
+int answer(int value) { return value + 1; }
+
+int main() {
+  Counter counter{3};
+  int total = apply(counter.total(), [](int value) { return value * 2; });
+  return answer(total + twice(4));
+}

@@ -1,0 +1,8 @@
+export module ui;
+import std.string;
+import words;
+export namespace ui {
+  int size(std::string_view style, int value) {
+    return int(words::styled(style, "four").name.size()) + words::slot!{value} + 1;
+  }
+}

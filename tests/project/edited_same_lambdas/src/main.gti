@@ -1,0 +1,58 @@
+import std.format;
+import std.functional;
+import std.thread;
+
+#macro int twice(int value) { return value + value; }
+
+int apply<F>(F change) { return change(3); }
+int divide(int left, int right) { return left / right; }
+
+int same() {
+  int before = 1;
+  int one = apply([](int value) -> int { return value + 5; });
+  int two = apply([](int value) -> int { return value + 5; });
+  return before + one * 10 + two * 100;
+}
+
+int nested(int start) {
+  auto outer = [start](int value) -> int {
+    auto inner = [value](int more) -> int { return value + more; };
+    return inner(start);
+  };
+  return outer(2) + 1;
+}
+
+int expands() {
+  int first = 1;
+  auto run = [](int value) -> int { return twice!(value); };
+  int both = twice!(apply([](int value) -> int { return value + 7; }));
+  return run(first) + both;
+}
+
+int runs() {
+  int code = 1;
+  auto started = std::thread::start([]() -> void { std::println("in a thread"); });
+  if (!started) return 9;
+  mut std::thread worker = std::move(started).value();
+  if (!worker.join()) return 8;
+  return code;
+}
+
+int points() {
+  int from = 2;
+  std::function_ptr<int(int)> pointer = std::function_ptr<int(int)>([](int value) -> int { return value + 4; });
+  return pointer(from);
+}
+
+int fails(int by) {
+  int from = 8;
+  auto over = [from](int value) -> int {
+    return divide(from, value) + from / value;
+  };
+  return over(by);
+}
+
+int main() {
+  std::println("{} {} {} {} {} {}", same(), nested(5), expands(), runs(), points(), fails(2));
+  return 0;
+}

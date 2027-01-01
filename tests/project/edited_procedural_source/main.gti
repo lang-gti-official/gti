@@ -1,5 +1,6 @@
 import "library.gti";
+import "other.gti";
 int helper() { return 1; }
 int main() {
-  return view! { <p class="px-4">Café ·</p> } + helper();
+  return view! { <p class="px-4">Café ·</p> } + helper() + other();
 }

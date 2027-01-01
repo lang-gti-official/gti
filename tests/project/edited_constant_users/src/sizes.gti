@@ -1,0 +1,5 @@
+export module sizes;
+
+export constexpr int size() { return 3; }
+export constexpr int twice() { return size() * 2; }
+export constexpr int spare() { return 1; }

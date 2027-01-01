@@ -135,6 +135,8 @@ struct BuildCacheResult {
   std::vector<std::string> sourceCompiledPackageBodies;
   // How a rebuild after an edit went.
   std::string edit;
+  // Which functions that rebuild did again, and why.
+  std::string redone;
   // Why a precompiled standard library that is present was not used.
   std::string unusedToolchainPackage;
   unsigned packageObjectUnits = 0;

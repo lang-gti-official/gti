@@ -1,0 +1,54 @@
+import std.format;
+
+struct Total {
+  mut int value;
+  Total(int value) : value(value) {}
+};
+mut Total total{1};
+
+int count() {
+  total.value += 10;
+  return total.value;
+}
+// Its first call changes `total`.
+int first() {
+  thread_local static mut int calls = count();
+  calls += 1;
+  return calls;
+}
+// And so does the first call of this.
+int second() {
+  thread_local static mut int calls = first() * 2;
+  calls += 1;
+  return calls;
+}
+std::string_view label() {
+  static std::string_view text = "label";
+  return text;
+}
+std::string_view chosen(bool other) {
+  if (other) {
+    return label();
+  }
+  return "chosen";
+}
+struct Meter {
+  mut int unit;
+  Meter() : unit(1) {
+    static mut int made = 0;
+    made += 1;
+    this.unit = made;
+  }
+};
+int use(int& held, int other) { return held + other; }
+int plain(int value) { return value + 1; }
+
+int main() {
+  Meter one{};
+  Meter two{};
+  int now = second();
+  int then = second();
+  std::println("{} {} {} {} {}", now, then, chosen(true), two.unit, plain(1));
+  std::println("{}", use(total.value, plain(2)));
+  return 0;
+}

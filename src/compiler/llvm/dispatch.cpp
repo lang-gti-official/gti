@@ -245,7 +245,7 @@ Dispatch::planAdjustment(HirClassInstanceId activeClass,
       session.program().mir().findFunctionInstance(selected->target);
   if (!target)
     throw std::logic_error("LLVM adjustment lost its sealed body");
-  if (target->definitionKind != MirDefinitionKind::Source)
+  if (!session.program().mir().definedFunction(*target))
     throw BackendUnsupportedError(
         "LLVM adjustment requires a sealed source implementation");
   const auto entry = rootAbi(root);

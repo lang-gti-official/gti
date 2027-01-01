@@ -1,0 +1,28 @@
+import std.format;
+
+#ifdef UNKNOWN_FLAG
+int choice() { return 1; }
+#else
+int choice() { return 2; }
+#endif
+
+mut int gone = 0;
+struct Log {
+  Log() = default;
+  ~Log() { std::println("bye"); }
+  int size() { return 3; }
+};
+struct Quiet {
+  Quiet() = default;
+  ~Quiet() { }
+  int size() { return 4; }
+};
+Log everywhere{};
+Quiet quiet{};
+
+int plain() { return 5; }
+
+int main() {
+  std::println("{} {} {} {}", choice(), everywhere.size(), quiet.size(), plain());
+  return 0;
+}

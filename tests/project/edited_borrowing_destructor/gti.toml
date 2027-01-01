@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "borrowing_destructor"
+version = "1.0.0"

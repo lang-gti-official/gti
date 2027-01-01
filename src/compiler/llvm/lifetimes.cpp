@@ -35,6 +35,9 @@ HirClassInstanceId destructionPhase(const MirProgram &program,
   const auto *destructor = program.findDestructorInstance(*recipe.destructor);
   if (!destructor || destructor->owner != active)
     throw std::logic_error("LLVM destruction phase lost its destructor");
+  // The build that compiled it elsewhere checked the same transition.
+  if (program.packageDestructor(destructor->id))
+    return active;
   if (!destructor->dispatchState ||
       destructor->dispatchState->activeClass != active)
     throw BackendUnsupportedError(

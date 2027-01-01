@@ -1,4 +1,5 @@
 // A named multi-module package exposes nominal and generic APIs, reuses its native object after edits, and checks invalidated callers.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cd app
 $ gti run --verbose
 stderr: reused compiled package code at

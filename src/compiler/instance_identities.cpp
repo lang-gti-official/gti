@@ -1,9 +1,12 @@
 #include "gti/instance_identities.h"
+#include "gti/application_functions.h"
 #include "gti/compiled_interface_names.h"
 #include "gti/hir.h"
+#include "gti/mir.h"
 #include "gti/persistent_declaration.h"
 #include <algorithm>
 #include <filesystem>
+#include <limits>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/BLAKE3.h>
 #include <map>
@@ -94,33 +97,95 @@ class Identities {
   const SemanticModel &model;
   const HirProgram &hir;
   std::map<SourceUnitId, PersistentDeclarationOwner> owners;
+  std::map<SourceUnitId, std::string> paths;
   std::string localOwner;
   std::map<HirLambdaId, Creator> creators;
-  std::map<LambdaId, std::vector<const HirLambda *>> lambdaTypes;
+  std::map<LambdaId, std::vector<HirLambdaId>> lambdaTypes;
   std::map<std::pair<Kind, std::size_t>, Slot> slots;
+  // The lambdas that each body makes, in order, and what they are called.
+  std::map<std::pair<Kind, std::size_t>, std::vector<HirLambdaId>> made;
+  std::map<std::pair<Kind, std::size_t>, std::vector<std::size_t>> numbers;
+  std::map<std::pair<Kind, std::size_t>, Slot> plainSlots;
   unsigned depth = 0;
   bool captureLayout = false;
 
   void record(const HirBody &body, Item parent) {
-    // Rank distinct written lambdas within this creator. Multiple expansions
-    // of a single HIR lambda retain one ordinal. Offsets are never encoded.
-    std::vector<const HirLambda *> written;
+    // Number the written lambdas in the order that this body creates them. A
+    // lambda that is expanded several times keeps one number. Their offsets do
+    // not order them: those of a macro's output and those of the file that uses
+    // it are unrelated, and any edit moves them.
     std::set<HirLambdaId> seen;
-    for (const auto &v : body.values)
-      if (v.kind == HirValueKind::Lambda && v.lambdaTarget &&
-          seen.insert(*v.lambdaTarget).second)
-        if (auto *l = hir.findLambda(*v.lambdaTarget); l && l->source)
-          written.push_back(l);
-    std::stable_sort(written.begin(), written.end(), [](auto a, auto b) {
-      return a->source->bracket().position < b->source->bracket().position;
-    });
-    std::size_t ordinal = 0;
-    for (auto *l : written) {
+    std::vector<HirLambdaId> lambdas;
+    for (const auto &v : body.values) {
+      if (v.kind != HirValueKind::Lambda || !v.lambdaTarget ||
+          !seen.insert(*v.lambdaTarget).second)
+        continue;
+      const auto *l = hir.findLambda(*v.lambdaTarget);
+      if (!l || !l->source)
+        continue;
+      lambdas.push_back(l->id);
       auto [it, inserted] =
-          creators.try_emplace(l->id, Creator{parent, ++ordinal});
+          creators.try_emplace(l->id, Creator{parent, lambdas.size()});
       if (!inserted && it->second.parent != parent)
         it->second.ordinal = 0;
     }
+    if (!lambdas.empty())
+      made[{parent.kind, parent.id}] = std::move(lambdas);
+  }
+  // What the last build called a lambda that is only declared here, because
+  // the function that it is written in is not checked.
+  const CheckedLambda *declared(const HirLambda &lambda) const {
+    const auto *info = lambda.source ? nullptr : hir.lambdaCheck(lambda.id);
+    return info ? info->kept.get() : nullptr;
+  }
+  // A further specialization of a lambda shares the closure of the first, and
+  // differs from it in the types of its parameters.
+  const Creator &creatorOf(const HirLambda &lambda) const {
+    const auto found = creators.find(lambda.environment.value_or(lambda.id));
+    if (found == creators.end() || !found->second.ordinal)
+      throw Unavailable{};
+    return found->second;
+  }
+  std::size_t numberOf(const Creator &creator) {
+    const auto *names = model.analysisSeal().lambdaNames.get();
+    if (!names)
+      return creator.ordinal;
+    const std::pair body(creator.parent.kind, creator.parent.id);
+    auto found = numbers.find(body);
+    if (found == numbers.end()) {
+      const auto last = names->bodies.find(plainKey(creator.parent));
+      std::vector<std::uint64_t> codes;
+      for (const auto id : made.at(body))
+        codes.push_back(hir.findLambda(id)->code);
+      static constexpr std::span<const LambdaNames::Row> none;
+      found = numbers
+                  .emplace(body, keepLambdaNames(last == names->bodies.end()
+                                                     ? none
+                                                     : std::span(last->second),
+                                                 codes))
+                  .first;
+    }
+    return found->second.at(creator.ordinal - 1);
+  }
+  // As `persistentInstanceIdentities` gives it, whatever is asked for now.
+  std::string plainKey(Item item) {
+    struct Plain {
+      Identities &ids;
+      std::string owner = std::exchange(ids.localOwner, {});
+      bool layout = std::exchange(ids.captureLayout, false);
+      bool swapped = !owner.empty() || layout;
+      explicit Plain(Identities &ids) : ids(ids) {
+        if (swapped)
+          std::swap(ids.slots, ids.plainSlots);
+      }
+      ~Plain() {
+        if (swapped)
+          std::swap(ids.slots, ids.plainSlots);
+        ids.localOwner = std::move(owner);
+        ids.captureLayout = layout;
+      }
+    } plain(*this);
+    return key(item);
   }
   void owner(Recipe &r, SourceUnitId id, bool local) const {
     auto it = owners.find(id);
@@ -288,8 +353,8 @@ class Identities {
       if (found == lambdaTypes.end())
         throw Unavailable{};
       const HirLambda *match = nullptr;
-      for (auto *l : found->second)
-        if (l->type == t) {
+      for (const auto id : found->second)
+        if (const auto *l = hir.findLambda(id); l && l->type == t) {
           if (match)
             throw Unavailable{};
           match = l;
@@ -434,25 +499,27 @@ class Identities {
       break;
     case Kind::Lambda: {
       const auto &l = hir.lambdaInstances().at(index);
-      auto it = creators.find(l.id);
-      if (it == creators.end() || !it->second.ordinal)
-        throw Unavailable{};
-      r.add(key(it->second.parent));
-      r.number(it->second.ordinal);
-      types(r, l.parameterTypes);
-      const auto &context = l.type.lambdaContext.arguments();
-      types(r, context.classTypes);
-      types(r, context.functionTypes);
-      values(r, context.classValues);
-      values(r, context.functionValues);
       if (captureLayout) {
+        r.add(plainKey(item));
         r.number(l.lifecycleBoundBorrowCarrier);
         r.number(l.captures.size());
         for (const auto &capture : l.captures) {
           r.number(static_cast<unsigned>(capture.mode));
           type(r, capture.type);
         }
+        break;
       }
+      if (const auto *row = declared(l))
+        return slot.key = row->identity;
+      const auto &creator = creatorOf(l);
+      r.add(key(creator.parent));
+      r.number(numberOf(creator));
+      types(r, l.parameterTypes);
+      const auto &context = l.type.lambdaContext.arguments();
+      types(r, context.classTypes);
+      types(r, context.functionTypes);
+      values(r, context.classValues);
+      values(r, context.functionValues);
       break;
     }
     case Kind::Fields:
@@ -494,6 +561,7 @@ public:
         entry = u.path;
     for (auto &u : graph.units) {
       auto &o = owners[u.id];
+      paths[u.id] = u.path;
       o.module = u.moduleName;
       if (u.standardLibraryName || u.prelude) {
         o.package = "std";
@@ -519,106 +587,551 @@ public:
     if (!discoverLambdas)
       return;
     for (auto &f : h.functionInstances())
-      record(f.body, {Kind::Function, f.id});
+      learn({Kind::Function, f.id});
     for (auto &c : h.constructorInstances())
-      record(c.body, {Kind::Constructor, c.id});
+      learn({Kind::Constructor, c.id});
     for (auto &d : h.destructorInstances())
-      record(d.body, {Kind::Destructor, d.id});
+      learn({Kind::Destructor, d.id});
     for (auto &c : h.classInstances()) {
-      record(c.fieldInitializers, {Kind::Fields, c.id});
-      record(c.staticFieldInitializers, {Kind::Statics, c.id});
+      learn({Kind::Fields, c.id});
+      learn({Kind::Statics, c.id});
     }
-    for (auto &l : h.lambdaInstances()) {
-      lambdaTypes[l.declaration].push_back(&l);
-      record(l.body, {Kind::Lambda, l.id});
-    }
-    record(h.module(), {Kind::Module, graph.entry});
+    for (auto &l : h.lambdaInstances())
+      learn({Kind::Lambda, l.id});
+    learn({Kind::Module, graph.entry});
   }
+  // A body of the program is complete, and with it the names of the lambdas
+  // that it creates.
+  void learn(Item item) {
+    const auto index = item.id - 1;
+    switch (item.kind) {
+    case Kind::Function:
+      return record(hir.functionInstances().at(index).body, item);
+    case Kind::Constructor:
+      return record(hir.constructorInstances().at(index).body, item);
+    case Kind::Destructor:
+      return record(hir.destructorInstances().at(index).body, item);
+    case Kind::Fields:
+      return record(hir.classInstances().at(index).fieldInitializers, item);
+    case Kind::Statics:
+      return record(hir.classInstances().at(index).staticFieldInitializers,
+                    item);
+    case Kind::Lambda: {
+      const auto &lambda = hir.lambdaInstances().at(index);
+      if (!lambda.source && !declared(lambda))
+        return; // It is still being lowered.
+      lambdaTypes[lambda.declaration].push_back(lambda.id);
+      return record(lambda.body, item);
+    }
+    case Kind::Module:
+      return record(hir.module(), item);
+    default:
+      return;
+    }
+  }
+  // The declaration and layout of every lambda that these types name. A type
+  // names a lambda by where it is written, so that an edit of the function it
+  // is written in keeps the name and may change the rest.
+  void
+  lambdaShapes(Recipe &r,
+               std::initializer_list<const std::vector<SemanticType> *> lists) {
+    std::set<HirLambdaId> seen;
+    for (const auto *list : lists)
+      for (const auto &type : *list)
+        lambdaShapes(r, type, seen);
+    r.number(seen.size());
+  }
+  std::string lambdaKey(std::size_t id) {
+    // Name every package in full. Which one was entered last depends on what
+    // else is asked for.
+    if (!localOwner.empty()) {
+      slots.clear();
+      localOwner.clear();
+    }
+    try {
+      Recipe r;
+      r.add("gti-lambda-shape-1");
+      std::set<HirLambdaId> seen;
+      lambdaShape(r, hir.lambdaInstances().at(id - 1), seen);
+      return r.finish();
+    } catch (const Unavailable &) {
+      return refuse("it has no stable name");
+    }
+  }
+  std::string lambdaIdentity(std::size_t id) {
+    if (!localOwner.empty()) {
+      slots.clear();
+      localOwner.clear();
+    }
+    try {
+      return key({Kind::Lambda, id});
+    } catch (const Unavailable &) {
+      return refuse("it has no stable name");
+    }
+  }
+  std::vector<std::string>
+  typeIdentities(std::span<const SemanticType *const> list) {
+    const auto lambdas = collect(Kind::Lambda, hir.lambdaInstances().size());
+    std::vector<std::string> result;
+    for (const auto *asked : list) {
+      try {
+        Recipe r;
+        r.add("gti-type-1");
+        type(r, *asked);
+        files(r, *asked, lambdas);
+        result.push_back(std::move(r.bytes));
+      } catch (const Unavailable &) {
+        result.emplace_back();
+      }
+    }
+    return result;
+  }
+  // The written functions that hold the code which these types name.
+  std::optional<CodeSources>
+  sourcesOf(std::span<const std::vector<SemanticType> *const> lists) {
+    CodeSources result;
+    std::set<HirLambdaId> seen;
+    try {
+      for (const auto *types : lists)
+        sources(*types, result, seen);
+    } catch (const Unavailable &) {
+      return std::nullopt;
+    }
+    return result;
+  }
+
+private:
+  // Two files of a module can each have a type of one name.
+  void files(Recipe &r, const SemanticType &type,
+             const std::vector<std::string> &lambdas) {
+    Depth guard(depth);
+    const auto file = [&](SourceUnitId id) {
+      const auto own = owners.find(id);
+      if (own == owners.end())
+        throw Unavailable{};
+      r.add(own->second.unit);
+      if (own->second.unit.empty())
+        r.add(paths.at(id));
+    };
+    if (type.kind == SemanticType::Class) {
+      const auto *info = model.findClassType(type.classId);
+      if (!info)
+        throw Unavailable{};
+      file(info->sourceUnit);
+    } else if (type.kind == SemanticType::Enum) {
+      const auto *info = model.findEnumType(type.enumId);
+      if (!info)
+        throw Unavailable{};
+      file(info->sourceUnit);
+    } else if (type.kind == SemanticType::Lambda) {
+      const auto found = lambdaTypes.find(type.lambdaId);
+      if (found == lambdaTypes.end())
+        throw Unavailable{};
+      for (const auto id : found->second)
+        if (const auto *l = hir.findLambda(id);
+            l && l->type == type && lambdas.at(id - 1).empty())
+          throw Unavailable{};
+      const auto &context = type.lambdaContext.arguments();
+      for (const auto *list : {&context.classTypes, &context.functionTypes})
+        for (const auto &argument : *list)
+          files(r, argument, lambdas);
+    } else if (type.kind == SemanticType::FunctionItem) {
+      throw Unavailable{};
+    }
+    for (const auto &argument : type.arguments)
+      files(r, argument, lambdas);
+  }
+  void lambdaShapes(Recipe &r, const SemanticType &type,
+                    std::set<HirLambdaId> &seen) {
+    Depth guard(depth);
+    for (const auto &argument : type.arguments)
+      lambdaShapes(r, argument, seen);
+    if (type.kind != SemanticType::Lambda)
+      return;
+    const auto &context = type.lambdaContext.arguments();
+    for (const auto *list : {&context.classTypes, &context.functionTypes})
+      for (const auto &argument : *list)
+        lambdaShapes(r, argument, seen);
+    const auto found = lambdaTypes.find(type.lambdaId);
+    if (found == lambdaTypes.end())
+      throw Unavailable{};
+    for (const auto id : found->second)
+      if (const auto *l = hir.findLambda(id); l && l->type == type)
+        return lambdaShape(r, *l, seen);
+    throw Unavailable{};
+  }
+  void lambdaShape(Recipe &r, const HirLambda &l, std::set<HirLambdaId> &seen) {
+    if (!seen.insert(l.id).second)
+      return;
+    r.add(key({Kind::Lambda, l.id}));
+    type(r, l.returnType);
+    types(r, l.parameterTypes);
+    r.number(static_cast<unsigned>(l.capability));
+    r.number(l.lifecycleBoundBorrowCarrier);
+    r.number(l.async);
+    r.number(static_cast<unsigned>(l.returnBorrowOrigin));
+    r.number(l.returnBorrowParameter);
+    r.number(static_cast<unsigned>(l.returnBorrowAccess));
+    r.number(l.returnBorrowParameters.size());
+    for (const auto parameter : l.returnBorrowParameters)
+      r.number(parameter);
+    r.number(l.captures.size());
+    for (const auto &capture : l.captures) {
+      r.number(static_cast<unsigned>(capture.mode));
+      type(r, capture.type);
+    }
+    r.number(l.captureRequiresActiveCleanup.size());
+    for (const bool cleanup : l.captureRequiresActiveCleanup)
+      r.number(cleanup);
+    // A capture or a result can be another lambda.
+    lambdaShapes(r, l.returnType, seen);
+    for (const auto &parameter : l.parameterTypes)
+      lambdaShapes(r, parameter, seen);
+    for (const auto &capture : l.captures)
+      lambdaShapes(r, capture.type, seen);
+  }
+  void source(const Token &name, CodeSources &into) {
+    if (name.generated || name.expansion != 0 || name.source.text().empty())
+      throw Unavailable{};
+    into.emplace(name.source.text(), name.position);
+  }
+  void sources(const std::vector<SemanticType> &types, CodeSources &into,
+               std::set<HirLambdaId> &seen) {
+    Depth guard(depth);
+    for (const auto &type : types) {
+      sources(type.arguments, into, seen);
+      if (type.kind == SemanticType::FunctionItem) {
+        const auto *f = model.findFunction(type.functionId);
+        if (!f || !f->declaration)
+          throw Unavailable{};
+        source(f->declaration->name(), into);
+        if (const auto *body = f->bodyDeclaration())
+          source(body->name(), into);
+      } else if (type.kind == SemanticType::Lambda) {
+        const auto &context = type.lambdaContext.arguments();
+        sources(context.classTypes, into, seen);
+        sources(context.functionTypes, into, seen);
+        const auto found = lambdaTypes.find(type.lambdaId);
+        const HirLambda *match = nullptr;
+        if (found != lambdaTypes.end())
+          for (const auto id : found->second)
+            if (const auto *l = hir.findLambda(id); l && l->type == type) {
+              if (match)
+                throw Unavailable{};
+              match = l;
+            }
+        if (!match)
+          throw Unavailable{};
+        creator(match->id, into, seen);
+      }
+    }
+  }
+  void creator(HirLambdaId id, CodeSources &into, std::set<HirLambdaId> &seen) {
+    if (!seen.insert(id).second)
+      return;
+    const auto &lambda = hir.lambdaInstances().at(id - 1);
+    if (ignoresKept && lambda.bodyOmitted)
+      return;
+    if (const auto *row = declared(lambda)) {
+      into.insert(row->sources.begin(), row->sources.end());
+      return;
+    }
+    const auto parent = creatorOf(lambda).parent;
+    const auto owned = [&](HirClassInstanceId owner) {
+      sources(hir.classInstances().at(owner - 1).typeArguments, into, seen);
+    };
+    // Nothing but a complete build follows an edit outside functions.
+    switch (parent.kind) {
+    case Kind::Function: {
+      const auto &f = hir.functionInstances().at(parent.id - 1);
+      if (!f.source)
+        throw Unavailable{};
+      source(f.source->name(), into);
+      sources(f.typeArguments, into, seen);
+      if (f.owner)
+        owned(*f.owner);
+      break;
+    }
+    case Kind::Constructor: {
+      const auto &c = hir.constructorInstances().at(parent.id - 1);
+      if (c.source)
+        source(c.source->name(), into);
+      sources(c.typeArguments, into, seen);
+      owned(c.owner);
+      break;
+    }
+    case Kind::Destructor: {
+      const auto &d = hir.destructorInstances().at(parent.id - 1);
+      if (!d.source)
+        throw Unavailable{};
+      source(d.source->name(), into);
+      owned(d.owner);
+      break;
+    }
+    case Kind::Lambda:
+      creator(parent.id, into, seen);
+      break;
+    case Kind::Fields:
+    case Kind::Statics:
+      owned(parent.id);
+      break;
+    default:
+      break;
+    }
+  }
+
+public:
   // The archive may be mounted at a private virtual path in a consumer. Its
-  // own owner is supplied by the authenticated enclosing key.
-  bool enterPackage(SourceUnitId unit) {
+  // own owner is supplied by the authenticated enclosing key. An application's
+  // records name every package in full, as the identities in them do.
+  bool enterPackage(SourceUnitId unit, std::string_view scope) {
     auto it = owners.find(unit);
     if (it == owners.end())
       return false;
-    if (localOwner != it->second.package) {
+    const auto package = scope == applicationScope
+                             ? std::string_view()
+                             : std::string_view(it->second.package);
+    if (localOwner != package) {
       slots.clear();
-      localOwner = it->second.package;
+      localOwner = package;
     }
     return true;
   }
+  bool ignoresKept = false;
+  // Why the last key asked for is empty.
+  std::string_view refusal;
+  std::string refuse(std::string_view reason) {
+    refusal = reason;
+    return {};
+  }
   std::string lifecycleKey(std::string_view package, Kind kind, std::size_t id,
                            HirClassInstanceId classId, SourceUnitId unit,
-                           bool requiresUnsafe) {
+                           bool requiresUnsafe,
+                           const ConstructorInfo *borrows = nullptr) {
     const auto &classes = hir.classInstances();
     const auto *type =
         classId && classId <= classes.size() ? &classes[classId - 1] : nullptr;
-    if (!type || type->compilerCapability != CompilerCapabilityTypeKind::None ||
-        type->polymorphic || type->abstract || type->inactiveDropPointerField ||
-        type->lifecycleBoundBorrowCarrier)
-      return {};
+    // An application's previous build compiled the body for this very class.
+    const bool application = package == applicationScope;
+    if (!type ||
+        (!application &&
+         type->compilerCapability != CompilerCapabilityTypeKind::None) ||
+        (!application && (type->polymorphic || type->abstract ||
+                          type->inactiveDropPointerField)) ||
+        (!application && type->lifecycleBoundBorrowCarrier))
+      return refuse(!type || type->compilerCapability !=
+                                 CompilerCapabilityTypeKind::None
+                        ? "its class belongs to the compiler"
+                    : type->lifecycleBoundBorrowCarrier
+                        ? "its class keeps a borrow until it is destroyed"
+                    : type->inactiveDropPointerField
+                        ? "its class has a pointer that marks it inactive"
+                        : "its class is polymorphic");
     try {
-      if (!enterPackage(unit))
-        return {};
+      if (!enterPackage(unit, package))
+        return refuse("its file has no package");
       Recipe r;
       r.add("gti-checked-lifecycle-1");
       r.add(package);
       r.add(key({kind, id}));
       r.number(requiresUnsafe);
+      if (application) {
+        static const std::vector<SemanticType> none;
+        const auto *c = kind == Kind::Constructor
+                            ? hir.findConstructorInstance(id)
+                            : nullptr;
+        lambdaShapes(r, {&type->typeArguments, c ? &c->typeArguments : &none,
+                         c ? &c->parameterTypes : &none});
+        // The arguments that the new object borrows from, as the declaration
+        // and its initializers say.
+        r.number(borrows && borrows->borrowParameter);
+        if (borrows && borrows->borrowParameter) {
+          r.number(*borrows->borrowParameter);
+          r.number(unsigned(borrows->borrowAccess));
+          r.number(borrows->borrowParameters.size());
+          for (const auto index : borrows->borrowParameters)
+            r.number(index);
+        }
+      }
       return std::string(compiledModuleFunctionPrefix) + r.finish();
     } catch (const Unavailable &) {
-      return {};
+      return refuse("it has no stable name");
     }
   }
   std::string constructorKey(std::string_view package, std::size_t id) {
     const auto *c = hir.findConstructorInstance(id);
-    if (!c || !c->source || !c->source->body() || c->generatedDefault ||
-        c->source->name().generated ||
-        c->codegenAttributes != FunctionCodegenAttributes{} ||
-        c->borrowOrigin != BorrowOriginKind::None ||
-        !c->borrowParameters.empty() || c->completeBorrow)
-      return {};
-    // A later construction may yet record what this declaration borrows.
+    // What a class's own initializers do changes only with its declaration.
+    if (c && c->generatedDefault && !c->source && !c->declaration &&
+        package == applicationScope)
+      return lifecycleKey(package, Kind::Constructor, id, c->owner,
+                          c->sourceUnit, false);
+    if (!c || !c->source || c->generatedDefault)
+      return refuse("it is a generated constructor");
+    // The compiler writes some from the class's declaration alone.
+    if (!c->source->body() ||
+        (c->source->name().generated && package != applicationScope))
+      return refuse("it has no written body");
+    if (package != applicationScope &&
+        c->codegenAttributes != FunctionCodegenAttributes{})
+      return refuse("it has code generation attributes");
     const auto *info = model.findConstructor(*c->source);
-    if (!info || info->borrowParameter || !info->borrowParameters.empty() ||
-        info->completeBorrow)
-      return {};
+    if (!info || c->completeBorrow || info->completeBorrow)
+      return refuse("some values of its object borrow from an argument");
+    // A later construction may yet record what this declaration borrows.
+    if (package != applicationScope &&
+        (c->borrowOrigin != BorrowOriginKind::None ||
+         !c->borrowParameters.empty() || info->borrowParameter ||
+         !info->borrowParameters.empty()))
+      return refuse("its object borrows from an argument");
     return lifecycleKey(package, Kind::Constructor, id, c->owner, c->sourceUnit,
-                        c->requiresUnsafe);
+                        c->requiresUnsafe, info);
   }
   std::string destructorKey(std::string_view package, std::size_t id) {
     const auto *d = hir.findDestructorInstance(id);
     if (!d || !d->source || !d->source->body() || d->source->name().generated ||
-        d->codegenAttributes != FunctionCodegenAttributes{})
-      return {};
+        (package != applicationScope &&
+         d->codegenAttributes != FunctionCodegenAttributes{}))
+      return refuse("it has no written body, or code generation attributes");
     return lifecycleKey(package, Kind::Destructor, id, d->owner, d->sourceUnit,
                         false);
+  }
+  // What a declaration cannot say about a function, and its callers rely on.
+  static std::string_view undescribed(const HirFunctionInstance &f,
+                                      bool application) {
+    if (f.source->name().generated)
+      return "its name is generated";
+    if (!application && f.codegenAttributes != FunctionCodegenAttributes{})
+      return "it has code generation attributes";
+    if (f.pureVirtual ||
+        (!application && (f.virtualMethod || f.overrideMethod)))
+      return "it is virtual";
+    if (f.proceduralFunction)
+      return "it runs at compile time";
+    if (f.threadConfinedCallback ||
+        f.cThreadOperation != CThreadRuntimeOperation::None ||
+        f.processMemoryOperation != ProcessMemoryRuntimeOperation::None)
+      return "it is a runtime operation";
+    // An application records what its callers read of the rest.
+    if (application)
+      return {};
+    if (!f.callableParameters.empty())
+      return "it calls a parameter";
+    if (!f.publishedTextFields.empty() || f.dependentTextReturn)
+      return "its result holds an argument's text";
+    if (f.returnBorrowOrigin == BorrowOriginKind::Global)
+      return "it returns a borrow of a global";
+    if (f.returnBorrowPlace)
+      return "it returns a borrow of a certain place";
+    if (f.restoresReferenceResult || !f.restoredBorrowFields.empty())
+      return "it restores a borrow";
+    if (f.ownedPointeeProjection)
+      return "it returns what an owner points to";
+    return {};
+  }
+  // What the body of an application's function adds to its declaration.
+  void addBodyContract(Recipe &r, const HirFunctionInstance &f,
+                       const FunctionInfo &info) {
+    const auto symbol = [&](SymbolId id) {
+      r.number(id != 0);
+      if (id == 0)
+        return;
+      const auto *s = model.database().findSymbol(id);
+      if (!s || s->generated || s->expansion)
+        throw Unavailable{};
+      r.number(unsigned(s->kind));
+      if (s->qualifiedName.empty()) {
+        // A parameter.
+        r.add(s->name);
+        r.number(s->nameSpan.start - f.source->name().position);
+        return;
+      }
+      owner(r, s->sourceUnit, false);
+      r.add(s->qualifiedName);
+    };
+    const auto symbols = [&](const auto &rows) {
+      r.number(rows.size());
+      for (const auto id : rows)
+        symbol(id);
+    };
+    const auto projections = [&](const auto &rows) {
+      r.number(rows.size());
+      for (const auto &row : rows) {
+        r.number(unsigned(row.kind));
+        symbol(row.field);
+        r.number(row.index);
+        r.number(row.selection);
+      }
+    };
+    r.number(unsigned(f.codegenAttributes.inlining));
+    r.number(f.codegenAttributes.cold);
+    r.number(f.publishedTextFields.size());
+    for (const auto &row : f.publishedTextFields) {
+      r.number(row.parameter);
+      symbol(row.field);
+    }
+    r.number(f.dependentTextReturn);
+    r.number(f.returnBorrowPlace.has_value());
+    if (f.returnBorrowPlace) {
+      symbol(f.returnBorrowPlace->root);
+      projections(f.returnBorrowPlace->projections);
+    }
+    r.number(f.restoresReferenceResult);
+    r.number(f.restoredBorrowFields.size());
+    for (const auto &row : f.restoredBorrowFields) {
+      symbols(row.fields);
+      type(r, row.referenceType);
+    }
+    r.number(f.ownedPointeeProjection.has_value());
+    if (f.ownedPointeeProjection) {
+      symbols(f.ownedPointeeProjection->fields);
+      r.number(unsigned(f.ownedPointeeProjection->borrowIntrinsic));
+    }
+    r.number(info.returnedTextReference.has_value());
+    if (const auto &field = info.returnedTextReference) {
+      r.number(field->receiver);
+      r.number(field->parameter);
+      symbol(field->field);
+      symbol(field->payload);
+    }
+    r.number(info.rawBorrowContracts.size());
+    for (const auto &row : info.rawBorrowContracts) {
+      r.number(row.pointerParameter);
+      r.number(row.pointerReceiver);
+      r.number(row.ownerParameter ? *row.ownerParameter + 1 : 0);
+      r.number(row.ownerReceiver);
+      projections(row.ownerProjections);
+      r.number(unsigned(row.access));
+    }
   }
   std::string packageKey(std::string_view package, std::size_t id) {
     const auto *f = hir.findFunctionInstance(id);
     // A call may retain only what the current declaration can describe.
     // Hash the checked producer contract and require an exact reconstruction
     // before body demand. Unknown owner witnesses stay on the source path.
+    if (f && f->source)
+      if (const auto reason = undescribed(*f, package == applicationScope);
+          !reason.empty())
+        return refuse(reason);
     if (!f || !f->source || !f->source->body() || f->source->name().generated ||
-        // MIR verification needs the source body of an annotated definition.
-        f->codegenAttributes != FunctionCodegenAttributes{} ||
-        f->linkage != LanguageLinkage::Gti || f->virtualMethod ||
-        f->overrideMethod || f->pureVirtual || f->proceduralFunction ||
-        f->entryKind != ProgramEntryKind::None || f->threadConfinedCallback ||
+        f->linkage != LanguageLinkage::Gti || f->pureVirtual ||
+        f->proceduralFunction || f->entryKind != ProgramEntryKind::None ||
+        f->threadConfinedCallback ||
         f->cThreadOperation != CThreadRuntimeOperation::None ||
-        f->processMemoryOperation != ProcessMemoryRuntimeOperation::None ||
-        !f->callableParameters.empty() || !f->publishedTextFields.empty() ||
-        f->dependentTextReturn ||
-        f->returnBorrowOrigin == BorrowOriginKind::Global ||
-        f->returnBorrowPlace || f->restoresReferenceResult ||
-        !f->restoredBorrowFields.empty() || f->ownedPointeeProjection)
-      return {};
+        f->processMemoryOperation != ProcessMemoryRuntimeOperation::None)
+      return refuse("it has no written body");
     auto *info = model.findFunction(f->declaration);
-    if (!info || !info->rawBorrowContracts.empty() ||
-        info->returnedTextReference || info->requiresCThreadRuntime)
-      return {};
+    if (!info ||
+        (package != applicationScope &&
+         (!info->rawBorrowContracts.empty() || info->returnedTextReference ||
+          info->requiresCThreadRuntime)))
+      return refuse(info && info->returnedTextReference
+                        ? "it returns a reference to text"
+                    : info && !info->rawBorrowContracts.empty()
+                        ? "it has raw borrow contracts"
+                        : "it needs the C thread runtime");
     try {
-      if (!enterPackage(f->sourceUnit))
-        return {};
+      if (!enterPackage(f->sourceUnit, package))
+        return refuse("its file has no package");
       Recipe r;
       r.add("gti-checked-entry-effects-3");
       r.add(package);
@@ -651,10 +1164,19 @@ public:
           r.number(condition.variant);
         }
       };
+      if (package == applicationScope) {
+        addBodyContract(r, *f, *info);
+        static const std::vector<SemanticType> none;
+        const std::vector<SemanticType> result{f->returnType};
+        lambdaShapes(
+            r, {&f->typeArguments, &f->parameterTypes, &result,
+                f->owner ? &hir.classInstances()[*f->owner - 1].typeArguments
+                         : &none});
+      }
       addBorrowContract(r, f, fields, conditions);
       return std::string(compiledModuleFunctionPrefix) + r.finish();
     } catch (const Unavailable &) {
-      return {};
+      return refuse("it or a field it borrows has no stable name");
     }
   }
   std::vector<std::string> classShapes() {
@@ -692,18 +1214,76 @@ public:
     return shapes;
   }
   PersistentInstanceIdentities build() {
-    return {collect(Kind::Class, hir.classInstances().size()),
-            collect(Kind::Function, hir.functionInstances().size()),
-            collect(Kind::Constructor, hir.constructorInstances().size()),
-            collect(Kind::Destructor, hir.destructorInstances().size()),
-            collect(Kind::Lambda, hir.lambdaInstances().size()),
-            collect(Kind::Enum, hir.enumDeclarations().size())};
+    PersistentInstanceIdentities result{
+        collect(Kind::Class, hir.classInstances().size()),
+        collect(Kind::Function, hir.functionInstances().size()),
+        collect(Kind::Constructor, hir.constructorInstances().size()),
+        collect(Kind::Destructor, hir.destructorInstances().size()),
+        collect(Kind::Lambda, hir.lambdaInstances().size()),
+        collect(Kind::Enum, hir.enumDeclarations().size()),
+        {}};
+    result.lambdaNumbers.resize(result.lambdas.size());
+    for (std::size_t i = 0; i < result.lambdas.size(); ++i)
+      // One without an order has the number of the first.
+      if (const auto &lambda = hir.lambdaInstances()[i];
+          !result.lambdas[i].empty() && !lambda.environment &&
+          !declared(lambda)) {
+        const auto &creator = creatorOf(lambda);
+        result.lambdaNumbers[i] = {creator.ordinal, numberOf(creator)};
+      }
+    return result;
   }
 };
 } // namespace
+std::vector<std::size_t>
+keepLambdaNames(std::span<const LambdaNames::Row> before,
+                std::span<const std::uint64_t> now) {
+  constexpr auto none = std::numeric_limits<std::size_t>::max();
+  // The row that each keeps the number of.
+  std::vector<std::size_t> rows(now.size(), none);
+  std::vector<bool> kept(before.size());
+  const auto keep = [&](std::size_t i, std::size_t row) {
+    if (rows[i] != none || row >= before.size() || kept[row])
+      return;
+    rows[i] = row;
+    kept[row] = true;
+  };
+  std::map<std::uint64_t, std::vector<std::size_t>> same;
+  for (std::size_t row = before.size(); row-- > 0;)
+    same[before[row].code].push_back(row);
+  for (std::size_t i = 0; i < now.size(); ++i)
+    if (const auto found = same.find(now[i]);
+        found != same.end() && !found->second.empty()) {
+      keep(i, found->second.back());
+      found->second.pop_back();
+    }
+  for (std::size_t i = 0; i < now.size(); ++i)
+    if (i == 0 || rows[i - 1] != none)
+      keep(i, i == 0 ? 0 : rows[i - 1] + 1);
+  for (std::size_t i = now.size(); i-- > 0;)
+    if (i + 1 == now.size() || rows[i + 1] != none)
+      keep(i, (i + 1 == now.size() ? before.size() : rows[i + 1]) - 1);
+  std::size_t next = 0, last = 0;
+  for (const auto &row : before)
+    last = std::max(last, row.number);
+  std::vector<std::size_t> result;
+  for (std::size_t i = 0; i < now.size(); ++i) {
+    while (next < before.size() && kept[next])
+      ++next;
+    keep(i, next);
+    result.push_back(rows[i] == none ? ++last : before[rows[i]].number);
+  }
+  return result;
+}
+
 PersistentInstanceIdentities
 persistentInstanceIdentities(const SemanticModel &m, const HirProgram &h) {
   return Identities(m, h).build();
+}
+std::vector<std::string>
+typeIdentities(const SemanticModel &m, const HirProgram &h,
+               std::span<const SemanticType *const> types) {
+  return Identities(m, h).typeIdentities(types);
 }
 std::vector<std::string> applicationClassShapes(const SemanticModel &m,
                                                 const HirProgram &h) {
@@ -761,12 +1341,39 @@ std::string packageStorageKey(const SourceGraph &graph, const SymbolRecord &s) {
 }
 
 struct PackageInstanceKeys::Impl : Identities {
-  Impl(const SemanticModel &m, const HirProgram &h) : Identities(m, h, false) {}
+  bool lambdas;
+  Impl(const SemanticModel &m, const HirProgram &h, bool lambdas)
+      : Identities(m, h, lambdas), lambdas(lambdas) {}
 };
 PackageInstanceKeys::PackageInstanceKeys(const SemanticModel &m,
-                                         const HirProgram &h)
-    : impl(std::make_unique<Impl>(m, h)) {}
+                                         const HirProgram &h, bool lambdas)
+    : impl(std::make_unique<Impl>(m, h, lambdas)) {}
+void PackageInstanceKeys::learn(MirBodyKind kind, std::size_t id) {
+  if (!impl->lambdas)
+    return;
+  switch (kind) {
+  case MirBodyKind::Function:
+    return impl->learn({Kind::Function, id});
+  case MirBodyKind::Constructor:
+    return impl->learn({Kind::Constructor, id});
+  case MirBodyKind::Destructor:
+    return impl->learn({Kind::Destructor, id});
+  case MirBodyKind::Lambda:
+    return impl->learn({Kind::Lambda, id});
+  case MirBodyKind::FieldInitializers:
+    return impl->learn({Kind::Fields, id});
+  case MirBodyKind::StaticFieldInitializers:
+    return impl->learn({Kind::Statics, id});
+  default:
+    return;
+  }
+}
+std::optional<CodeSources> PackageInstanceKeys::sourcesOf(
+    std::span<const std::vector<SemanticType> *const> types) {
+  return impl->sourcesOf(types);
+}
 PackageInstanceKeys::~PackageInstanceKeys() = default;
+std::string_view PackageInstanceKeys::refusal() const { return impl->refusal; }
 std::string PackageInstanceKeys::symbol(std::string_view package,
                                         std::size_t id) {
   return impl->packageKey(package, id);
@@ -778,5 +1385,12 @@ std::string PackageInstanceKeys::constructor(std::string_view package,
 std::string PackageInstanceKeys::destructor(std::string_view package,
                                             std::size_t id) {
   return impl->destructorKey(package, id);
+}
+void PackageInstanceKeys::ignoreKeptLambdas() { impl->ignoresKept = true; }
+std::string PackageInstanceKeys::lambdaIdentity(std::size_t id) {
+  return impl->lambdaIdentity(id);
+}
+std::string PackageInstanceKeys::lambda(std::size_t id) {
+  return impl->lambdaKey(id);
 }
 } // namespace lang

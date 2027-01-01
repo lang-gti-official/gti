@@ -6,7 +6,7 @@ $ sh -c "sed 's/return 3;/return 4;/' src/main.gti > edit && mv edit src/main.gt
 $ gti run --verbose
 ? 4
 stderr: compiled only 1 edited function;
-stderr: analysed 3 function bodies
+stderr: analysed 1 function bodies
 // Demand a concrete override through its interface.
 $ sh -c "sed 's/return 4;/slots::Panel p{}; return slots::draw(p);/' src/main.gti > edit && mv edit src/main.gti"
 $ gti run

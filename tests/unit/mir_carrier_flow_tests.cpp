@@ -123,35 +123,29 @@ void incompleteInvocationEffects() {
   MirProgramTestAccess::functions(program, {target, caller});
   HirProgram::AssumedPointerTargets assumed;
   assumed.functions.insert(1);
-  auto check = [&](bool incomplete, bool storageProven = false) {
+  auto check = [&](std::size_t targets, bool incomplete) {
     MirProgramTestAccess::assumed(program, assumed);
     const auto edges = mirInvocationTargets(program, caller.body, invoke);
-    expect(edges.addresses.size() == 1 && edges.boundary == incomplete,
+    expect(edges.addresses.size() == targets && edges.boundary == incomplete,
            "pointer calls retain known edges and expose missing targets");
-    // Closed library exports reject all intrinsics. Application records
-    // use the named-storage query, which can follow a known pointer target.
     const auto closed = functionStorageSummaries(program);
     expect(closed.size() == 2 && !closed[0].unknown && closed[1].unknown,
            "an indirect call is never a closed library export");
     const auto rows = packageStorageSummaries(program).functions;
-    expect(rows.size() == 2 && !rows[0].unknown &&
-               rows[1].unknown == (incomplete && !storageProven),
-           "a hidden callback makes only the caller's storage effects unknown");
+    expect(rows.size() == 2 && !rows[0].callsThroughPointer &&
+               !rows[1].unknown && rows[1].accesses.empty() &&
+               rows[1].callsThroughPointer,
+           "an application's record says that a body calls through a pointer, "
+           "not what the targets of this build do");
   };
-  check(false);
-  assumed.missingLambda = true;
-  check(true);
-  // The certificate proves only the missing lambdas' storage. The shared
-  // call boundary stays open, and a missing named target defeats the proof.
-  assumed.pointerLambdasStorageFree = true;
-  check(true, true);
-  assumed.incomplete = true;
-  check(true);
-  assumed.incomplete = false;
-  assumed.pointerLambdasStorageFree = false;
-  assumed.missingLambda = false;
-  assumed.lambdas.insert(1); // The pointer conversion was omitted.
-  check(true);
+  check(1, false);
+  assumed.omitted = true;
+  assumed.storage.emplace_back();
+  check(1, true);
+  assumed = {};
+  assumed.functions.insert(1);
+  assumed.lambdas.insert(1); // This program has no such lambda.
+  check(2, true);
 }
 
 void constantStorageRetentionEffects() {

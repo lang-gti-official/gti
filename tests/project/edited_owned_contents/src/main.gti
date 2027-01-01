@@ -1,0 +1,56 @@
+import std.io;
+import std.vector;
+import std.functional;
+import std.utility;
+struct Doc {
+  mut int value;
+  Doc() : value(0) {}
+  void run(int by) mut { this.value += by; }
+};
+struct Match {
+  int command;
+  uint64_t extension;
+  Match(int command, uint64_t extension) : command(command), extension(extension) {}
+};
+using Handler = std::function<void(mut Doc&, uint64_t)>;
+class Keyboard {
+public:
+  mut std::vector<Handler> handlers{};
+  Keyboard() {}
+  void add(Handler handler) mut { this.handlers.push_back(std::move(handler)); }
+  int dispatch(mut Doc& doc, Match match, bool read_only) mut {
+    if (match.command == 9) return 9;
+    this.execute(doc, match, read_only);
+    return 1;
+  }
+private:
+  void execute(mut Doc& doc, Match match, bool read_only) {
+    uint64_t count = 2u64;
+    switch (match.command) {
+    case 1: doc.run(5); break;
+    case 2:
+      if (!read_only && match.extension < this.handlers.size()) this.handlers[match.extension](doc, count);
+      break;
+    default: break;
+    }
+  }
+};
+// What a `using` around a lambda means is part of the lambda.
+namespace other { int none() { return 5; } }
+namespace panel { int none() { return 0; } }
+int first(int given) {
+  using panel::none;
+  auto add = [given](int value) { return value + given; };
+  auto pick = [given](int value) { return value * given + none(); };
+  return add(2) + pick(3);
+}
+int main() {
+  mut Doc doc = Doc();
+  mut Keyboard keys = Keyboard();
+  keys.add(std::function<void(mut Doc&, uint64_t)>([](mut Doc& at, uint64_t count) { at.run(int(count)); }));
+  auto match = Match(2, 0u64);
+  int one = keys.dispatch(doc, match, false);
+  std::println(doc.value + one);
+  std::println(first(1) + other::none() + panel::none());
+  return 0;
+}

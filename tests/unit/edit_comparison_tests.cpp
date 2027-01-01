@@ -1,12 +1,15 @@
 // The edit comparison's canonical MIR text forgives only program-wide
 // numbering. One changed operand, callee or block edge must still differ.
 #include "../../src/driver/edit_comparison.h"
+#include "../../src/driver/redone_functions.h"
 #include "gti/frontend.h"
 #include "gti/mir_printer.h"
 #include "unit_test.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <set>
 #include <string>
 
 namespace {
@@ -38,6 +41,13 @@ HirFunctionInstanceId function(const Analysed &analysed,
 std::string canonical(const Analysed &analysed, const MirBody &body) {
   return driver::detail::canonicalMirText(MirPrinter().print(body),
                                           analysed.ids);
+}
+
+void expect(bool condition, const std::string &message) {
+  if (!condition) {
+    std::cerr << message << "\n";
+    std::exit(1);
+  }
 }
 } // namespace
 
@@ -162,5 +172,94 @@ GTI_UNIT_TEST(edit_comparison_canonical_mir) {
       return 1;
     }
   }
+  return 0;
+}
+
+// An edit is checked in rounds. A reason that says what something does changed
+// is given in the round that saw it, and has to be true in the last one.
+GTI_UNIT_TEST(redone_reason_holds_in_last_round) {
+  using driver::detail::RedoneCause;
+  const std::set<std::string> changed{"function b", "view d"};
+  RedoneCause passing{.reason = "what 'a' does changed",
+                      .facts = {"function a"}};
+  RedoneCause lasting{.reason = "what 'b' does changed",
+                      .facts = {"function b"}};
+  RedoneCause either{.reason =
+                         "what an implementation of an interface does changed",
+                     .facts = {"view c", "view d"}};
+  RedoneCause own{.reason = "its own code changed"};
+  driver::detail::RedoneFunctions found;
+  for (auto *cause : {&passing, &lasting, &either, &own}) {
+    cause->confirm(changed);
+    found.rows.push_back({.kind = "function",
+                          .reason = cause->reason,
+                          .accepted = cause->accepted});
+  }
+  expect(!passing.accepted && lasting.accepted && either.accepted &&
+             own.accepted,
+         "a reason was kept that the last round does not bear out");
+  expect(found.unaccepted() == 1 &&
+             found.summary().find("1 redone needlessly: 1 (what 'a' does "
+                                  "changed, but only until") !=
+                 std::string::npos,
+         "a function redone for a change that did not last is not counted");
+  // Without any difference in the last round, none of them holds.
+  lasting.confirm({});
+  either.confirm({});
+  expect(!lasting.accepted && !either.accepted,
+         "a reason outlived the facts that it names");
+  return 0;
+}
+
+// The comparison forgives a kept body that is worse than in a whole build only
+// if an implementation is gone, and only where that one can be the cause.
+GTI_UNIT_TEST(edit_comparison_assumed_views) {
+  using driver::detail::assumedViews;
+  using Views = std::set<std::string>;
+  const ImplementationFacts free{true, true, {}, {}};
+  const ImplementationFacts borrows{false, true, {}, {}};
+  const ImplementationFacts holdsInner{true, true, {"Inner"}, {}};
+  const ImplementationFacts holdsSlot{true, true, {"Slot"}, {}};
+  const ApplicationInventory whole{.implementations = {
+                                       {"Inner", {{"Pure", free}}},
+                                       {"Slot", {{"Plain", holdsInner}}},
+                                       {"Plain", {{"Plain", holdsInner}}},
+                                       {"Other", {{"Other", free}}},
+                                       {"Outer", {{"Cover", holdsSlot}}},
+                                       {"Far", {{"Far", free}}},
+                                   }};
+  // Nothing is gone: no stricter fact is forgiven, on the path or off it.
+  auto recorded = whole;
+  for (auto &[view, rows] : recorded.implementations)
+    for (auto &[type, facts] : rows)
+      facts.borrowFree = false;
+  auto views = assumedViews(recorded, whole);
+  expect(views.gone.empty() && views.behind.empty(),
+         "a stricter fact is forgiven though no implementation is gone");
+
+  // One is gone. What holds it through a view is forgiven, a step further too,
+  // and nothing else.
+  recorded.implementations.at("Inner").emplace("Borrowing", borrows);
+  views = assumedViews(recorded, whole);
+  expect(views.gone == Views{"Inner"} &&
+             views.behind == Views{"Slot", "Plain", "Outer"},
+         "the views behind one that lost an implementation are not these");
+
+  // Other implements Slot like Plain, which makes the users of Slot worse, but
+  // not those of Other.
+  auto shared = whole;
+  shared.implementations.at("Slot").emplace("Other", free);
+  recorded.implementations.at("Slot").emplace("Other", borrows);
+  views = assumedViews(recorded, shared);
+  expect(views.behind.contains("Slot") && !views.behind.contains("Other") &&
+             !views.gone.contains("Other"),
+         "a view is forgiven for sharing an interface with one that is");
+
+  // One that is no worse than it was has nothing to forgive.
+  auto same = whole;
+  same.implementations.at("Inner").emplace("Borrowing", borrows);
+  views = assumedViews(same, whole);
+  expect(views.gone == Views{"Inner"} && views.behind.empty(),
+         "a view is forgiven without a worse fact");
   return 0;
 }

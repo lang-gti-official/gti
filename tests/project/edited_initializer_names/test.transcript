@@ -8,11 +8,30 @@ $ python3 edit.py "return 1;" "return 2;"
 $ gti run --verbose
 ? 52
 stderr: compiled only 1 edited function
-// What a constructor stores depends on a method its initializer calls.
+// A constructor that stores what a method returns depends on what the method
+// does, not on its value.
 $ cp calls.gti src/main.gti
 $ gti run
 ? 1
 $ python3 edit.py "return 1;" "return 2;"
 $ gti run --verbose
 ? 2
-stderr: compiled every function, because a constructor's initializer uses an edited function
+stderr: compiled only 1 edited function
+// Whatever makes a panel relies on which of the arguments each field keeps, not on a number that is worked out for it.
+$ cp names.gti src/main.gti
+$ python3 edit.py "Leaf<int>(20)" "Leaf<int>(19)"
+$ gti run
+? 50
+$ python3 edit.py "render(render + 1)" "render(render + 3)"
+$ gti run --verbose
+? 52
+stderr: compiled only 1 edited function
+stderr: 0 redone needlessly;
+stderr: gti edit compare:
+// One that can no longer fail also changes what its caller relies on.
+$ python3 edit.py "render(render + 3)" "render(4)"
+$ gti run --verbose
+? 24
+stderr: compiled only 2 edited functions
+stderr: 0 redone needlessly;
+stderr: gti edit compare:

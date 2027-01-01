@@ -22598,26 +22598,37 @@ private:
         function != nullptr &&
         (function->source == nullptr || function->source->runtimeBinding() ||
          function->source->body() == nullptr);
-    const bool bodylessConstructor = constructor != nullptr &&
-                                     !constructor->generatedDefault &&
-                                     (constructor->source == nullptr ||
-                                      constructor->source->body() == nullptr);
-    return bodylessFunction || bodylessConstructor;
+    const bool bodylessConstructor =
+        constructor != nullptr &&
+        (constructor->bodyOmitted || !constructor->generatedDefault) &&
+        (constructor->source == nullptr ||
+         constructor->source->body() == nullptr);
+    const bool bodylessDestructor =
+        destructor != nullptr && destructor->bodyOmitted;
+    return bodylessFunction || bodylessConstructor || bodylessDestructor ||
+           (lambda != nullptr && lambda->bodyOmitted);
   }
 
   void seedBodylessParameterPlaces() {
+    if (destructor != nullptr)
+      return;
     const std::vector<HirBindingId> *parameters =
         function != nullptr      ? &function->parameterBindings
         : constructor != nullptr ? &constructor->parameterBindings
+        : lambda != nullptr      ? &lambda->parameterBindings
                                  : nullptr;
     if (parameters == nullptr) {
       valid = false;
       return;
     }
     for (const HirBindingId parameter : *parameters) {
-      if (parameter == 0 || placeForBinding(parameter) == 0) {
+      const MirPlaceId place = parameter ? placeForBinding(parameter) : 0;
+      if (place == 0) {
         valid = false;
+        continue;
       }
+      // One from a record has no syntax to say that it is a parameter.
+      output.places[place - 1].initiallyAvailable = true;
     }
   }
 
@@ -22783,8 +22794,10 @@ private:
       if (direct)
         return true;
       const auto *callee = summaryFor(*read.functionTarget);
+      // An omitted body's record says.
       if (!callee ||
-          callee->contract.definitionKind != MirDefinitionKind::Source)
+          (callee->contract.definitionKind != MirDefinitionKind::Source &&
+           callee->ownedContents == mir_detail::OwnedContentInputs{}))
         continue;
       const auto &owned = callee->ownedContents;
       if (viaReceiver ? owned.receiver

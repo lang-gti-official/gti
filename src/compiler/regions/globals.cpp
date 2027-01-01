@@ -1057,7 +1057,7 @@ ClosedCalls::ClosedCalls(const HirProgram &hir, const MirProgram &program,
   const auto &assumed = program.assumedPointerTargets();
   complete = program.hostedStartupPlan().has_value() &&
              program.incompleteBodies().empty() && assumed.empty() &&
-             assumed.recorded.empty() && !omitted(hir.functionInstances()) &&
+             !omitted(hir.functionInstances()) &&
              !omitted(hir.constructorInstances()) &&
              !omitted(hir.destructorInstances());
   if (!complete)
@@ -1862,8 +1862,7 @@ std::optional<MirRegionConversions> collectMirRegionConversions(
   if (unit.empty() || !mir.incompleteBodies().empty())
     return std::nullopt;
   const auto &omitted = mir.assumedPointerTargets();
-  if (hir.assumedPointerTargets() != omitted || !omitted.empty() ||
-      !omitted.recorded.empty() || omitted.pointerLambdasStorageFree)
+  if (hir.assumedPointerTargets() != omitted || !omitted.empty())
     return std::nullopt;
   const auto placeholder = [&](CalleeKey key) {
     switch (key.first) {

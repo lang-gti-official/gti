@@ -1,0 +1,6 @@
+manifest-version = 1
+[package]
+name = "package_threads"
+version = "1.0.0"
+[dependencies]
+kit = { path = "kit" }

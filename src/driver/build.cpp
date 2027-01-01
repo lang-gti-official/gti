@@ -1992,7 +1992,6 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
                  static_cast<std::uint64_t>(backend->debugInfo));
     identity.add("llvm.instrumentation", backend->instrumentation);
   }
-  addNativeEnvironmentIdentity(identity);
   identity.add("backend.kind",
                static_cast<std::uint64_t>(request.compilation().backend()));
   identity.add("backend.standard",
@@ -2110,6 +2109,8 @@ buildCacheKey(detail::NativeDependencyFingerprints &fingerprints,
   // target and policy identity. Its per-unit input is finalized LLVM bitcode.
   if (unitProducer && request.compilation().llvmCodegenUnits().units > 1)
     *unitProducer = identity.finish();
+  // Only native tools read it, so GTI code is the same in another terminal.
+  addNativeEnvironmentIdentity(identity);
 
   if (!editable &&
       !addSourceIdentity(identity, inputs, policy.sourceRoot, errorMessage)) {
@@ -2209,7 +2210,7 @@ struct CacheMetadata {
   std::string key;
   bool object = false;
   bool embedding = false;
-  bool editObject = false;
+  bool editObjects = false;
   std::optional<FileDigest> header;
   std::vector<std::string> publicSymbols;
   FileDigest generated;
@@ -2341,6 +2342,14 @@ bool validDigest(std::string_view digest) {
          });
 }
 
+// An edited build links the objects of the last complete build, those that
+// earlier edits made for functions still in use, and its own.
+constexpr std::size_t maxEditedObjects = 100000;
+
+bool holdsObjects(std::size_t count, std::size_t units, bool edited) {
+  return edited ? count >= units && count <= maxEditedObjects : count == units;
+}
+
 std::optional<CacheMetadata>
 readCacheMetadata(const std::filesystem::path &path, bool object,
                   bool embedding, std::string &errorMessage) {
@@ -2394,12 +2403,12 @@ readCacheMetadata(const std::filesystem::path &path, bool object,
     std::size_t count = 0;
     if (!(input >> label >> count) ||
         (label != "objects" && label != "objects-with-edit") || count == 0 ||
-        count > maxLlvmCodegenUnits +
-                    static_cast<unsigned>(label == "objects-with-edit")) {
+        count > (label == "objects-with-edit" ? maxEditedObjects
+                                              : maxLlvmCodegenUnits)) {
       errorMessage = "metadata has an invalid native object count";
       return std::nullopt;
     }
-    metadata.editObject = label == "objects-with-edit";
+    metadata.editObjects = label == "objects-with-edit";
     for (std::size_t i = 1; i < count; ++i) {
       FileDigest digest;
       if (!(input >> label >> digest.hash >> digest.size) ||
@@ -2480,7 +2489,7 @@ std::string renderCacheMetadata(const CacheMetadata &metadata) {
                         : std::string("none")) +
       "\n";
   if (metadata.object && !metadata.embedding) {
-    text += metadata.editObject ? "objects-with-edit " : "objects ";
+    text += metadata.editObjects ? "objects-with-edit " : "objects ";
     text += std::to_string(metadata.additionalObjects.size() + 1) + "\n";
     for (const auto &digest : metadata.additionalObjects)
       text +=
@@ -2551,7 +2560,7 @@ CacheLookupResult lookupCacheEntry(const std::filesystem::path &entry,
                                    std::string_view expectedKey, bool object,
                                    bool requiresSymbols, bool embedding,
                                    unsigned expectedObjects,
-                                   bool allowsEditObject) {
+                                   bool allowsEditObjects) {
   const std::filesystem::path metadataPath = entry / "metadata";
   const std::filesystem::path generatedPath =
       entry / cacheRepresentationFile(object);
@@ -2585,9 +2594,8 @@ CacheLookupResult lookupCacheEntry(const std::filesystem::path &entry,
     return {.status = CacheLookupStatus::Corrupt, .detail = std::move(detail)};
   }
   if (object &&
-      ((metadata->editObject && !allowsEditObject) ||
-       metadata->additionalObjects.size() + 1 !=
-           expectedObjects + static_cast<unsigned>(metadata->editObject)))
+      !holdsObjects(metadata->additionalObjects.size() + 1, expectedObjects,
+                    metadata->editObjects && allowsEditObjects))
     return {.status = CacheLookupStatus::Corrupt,
             .detail = "cached object count does not match the requested units"};
   if (metadata->symbols.has_value() != requiresSymbols)
@@ -2783,7 +2791,7 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
                      const std::filesystem::path &entry, std::string_view key,
                      const BackendArtifact &artifact,
                      const std::vector<std::string> &testCases,
-                     bool hasEditObject, std::string &errorMessage) {
+                     bool hasEditObjects, std::string &errorMessage) {
   if (!request.managedOutput()) {
     errorMessage = "cache publication requires a managed project output";
     return false;
@@ -2802,9 +2810,9 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
     errorMessage = "backend artifact does not match the cache schema";
     return false;
   }
-  if (object && artifact.objects.size() !=
-                    request.compilation().llvmCodegenUnits().units +
-                        static_cast<unsigned>(hasEditObject)) {
+  if (object && !holdsObjects(artifact.objects.size(),
+                              request.compilation().llvmCodegenUnits().units,
+                              hasEditObjects)) {
     errorMessage = "backend object count does not match the cache schema";
     return false;
   }
@@ -2850,7 +2858,7 @@ bool storeCacheEntry(const ExecutableBuildRequest &request,
   CacheMetadata metadata{.key = std::string(key),
                          .object = object,
                          .embedding = embeddingBuild(request),
-                         .editObject = hasEditObject,
+                         .editObjects = hasEditObjects,
                          .generated = generatedDigest,
                          .additionalObjects = std::move(additionalObjects),
                          .executable = *executableDigest,
@@ -2909,7 +2917,7 @@ std::string compilationObjectsPayload(const std::vector<std::string> &objects) {
 std::optional<std::vector<std::string>> readCompilationObjects(
     const std::filesystem::path &path, std::string_view key,
     std::size_t expectedObjects, std::optional<std::string> &warning,
-    bool allowEmptyLastPart = false, bool allowEditObject = false) {
+    bool allowEmptyLastPart = false, bool allowEditObjects = false) {
   std::error_code error;
   if (!std::filesystem::is_regular_file(path, error))
     return std::nullopt;
@@ -2937,8 +2945,7 @@ std::optional<std::vector<std::string>> readCompilationObjects(
       };
       const auto count = length();
       if (count && *count != 0 &&
-          (*count == expectedObjects ||
-           (allowEditObject && *count == expectedObjects + 1))) {
+          holdsObjects(*count, expectedObjects, allowEditObjects)) {
         std::vector<std::string> objects;
         for (std::size_t index = 0; index < *count; ++index) {
           const auto size = length();
@@ -5170,6 +5177,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
   CompilationInputs compilationInputs;
   std::vector<CompiledScalarImport> standardImports;
   std::vector<CompiledModuleImport> moduleImports;
+  bool packagesOnly = false;
   if (compiledLibrary) {
     try {
       CompiledLibrarySnapshot reused;
@@ -5245,6 +5253,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       standardImports = std::move(prepared.imports);
       moduleImports = std::move(prepared.moduleImports);
       importedObjects = std::move(prepared.objects);
+      packagesOnly = prepared.packagesOnly;
       importedRegionUnits = std::move(prepared.nativeRegionUnits);
       result.cache.unusedToolchainPackage =
           std::move(prepared.unusedToolchainPackage);
@@ -5376,8 +5385,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       compilationInputs.packageCode &&
       (!compiledImport ||
        !compilationInputs.projectLibraryBundleDigest.empty()) &&
-      std::ranges::all_of(request.compiledImports(),
-                          [](const auto &input) { return input.packageCode; });
+      (request.compiledImports().empty() || packagesOnly) &&
+      std::ranges::all_of(request.compiledImports(), [](const auto &input) {
+        return input.packageCode || input.automatic;
+      });
   const bool reusesChecks =
       codegen.incremental && request.managedOutput() &&
       !request.keepGeneratedSource() && !library && !compiledLibrary &&
@@ -5396,7 +5407,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
        request.compilation().rawPointerAudit() == RawPointerAuditMode::Off);
   const bool keepsRecords = mayReplaceParts && request.cache();
   detail::EditableInputs editableInputs;
-  bool hasEditObject = false;
+  bool hasEditObjects = false;
   std::optional<std::filesystem::path> cacheEntry;
   IdentityBuilder objectIdentity;
   std::optional<std::filesystem::path> objectEntry;
@@ -5783,7 +5794,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
                                              result.cache.warning, false,
                                              keepsRecords);
           if (earlier) {
-            hasEditObject = earlier->size() != codegen.units;
+            hasEditObjects = earlier->size() != codegen.units;
             result.compilation.artifact =
                 BackendArtifact{.kind = BackendArtifactKind::Object,
                                 .extension = ".o",
@@ -5983,8 +5994,10 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
       producer.add("objects", unitProducer);
       if (testSuite || objectEntry) {
         producer.add("checked inputs", editableInputs.recordKey);
+        const auto &graph = compilationInputs.sourceGraph;
         for (const auto &unit : editableInputs.materials.units)
-          if (!editableInputs.localById.at(unit.id)) {
+          if (const auto *source = graph.findUnit(unit.id);
+              !source || !graph.isEditable(*source)) {
             producer.add("dependency source", unit.logicalIdentity);
             producer.add("dependency contents", unit.sha256);
           }
@@ -6003,6 +6016,34 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     } else if (mayReplaceParts) {
       records.emplace();
     }
+    // Why an incremental build cannot use what the last one compiled.
+    const auto withoutRecords = [&]() -> std::string_view {
+      const auto &compiled = request.compilation();
+      if (library || compiledLibrary)
+        return "it is a library";
+      if (!standardImports.empty() || !moduleImports.empty() ||
+          !((!compiledImport && importedObjects.empty()) || packageObjects))
+        return "a dependency was compiled separately";
+      if (compiled.debugInfo())
+        return "it has debug information";
+      if (compiled.llvmInstrumentation() != LlvmInstrumentationMode::None ||
+          request.nativeInputs().instrumentation)
+        return "its code is instrumented";
+      if (request.buildReport() || compiled.optimizationOutputs().requested())
+        return "a report on the build was asked for";
+      if (compiled.optimization() != OptimizationLevel::O0)
+        return "it is optimized";
+      if (testSuite && compiled.rawPointerAudit() != RawPointerAuditMode::Off)
+        return "its tests audit raw pointers";
+      if (!request.cache() || !(cacheEntry || objectEntry))
+        return "the build cache is not used";
+      if (!keyedMacroInputsReadable)
+        return "a file that a macro read cannot be read";
+      return "its inputs cannot be recorded";
+    };
+    if (codegen.incremental && (!records || !keepsRecords))
+      result.cache.edit =
+          "compiled every function, because " + std::string(withoutRecords());
     std::optional<ProjectCodegenUnitCache> units;
     if (!unitProducer.empty() && (cacheEntry || objectEntry))
       units.emplace(request.cache()->root / "codegen-unit-v1",
@@ -6058,13 +6099,15 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
           "gti: compiled library: " + std::string(error.what());
       return result;
     }
-    hasEditObject = records && result.compilation.succeeded() &&
-                    result.compilation.artifact->objects.size() > codegen.units;
+    hasEditObjects =
+        records && result.compilation.succeeded() &&
+        result.compilation.artifact->objects.size() > codegen.units;
     if (macroInputRecord && macroSnapshot && result.compilation.succeeded()) {
       // A partial build can omit the macros that read these files.
       // The edit validated the complete observations before reusing code.
-      const auto observed =
-          hasEditObject ? records->macroInputs() : macroSnapshot->hostInputs();
+      const auto observed = records && records->linked()
+                                ? records->macroInputs()
+                                : macroSnapshot->hostInputs();
       if (!keyedMacroInputsReadable || observed != keyedMacroInputs) {
         // The keys above did not cover what this build read. Remember the
         // new set for the next build and publish nothing under them.
@@ -6084,8 +6127,12 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
         }
       }
     }
-    if (records)
-      result.cache.edit = records->outcome();
+    if (records) {
+      if (!records->outcome().empty())
+        result.cache.edit = records->outcome();
+      if (records->redone().rounds != 0)
+        result.cache.redone = records->redone().summary();
+    }
     if (unitStore && result.compilation.succeeded() &&
         result.compilation.diagnostics.empty() &&
         !unitQueries.sourceOutline.empty()) {
@@ -6672,7 +6719,7 @@ buildResolvedExecutable(const ExecutableBuildRequest &request,
     std::string cacheStoreError;
     if (storeCacheEntry(request, *cacheEntry, result.cache.key,
                         *result.compilation.artifact,
-                        result.compilation.testCases, hasEditObject,
+                        result.compilation.testCases, hasEditObjects,
                         cacheStoreError)) {
       // Without this row, a later native change only compiles more.
       if (std::string ignored; objectReference &&

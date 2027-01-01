@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "edited-new-targets"
+version = "1.0.0"

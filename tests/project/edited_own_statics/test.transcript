@@ -1,0 +1,106 @@
+// A function can give the storage that it declares another value, add some and
+// take it away. Everything else keeps its own.
+env GTI_EDIT_COMPARE=1
+$ gti run
+stdout: 11
+stdout: 12
+stdout: 152
+stdout: 253
+stdout: 102
+// Its value.
+$ python3 edit.py src/main.gti "count = 10;" "count = 20;"
+$ gti run --verbose
+stdout: 21
+stdout: 22
+stdout: 152
+stdout: 253
+stdout: 102
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// The next edit of the function finds it so.
+$ python3 edit.py src/main.gti "count += 1;" "count += 2;"
+$ gti run --verbose
+stdout: 22
+stdout: 24
+stdout: 152
+stdout: 253
+stdout: 102
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+// And so does one of another.
+$ python3 edit.py src/main.gti "value + 1; }" "value + 2 - 1; }"
+$ gti run --verbose
+stdout: 22
+stdout: 24
+stdout: 152
+stdout: 253
+stdout: 102
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+// The lambda of the function is left alone.
+$ python3 edit.py src/main.gti "limit = 5" "limit = 6"
+$ gti run --verbose
+stdout: 22
+stdout: 24
+stdout: 162
+stdout: 263
+stdout: 102
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "reads = 0" "reads = 3"
+$ gti run --verbose
+stdout: 22
+stdout: 24
+stdout: 462
+stdout: 563
+stdout: 102
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// New storage.
+$ python3 edit.py src/main.gti "total += 1;" "static mut int added = 5;| added += 1; total += added;"
+$ gti run --verbose
+stdout: 22
+stdout: 24
+stdout: 462
+stdout: 563
+stdout: 113
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "added += 1;" "added += 2;"
+$ gti run --verbose
+stdout: 22
+stdout: 24
+stdout: 462
+stdout: 563
+stdout: 116
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+$ python3 edit.py src/main.gti "static mut int added = 5;| added += 2; total += added;" "total += 1;"
+$ gti run --verbose
+stdout: 22
+stdout: 24
+stdout: 462
+stdout: 563
+stdout: 102
+// The first two are apart.
+$ python3 edit.py src/main.gti "if (value > 1) {" "if (value >= 2) {"
+$ gti run --verbose
+stdout: 102201
+stdout: 303
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "count = 200;" "count = 250;"
+$ gti run --verbose
+stdout: 102251
+stdout: 303
+stderr: redid 1 and reused
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ gti run --no-cache
+stdout: 22
+stdout: 24
+stdout: 462
+stdout: 563
+stdout: 102

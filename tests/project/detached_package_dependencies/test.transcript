@@ -1,4 +1,5 @@
 // An archive imports another selected archive under its original dependency alias, independent of the consumer's selection order.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cd theme
 $ gti build theme
 $ sh -c "cp build/gti/dev/*/theme.gtilib ../client/theme.gtilib"

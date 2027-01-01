@@ -300,6 +300,7 @@ SemanticAnalysisSeal makeSemanticAnalysisSeal(const Program &program,
   if (sourceGraph == nullptr) {
     return result;
   }
+  result.lambdaNames = sourceGraph->lambdaNames();
   result.sourceGraph.entry = sourceGraph->entryUnit();
   result.sourceGraph.preludeRoots = sourceGraph->preludeRoots();
   result.sourceGraph.units.reserve(sourceGraph->sourceUnits().size());
@@ -797,6 +798,18 @@ SemanticModel::ownerlessTextContractProof(
                                             analysisSeal().programSnapshot);
 }
 
+std::optional<SemanticOwnerlessTextContractProof>
+SemanticModel::recordedTextContractProof(
+    const FunctionDecl &declaration, std::vector<SemanticType> parameters,
+    std::vector<PublishedTextField> published) const {
+  auto proof = ownerlessTextContractProof(declaration);
+  if (proof) {
+    proof->parameters_ = std::move(parameters);
+    proof->published_ = std::move(published);
+  }
+  return proof;
+}
+
 std::optional<SemanticNoNormalBorrowResultProof>
 SemanticModel::noNormalBorrowResultProof(const Call &call) const {
   const auto *selected = findCall(call);
@@ -882,6 +895,14 @@ bool SemanticModel::isProgramConstantSubstitution(
     const Expr &expression) const {
   return programConstantSubstitutions.contains(&expression) ||
          (base != nullptr && base->isProgramConstantSubstitution(expression));
+}
+
+const DeclarationQuery *
+SemanticModel::findDeclarationQuery(const Expr &expression) const {
+  if (const auto found = declarationQueries.find(&expression);
+      found != declarationQueries.end())
+    return &found->second;
+  return base == nullptr ? nullptr : base->findDeclarationQuery(expression);
 }
 
 [[nodiscard]] const PlaceKey *
@@ -1659,6 +1680,14 @@ SemanticModel::findLambda(const Lambda &declaration) const {
       base == nullptr ? nullptr : base->findLambda(declaration);
   noteBaseLambda(inherited);
   return inherited;
+}
+
+std::span<const LambdaCapture> LambdaInfo::captureFields() const {
+  if (declaration)
+    return declaration->captures();
+  if (declaredCaptures)
+    return *declaredCaptures;
+  return {};
 }
 
 [[nodiscard]] const LambdaInfo *SemanticModel::findLambda(LambdaId id) const {
@@ -2439,7 +2468,12 @@ void SemanticModel::clear() {
   sourceDebugProfile_ = SourceDebugProfile::None;
   foreignStorage_.clear();
   analyzedFunctionBodies.clear();
+  signatureBodies.clear();
+  checkedLifecycles.clear();
+  omittedDestructorBodies.clear();
   preambleRecoveryLocals.clear();
+  recordedStatics.clear();
+  bodyAsks_.clear();
   projectedStores_.rows.clear();
   expressions.clear();
   statementFullExpressions.clear();
@@ -2460,6 +2494,7 @@ void SemanticModel::clear() {
   programKind_ = ProgramKind::Executable;
   embeddingPlan_.reset();
   programConstantSubstitutions.clear();
+  declarationQueries.clear();
   places.clear();
   ownershipEvents.clear();
   implicitReturnMoves.clear();
@@ -2763,6 +2798,11 @@ void SemanticModel::setEmbeddingPlan(
 
 void SemanticModel::recordProgramConstantSubstitution(const Expr &expression) {
   programConstantSubstitutions.insert(&expression);
+}
+
+void SemanticModel::recordDeclarationQuery(const Expr &expression,
+                                           DeclarationQuery query) {
+  declarationQueries.insert_or_assign(&expression, std::move(query));
 }
 
 void SemanticModel::clearProgramConstantSubstitution(const Expr &expression) {
@@ -3343,6 +3383,10 @@ void SemanticModel::recordLambdaTypeDiscovery(LambdaInfo info) {
   lambdaTypeDiscoveries.insert_or_assign(info.id, std::move(info));
 }
 
+void SemanticModel::declareLambda(LambdaInfo info) {
+  lambdaTypeDiscoveries.insert_or_assign(info.id, std::move(info));
+}
+
 void SemanticModel::recordClassType(const ClassDecl &declaration,
                                     ClassTypeInfo info) {
   const auto [found, _] =
@@ -3736,6 +3780,126 @@ void SemanticModel::recordResolvedSymbol(const Expr &expression,
   if (symbol != 0) {
     resolvedSymbols.insert_or_assign(&expression, symbol);
   }
+}
+
+std::map<std::string, CheckedBodies>
+SemanticModel::checkedBodies(const CallablesWriter &callables) const {
+  std::map<std::string, CheckedBodies> result;
+  for (const auto &[body, movedParameter] : signatureBodies) {
+    const auto *function = findFunction(*body);
+    if (function == nullptr)
+      continue;
+    const auto put = [&, &name = body->name()](CheckedBody row) {
+      result[std::string(name.source.text())].emplace(name.position,
+                                                      std::move(row));
+    };
+    if (function->definition && function->requiresCThreadRuntime) {
+      put({.complete = false});
+      continue;
+    }
+    CheckedBody row{.movedParameter = movedParameter,
+                    .requiresCThreadRuntime = function->requiresCThreadRuntime,
+                    .proceduralOnly = function->proceduralOnly};
+    // What finalization adds to every by-value parameter of a type it does
+    // not know follows from the signature and the moved parameter.
+    if (!std::ranges::all_of(
+            function->callableParameters, [&](const auto &contract) {
+              using Kind = CallableOwnedTransportKind;
+              return contract.boundary == CallableBoundary::Owned &&
+                     contract.signatures.empty() &&
+                     contract.forwardings.empty() && contract.ownedTransport &&
+                     (contract.ownedTransport->kind == Kind::Value ||
+                      (contract.ownedTransport->kind == Kind::ExactReturn &&
+                       movedParameter == contract.parameterIndex));
+            })) {
+      auto written = callables(*function);
+      if (!written) {
+        put({.complete = false});
+        continue;
+      }
+      row.callables = std::move(*written);
+    }
+    for (const auto &[parameter, field] : function->publishedTextFields)
+      if (const auto *symbol = semanticDatabase.findSymbol(field);
+          symbol && !symbol->generated && !symbol->name.empty())
+        row.publishedText.emplace_back(parameter, symbol->name);
+    row.complete =
+        row.publishedText.size() == function->publishedTextFields.size();
+    put(std::move(row));
+  }
+  for (const auto &[file, position] : checkedLifecycles)
+    result[file].emplace(position, CheckedBody{});
+  return result;
+}
+
+bool SemanticModel::isRecordedStatic(SymbolId id) const {
+  if (!recordedStatics.contains(id))
+    return base != nullptr && base->isRecordedStatic(id);
+  const auto *symbol = semanticDatabase.findSymbol(id);
+  return symbol && symbol->type == SemanticType::Unknown;
+}
+
+void SemanticModel::recordStaticOwner(SymbolId id, std::string function) {
+  if (id != 0)
+    staticOwners.try_emplace(id, std::move(function));
+}
+
+std::string_view SemanticModel::staticOwner(SymbolId id) const {
+  if (const auto found = staticOwners.find(id); found != staticOwners.end())
+    return found->second;
+  return base != nullptr ? base->staticOwner(id) : std::string_view{};
+}
+
+std::map<std::string, std::vector<std::pair<SymbolId, DeclaredStatic>>>
+SemanticModel::declaredStatics() const {
+  std::map<std::string, std::vector<std::pair<SymbolId, DeclaredStatic>>>
+      result;
+  for (const auto &symbol : semanticDatabase.symbols()) {
+    const bool own = symbol.kind == SymbolKind::LocalVariable
+                         ? symbol.threadLocal
+                         : symbol.kind == SymbolKind::GlobalVariable &&
+                               symbol.internalLinkage;
+    if (!own || symbol.generated || symbol.expansion != 0)
+      continue;
+    result[symbol.nameSpan.source].emplace_back(
+        symbol.id,
+        isRecordedStatic(symbol.id)
+            ? recordedStatics.at(symbol.id)
+            : DeclaredStatic{.start = symbol.nameSpan.start,
+                             .end = symbol.nameSpan.end,
+                             .line = symbol.nameSpan.line,
+                             .name = symbol.name,
+                             .qualifiedName = symbol.qualifiedName,
+                             .function = std::string(staticOwner(symbol.id)),
+                             .threadLocal =
+                                 symbol.kind == SymbolKind::LocalVariable});
+  }
+  for (auto &[_, variables] : result)
+    std::ranges::sort(variables, {},
+                      [](const auto &row) { return row.second.start; });
+  return result;
+}
+
+void SemanticModel::declareRecordedStatic(SourceUnitId unit,
+                                          const std::string &path,
+                                          const DeclaredStatic &variable) {
+  const SourceSpan span{path, variable.start, variable.end, variable.line};
+  if (symbolForDeclaration(unit, span, {}, 0) != 0)
+    return;
+  const auto id =
+      recordSymbol({.kind = variable.threadLocal ? SymbolKind::LocalVariable
+                                                 : SymbolKind::GlobalVariable,
+                    .name = variable.name,
+                    .qualifiedName = variable.qualifiedName,
+                    .sourceUnit = unit,
+                    .nameSpan = span,
+                    .declarationSpan = span,
+                    .definitionSpan = span,
+                    .threadLocal = variable.threadLocal,
+                    .internalLinkage = true});
+  if (!variable.function.empty())
+    recordStaticOwner(id, variable.function);
+  recordedStatics.emplace(id, variable);
 }
 
 void SemanticModel::recordCompilerCapabilityType(

@@ -54,10 +54,18 @@ inline constexpr std::size_t functionReceiptBytes = 33;
 std::string stagedSourceKey(const SourceUnit &, std::string_view);
 void stagedMacroDefinitions(SourceUnit &, std::string_view,
                             const std::vector<Token> &, const StmtList &);
-// How many bodies were analysed first decides the number of a local. The key
-// and the archive of a staged program number its locals by where the HIR first
-// uses them.
+// How many bodies were analysed first decides the number of a local, and of a
+// function that none of them used. The key and the archive of a staged program
+// number both by where the HIR first uses them.
 struct StagedLocals {
+  static bool local(SymbolKind kind) {
+    return kind == SymbolKind::LocalVariable || kind == SymbolKind::Parameter ||
+           kind == SymbolKind::LambdaCapture;
+  }
+  static bool function(SymbolKind kind) {
+    return kind == SymbolKind::Function || kind == SymbolKind::Method ||
+           kind == SymbolKind::Operator;
+  }
   std::unordered_map<SymbolId, std::size_t> numbers;
   std::vector<SymbolId> symbols;
 };

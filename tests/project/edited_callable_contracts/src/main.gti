@@ -1,0 +1,19 @@
+import kit;
+import std.format;
+
+int more(int value) { return value + 1; }
+double more(double value) { return value + 0.5; }
+
+int shown(int value) {
+  kit::Box<int> box{value};
+  auto held = kit::held([](int count) -> int { return count + 2; });
+  auto same = kit::same([](int count) -> int { return count + 3; });
+  return box.changed([](int count) -> int { return count + 1; }) +
+         kit::twice([](int count) -> int { return count * 3; }, value) +
+         kit::relayed(more, value) + held.call(value) + same(value);
+}
+
+int main() {
+  std::println("{}", shown(1));
+  return 0;
+}

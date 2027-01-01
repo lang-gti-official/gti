@@ -1,0 +1,40 @@
+import std.format;
+import targets.leaf;
+import targets.work;
+
+class Keyboard {
+  int keys;
+
+public:
+  Keyboard(int first) : keys(first) {}
+  int route(int key) { return key + 10; }
+  int operator+(int by) { return this.keys + by; }
+};
+class Mouse {
+public:
+  Mouse() {}
+  int route(int button) { return button; }
+};
+class Window {
+  Keyboard keyboard{3};
+  Mouse mouse{};
+
+public:
+  Window() {}
+  int press() { return this.keyboard.route(1); }
+  int click() { return this.mouse.route(2); }
+  int typed() { return this.keyboard + 4; }
+};
+int shown() { return made!({ (5) }); }
+int twice<T>(T value) { return 2; }
+
+int main() {
+  Window window{};
+  auto later = [](int by) -> int {
+    Mouse mouse{};
+    return mouse.route(by);
+  };
+  std::println("{} {} {} {}", window.press(), window.click(), window.typed(), shown());
+  std::println("{} {} {}", later(7), twice(1), locks());
+  return 0;
+}

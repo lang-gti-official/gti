@@ -224,16 +224,17 @@ sourceRootsOf(const std::vector<const ResolvedProjectPackage *> &packages,
   roots.reserve(packages.size());
   for (const ResolvedProjectPackage *owner : packages) {
     const ResolvedProjectPackage &package = *owner;
-    PackageSourceRoot root{
-        .identity = package.identity(),
-        .name = package.manifest.package().name,
-        .packageRoot = package.manifest.packageRoot(),
-        .sourceRoot = package.manifest.package().sourceRoot,
-        .modules = package.manifest.package().modules,
-        .moduleImplementations =
-            package.manifest.package().moduleImplementations,
-        .moduleLookupPaths = package.manifest.package().moduleLookupPaths,
-        .packageVersion = package.manifest.package().version};
+    PackageSourceRoot root{.identity = package.identity(),
+                           .name = package.manifest.package().name,
+                           .packageRoot = package.manifest.packageRoot(),
+                           .sourceRoot = package.manifest.package().sourceRoot,
+                           .modules = package.manifest.package().modules,
+                           .moduleImplementations =
+                               package.manifest.package().moduleImplementations,
+                           .moduleLookupPaths =
+                               package.manifest.package().moduleLookupPaths,
+                           .packageVersion = package.manifest.package().version,
+                           .fetched = package.sourceIdentity().has_value()};
     if (const auto &name = package.manifest.package().defaultLibrary) {
       const auto *library = package.manifest.findTarget(*name);
       if (!library->libraryModule.empty()) {

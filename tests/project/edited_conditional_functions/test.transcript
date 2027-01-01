@@ -1,0 +1,28 @@
+// A function that a condition selects is edited as any other.
+env GTI_EDIT_COMPARE=1
+$ gti run
+$ python3 edit.py src/main.gti "return 4;" "return 3;"
+$ gti run --verbose
+? 1
+stderr: compiled only 1 edited function
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+$ python3 edit.py src/main.gti "return 64;" "return 66;"
+$ python3 edit.py src/main.gti "return std::string(\"path\");" "auto text = std::string(\"longer path\"); return text;"
+$ gti run --verbose
+? 10
+stderr: compiled only 2 edited functions
+stderr: ; 0 redone needlessly
+stderr: gti edit compare:
+// The program has no use of the other branch.
+$ python3 edit.py src/main.gti "return 32;" "return 31;"
+$ python3 edit.py src/main.gti "return 1;" "return 2;"
+$ gti run --verbose
+? 10
+stderr: redid 0 and reused 3 functions; 0 redone needlessly
+stderr: gti edit compare:
+// The condition is not part of a function.
+$ python3 edit.py src/main.gti "#ifdef NARROW" "#ifdef WIDE"
+$ gti run --verbose
+? 11
+stderr: compiled every function

@@ -5,6 +5,7 @@
 #include "gti/concurrency.h"
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
+#include "gti/implementation_facts.h"
 #include "gti/optional_payload.h"
 #include "gti/region_relations.h"
 #include "gti/semantic_model.h"
@@ -280,6 +281,7 @@ struct HirValue {
   std::optional<Literal> literal;
   std::optional<ConstantValue> constant;
   bool programConstantSubstitution = false;
+  OptionalPayload<DeclarationQuery> declarationQuery;
   IntrinsicKind intrinsic = IntrinsicKind::None;
   OptionalPayload<SemanticIntrinsicCallContractProof>
       intrinsicCallContractProof;
@@ -643,6 +645,10 @@ struct HirLambda {
   std::optional<HirFunctionInstanceId> asyncCompletionTarget;
   std::vector<std::size_t> returnBorrowParameters;
   HirBody body;
+  // The application's previous build checked and compiled the same lambda.
+  bool bodyOmitted = false;
+  // A digest of its code, wherever that is written. See `LambdaNames`.
+  std::uint64_t code = 0;
 };
 
 struct HirEnumerator {
@@ -785,6 +791,9 @@ struct HirCallableParameter {
   std::optional<CallableOwnedTransport> ownedTransport;
   std::vector<HirCallableSignature> signatures;
   std::vector<HirCallableForwarding> forwardings;
+  // For a function whose body this program omits: whether the callable is used
+  // at most once, here or where it is forwarded.
+  bool once = false;
 };
 
 struct HirFunctionInstance {
@@ -1024,14 +1033,41 @@ struct HirEmbeddingPlan {
                          const HirEmbeddingPlan &) = default;
 };
 
+enum class MirProjectionKind;
+// What a definition that is not lowered here does with program storage, or
+// with a part of it. Without a symbol, it may be any.
+struct HirStorageAccess {
+  struct Part {
+    MirProjectionKind kind;
+    SymbolId field = 0;
+    std::optional<std::uint64_t> constantIndex = {};
+
+    friend bool operator==(const Part &, const Part &) = default;
+  };
+  SymbolId symbol = 0;
+  AccessMode access = AccessMode::Mutable;
+  std::vector<Part> parts = {};
+  bool destructiveTransfer = false;
+  // No access of its own: whatever a call through a pointer can access.
+  bool throughPointer = false;
+  // No access of its own: whatever the initializer of this thread-local storage
+  // accesses, if the storage may be new.
+  bool initializer = false;
+
+  friend bool operator==(const HirStorageAccess &,
+                         const HirStorageAccess &) = default;
+};
+
 struct HirPackageEntry {
   std::shared_ptr<const struct CheckedPackageEntries> record;
-  std::map<SymbolId, AccessMode> storage;
+  std::vector<HirStorageAccess> storage;
   std::string retention;
   // Empty if the record has no row for the entry.
   std::optional<RegionRelations> relations = {};
   // The names that the package's object and its users give the storage.
   std::map<SymbolId, std::string> storageNames = {};
+  // Whether a call of the recorded definition can raise a defined failure.
+  bool mayRaise = true;
 };
 class HirProgram {
 public:
@@ -1041,6 +1077,13 @@ public:
   }
   [[nodiscard]] const auto &packageDestructors() const {
     return packageDestructors_;
+  }
+  [[nodiscard]] const auto &packageLambdas() const { return packageLambdas_; }
+  // What semantics found in a lambda whose check a later build can keep. The
+  // semantic model has it for one instance of the code around the lambda.
+  [[nodiscard]] const LambdaInfo *lambdaCheck(HirLambdaId id) const {
+    const auto found = lambdaChecks_.find(id);
+    return found == lambdaChecks_.end() ? nullptr : found->second.get();
   }
   [[nodiscard]] bool requiresNativeObjectLayout() const {
     return nativeObjectLayout_;
@@ -1060,35 +1103,44 @@ public:
   [[nodiscard]] bool valid() const { return valid_; }
   // Implementations of a dynamic view that an edited application's omitted
   // code may create although this program has no instance of them: per view,
-  // persistent class shape and whether it cannot carry a checked borrow.
-  using HiddenImplementations =
-      std::map<HirClassInstanceId, std::map<std::string, bool>>;
+  // persistent class shape and what the checks take from it.
+  struct HiddenImplementations {
+    std::map<HirClassInstanceId, ImplementationSet> views;
+    // Whether these are all that there are.
+    bool known = false;
+    // What destroying the implementations of each of those views runs.
+    struct Cleanup {
+      // Whether the rest is all of it.
+      bool known = true;
+      // The destructors that this program has, and what the others do.
+      std::set<HirDestructorInstanceId> destructors;
+      std::set<std::string> records;
+      // The views of this program that an implementation destroys in turn.
+      std::set<HirClassInstanceId> views;
+      bool operator==(const Cleanup &) const = default;
+    };
+    std::map<HirClassInstanceId, Cleanup> cleanups;
+    bool operator==(const HiddenImplementations &) const = default;
+  };
   [[nodiscard]] const HiddenImplementations &hiddenImplementations() const {
     return hiddenImplementations_;
   }
   void setHiddenImplementations(HiddenImplementations hidden) {
     hiddenImplementations_ = std::move(hidden);
   }
-  // Functions whose address an edited application's omitted code takes:
-  // an indirect call may reach each. Incomplete when some of them have no
-  // instance in this program.
+  // The functions and lambdas whose address an edited application's omitted
+  // code takes: a call through a pointer may reach each.
   struct AssumedPointerTargets {
     std::set<HirFunctionInstanceId> functions;
-    // All of them by persistent identity, with or without an instance.
-    std::set<std::string> recorded;
-    bool incomplete = false;
-    // A recorded lambda needs both a matching instance and a live address
-    // formation. An invocation missing either has unknown effects.
     std::set<HirLambdaId> lambdas;
-    bool missingLambda = false;
-    // Storage alone may use this whole-program proof for omitted lambdas.
-    // Other consumers still see an open invocation boundary.
-    bool pointerLambdasStorageFree = false;
+    // Some of them are not in this program, which only knows the storage that
+    // they use.
+    bool omitted = false;
+    std::vector<HirStorageAccess> storage;
     friend bool operator==(const AssumedPointerTargets &,
                            const AssumedPointerTargets &) = default;
     [[nodiscard]] bool empty() const {
-      return functions.empty() && !incomplete && lambdas.empty() &&
-             !missingLambda;
+      return functions.empty() && lambdas.empty() && !omitted;
     }
   };
   [[nodiscard]] const AssumedPointerTargets &assumedPointerTargets() const {
@@ -1096,6 +1148,23 @@ public:
   }
   void setAssumedPointerTargets(AssumedPointerTargets targets) {
     assumedPointerTargets_ = std::move(targets);
+  }
+
+  // The static and thread-local variables of functions that an edited
+  // application omits. A record of what omitted code uses can name them.
+  struct OmittedStatic {
+    SymbolId symbol = 0;
+    bool text = false;
+    // What its initializer uses, for a thread-local one.
+    std::optional<std::vector<HirStorageAccess>> initializer;
+    friend bool operator==(const OmittedStatic &,
+                           const OmittedStatic &) = default;
+  };
+  [[nodiscard]] const std::vector<OmittedStatic> &omittedStatics() const {
+    return omittedStatics_;
+  }
+  void setOmittedStatics(std::vector<OmittedStatic> statics) {
+    omittedStatics_ = std::move(statics);
   }
 
   [[nodiscard]] SourceDebugProfile sourceDebugProfile() const {
@@ -1250,8 +1319,12 @@ private:
       packageConstructors_;
   std::unordered_map<HirDestructorInstanceId, HirPackageEntry>
       packageDestructors_;
+  std::unordered_map<HirLambdaId, HirPackageEntry> packageLambdas_;
+  std::unordered_map<HirLambdaId, std::shared_ptr<const LambdaInfo>>
+      lambdaChecks_;
   HiddenImplementations hiddenImplementations_;
   AssumedPointerTargets assumedPointerTargets_;
+  std::vector<OmittedStatic> omittedStatics_;
   std::vector<HirFunctionInstance> functions;
   std::vector<HirNativeCallbackAdapter> nativeCallbacks;
   std::vector<HirThreadTaskAdapter> threadTasks;
@@ -1310,7 +1383,14 @@ struct HirDemandTrace {
     friend auto operator<=>(const Node &, const Node &) = default;
   };
   struct Root {
-    enum class Kind { Program, ModuleStorage, Declaration, EditedDeclaration };
+    enum class Kind {
+      Program,
+      ModuleStorage,
+      Declaration,
+      EditedDeclaration,
+      // Instances that an edit redoes without what asked for them.
+      Requested,
+    };
     Kind kind;
     // Required for declaration roots. Byte ranges are snapshot-local.
     std::optional<SourceSpan> source;
@@ -1399,6 +1479,10 @@ struct HirLoweringResult {
   // How many of the provider's diagnostics are not from making it.
   std::optional<std::size_t> ownDiagnostics;
   std::optional<HirDemandTrace> demands;
+  // The functions and constructors that a record stands for, but whose bodies
+  // a caller had checked.
+  std::vector<HirFunctionInstanceId> recheckedFunctions;
+  std::vector<HirConstructorInstanceId> recheckedConstructors;
   // The trace was requested but exceeded its row limit.
   bool demandsTooLarge = false;
   std::vector<Diagnostic> diagnostics;
@@ -1471,9 +1555,15 @@ struct HirLoweringScope {
   HirExpressionCache *expressionCache = nullptr;
   class LoweringReuse *reuse = nullptr;
   const class SourceGraph *packageGraph = nullptr;
+  // Those of packages that were checked by themselves, also if this program
+  // takes their functions from source.
+  std::vector<SourceUnitId> verifiedUnits;
   // A package's whole-symbol storage access overlapped a loan. Lower these
   // definitions from source to verify their actual projected accesses.
   const std::unordered_set<const FunctionDecl *> *packageSources = nullptr;
+  // More of them, each by its file and place in it.
+  const std::set<std::pair<std::string, std::size_t>> *packageSourcePlaces =
+      nullptr;
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;

@@ -517,8 +517,14 @@ lowerParameters(const std::vector<Parameter> &parameters,
 [[nodiscard]] std::vector<LoweredParameter>
 lowerLambdaParameters(const HirLambda &lambda) {
   std::vector<LoweredParameter> result;
-  if (!lambda.source)
+  if (!lambda.source) {
+    // Only declared, from the record of the last build.
+    for (const auto &binding : lambda.body.bindings)
+      result.push_back({.symbol = binding.info.symbol,
+                        .type = binding.info.type,
+                        .access = binding.info.access});
     return result;
+  }
   const auto &parameters = lambda.source->parameters();
   result.reserve(parameters.size());
   for (std::size_t index = 0; index < parameters.size(); ++index) {
@@ -1369,7 +1375,8 @@ private:
          !source.parameterTypes.empty() || owner == nullptr ||
          owner->defaultConstructor != SpecialMemberStatus::Generated ||
          !source.parameterBindings.empty() || !source.body.roots.empty() ||
-         lowered.definitionKind != MirDefinitionKind::Source))
+         (lowered.definitionKind != MirDefinitionKind::Source &&
+          !mir.packageConstructor(lowered.id))))
       return reject("generated constructor instance " +
                     std::to_string(index + 1) +
                     " has an invalid structural schedule");
@@ -2195,6 +2202,11 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   // Recompute after discovery. Editor-only omissions have no record, and
   // ambiguous concrete identities may never select a native definition.
   std::optional<PackageInstanceKeys> packageKeys;
+  const auto recordedAccesses = [](const CheckedPackageEntries &record,
+                                   const std::string &symbol) {
+    const auto row = record.accesses.find(symbol);
+    return row == record.accesses.end() ? 0 : row->second.size();
+  };
   for (const auto &[id, entry] : hir.packageEntries()) {
     const auto &record = entry.record;
     if (!record || !hir.findFunctionInstance(id) ||
@@ -2205,13 +2217,15 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
     }
     const auto &f = hir.functionInstances()[id - 1];
     if (!packageKeys)
-      packageKeys.emplace(semantics, hir);
+      packageKeys.emplace(semantics, hir,
+                          sourceMir.omitsApplicationDefinitions());
     auto symbol = record->application
-                      ? applicationContract(*packageKeys, hir, f)
+                      ? applicationContract(*packageKeys, f)
                       : packageKeys->symbol(record->scope, f.id);
     std::map<std::string, bool> rebound;
     if (!record->application)
-      for (auto [root, mode] : entry.storage) {
+      for (const auto &row : entry.storage) {
+        const auto root = row.symbol;
         if (!root) {
           rebound.emplace(packageAnyStorage, true);
           continue;
@@ -2220,7 +2234,7 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
         const auto name =
             found == entry.storageNames.end() ? std::string() : found->second;
         if (name.empty() || !record->symbols.contains(name) ||
-            !rebound.emplace(name, mode == AccessMode::Mutable).second ||
+            !rebound.emplace(name, row.access == AccessMode::Mutable).second ||
             (lowered.compiledModuleStorage_.contains(root) &&
              lowered.compiledModuleStorage_.at(root) != name)) {
           addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
@@ -2230,9 +2244,10 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
         lowered.compiledModuleStorage_.emplace(root, name);
       }
     auto effects = record->storage.find(symbol);
-    if ((effects == record->storage.end() ? !entry.storage.empty()
-         : record->application ? effects->second.size() != entry.storage.size()
-                               : effects->second != rebound) ||
+    if ((record->application
+             ? recordedAccesses(*record, symbol) != entry.storage.size()
+         : effects == record->storage.end() ? !entry.storage.empty()
+                                            : effects->second != rebound) ||
         !f.bodyOmitted || !f.body.roots.empty() ||
         !sourceMir.checkedPackageDefinition(id) ||
         !optimizedMir.checkedPackageDefinition(id) ||
@@ -2243,7 +2258,9 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
             entry.storage.empty() ||
         lowered.identities_.functions.at(f.id - 1).empty() || symbol.empty() ||
         !record->symbols.contains(symbol) ||
-        !sourceMir.functionInstances().at(f.id - 1).mayRaiseDefinedFailure) {
+        entry.mayRaise == record->unfailing.contains(symbol) ||
+        sourceMir.functionInstances().at(f.id - 1).mayRaiseDefinedFailure !=
+            entry.mayRaise) {
       addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
                "inconsistent checked package instance");
       return build;
@@ -2252,52 +2269,78 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
                                               ? record->definitions.at(symbol)
                                               : std::move(symbol));
   }
-  const auto bindLifecycle = [&](const auto &rows, auto symbolOf,
-                                 const auto &instances, const auto &identities,
-                                 auto bound, auto &output) {
+  const auto bindLifecycle = [&](MirBodyKind kind, const auto &rows,
+                                 auto symbolOf, const auto &instances,
+                                 const auto &identities, auto bound,
+                                 auto &output) {
     for (const auto &[id, entry] : rows) {
       if (!packageKeys)
-        packageKeys.emplace(semantics, hir);
+        packageKeys.emplace(semantics, hir,
+                            sourceMir.omitsApplicationDefinitions());
       if (!id || id > instances.size() || id > identities.size() ||
-          !entry.record || !entry.storage.empty())
+          !entry.record ||
+          (!entry.storage.empty() && !entry.record->application))
         return false;
+      const auto storage = [&](const MirProgram &program) {
+        const auto row = program.lifecycleStorage().find({kind, id});
+        return row == program.lifecycleStorage().end()
+                   ? entry.storage.empty()
+                   : row->second == entry.storage;
+      };
       const auto &instance = instances[id - 1];
       auto symbol = symbolOf(*packageKeys, entry.record->scope, id);
       if (symbol.empty() || !entry.record->symbols.contains(symbol) ||
+          entry.mayRaise == entry.record->unfailing.contains(symbol) ||
           identities[id - 1].empty() || !instance.bodyOmitted ||
-          !instance.body.roots.empty() || !bound(sourceMir, id) ||
-          !bound(optimizedMir, id))
+          !instance.body.roots.empty() || !storage(sourceMir) ||
+          !storage(optimizedMir) ||
+          recordedAccesses(*entry.record, symbol) != entry.storage.size() ||
+          !bound(sourceMir, id, entry.mayRaise) ||
+          !bound(optimizedMir, id, entry.mayRaise))
         return false;
-      output.emplace(id, std::move(symbol));
+      output.emplace(id, entry.record->application
+                             ? entry.record->definitions.at(symbol)
+                             : std::move(symbol));
     }
     return true;
   };
   if (!bindLifecycle(
-          hir.packageConstructors(),
+          MirBodyKind::Constructor, hir.packageConstructors(),
           [](auto &keys, const auto &scope, auto id) {
             return keys.constructor(scope, id);
           },
           hir.constructorInstances(), lowered.identities_.constructors,
-          [](const MirProgram &program, auto id) {
+          [](const MirProgram &program, auto id, bool mayRaise) {
             const auto *instance = program.findConstructorInstance(id);
             return instance && program.packageConstructor(id) &&
-                   instance->mayRaiseDefinedFailure &&
+                   instance->mayRaiseDefinedFailure == mayRaise &&
                    instance->definitionKind == MirDefinitionKind::Declaration;
           },
           lowered.packageConstructors_) ||
       !bindLifecycle(
-          hir.packageDestructors(),
+          MirBodyKind::Destructor, hir.packageDestructors(),
           [](auto &keys, const auto &scope, auto id) {
             return keys.destructor(scope, id);
           },
           hir.destructorInstances(), lowered.identities_.destructors,
-          [](const MirProgram &program, auto id) {
+          [](const MirProgram &program, auto id, bool mayRaise) {
             const auto *instance = program.findDestructorInstance(id);
             return instance && program.packageDestructor(id) &&
-                   instance->mayRaiseDefinedFailure &&
+                   instance->mayRaiseDefinedFailure == mayRaise &&
                    instance->definitionKind == MirDefinitionKind::Declaration;
           },
-          lowered.packageDestructors_)) {
+          lowered.packageDestructors_) ||
+      !bindLifecycle(
+          MirBodyKind::Lambda, hir.packageLambdas(),
+          [](auto &keys, const auto &, auto id) { return keys.lambda(id); },
+          hir.lambdaInstances(), lowered.identities_.lambdas,
+          [](const MirProgram &program, auto id, bool mayRaise) {
+            const auto *instance = program.findLambda(id);
+            return instance && program.packageLambda(id) &&
+                   instance->mayRaise() == mayRaise &&
+                   instance->definitionKind == MirDefinitionKind::Declaration;
+          },
+          lowered.packageLambdas_)) {
     addIssue(build.issues, LoweredProgramIssueKind::FrontendMismatch,
              "inconsistent checked package constructor or destructor");
     return build;
@@ -2377,7 +2420,7 @@ LoweredProgramBuild LoweredProgramBuilder::buildImpl(
   for (const SymbolRecord &symbol : semantics.database().symbols()) {
     // Source unit 0 marks an identity reserved by late demand; it names no
     // declaration.
-    if (symbol.sourceUnit != 0 &&
+    if (symbol.sourceUnit != 0 && !semantics.isRecordedStatic(symbol.id) &&
         !(symbol.kind == SymbolKind::LocalVariable &&
           symbol.type == SemanticType::Unknown &&
           semantics.isUnreachedPreambleRecoveryLocal(symbol.id)))

@@ -1,4 +1,5 @@
 // A compiled package keeps the lifetimes that its text results write: callers may change what a result does not borrow, and nothing else.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ cd app
 $ gti run --verbose
 stdout: text

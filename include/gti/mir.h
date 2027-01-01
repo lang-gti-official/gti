@@ -1629,6 +1629,9 @@ struct MirCallableParameter {
   std::optional<CallableOwnedTransport> ownedTransport;
   std::vector<MirCallableSignature> signatures;
   std::vector<MirCallableForwarding> forwardings;
+  // For a function whose body this program omits: whether the callable is used
+  // at most once, here or where it is forwarded.
+  bool once = false;
 
   friend bool operator==(const MirCallableParameter &,
                          const MirCallableParameter &) = default;
@@ -1992,6 +1995,10 @@ struct MirDestructorInstance {
 
 struct MirLambdaInstance {
   HirLambdaId id = 0;
+  MirDefinitionKind definitionKind = MirDefinitionKind::Source;
+  // Of a declaration: whether the body that another build checked can raise a
+  // defined failure.
+  bool importedMayRaise = false;
   LambdaId declaration = 0;
   SemanticType type = SemanticType::Unknown;
   SemanticType returnType = SemanticType::Unknown;
@@ -2019,6 +2026,11 @@ struct MirLambdaInstance {
   std::optional<MirAsyncFunction> async;
   MirBody body;
 
+  [[nodiscard]] bool mayRaise() const {
+    return definitionKind == MirDefinitionKind::Source
+               ? !body.failureRecords.empty()
+               : importedMayRaise;
+  }
   friend bool operator==(const MirLambdaInstance &,
                          const MirLambdaInstance &) = default;
 };
@@ -2332,6 +2344,11 @@ public:
   void setHiddenImplementations(HirProgram::HiddenImplementations hidden) {
     hiddenImplementations_ = std::move(hidden);
   }
+  // See HirProgram::omittedStatics.
+  [[nodiscard]] const std::vector<HirProgram::OmittedStatic> &
+  omittedStatics() const {
+    return omittedStatics_;
+  }
   // See HirProgram::assumedPointerTargets.
   [[nodiscard]] const HirProgram::AssumedPointerTargets &
   assumedPointerTargets() const {
@@ -2371,8 +2388,27 @@ public:
     regionRelations_.insert_or_assign({body.kind, body.owner},
                                       std::move(relations));
   }
-  [[nodiscard]] bool packageDestructor(HirDestructorInstanceId id) const {
-    return packageDestructors_.contains(id);
+  // Whether the verified producer of a body that this program only declares
+  // proved that it cannot raise a defined failure.
+  [[nodiscard]] bool importedFailureFree(MirBodyAddress body) const {
+    return failureFreeImports_.contains({body.kind, body.owner});
+  }
+  // As `packageConstructor`.
+  [[nodiscard]] const std::string *
+  packageDestructor(HirDestructorInstanceId id) const {
+    const auto row = packageDestructors_.find(id);
+    return row == packageDestructors_.end() ? nullptr : &row->second;
+  }
+  // The same for a lambda that the application's own previous build checked.
+  [[nodiscard]] const std::string *packageLambda(HirLambdaId id) const {
+    const auto row = packageLambdas_.find(id);
+    return row == packageLambdas_.end() ? nullptr : &row->second;
+  }
+  // The program storage that such a constructor, destructor or lambda uses, as
+  // `checkedPackageDefinitions` says for a function. Only the application's own
+  // previous build supplies one that uses any.
+  [[nodiscard]] const auto &lifecycleStorage() const {
+    return lifecycleStorage_;
   }
   [[nodiscard]] bool requiresNativeObjectLayout() const {
     return nativeObjectLayout_;
@@ -2428,6 +2464,8 @@ public:
     if (executionProfile_ != ExecutionProfile::Concurrent) {
       return false;
     }
+    if (omitsThreadStart_)
+      return true;
     for (const auto &function : functions) {
       if (requiresCThreadConcurrency(function.cThreadOperation)) {
         return true;
@@ -2645,18 +2683,24 @@ private:
   void collectUnionMembers();
   // Only authenticated bodyless declarations may carry this contract.
   std::unordered_set<HirFunctionInstanceId> noAmbientStorageImports_;
+  std::set<std::pair<MirBodyKind, std::size_t>> failureFreeImports_;
   // Unlike a scalar facade, this is an ordinary GTI definition checked in
   // the producer. A no-storage proof alone is not a lifetime contract.
-  std::map<HirFunctionInstanceId, std::map<SymbolId, AccessMode>>
+  std::map<HirFunctionInstanceId, std::vector<HirStorageAccess>>
       checkedPackageDefinitions_;
   bool omitsApplicationDefinitions_ = false;
+  bool omitsThreadStart_ = false;
   HirProgram::HiddenImplementations hiddenImplementations_;
   HirProgram::AssumedPointerTargets assumedPointerTargets_;
+  std::vector<HirProgram::OmittedStatic> omittedStatics_;
   std::map<HirFunctionInstanceId, std::string> packageRetentions_;
   std::map<HirConstructorInstanceId, std::string> packageConstructors_;
   std::map<std::pair<MirBodyKind, std::size_t>, RegionRelations>
       regionRelations_;
   std::map<HirDestructorInstanceId, std::string> packageDestructors_;
+  std::map<HirLambdaId, std::string> packageLambdas_;
+  std::map<std::pair<MirBodyKind, std::size_t>, std::vector<HirStorageAccess>>
+      lifecycleStorage_;
   std::vector<MirFunctionInstance> functions;
   std::vector<MirNativeCallbackAdapter> nativeCallbacks;
   std::vector<MirThreadTaskAdapter> threadTasks;

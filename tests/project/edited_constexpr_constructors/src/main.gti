@@ -1,0 +1,27 @@
+import std.io;
+
+class Size {
+public:
+  constexpr Size(int width, int height) : width(width), height(height) {
+    if (height < 0)
+      this.height = 0;
+  }
+  constexpr int area() { return width * height; }
+
+private:
+  int width;
+  mut int height;
+};
+
+int limit() { return 7; }
+
+int measure(int width) {
+  Size size{width, 3};
+  return size.area() + 1;
+}
+
+int main() {
+  std::println(measure(2));
+  std::println(limit());
+  return 0;
+}

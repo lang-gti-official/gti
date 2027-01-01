@@ -1,0 +1,26 @@
+import std.string;
+
+class Label {
+  std::string_view text;
+  int width;
+
+public:
+  Label(std::string_view first, std::string_view second, int extra)
+      : text(first), width(int(second.size()) + extra) {}
+  int size() { return int(this.text.size()) * 10 + this.width; }
+};
+
+// Keeps only its first argument.
+int replaced() {
+  mut std::string name{"four"};
+  std::string_view fixed = "abc";
+  Label label{fixed, name.view(), 1};
+  name = std::string("longer");
+  return label.size();
+}
+
+int plain() { Label label{"a", "b", 1}; return label.size(); }
+
+int other() { return 1; }
+
+int main() { return replaced() + plain() + other(); }

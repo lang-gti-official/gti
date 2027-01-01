@@ -1,6 +1,7 @@
 // `far` changes a signature, and `near` becomes wrong without an edit: `far`
 // now keeps its argument, and `near` gives it a local (RFC 0021 LC-10). The
 // archive of `near` was made with the old signature and must not be used.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 env GTI_REGION_CHECK=all
 $ cd app
 $ gti build

@@ -75,8 +75,7 @@ Abi::virtualRoot(HirFunctionInstanceId rootId,
         target.receiverMutability != root->receiverMutability ||
         target.overloadedOperator != root->overloadedOperator ||
         !mir_detail::overrideKeepsRootBorrow(target, *root) ||
-        target.definitionKind != MirDefinitionKind::Source ||
-        target.tracksCaller)
+        !program.definedFunction(target) || target.tracksCaller)
       throw BackendUnsupportedError(
           "LLVM virtual target contradicts its verified root contract");
   }

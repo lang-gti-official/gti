@@ -1,0 +1,17 @@
+// A caller of a constructor that stores its argument's text is redone alone,
+// and it is still held to what the constructor stores.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 12
+$ python3 edit.py src/main.gti "label.size() + extra" "label.size() + 1 + extra"
+$ gti run --verbose
+? 13
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py src/main.gti "Label label{1, name.view()};" "Label label{1, name.view()}; name = std::string(\"longer\");"
+$ gti build
+? 65
+stderr: error[GTI-
+$ gti build --no-cache
+? 65
+stderr: error[GTI-

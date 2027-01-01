@@ -7,11 +7,13 @@ int before(std::vector<int>& v) {
   return t;
 }
 
+int divide(int a, int b) { return a / b; }
+
 async int step(int a, int b) {
   mut int t = 3;
   await std::async::yield_now();
   for (mut int i = 0; i < b; i = i + 1) t = t + a;
-  return t;
+  return t + divide(b, 1) - b;
 }
 
 async int whole(int n) {

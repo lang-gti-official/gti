@@ -1,0 +1,75 @@
+import std.format;
+import std.string;
+
+constexpr int seed() { return 1; }
+constexpr int base(int value) { return value * 2; }
+
+struct Node {
+  mut int value;
+  Node(int value) : value(value) {}
+};
+// Initialized by code that runs before main.
+mut Node node{base(4)};
+
+struct Meter {
+  Meter() = default;
+  int read() {
+    static mut int reads = 40;
+    reads += 1;
+    return reads;
+  }
+};
+
+int counter() {
+  static mut int count = 10;
+  count += 1;
+  return count;
+}
+// The value comes from another function.
+int seeded() {
+  static mut int value = seed();
+  value += 1;
+  return value;
+}
+int table(int index) {
+  static constexpr int rows[3] = {1, 2, 3};
+  return rows[index];
+}
+int fixed() {
+  static int limit = 5;
+  return limit;
+}
+int grown() {
+  static mut int cells[2] = {1, 2};
+  mut int sum = 0;
+  for (mut int i = 0; i < 2; i += 1) {
+    cells[i] += 1;
+    sum += cells[i];
+  }
+  return sum;
+}
+int after() {
+  static mut int first = 100;
+  static mut int second = 200;
+  return first * 1000 + second;
+}
+std::string_view label() {
+  static std::string_view text = "old";
+  return text;
+}
+int local() {
+  thread_local static mut int calls = 70;
+  calls += 1;
+  return calls;
+}
+int plain(int value) { return value + 1; }
+
+int main() {
+  Meter meter{};
+  std::println("counter {} seeded {} table {} fixed {}", counter(), seeded(),
+               table(2), fixed());
+  std::println("grown {} after {} label {} local {}", grown(), after(), label(),
+               local());
+  std::println("meter {} node {} plain {}", meter.read(), node.value, plain(1));
+  return 0;
+}

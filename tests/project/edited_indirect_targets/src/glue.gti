@@ -1,0 +1,34 @@
+export module app.glue;
+import std.functional;
+import app.state;
+import app.targets;
+export namespace lib {
+struct Holder {
+  mut state::Fn fn = state::Fn(targets::plain);
+  Holder() = default;
+};
+state::Fn chosen(int k) {
+  if (k == 0) {
+    return targets::make_plain();
+  }
+  return targets::make_bump();
+}
+Holder holder() {
+  mut Holder result{};
+  result.fn = targets::make_bump();
+  return result;
+}
+state::Fn global_fn = state::Fn(targets::bump);
+state::Fn lambda_fn() {
+  return state::Fn([](int value) -> int { return value + 0; });
+}
+state::FnL long_fn() { return targets::make_long(); }
+int has_long() {
+  state::FnL made = targets::make_long();
+  return 1;
+}
+int count() { return state::counter; }
+int long_user() { return 0; }
+int glue_plain(int value) { return value; }
+state::Fn glue_ptr() { return state::Fn(glue_plain); }
+}

@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <optional>
+#include <set>
 #include <span>
 #include <unordered_set>
 #include <vector>
@@ -37,6 +38,11 @@ struct MirStorageSummary {
   // An effectful invocation can be skipped when a thread-local slot is
   // already initialized. The flat access list does not describe that guard.
   bool conditionalEffects = false;
+  // Of the storage that a call through a pointer can access, the accesses of an
+  // application's record say only this. The next build can have other targets.
+  bool callsThroughPointer = false;
+  // Likewise the thread-local storage that it may be the first to use.
+  std::set<SymbolId> initializes;
   // Consumer callback targets must be known to verify an internal loan.
   bool requiresSourceForCallbackStorage = false;
 };
@@ -46,11 +52,8 @@ struct MirStorageSummary {
 // every other row says it requires the inventory.
 struct MirStorageSummaries {
   std::vector<MirStorageSummary> functions, constructors, destructors, lambdas;
-  // Whole-program invocation closure of address-taken lambdas, when
-  // each root has a complete, unconditional empty storage summary.
-  std::optional<std::vector<MirBodyAddress>> storageFreePointerClosure;
-  // Only actual graph nodes qualify, never a default dense summary row.
-  std::vector<MirBodyAddress> storageFreeBodies;
+  // Of what initializes thread-local storage.
+  std::map<SymbolId, MirStorageSummary> threadLocals;
 };
 [[nodiscard]] MirStorageSummaries
 packageStorageSummaries(const MirProgram &program,

@@ -307,12 +307,12 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool linkInventory = bytes.starts_with(packageMagic);
-  // C already supplies complete named-store/retention facts. Adding optional
-  // inventory transport must not change their native-binding eligibility.
-  const bool current =
-      linkInventory || bytes.starts_with(completeStoresPackageMagic);
-  const bool relations = current || bytes.starts_with(relationPackageMagic);
+  const bool current = bytes.starts_with(packageMagic);
+  const bool linkInventory =
+      current || bytes.starts_with(inventoryPackageMagic);
+  const bool relations = linkInventory ||
+                         bytes.starts_with(completeStoresPackageMagic) ||
+                         bytes.starts_with(relationPackageMagic);
   const bool retentions = relations ||
                           bytes.starts_with(namedStoresPackageMagic) ||
                           bytes.starts_with(retentionPackageMagic);
@@ -638,12 +638,15 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
     if (!result.symbols.contains(name))
       throw std::invalid_argument("unbound checked package relations");
   // An older archive does not say what its functions keep, whether they name
-  // every store, or what they require of their callers.
+  // every store, whether they put text in storage whose layout does not show
+  // it, or what they require of their callers.
   if (!current) {
     result.nativeClosure.clear();
     result.storage.clear();
     result.retentions.clear();
     result.relations.clear();
+    result.regionLinkInventory.reset();
+    result.regionLinkRows.clear();
   }
   if (result.sources.empty())
     throw std::invalid_argument("empty compiled package source inventory");

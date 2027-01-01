@@ -147,6 +147,11 @@ void VerifiedUnitQueries::schedule(FrontendResult &parsed) {
     closeImports(whole);
     evaluations->prepare(outline, std::move(fixed), previousEvaluations,
                          std::move(whole));
+    std::vector<bool> uneditable(importers.size());
+    for (const auto &unit : graph.sourceUnits())
+      uneditable[unit.id] = !graph.isEditable(unit);
+    closeImports(uneditable);
+    evaluations->setUneditable(std::move(uneditable));
     if (previousObservedExpansions) {
       std::vector<bool> independent(importers.size());
       for (const auto &unit : graph.sourceUnits())

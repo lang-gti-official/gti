@@ -1,0 +1,44 @@
+export module words;
+import std.syntax;
+export namespace words {
+  // Calls its argument in a lambda, which is written where the macro is called.
+  #macro(proc) std::syntax::expr later(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    mut auto output = std::syntax::punctuation("[", at);
+    output = std::syntax::join(output, std::syntax::punctuation("]", at));
+    output = std::syntax::join(output, std::syntax::punctuation("(", at));
+    output = std::syntax::join(output, std::syntax::punctuation(")", at));
+    output = std::syntax::join(output, std::syntax::punctuation("->", at));
+    output = std::syntax::join(output, std::syntax::keyword("int", at));
+    output = std::syntax::join(output, std::syntax::punctuation("{", at));
+    output = std::syntax::join(output, std::syntax::keyword("return", at));
+    output = std::syntax::join(
+        output, std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+    output = std::syntax::join(output, std::syntax::punctuation(";", at));
+    output = std::syntax::join(output, std::syntax::punctuation("}", at));
+    output = std::syntax::join(output, std::syntax::punctuation("(", at));
+    output = std::syntax::join(output, std::syntax::punctuation(")", at));
+    return std::syntax::parse(output);
+  }
+  constexpr std::syntax::tokens call(std::syntax::tokens input, uint64_t from) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    mut auto output = std::syntax::identifier("words", at);
+    output = std::syntax::join(output, std::syntax::punctuation("::", at));
+    output = std::syntax::join(output, std::syntax::identifier("later", at));
+    output = std::syntax::join(output, std::syntax::punctuation("!", at));
+    output = std::syntax::join(output, std::syntax::punctuation("{", at));
+    output = std::syntax::join(output, std::syntax::slice(input, from, from + 4u64));
+    return std::syntax::join(output, std::syntax::punctuation("}", at));
+  }
+  // Calls the second of three between the lambdas of the others, which are both
+  // where this macro is called.
+  #macro(proc) std::syntax::expr around(std::syntax::tokens input) {
+    auto at = std::syntax::location(input, 0u64, 1u64);
+    mut auto output = call(input, 1u64);
+    output = std::syntax::join(output, std::syntax::punctuation("+", at));
+    output = std::syntax::join(output, std::syntax::slice(input, 6u64, 10u64));
+    output = std::syntax::join(output, std::syntax::punctuation("+", at));
+    output = std::syntax::join(output, call(input, 11u64));
+    return std::syntax::parse(output);
+  }
+}

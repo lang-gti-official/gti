@@ -1,3 +1,4 @@
 // A consumer dispatches through an interface to an override that calls a compiled library.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ gti run --offline
 $ sh -c "test -f build/gti/dev/*/dispatch-lib.gtilib"

@@ -1,4 +1,5 @@
 // Imported calls share global storage, distinguish reads from writes and check transitive writes against live loans.
+env GTI_PREBUILD_LOCAL_PACKAGES=1
 $ gti run --verbose
 stderr: imported 3 checked package instances before body lowering
 stderr: loaded checked body contracts for 5 package functions
@@ -6,6 +7,15 @@ $ sh -c "sed 's/read() != 6/read() != 6 || numbers::read() != 6/' src/main.gti >
 $ gti run --verbose
 stderr: compiled library source/configuration/dependency fingerprints match
 stderr: imported 3 checked package instances before body lowering
+// Only a lambda is kept from the last build.
+env GTI_EDIT_COMPARE=1
+$ sh -c "sed 's/^int main() {/int main() { auto same = [](int value) { return value; }; if (same(3) != 3) return 5;/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run
+$ sh -c "sed 's/same(3) != 3/same(4) != 4/' src/main.gti > edit && mv edit src/main.gti"
+$ gti run --verbose
+stderr: compiled only 1 edited function
+stderr: 0 redone needlessly
+unset GTI_EDIT_COMPARE
 $ sh -c "sed 's/int read() { return total + 1;/int read() { return bump();/' lib/src/lib.gti > edit && mv edit lib/src/lib.gti"
 $ gti build
 ? 65

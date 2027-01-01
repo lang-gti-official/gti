@@ -1,0 +1,38 @@
+import std.format;
+import std.memory;
+import std.utility;
+
+interface Part { int size(); };
+class Plain : public Part {
+  int size_ = 2;
+
+public:
+  Plain() = default;
+  int size() override { return this.size_; }
+};
+
+interface Plan { int run(); };
+class Route : public Plan {
+  std::shared_ptr<Part> part;
+
+public:
+  Route(std::shared_ptr<Part> part) : part(std::move(part)) {}
+  int run() override { return this.part->size(); }
+};
+
+std::shared_ptr<Part> part() {
+  return std::upcast_shared<Part, Plain>(std::make_shared<Plain>());
+}
+std::unique_ptr<Plan> plan() {
+  return std::upcast_unique<Plan, Route>(std::make_unique<Route>(part()));
+}
+int use(Plan& plan) { return plan.run(); }
+
+int shown() {
+  Route route{part()};
+  return use(route) + plan()->run();
+}
+int main() {
+  std::println("{}", shown());
+  return 0;
+}

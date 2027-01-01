@@ -1,0 +1,16 @@
+// A function of another package that runs at compile time is checked in each build. What the last build knew of it still holds.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 6
+$ python3 edit.py ui/src/lib.gti "slot!{value} + 1;" "slot!{value} + 2;"
+$ gti run --verbose
+? 7
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build
+$ python3 edit.py ui/src/lib.gti "four" "fours"
+$ gti run --verbose
+? 8
+stderr: redid 1 and
+stderr: 0 redone needlessly;
+stderr: equal a whole build

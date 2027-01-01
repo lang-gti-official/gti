@@ -1,0 +1,33 @@
+import std.format;
+import std.source_location;
+
+int divide(int a, int b) {
+  mut int first = a;
+  return first / b;
+}
+
+uint32_t where() {
+  int before = 1;
+  auto at = std::source_location::current();
+  return at.line() + uint32_t(before);
+}
+
+int mapped(int value) {
+  int more = 2;
+  auto add = [more](int x) { return x + more; };
+  return add(value);
+}
+
+struct Point {
+  int x;
+  int y;
+  Point(int v)
+      : x(v),
+        y(v + 1) {}
+};
+
+int main() {
+  Point point{3};
+  std::println("{} {} {}", where(), mapped(1), point.x + point.y);
+  return divide(4, point.x - 3);
+}

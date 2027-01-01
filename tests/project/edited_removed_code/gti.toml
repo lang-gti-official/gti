@@ -1,0 +1,4 @@
+manifest-version = 1
+[package]
+name = "edited_removed_code"
+version = "1.0.0"
