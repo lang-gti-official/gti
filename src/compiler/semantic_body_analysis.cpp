@@ -1,7 +1,5 @@
 #include "semantic_analyzer_impl.h"
 
-#include "environment_projection.h"
-
 #include <cstdio>
 #include <cstdlib>
 

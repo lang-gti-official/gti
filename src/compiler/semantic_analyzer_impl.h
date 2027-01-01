@@ -5,6 +5,7 @@
 
 #include "application_body_cache.h"
 #include "diagnostic_registry.h"
+#include "environment_projection.h"
 #include "gti/ast_clone.h"
 #include "gti/compiled_scalar_signature.h"
 #include "gti/failure_metadata.h"
