@@ -59,7 +59,7 @@ GTI_UNIT_TEST(region_check_class_lookups) {
     }
     if (!base || !child || !carrier)
       return;
-    Table table(mir, schemes, true);
+    Table table(hir, mir, schemes, true);
     regions::Typed typed{.type = *carrier};
     typed.regions.resize(table.slots(*carrier), 1);
     const auto flow = [&] {

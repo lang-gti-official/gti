@@ -124,7 +124,7 @@ public:
   ProgramCheck(const HirProgram &hir, const MirProgram &program,
                RegionSchemeProvider &schemes, bool digests)
       : hir(hir), program(program), schemes(schemes), digests(digests),
-        types(program, schemes, digests),
+        types(hir, program, schemes, digests),
         writtenTypes(schemes.declarations(), hir.module(), program.target()) {
     for (const MirBodyAddress &address : program.incompleteBodies())
       incomplete.insert(findMirBody(program, address));
