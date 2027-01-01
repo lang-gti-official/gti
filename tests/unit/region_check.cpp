@@ -10892,16 +10892,20 @@ class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 int read(V<_> v) { return v.n; }
 std::function_ptr<int(X)> specific<X>(std::function_ptr<int(X)> f, X x) { return f; }
 void given<F>(F f) requires outlives<F, static> {}
-void bad() {
+void narrowed() {
  int k = 1;
  std::function_ptr<int(V<_>)> f{read};
- auto narrowed = specific(f, V(k));
- given(narrowed);
+ auto narrow = specific(f, V(k));
+ given(narrow);
 }
+void given_in_place<F>(mut F& f) requires outlives<F, static> {}
+void bad<lifetime a>(mut std::function_ptr<int(V<a>)>& f) { given_in_place(f); }
 void good() { std::function_ptr<int(V<_>)> f{read}; given(f); }
 int main() { return 0; }
 )",
-               {{"bad", rejected}, {"good", accepted}});
+               // A pointer for a short lifetime serves for `static`, except
+               // behind a `mut` reference. Rust agrees on both.
+               {{"narrowed", accepted}, {"bad", rejected}, {"good", accepted}});
 }
 
 // Erasure retains separate callable places and distinguishes callable-only

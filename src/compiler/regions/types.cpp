@@ -100,6 +100,16 @@ bool givesOnly(const RegionScheme &scheme, const RegionType &pattern) {
              });
 }
 
+// Whether a member uses another signature than that of the pattern. A class
+// that forgets the type of what it calls gives the object to it as well.
+bool hasOtherSignature(const RegionType &member, const RegionType &pattern) {
+  if (member.erased.kind == Kind::FunctionSignature)
+    return member.erased != pattern.erased;
+  return std::ranges::any_of(member.arguments, [&](const RegionType &argument) {
+    return hasOtherSignature(argument, pattern);
+  });
+}
+
 // Lifetimes from outside have to be the same there.
 SlotKind withoutDirection(SlotKind kind) {
   return kind == SlotKind::Value ? kind
@@ -455,9 +465,13 @@ TypeLayout TypeTable::makeLayout(const SemanticType &type) {
             layout(type.arguments[i]).offsets;
         const std::size_t taken =
             places.size() > 1 ? start + places[1] : result.count;
-        const bool all = this->open(type);
-        const bool given =
-            !givesOnly(*scheme, open[std::min(i, open.size() - 1)]);
+        const RegionType &pattern = open[std::min(i, open.size() - 1)];
+        const bool all = this->open(type) ||
+                         std::ranges::any_of(
+                             scheme->members, [&](const SchemeMember &member) {
+                               return hasOtherSignature(member.type, pattern);
+                             });
+        const bool given = !givesOnly(*scheme, pattern);
         for (std::size_t slot = start; slot < result.count; ++slot)
           if (all || (given && slot < taken))
             result.kinds[slot] = result.whole[slot] =
