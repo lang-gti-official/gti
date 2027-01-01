@@ -1357,6 +1357,13 @@ private:
            return argument.pack;
          })))
       return;
+    // The type argument of which the callee ends an object that it gets without
+    // its type. What that asks is between lifetimes that no value shows.
+    const HirFunctionInstance *function =
+        hir.findFunctionInstance(*instruction.functionTarget);
+    const std::optional<std::size_t> ended =
+        function && function->source ? function->source->destroysOnlyParameter()
+                                     : std::nullopt;
     for (std::size_t i = 0;
          i < std::min(found->second.size(), signature.arguments.size()) &&
          !signature.arguments[i].pack;
@@ -1371,12 +1378,19 @@ private:
       if (!type || type->regions.size() != slots.size())
         continue;
       std::vector<Region> made;
-      for (const Region slot : slots)
-        made.push_back(slot == staticRegion || slot == boundRegion
-                           ? slot
-                           : fresh[slot - 1]);
-      equate(at, made, type->regions);
-      shown.insert(slots.begin(), slots.end());
+      std::vector<Region> own;
+      for (std::size_t slot = 0; slot < slots.size(); ++slot) {
+        const bool named =
+            slots[slot] == staticRegion || slots[slot] == boundRegion;
+        const Region region = named ? slots[slot] : fresh[slots[slot] - 1];
+        // The creation of the object has proven what its class says.
+        if (ended == i && !named && !isCallable(region))
+          continue;
+        made.push_back(region);
+        own.push_back(type->regions[slot]);
+        shown.insert(slots[slot]);
+      }
+      equate(at, made, own);
     }
   }
 

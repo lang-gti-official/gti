@@ -457,11 +457,11 @@ int main() {
 GTI_UNIT_TEST(region_check_names_the_body_with_unknown_effects) {
   return shows(R"(import std.vector;
 thread_local mut std::vector<int> seen{};
-void need<T>() requires outlives<T, static> {}
+class Need<T> { public: int n = 1; Need() requires outlives<T, static> {} };
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
 void unclear<T>(T x) {
   seen.push_back(1);
-  need<T>();
+  Need<T> need{};
 }
 int next(int n) { int k = 1; unclear(V(k)); return n; }
 void before() { seen.push_back(next(1)); }
@@ -500,7 +500,7 @@ public:
   Writer(std::string_view<a> text) : text(text) {}
 };
 class V<lifetime a> { public: int&<a> n; V(int&<a> n) : n(n) {} };
-void need<T>() requires outlives<T, static> {}
+class Need<T> { public: int n = 1; Need() requires outlives<T, static> {} };
 unsafe void both<lifetime a, T>(mut std::erased_object& object, T x,
                                 std::string_view<a> text) {
 )" + steps + R"(}
@@ -522,7 +522,7 @@ int main() {
                      "of it can be proven.\n"
                      "  Repair 'both' first. 'main' may need no change.\n");
   };
-  const std::string need = "  need<T>();\n";
+  const std::string need = "  Need<T> need{};\n";
   const std::string restore = "  unsafe { mut Writer<a>& out = "
                               "std::restore_mut<Writer<a>>(object); }\n";
   const bool type = told(need + restore, "a requirement on a type argument "

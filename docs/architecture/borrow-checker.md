@@ -103,8 +103,23 @@ that the list does not count, so a new kind of type cannot be forgotten.
 | Through a raw pointer, such as `std::destroy_at` | The body that ends it asks for what the class says, from the lifetimes in the pointer's type. Each caller proves that, and so does the end of an object whose destructor does it. Only after a cast to a type without them does the `unsafe` block answer |
 | A mutable global | Nobody: it is never destroyed |
 
-An operation that releases a shared owner does not ask, and need not. An owner
-is of one of two kinds:
+The release of a shared owner, `release_shared`, is the one function that is not
+asked. It gets the control block without a type, and `[[destroys_only(T)]]`, which
+only the standard library can write, names the type argument that it ends. What the
+class of the content says was proven when the object was made. Since then nobody
+could change its lifetimes behind the counted owner, or whoever did was asked, as
+below. Every other function call that writes a type argument, also one in a
+destructor, is asked for all lifetimes of it.
+
+A construction does not tie its own type argument to the type parameter of the body
+that it is in: `End<F> e{};` alone is accepted for every `F`, and Rust refuses it if
+`End` says that `F` outlives `static`. Harm needs a value with a real borrow. Where
+that value meets the object, their lifetimes are related, and the need follows that
+relation to somebody who can be asked. That also holds for a value that nobody
+handed over: `shared_ptr::downcast<D>` makes one from a handle to a base, and
+whoever gives something with a borrow to it relates the two.
+
+For the release of a shared owner, an owner is of one of two kinds:
 
 - **It fixes the lifetimes of its contents**, as a cell or a `mut` reference
   does. What its creation proved then holds for good, because nothing that ends

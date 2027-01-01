@@ -1,5 +1,5 @@
 // The member type is computed, and has lost the lifetimes of the callable.
-//! a requirement on a callable that nothing shows
+//! a requirement on a type argument that the call does not show
 //! native
 import std.functional;
 import std.io;
