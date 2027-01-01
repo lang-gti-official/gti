@@ -5,7 +5,7 @@ Marked free function interfaces
 [[device::channel(7)]] export float read_temperature();
 export [[net::action]] async int lookup(int id);
 [[environment("server")]] export [[net::action]] int submit();
-[[net::action]] [[environment("desktop")]] int preview();
+[[net::action]] [[environment("desktop")]] export int preview();
 
 ---
 

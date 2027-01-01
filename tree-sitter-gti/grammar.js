@@ -107,8 +107,10 @@ module.exports = grammar({
     attributed_function_declaration: ($) =>
       seq(
         repeat1(field("attributes", $.declared_attribute_list)),
-        optional("export"),
-        optional(field("environment", $.environment_attribute)),
+        optional(choice(
+          seq("export", optional(field("environment", $.environment_attribute))),
+          seq(field("environment", $.environment_attribute), optional("export")),
+        )),
         $.function_declaration,
       ),
 
