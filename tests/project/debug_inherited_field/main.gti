@@ -1,0 +1,13 @@
+class Base { public: int a; int k; Base(int a) : a(a), k(a + 20) {} };
+class Mid : public Base { public: int m; Mid(int a) : Base(a), m(a + 2) {} };
+class Twice : public Mid {
+public:
+  int t;
+  Twice(int a) : Mid(a), t(a + 3) {}
+  int get() {
+    int twice = k * 2;
+    int all = twice + m + t;
+    return all;
+  }
+};
+int main() { Twice t = Twice(1); return t.get() - 49; }
