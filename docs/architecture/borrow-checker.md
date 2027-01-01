@@ -132,7 +132,13 @@ lifetime from outside. Where a value is handed over, `joinCallables` decides:
   value: a field, a capture, a read-only reference, a shared owner. Behind a
   `mut` reference, in a cell, in a callable that forgets the type of its target,
   such as `std::function` and `std::function_ref`, and in a class with a virtual
-  method, both lifetimes have to be the same.
+  method, both lifetimes have to be the same. For `std::function_ref` this is a
+  choice and no safety boundary: it refuses what Rust refuses for `dyn Fn`
+  (`hasOtherSignature`). What a class of the user's own hides is decided by its
+  fields, as in Rust. So a class with a raw pointer or an erased object has a
+  direction if the `std::function_ptr` beside it is in a class of its own. If it
+  is a field itself and takes the object too, the rule refuses code that is
+  valid in Rust.
 - **Bound slots.** A callable for any lifetime serves where one is named, never
   the other way. In the signature of a callable that another one takes or gives,
   the bound slots have to be the same.

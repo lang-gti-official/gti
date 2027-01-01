@@ -1088,6 +1088,7 @@ brk("a class that uses a result otherwise lets it change", TYPES,
     "const bool given = !givesOnly(", "const bool given = !BROKEN && !givesOnly(")
 brk("an interface lets its signature change in one direction", TYPES,
     "        const bool all = this->open(type) ||", "        const bool all = (!BROKEN && this->open(type)) ||")
+# A choice, as for `dyn Fn` in Rust. No unsafe program is known without it.
 brk("a callable that forgets its target lets its signature change", TYPES,
     "    return member.erased != pattern.erased;", "    return !BROKEN && member.erased != pattern.erased;")
 brk("the direction does not turn at a parameter", TYPES,

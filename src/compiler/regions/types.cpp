@@ -100,8 +100,11 @@ bool givesOnly(const RegionScheme &scheme, const RegionType &pattern) {
              });
 }
 
-// Whether a member uses another signature than that of the pattern. A class
-// that forgets the type of what it calls gives the object to it as well.
+// Whether a member uses another signature than that of the pattern, as in
+// `std::function_ref`, which gives the object that it calls to the function as
+// well. Such a class gets no direction, like `dyn Fn` in Rust. That is a choice
+// and no safety boundary: this looks only at the members themselves, and one
+// that hides the other signature in a class of its own has a direction.
 bool hasOtherSignature(const RegionType &member, const RegionType &pattern) {
   if (member.erased.kind == Kind::FunctionSignature)
     return member.erased != pattern.erased;
