@@ -232,7 +232,7 @@ endforeach()
 # `ctest --test-dir <configure-only tree> -L '^tree-consistency$'`.
 set(gti_tree_consistency_tests
   agent_workflow backend_execution_protocol borrow_dependency_monotonicity
-  bounded_log build_window ci_cache ci_release ci_resources
+  borrow_mode_questions bounded_log build_window ci_cache ci_release ci_resources
   ci_sanitizer_capability cli_hardlink_fixture cmake_test_ownership
   coverage_native_fixture_policy cut_release_policy
   diagnostic_registry_generator execution_coverage feature_interaction_model
