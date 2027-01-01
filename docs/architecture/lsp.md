@@ -677,6 +677,12 @@ private runtime call graph, and `GTI-S2055` retains the ordinary unsafe caller c
 editor publishes both without recognizing public `std::thrd_*`, `std::mtx_*`, or `std::cnd_*`
 spellings or `std::call_once`; hover and definition select the ordinary wrapper in `std.cthread`.
 
+On the experimental RFC 0023 branch, declaration and call hover also
+report each [declared function attribute](function-contracts.md) and the
+file and line where it was applied. Marked functions wait for the current
+semantic snapshot so that an edit cannot reuse an earlier annotation
+position. Ordinary call navigation still resolves to the source function.
+
 Function-declaration and selected-call hover also append compiler-owned
 callable-parameter contracts from `FunctionInfo`. Confined notes identify
 read-only or mutable access and the deduplicated exact invocation signatures

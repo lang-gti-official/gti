@@ -611,6 +611,8 @@ def test_contract_edits(executable, root):
             return session.receive_until(lambda msg: msg.get("id") == request)["result"]
 
         assert not diagnostics_for(session, uri, 1)
+        marker = query(2, "definition", source, source.index("channel(7)") + 1)
+        assert marker and marker["range"]["start"]["line"] == 1, marker
         shifted = "// updated 📡\n" + source
         for version, text in [(1, source), (2, shifted), (4, source)]:
             if version != 1:

@@ -1,0 +1,4 @@
+// Both hosts inspect checked contracts and cannot invoke excluded functions.
+$ python3 exercise.py "$GTI"
+stdout: desktop and server passed
+stdout: hardware and simulator passed

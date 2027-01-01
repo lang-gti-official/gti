@@ -96,7 +96,8 @@ environment-declaration
                        = environment-attribute [ "export" ]
                          ( namespace-declaration | type-alias-declaration
                          | class-declaration | enum-declaration
-                         | function-declaration | out-of-class-method-definition ) ;
+                         | function-declaration | marked-function-declaration
+                         | out-of-class-method-definition ) ;
 module-name            = IDENTIFIER { "." IDENTIFIER } ;
 (* Every module-header component and every import component after the first
    may be spelled `async` (async-as-identifier above). *)
@@ -130,6 +131,7 @@ program                = { declaration } END_OF_FILE ;
 declaration            = conditional-declaration
                        | export-declaration
                        | environment-declaration
+                       | marked-function-declaration
                        | configuration-directive
                        | compile-error-directive
                        | static-assert-declaration
@@ -565,8 +567,13 @@ class-attribute        = IDENTIFIER [ "(" ( IDENTIFIER | constraint-expression )
 
 (* A declared attribute names an `[[attribute]]` struct by qualified name and
    initializes its fields positionally or by designator with constant
-   expressions. It annotates a class-like declaration or an instance field;
+   expressions. It annotates a class-like declaration, field or free function;
    the compiler records the constant and gives it no meaning. *)
+marked-function-declaration
+                       = declaration-attributes { declaration-attributes }
+                         [ module-declaration-prefix ]
+                         [ function-contract-attributes ] function-declaration ;
+
 declaration-attributes = "[[" declaration-attribute
                          { "," declaration-attribute } "]]" ;
 
@@ -673,7 +680,7 @@ access-specifier       = ( "public" | "protected" | "private" ) ":" ;
    ending with `;`. The enclosing `interface` makes it implicitly virtual and pure, so
    the C++ pure specifier `= 0;` is redundant and ill-formed in an interface.
 
-   An attribute list may precede only a class, struct, union, or interface. Semantics
+   A class attribute list may precede only a class, struct, union, or interface. Semantics
    accepts `no_transfer`, `no_share`, `unsafe_transfer`, and `unsafe_share` on
    ordinary classes/structs, and `not_across_await`, `releases_memory_only`
    and `unsafe_drop_unobserved` beside any of them;

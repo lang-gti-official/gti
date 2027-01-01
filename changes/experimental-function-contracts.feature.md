@@ -1,0 +1,1 @@
+- Apply typed attributes to free functions and inspect selected public interfaces with `gti contracts`. An optional consumer environment checks shared types without importing the implementation.

@@ -3138,7 +3138,8 @@ unit and are unavailable to application code (`GTI-S2049`, `GTI-S2058`).
 A struct declared `[[attribute]]` is an **attribute type**: a non-generic
 struct with public value fields, declaration defaults and no bases or
 constructors other than an optional structural `Type() = default;` (`GTI-S2113` otherwise). `[[ns::name(arguments)]]`
-before a class-like declaration or an instance field **applies** it: the
+before a class-like declaration, an instance field or a namespace-scope
+free function **applies** it. The
 arguments initialize the attribute struct's fields positionally, or by
 designator (`[[ns::name(.key = "x")]]`), with constant expressions; a field
 without an argument takes its declaration default, which must then be a
@@ -3149,8 +3150,20 @@ once (`GTI-S2115`). Too many arguments, an unknown designator, a non-constant
 or mistyped argument, or a missing default are rejected (`GTI-S2114`). The
 compiler gives an application no meaning: it records the constant object the
 arguments denote and nothing else, so attribute semantics live in the library
-that declares the attribute type. Declared attributes are not allowed on
-local variables, functions or enumerators in this slice.
+that declares the attribute type. Local variables and enumerators cannot carry them.
+
+On the experimental RFC 0023 branch a free function may carry a declared
+attribute, including on an async function. The marker must be visible at
+the declaration. A template, method, local function, variadic or foreign
+function cannot opt in. Put public metadata on the exported interface.
+A later definition can omit it. Repeated applications across declarations
+must agree on resolved types and constant values. A later definition cannot
+silently add metadata. Overloads retain separate contracts.
+
+A marker makes a function discoverable only through an explicit selection
+of its public interface and that marker type. It grants no invocation
+authority. Availability and ordinary lookup still follow the current
+environment. See [contract discovery](../architecture/function-contracts.md).
 
 Reflection reads them: `field.attribute_count()`, `field.has_attribute<A>()`
 and `field.attributes()` (a `std::meta::list` of the applied attribute
