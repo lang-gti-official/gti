@@ -1383,6 +1383,10 @@ brk('written: a call is asked for everything with its name', WRITTEN,
     'const auto target = resolved.find(value.source);', 'const auto target = BROKEN ? resolved.end() : resolved.find(value.source);')
 brk('written: a field is asked for everything with its name', WRITTEN,
     'if (!called.contains(field))', 'if (!BROKEN && !called.contains(field))')
+brk('written: a field that is called is asked for every method with its name', WRITTEN,
+    'member && value.kind == HirValueKind::MemberAccess &&', '!BROKEN && member && value.kind == HirValueKind::MemberAccess &&')
+brk('written: a method that is called is a field', WRITTEN,
+    'value.info.category == ValueCategory::Place && value.symbol != 0)', '(BROKEN || value.info.category == ValueCategory::Place) && value.symbol != 0)')
 brk('written: a called member can be a type', WRITTEN,
     'member && this->names.functions.contains(member->name().lexeme))', 'member && (BROKEN || this->names.functions.contains(member->name().lexeme)))')
 brk('written: a called member has no defaults', WRITTEN,

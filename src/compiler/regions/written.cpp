@@ -1108,6 +1108,12 @@ BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
                    known->second->declaration != callee->declaration))
       known->second = nullptr;
   }
+  // `f.run()` can call what the field `run` has. A method is no place.
+  for (const HirValue &value : body.values)
+    if (const auto *member = exprAs<Get>(value.source);
+        member && value.kind == HirValueKind::MemberAccess &&
+        value.info.category == ValueCategory::Place && value.symbol != 0)
+      found.judged.insert(&member->name());
   // The name of a call's callee is a part of the call.
   std::unordered_set<const Expr *> callees;
   for (const HirValue &value : body.values)
