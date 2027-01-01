@@ -8544,6 +8544,8 @@ auto SemanticVisitor::Impl::visitVariableDecl(const VariableDecl &stmt)
          declaredType.kind == SemanticType::CString) &&
         initializerType == declaredType &&
         ownerlessTextOrigin(initializer.get());
+    target->textWithoutOwner =
+        target->ownerlessText && textWithoutOwner(initializer.get());
     if (target->bindingKind == SemanticBindingKind::LocalVariable &&
         target->type.kind != SemanticType::Reference &&
         initializerType == declaredType) {
@@ -13353,14 +13355,16 @@ auto SemanticVisitor::Impl::checkLambda(
         !receiverCapture && source != nullptr && source->ownerlessText &&
         (mode == LambdaCaptureMode::Copy || mode == LambdaCaptureMode::Move);
     captureScope.emplace(
-        captureKey, Symbol{.type = captureType,
-                           .sourceUnit = sourceBinding.sourceUnit,
-                           .assignable = mutableCapture,
-                           .declaration = capture.name,
-                           .lambdaCapture = true,
-                           .ownerlessText = ownerlessCapture,
-                           .bindingKind = SemanticBindingKind::LambdaCapture,
-                           .toolingSymbol = bindingSymbol});
+        captureKey,
+        Symbol{.type = captureType,
+               .sourceUnit = sourceBinding.sourceUnit,
+               .assignable = mutableCapture,
+               .declaration = capture.name,
+               .lambdaCapture = true,
+               .ownerlessText = ownerlessCapture,
+               .textWithoutOwner = ownerlessCapture && source->textWithoutOwner,
+               .bindingKind = SemanticBindingKind::LambdaCapture,
+               .toolingSymbol = bindingSymbol});
   }
   // Capture initializers are evaluated in order, like call arguments, and the
   // closure keeps every borrow they make.

@@ -3971,11 +3971,32 @@ auto SemanticVisitor::Impl::textWithoutOwner(const Expr *expression) const
     -> bool {
   while (const auto *group = exprAs<Grouping>(expression))
     expression = group->expression().get();
-  if (ownerlessTextOrigin(expression))
-    return true;
+  // A closure can store the text of its caller in a thread-local variable, and
+  // nothing in this body shows it.
+  const Symbol *symbol = nullptr;
+  if (const auto *variable = exprAs<Variable>(expression))
+    symbol = resolve(variable->name());
+  else if (const auto *qualified = exprAs<QualifiedName>(expression))
+    symbol = resolveQualified(qualified->name());
+  if (symbol != nullptr &&
+      ((symbol->variableDeclaration != nullptr &&
+        symbol->variableDeclaration->isThreadLocal()) ||
+       ((symbol->bindingKind == SemanticBindingKind::LocalVariable ||
+         symbol->bindingKind == SemanticBindingKind::LambdaCapture) &&
+        !symbol->textWithoutOwner)))
+    return false;
+  if (const auto *move = exprAs<Call>(expression);
+      move != nullptr && move->arguments().size() == 1 &&
+      resolvedIntrinsicKind(*move) == IntrinsicKind::Move)
+    return textWithoutOwner(move->arguments().front().get());
   if (const auto *conditional = exprAs<ConditionalExpr>(expression))
     return textWithoutOwner(conditional->thenExpression().get()) &&
            textWithoutOwner(conditional->elseExpression().get());
+  if (const auto *binary = exprAs<Binary>(expression);
+      binary != nullptr && binary->oper().kind == TokenKind::COMMA)
+    return textWithoutOwner(binary->right().get());
+  if (ownerlessTextOrigin(expression))
+    return true;
   const auto *call = exprAs<Call>(expression);
   const auto *info =
       call == nullptr ? nullptr : semanticModel.findExpression(*expression);

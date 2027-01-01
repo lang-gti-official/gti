@@ -1874,6 +1874,8 @@ private:
     // immutable local whose initializer is ownerless text, or a copy or move
     // capture of such a binding (L-OWN-02).
     bool ownerlessText = false;
+    // And that text has no owner in this thread either: see textWithoutOwner.
+    bool textWithoutOwner = false;
     SemanticBindingKind bindingKind = SemanticBindingKind::None;
     std::string qualifiedName;
     bool staticMember = false;
