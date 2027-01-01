@@ -376,6 +376,8 @@ extern "C" {
   int app_stamp(int n);
   void app_keep(Hook hook);
   int app_give(Hook hook);
+  int app_next(int n);
+  int app_last(int n);
 }
 thread_local mut std::vector<int> files{};
 void hook(int n) { files.clear(); }
@@ -389,11 +391,11 @@ int main() {
 )";
   };
   const std::string place =
-      "13 'stamp(1)': GTI-S2045 This call accesses persistent storage through "
+      "15 'stamp(1)': GTI-S2045 This call accesses persistent storage through "
       "an overlapping path while a conflicting borrow is live.\n";
   const std::string rest =
-      "  13 'files': Retained borrow originates here.\n"
-      "  13 'files.push_back(stamp(1));': The borrowed value is used later "
+      "  15 'files': Retained borrow originates here.\n"
+      "  15 'files.push_back(stamp(1));': The borrowed value is used later "
       "here.\n";
   const std::string general =
       "  End the borrow of persistent storage before this call, or avoid "
@@ -401,7 +403,7 @@ int main() {
   const bool plain = shows(
       program("return app_stamp(n);"),
       place +
-          "  10 'app_stamp(n)': 'app_stamp' is a C function and may run a "
+          "  12 'app_stamp(n)': 'app_stamp' is a C function and may run a "
           "callback that C was given. 'hook' is one, and running it changes "
           "'files'.\n" +
           rest +
@@ -415,10 +417,38 @@ int main() {
   const bool twice =
       shows(program("files.clear(); return app_stamp(n);"),
             place +
-                "  10 'files': The conflicting transitive storage access "
+                "  12 'files': The conflicting transitive storage access "
                 "occurs here.\n" +
                 rest + general);
-  return plain && given && vouched && twice ? 0 : 1;
+  // The help names every function that a note names, and each one once.
+  const auto note = [](const std::string &function, const std::string &call) {
+    return "  12 '" + call + "': '" + function +
+           "' is a C function and may run a callback that C was given. 'hook' "
+           "is one, and running it changes 'files'.\n";
+  };
+  const bool two =
+      shows(program("return app_stamp(n) + app_next(n);"),
+            place + note("app_stamp", "app_stamp(n)") +
+                note("app_next", "app_next(n)") + rest +
+                "  If 'app_stamp' and 'app_next' run no callback, write "
+                "`unsafe { ... }` around their calls.\n" +
+                general);
+  const bool three = shows(
+      program("return app_stamp(n) + app_next(n) + app_last(n);"),
+      place + note("app_stamp", "app_stamp(n)") +
+          note("app_next", "app_next(n)") + note("app_last", "app_last(n)") +
+          rest +
+          "  If 'app_stamp', 'app_next' and 'app_last' run no callback, write "
+          "`unsafe { ... }` around their calls.\n" +
+          general);
+  const bool again =
+      shows(program("return app_stamp(n) + app_stamp(2);"),
+            place + note("app_stamp", "app_stamp(n)") +
+                note("app_stamp", "app_stamp(2)") + rest +
+                "  If 'app_stamp' runs no callback, write `unsafe { ... }` "
+                "around its calls.\n" +
+                general);
+  return plain && given && vouched && twice && two && three && again ? 0 : 1;
 }
 
 // A borrow of a mutable global cannot be judged if the calls made meanwhile

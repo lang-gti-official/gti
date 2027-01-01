@@ -432,10 +432,26 @@ void explainConflict(const RegionCheckError &error, Diagnostic &diagnostic) {
                      : "End the scope of '" + error.holder + "' before using " +
                            owner + " again."));
   else if (error.access == RegionCheckError::Access::Callee) {
-    if (!error.callsBack.empty())
+    // Name every function that a note names: who repairs only the first one
+    // gets the same error again.
+    std::vector<std::string> functions;
+    for (const RegionCheckError::CallsBack &one : error.callsBack)
+      if (std::ranges::find(functions, one.function) == functions.end())
+        functions.push_back(one.function);
+    if (!functions.empty()) {
+      std::string names;
+      for (std::size_t i = 0; i < functions.size(); ++i)
+        names += (i == 0                      ? "'"
+                  : i + 1 == functions.size() ? " and '"
+                                              : ", '") +
+                 functions[i] + "'";
       diagnostic.hints.push_back(
-          "If '" + error.callsBack.front().function +
-          "' runs no callback, write `unsafe { ... }` around its call.");
+          "If " + names +
+          (functions.size() == 1 ? " runs no callback" : " run no callback") +
+          ", write `unsafe { ... }` around " +
+          (functions.size() == 1 ? "its" : "their") +
+          (error.callsBack.size() == 1 ? " call." : " calls."));
+    }
     diagnostic.hints.push_back("End the borrow of persistent storage before "
                                "this call, or avoid accessing the same storage "
                                "inside the call.");
