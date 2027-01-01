@@ -1,0 +1,6 @@
+// Debug information of a program whose borrows only the types can follow: a closure lends an object that holds a reference.
+env GTI_NATIVE_BORROW_CHECK=1
+$ gti main.gti -g -O0 --progress=never -o debug
+$ ./debug
+$ gti main.gti -g -O1 --progress=never -o optimized
+$ ./optimized

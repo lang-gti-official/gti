@@ -358,3 +358,82 @@ GTI_UNIT_TEST(native_debug_availability_needs_the_proof) {
   require(asked != 0, "no body has a local to ask about");
   return failures;
 }
+
+// The loans that lowering notes for the earlier walk may not fit together where
+// the types accept a body. A debugger still reads its locals, except the ones
+// that are lent at the time.
+GTI_UNIT_TEST(native_debug_availability_without_fitting_loans) {
+  using namespace lang;
+  FrontendOptions options;
+  options.borrowCheck.enforce = true;
+  options.sourceDebugProfile = SourceDebugProfile::LexicalV1;
+  auto frontend = Frontend(options).analyze("native_debug_loans.gti", R"(
+enum class Slot { none, held(int& value) };
+int read(Slot& slot) {
+  switch (slot) {
+    case Slot::none: return 100;
+    case Slot::held(auto& value): return value;
+  }
+}
+void add(mut int& n) { n = n + 1; }
+int main() {
+  int number = 7;
+  mut int lent = 3;
+  mut int& alias = lent;
+  add(alias);
+  Slot slot = Slot::held(number);
+  auto call = [&slot]() -> int { return read(slot); };
+  return call() + lent - 11;
+}
+)");
+  for (const auto &d : frontend.diagnostics)
+    std::cerr << d.code << ": " << d.message << '\n';
+  const auto proof = frontend.nativeRegionProof();
+  if (!proof) {
+    std::cerr << "the program has no proof\n";
+    return 1;
+  }
+  const MirProgram &mir = proof->sourceMir();
+  std::size_t readable = 0;
+  std::size_t unavailable = 0;
+  std::size_t shared = 0;
+  for (const auto &function : mir.functionInstances()) {
+    const MirBodyAddress address{MirBodyKind::Function, function.id};
+    const auto *body = findMirBody(mir, address);
+    if (!body || !body->sourceDebug.tables)
+      continue;
+    for (const auto &local : body->sourceDebug.tables->locals) {
+      const auto &name = local.declaration.name;
+      if (name != "lent" && name != "number")
+        continue;
+      std::vector<MirDebugAvailabilityRequest> requests;
+      for (const auto &block : body->blocks)
+        for (const auto &instruction : block.instructions)
+          if (!instruction.tombstone)
+            requests.push_back(
+                {local.declaration.id, {block.id, instruction.id, true}});
+      const auto answer = proof->queryDebugAvailability(mir, address, requests);
+      if (!answer.verification.valid()) {
+        std::cerr << "the proof does not answer for '" << name << "'\n";
+        return 1;
+      }
+      bool started = false;
+      for (const auto &fact : answer.requested) {
+        const bool reads =
+            fact.readability == MirDebugReadability::DefinitelyReadable;
+        started = started || reads;
+        if (name == "number")
+          shared += reads;
+        else if (reads)
+          ++readable;
+        else if (started && fact.reason == MirDebugAvailabilityReason::Inactive)
+          ++unavailable;
+      }
+    }
+  }
+  if (readable != 0 && unavailable != 0 && shared != 0)
+    return 0;
+  std::cerr << "readable " << readable << ", unavailable " << unavailable
+            << ", shared " << shared << '\n';
+  return 1;
+}
