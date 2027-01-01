@@ -398,12 +398,25 @@ bool bindRegionType(const RegionType &open, const RegionType &actual,
         std::span(actual.arguments)
             .subspan(next, actual.arguments.size() - after.size() - next);
     next += taken.size();
-    if (!(taken.size() == 1 && taken.front().packExpansion
-              ? bindRegionType(argument, taken.front(), substitution, remainder)
-              : bindParameter(argument.erased.genericParameterId,
-                              packOf(argument.erased.genericParameterId,
-                                     {taken.begin(), taken.end()}),
-                              substitution, remainder)))
+    if (taken.size() == 1 && taken.front().packExpansion) {
+      // A symbolic pack stands for itself. It has no lifetime of its own.
+      if (!taken.front().regions.empty() ||
+          !bindRegionType(argument, taken.front(), substitution, remainder))
+        return false;
+      continue;
+    }
+    // A substituted closure holds the elements of its pack as one argument.
+    const bool grouped = taken.size() == 1 && isPack(taken.front());
+    const auto lanes = grouped ? std::span(taken.front().arguments) : taken;
+    if (grouped && (!taken.front().regions.empty() ||
+                    std::ranges::any_of(lanes, [](const RegionType &lane) {
+                      return lane.packExpansion || isPack(lane);
+                    })))
+      return false;
+    if (!bindParameter(argument.erased.genericParameterId,
+                       packOf(argument.erased.genericParameterId,
+                              {lanes.begin(), lanes.end()}),
+                       substitution, remainder))
       return false;
   }
   return next == actual.arguments.size();
