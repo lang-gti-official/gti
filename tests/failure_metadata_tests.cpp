@@ -1532,6 +1532,34 @@ void testContainerContractChecks() {
   }
 }
 
+void testStandardPreludeSites() {
+  // Test targets layer string and vector over the core prelude. Put the same
+  // checked operation at the same byte range on different lines in both.
+  const auto root = standardLibraryRoot();
+  const auto strings = root / "std/string.gti";
+  const auto vectors = root / "std/vector.gti";
+  const auto frontend = lang::Frontend().analyze(
+      "/tmp/gti-layered/main.gti", "int main() { return a(1) + b(2); }",
+      {standardLibraryPrelude(), strings, vectors},
+      {{strings.string(), " int a(int n) { return n + 1; }"},
+       {vectors.string(), "\nint b(int n) { return n + 1; }"}},
+      {root});
+  expect(frontend.canGenerateCode(),
+         "layered standard preludes should compile");
+  if (!frontend.canGenerateCode()) {
+    printDiagnostics(frontend);
+    return;
+  }
+  const auto &sites = frontend.failureMetadata.sites();
+  const auto found = [&](std::string_view name, int line) {
+    return std::any_of(sites.begin(), sites.end(), [&](const auto &site) {
+      return site.logicalSource == name && site.line == line;
+    });
+  };
+  expect(found("<std/string>", 1) && found("<std/vector>", 2),
+         "standard preludes retain distinct failure locations");
+}
+
 void testEmptyDescriptorContract() {
   const lang::FrontendResult frontend = lang::Frontend().analyze(
       "/tmp/gti-empty/main.gti", "int main() { return 0; }");
@@ -4062,6 +4090,8 @@ int main(int argc, char **argv) {
       testImplicitUniqueAllocationContracts();
     else if (name == "testCheckedCallPlacePreparation")
       testCheckedCallPlacePreparation();
+    else if (name == "testStandardPreludeSites")
+      testStandardPreludeSites();
     else if (name == "testModuleImplementationSourceIdentity")
       testModuleImplementationSourceIdentity();
     else if (name == "testContainerContractChecks")
@@ -4083,6 +4113,7 @@ int main(int argc, char **argv) {
   testCleanupSpinePredecessorIndex();
   testInvokeEdgesAndFailureCleanup();
   testCheckedCallPlacePreparation();
+  testStandardPreludeSites();
   testEmptyDescriptorContract();
   testHostedProgramEntryMetadata();
   testExternalSourceRouteIdentity();
