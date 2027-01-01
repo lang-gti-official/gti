@@ -1777,8 +1777,8 @@
   },
   {
    "name": "i1573_swapped_enum_copy",
-   "got": "accept",
-   "report": "#1573"
+   "got": "reject",
+   "report": "#1573 rejected in main at the switch binding (S2017), not at the invalid return in pass"
   },
   {
    "name": "i1573_swapped_class_alias",
