@@ -1,0 +1,20 @@
+// A mutable element reference in a range-for is a mutable use of the array it iterates.
+//@ check-pass
+struct Cell {
+  mut int value;
+  Cell(int value) : value(value) {}
+};
+int written() {
+  mut Cell cells[2] = {Cell(1), Cell(2)};
+  for (mut Cell& cell : cells) {
+    cell.value = 5;
+  }
+  return cells[0].value;
+}
+int bound() {
+  mut int values[2] = {1, 2};
+  for (mut int& value : values) {
+  }
+  return values[1];
+}
+int main() { return written() + bound(); }
