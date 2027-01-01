@@ -1,0 +1,58 @@
+// The default leads to a lifetime through eight aliases. The check looks at the
+// declarations in no fixed order, and one pass would have to meet them in
+// exactly the opposite one.
+//! can bring a lifetime: count
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Class1 {
+public:
+  using Alias1 = Class2::Alias2;
+  Class1() {}
+};
+class Class5 {
+public:
+  using Alias5 = Class6::Alias6;
+  Class5() {}
+};
+class Class3 {
+public:
+  using Alias3 = Class4::Alias4;
+  Class3() {}
+};
+class Class7 {
+public:
+  using Alias7 = Class8::Alias8;
+  Class7() {}
+};
+class Class2 {
+public:
+  using Alias2 = Class3::Alias3;
+  Class2() {}
+};
+class Class6 {
+public:
+  using Alias6 = Class7::Alias7;
+  Class6() {}
+};
+class Class4 {
+public:
+  using Alias4 = Class5::Alias5;
+  Class4() {}
+};
+class Class8 {
+public:
+  using Alias8 = View<static>;
+  Class8() {}
+};
+class Counter {
+public:
+  constexpr Counter() {}
+  constexpr int count<T = Class1::Alias1>() { return 1; }
+};
+int main() {
+  constexpr Counter counter = Counter();
+  static_assert(counter.count() == 1);
+  return 0;
+}

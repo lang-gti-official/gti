@@ -227,7 +227,7 @@ struct Entry {
   std::string name;
   // What it brings, as far as is known by now.
   std::function<Brings()> find;
-  Brings brings = Brings::Unknown;
+  Brings brings = Brings::Nothing;
   // The class that an alias belongs to.
   const ClassDecl *owner = nullptr;
   bool function = false;
@@ -401,32 +401,25 @@ WrittenTypes::WrittenTypes(Inputs given) : inputs(std::move(given)) {
   for (const std::string &name : inputs.variables)
     addValue(name);
 
-  // What depends on itself stays unknown, except that a name says nothing
-  // about itself: `using size = internal::size` is about the others.
-  std::map<std::string, std::vector<std::size_t>, std::less<>> sharing;
-  for (std::size_t i = 0; i < entries.size(); ++i)
-    sharing[entries[i].name].push_back(i);
-  const auto worst = [&](const std::string &name, std::size_t except) {
-    Brings result = Brings::Nothing;
-    for (const std::size_t one : sharing.find(name)->second)
-      if (one != except)
-        result = std::min(result, entries[one].brings);
-    return result;
-  };
-  for (const auto &[name, unused] : sharing)
-    table->names.emplace(name, Brings::Unknown);
-  for (bool grew = true; grew;) {
-    grew = false;
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-      Entry &entry = entries[i];
-      if (entry.brings == Brings::Nothing)
+  // Names are compared without their namespaces, so they can lead back to
+  // themselves where no alias does: `lib::c_size_t` names `inner::size_type`,
+  // and that one names the `c_size_t` of the prelude. What declares a name ends
+  // in something else, though. So each name starts as harmless, and becomes as
+  // bad as the worst that any declaration of it leads to.
+  for (const Entry &entry : entries)
+    table->names.emplace(entry.name, Brings::Nothing);
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (Entry &entry : entries) {
+      if (entry.brings == Brings::Unknown)
         continue;
+      const Brings found = std::min(entry.brings, entry.find());
+      if (found == entry.brings)
+        continue;
+      changed = true;
+      entry.brings = found;
       Brings &known = table->names.find(entry.name)->second;
-      known = worst(entry.name, i);
-      const Brings found = entry.find();
-      grew = grew || found > entry.brings;
-      entry.brings = std::max(entry.brings, found);
-      known = worst(entry.name, entries.size());
+      known = std::min(known, found);
     }
   }
   for (const Entry &entry : entries)
