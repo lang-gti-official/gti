@@ -1,0 +1,10 @@
+// An unsafe raw contract is not diagnosed as a caller-owned referent.
+//@ check-pass
+struct Raw {
+  int* pointer = nullptr;
+  Raw(int* pointer) : pointer(pointer) {}
+};
+int&<a> raw<lifetime a, lifetime b>(int&<a> kept, Raw&<b> input) {
+  unsafe { return *input.pointer; }
+}
+int main() { return 0; }

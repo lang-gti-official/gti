@@ -1,0 +1,20 @@
+// By-value parameter storage and local storage remain owned by the function.
+//@ snapshot: diagnostics
+class Two<lifetime o> {
+  int&<o> x;
+  int&<o> y;
+public:
+  Two(int&<o> x, int&<o> y) : x(x), y(y) {}
+  int&<o> pick(bool first) && {
+    if (first) { return this.x; }
+    return this.y;
+  }
+};
+int&<a> by_value<lifetime a>(int&<a> keep, int value) {
+  return Two(keep, value).pick(false);  //~ ERROR GTI-S2017 The returned reference depends on storage owned by this function, which is destroyed when the function returns.
+}
+int&<a> local<lifetime a>(int&<a> keep) {
+  int value = 42;
+  return Two(keep, value).pick(false);  //~ ERROR GTI-S2017 The returned reference depends on storage owned by this function, which is destroyed when the function returns.
+}
+int main() { return 0; }

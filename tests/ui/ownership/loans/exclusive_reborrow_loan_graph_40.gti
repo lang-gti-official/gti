@@ -8,7 +8,7 @@ public:
     mut View local{this.borrowed};
     mut int& parent = local.owned;
     mut int& child = parent;
-    return child;  //~ ERROR GTI-S2017
+    return child;  //~ ERROR GTI-S2017 does not outlive the function
   }
 };
 int main() { return 0; }
