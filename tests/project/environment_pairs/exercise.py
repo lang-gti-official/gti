@@ -22,7 +22,9 @@ def exercise(roles):
             return result.stderr
         return result.stdout + result.stderr if "--verbose" in args else result.stdout
 
-    manifest = package("consumer") + "[dependencies]\n"
+    approved = [f"{name}@0.1.0" for name in roles]
+    manifest = (package("consumer") + "[build]\nallow-build-scripts = "
+                + json.dumps(approved) + "\n[dependencies]\n")
     for role in roles:
         manifest += f'{role} = {{ path = "../{role}", optional = true }}\n'
     manifest += '[modules]\nactions = "src/actions.gti"\n'
@@ -32,7 +34,10 @@ def exercise(roles):
         (adapter / "src").mkdir(parents=True)
         (adapter / "gti.toml").write_text(
             package(role) + f'requires-capabilities = ["{role}"]\n'
-            '[modules]\nimpl = "src/impl.gti"\n')
+            '[modules]\nimpl = "src/impl.gti"\n'
+            '[package.build-script]\ncommand = ["python3", "record.py"]\ninputs = ["record.py"]\n')
+        (adapter / "record.py").write_text(
+            'from pathlib import Path\nPath("was-built").touch()\n')
         (adapter / "src/impl.gti").write_text(
             f'export module impl;\nexport int adapter_{role}() {{ return 0; }}\n')
         manifest += f'''[features.{role}]
@@ -62,9 +67,18 @@ features = ["{role}"]
         assert low.pop("preset") is None and high == low, (high, low)
         assert high["environment"] == role and high["features"] == [role]
         assert len(high["packages"]) == 2
+    # Planning and rejected builds must never run even an approved adapter.
+    first, second = roles
+    assert second in invoke("build", "run_" + first, "--feature", first,
+                            "--feature", second, success=False)
+    assert not any((root / name / "was-built").exists() for name in roles)
+    invoke("build", "--environment", "pick_" + first)
+    assert (root / first / "was-built").exists()
+    assert not (root / second / "was-built").exists()
     invoke("build", "--all-environments", "--jobs", "2")
+    assert (root / second / "was-built").exists()
     for role, other in (roles, roles[::-1]):
-        binary, = (app / "build/gti").rglob("run_" + role)
+        binary, = (app / "build/gti/dev").rglob("run_" + role)
         assert subprocess.check_output([binary], text=True).strip() == "only_" + role
         assert ("only_" + other).encode() not in binary.read_bytes()
         assert "cache hit" in invoke("build", "run_" + role, "--feature", role,
