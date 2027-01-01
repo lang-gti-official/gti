@@ -584,6 +584,56 @@ def test_scoped_configuration_flags(executable, root):
         session.close()
 
 
+def test_contract_edits(executable, root):
+    path = root / "function-contracts/main.gti"
+    source = (
+        'namespace device {\n'
+        '[[attribute]] struct channel { uint64_t id = 0; public: channel() = default; };\n'
+        '}\n'
+        '[[device::channel(7)]] int sample() { return 7; }\n'
+        'int main() { return sample(); }\n'
+    )
+    write(path, source)
+    session = LspSession(executable)
+    try:
+        initialize(session)
+        uri = open_document(session, path, source)
+
+        def change(text, version):
+            session.send({"jsonrpc": "2.0", "method": "textDocument/didChange",
+                          "params": {"textDocument": {"uri": uri, "version": version},
+                                     "contentChanges": [{"text": text}]}})
+
+        def query(request, method, text, at):
+            session.send({"jsonrpc": "2.0", "id": request, "method": "textDocument/" + method,
+                          "params": {"textDocument": {"uri": uri},
+                                     "position": lsp_position(text, at)}})
+            return session.receive_until(lambda msg: msg.get("id") == request)["result"]
+
+        assert not diagnostics_for(session, uri, 1)
+        shifted = "// updated 📡\n" + source
+        for version, text in [(1, source), (2, shifted), (4, source)]:
+            if version != 1:
+                change(text, version)
+                assert not diagnostics_for(session, uri, version)
+            at = text.rindex("sample") + 1
+            hover = query(version * 10, "hover", text, at)["contents"]["value"]
+            line = text[:text.index("[[device")].count("\n")
+            assert "sample" in hover and "channel" in hover and f"main.gti:{line+1}" in hover, hover
+            target = query(version * 10 + 1, "definition", text, at)
+            assert target["range"]["start"]["line"] == line, target
+            if version == 2:
+                change(text.replace("channel(7)", 'channel("bad")'), 3)
+                assert diagnostics_for(session, uri, 3)
+        plain = source.replace("[[device::channel(7)]] ", "")
+        change(plain, 5)
+        assert not diagnostics_for(session, uri, 5)
+        hover = query(50, "hover", plain, plain.rindex("sample") + 1)
+        assert "channel" not in hover["contents"]["value"], hover
+    finally:
+        session.close()
+
+
 def test_environment_switch(executable, root):
     project = root / "environment-selection"
     manifest = 'manifest-version = 1\n[package]\nname = "switcher"\nversion = "0.1.0"\n'

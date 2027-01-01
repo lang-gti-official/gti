@@ -1826,6 +1826,19 @@ public:
       }
     }
     if (hoveredFunction != nullptr) {
+      if (hoveredFunction->declaration) {
+        if (const auto *attributes = semantics.findDeclarationAttributes(
+                *hoveredFunction->declaration)) {
+          for (const auto &attribute : *attributes) {
+            result.notes.push_back("Attribute [[" +
+                                   types.print(attribute.exactType) + "]] at " +
+                                   std::filesystem::path(attribute.span.source)
+                                       .filename()
+                                       .string() +
+                                   ":" + std::to_string(attribute.span.line));
+          }
+        }
+      }
       appendCallableContractNotes(result, semantics, *hoveredFunction,
                                   hoveredCall, types);
     }
@@ -3329,7 +3342,10 @@ LanguageQueries::registeredDeclarationHovers(const FrontendResult &parsed,
   for (const auto *function : records.functions) {
     // Generic callable contracts need bodies. A paired declaration can obtain
     // documentation at its definition, and operators have distinct name tokens.
-    if ((function->definition &&
+    // Attribute notes need the complete current semantic snapshot.
+    if ((function->declaration &&
+         !function->declaration->declarationAttributes().empty()) ||
+        (function->definition &&
          function->definition != function->declaration) ||
         !function->genericParameters.empty() ||
         !function->callableParameters.empty() || function->macroExpansion ||
