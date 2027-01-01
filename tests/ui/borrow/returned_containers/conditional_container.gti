@@ -1,0 +1,60 @@
+// A conditional expression can yield a container of borrowing elements from either arm.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+class Bag {
+  std::vector<Guard> items;
+public:
+  Bag(std::vector<Guard> items) : items(std::move(items)) {}
+  int count() { return int(this.items.size()); }
+};
+int sum(std::vector<Guard>& items) {
+  mut int total = 0;
+  for (Guard& item : items) { total += item.get(); }
+  return total;
+}
+int take(std::vector<Guard> items) { return int(items.size()); }
+
+int named(bool first, int& a, int& b) {
+  std::vector<Guard> chosen = first ? guards(a) : guards(b);
+  return sum(chosen);
+}
+int nested(int which, int& a, int& b) {
+  return sum(which == 0 ? guards(a)
+                        : (which == 1 ? guards(b) : std::vector<Guard>()));
+}
+int passed_on(bool first, int& a, int& b) {
+  return Bag(first ? guards(a) : guards(b)).count() +
+         take(first ? guards(a) : guards(b)) +
+         (first ? guards(a) : guards(b))[0u64].get();
+}
+
+int main() {
+  mut int a = 1;
+  mut int b = 20;
+  if (named(true, a, b) != 1 || named(false, a, b) != 20 ||
+      nested(0, a, b) != 1 || nested(1, a, b) != 20 || nested(2, a, b) != 0 ||
+      passed_on(true, a, b) != 3 || passed_on(false, a, b) != 22) {
+    return 1;
+  }
+  int before = observed;
+  int seen = sum(a == 1 ? guards(a) : guards(b));
+  a = 5;
+  b = 7;
+  return seen == 1 && observed - before == 1 && a + b == 12 ? 0 : 2;
+}

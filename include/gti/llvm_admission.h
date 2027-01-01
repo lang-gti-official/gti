@@ -62,6 +62,7 @@ struct LlvmCoverageUse {
   // A pending vocabulary family may have a smaller implemented structural
   // shape. The owning inventory, never a caller option, establishes this fact.
   const LlvmCoverageEntry *implementedShape = nullptr;
+  [[nodiscard]] bool unsupported() const;
 };
 
 // Sealed hosted roots admit an exact direct-dependency closure. Unknown

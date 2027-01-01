@@ -3,7 +3,8 @@
 // that share one analysed standard library per worker. See
 // tests/ui/README.md and docs/plans/archive/test-suite-redesign.md.
 
-#include "../../src/driver/native_macro.h"
+#include "../../src/driver/procedural_worker.h"
+#include "../macro_store_namespace.h"
 #include "execute.h"
 #include "project.h"
 #include "snapshot.h"
@@ -158,6 +159,9 @@ void usage(std::ostream &out) {
          "[--tidy]\n"
          "       gti-test --llvm-admission-evidence SOURCE NEW_DIRECTORY "
          "O0|O2\n"
+         "       gti-test --region-schemes [--all] [--incomplete] "
+         "[--instances]\n"
+         "                SOURCE|PROJECT_DIRECTORY...\n"
          "Runs every test under tests/ui, tests/project and tests/lsp (or\n"
          "--root DIR). A positional argument that names a file or directory\n"
          "selects it; any other selects tests whose path contains it.\n"
@@ -639,7 +643,8 @@ std::string jsonString(const std::string &text) {
 } // namespace
 
 int main(int argc, char **argv) {
-  lang::configureNativeMacros();
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   if (argc > 1 && std::string_view(argv[1]) == "--llvm-admission-evidence") {
     if (argc < 5) {
       std::cerr << "usage: gti-test --llvm-admission-evidence SOURCE "
@@ -650,6 +655,9 @@ int main(int argc, char **argv) {
     return gti_test::writeAdmissionEvidence(argv[0], argv[2], argv[3], argv[4],
                                             {argv + 5, argv + argc});
   }
+  const gti_test::MacroStoreNamespace macroStores;
+  if (argc > 1 && std::string_view(argv[1]) == "--region-schemes")
+    return gti_test::printRegionSchemes(argv[0], {argv + 2, argv + argc});
   Options options;
   for (int index = 1; index < argc; ++index) {
     const std::string argument = argv[index];

@@ -1,0 +1,37 @@
+// A build whose demand graph exceeds the record limit says so, and its edits
+// compile everything. A graph within the limit keeps the next edit small.
+env GTI_EDIT_COMPARE=1
+env GTI_TRACE_HIR_DEMANDS=1
+env GTI_DEMAND_ROW_LIMIT=40
+$ gti run
+? 4
+stderr: gti hir demands: unavailable (too large)
+$ python3 edit.py "return value + 1;" "return value + 2;"
+$ gti run --verbose
+? 5
+stderr: compiled every function, because the program uses more functions and types than the record of a build can hold
+!stderr: lacks provenance
+!stderr: gti edit compare:
+unset GTI_DEMAND_ROW_LIMIT
+// The record still has no graph, whatever the limit is now.
+$ python3 edit.py "return value + 2;" "return value + 3;"
+$ gti run --verbose
+? 6
+stderr: compiled every function, because the program uses more functions and types than the record of a build can hold
+$ python3 edit.py "return value + 3;" "return value + 4;"
+$ gti run --verbose
+? 7
+stderr: matched=1
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+// The recorded graph must still refuse an edit that needs the borrow facts of
+// the uncalled implementation.
+$ python3 edit.py "mut Plain plain{};" "mut Plain plain{};@@  mut Slots slots{};@@  mut Pass pass{slots};@@  bool empty = pass.check();@@  pass.commit();"
+$ gti build --verbose
+? 65
+stderr: error[GTI-S2017]
+stderr: matched=0
+!stderr: gti edit compare:
+$ gti build --no-cache
+? 65
+stderr: error[GTI-S2017]

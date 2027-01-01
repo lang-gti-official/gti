@@ -1,0 +1,24 @@
+// #1301: Without a destructor nothing changes the owner.
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+};
+View<a> first<lifetime a>(mut std::vector<int>&<a> data) {
+  Growing<_> growing{data};
+  View<_> view = View<_>(growing.values[0u64]);
+  return view;
+}
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(0);
+  View<_> view = first(values);
+  return view.get();
+}

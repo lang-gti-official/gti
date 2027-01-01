@@ -1,0 +1,25 @@
+// A joined descriptor retains its owner through the subview's readonly call.
+//@ run-pass
+import std.string;
+import std.string_view;
+int inspect(std::string_view& value) { return value == "he" || value == "wo" ? 0 : 1; }
+int pair(int prefix, std::string_view& a, std::string_view& b) {
+  return prefix + inspect(a) + inspect(b);
+}
+std::string_view relay(std::string_view value) { return value; }
+int selected(bool choose, bool nested) {
+  mut std::string owner{"hello"};
+  std::string other{"world"};
+  mut int result = inspect((choose ? owner.view() : "world").substr(0, 2));
+  result += inspect((choose ? "hello" : other.view()).substr(0, 2));
+  result += inspect((nested ? (choose ? owner.view() : "world") : other.view()).substr(0, 2));
+  result += inspect(relay((choose ? owner.view() : "world").substr(0, 2)));
+  result += pair(0, (choose ? owner.view() : "world").substr(0, 2),
+                    (choose ? "hello" : other.view()).substr(0, 2));
+  owner.clear();
+  return result;
+}
+int main() {
+  return selected(true, true) + selected(false, true) +
+         selected(true, false) + selected(false, false);
+}

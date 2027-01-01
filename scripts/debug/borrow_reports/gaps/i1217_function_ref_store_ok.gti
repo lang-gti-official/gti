@@ -1,0 +1,23 @@
+// #1217: The owner is unchanged while the lists are used.
+import std.functional;
+import std.utility;
+import std.vector;
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(0);
+  mut std::vector<Plain> inner{};
+  inner.push_back(Plain(owner[0u64]));
+  mut std::vector<std::vector<Plain>> outer{};
+  auto store = [](mut std::vector<std::vector<Plain>>& out, std::vector<Plain> in) -> void {
+    out.push_back(std::move(in));
+  };
+  std::function_ref<void(mut std::vector<std::vector<Plain>>&, std::vector<Plain>)> call{store};
+  call(outer, std::move(inner));
+  return outer[0u64][0u64].get();
+}

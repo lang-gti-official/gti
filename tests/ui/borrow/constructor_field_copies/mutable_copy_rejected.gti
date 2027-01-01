@@ -1,0 +1,17 @@
+// Copying a field does not duplicate mutable-reference access.
+//@ check-fail
+class View<lifetime a> {
+public:
+  mut int&<a> value;
+  View(mut int&<a> x) : value(x) {}
+};
+class C<lifetime a> {
+public:
+  mut View<a> item;
+  C(mut int&<a> x) : item(View<a>(x)) {
+    mut View<a> copy=this.item;  //~ ERROR GTI-S2003
+    this.item.value=7;
+    copy.value=9;
+  }
+};
+int main() { mut int x=3; C<_> c{x}; return x; }

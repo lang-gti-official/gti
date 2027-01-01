@@ -95,6 +95,7 @@ NativeStackPolicy setNativeStackPolicyForTesting(NativeStackPolicy policy);
 // Format JSON using LLVM's compile-time profiler.
 void beginTimeTrace(std::string_view toolName);
 [[nodiscard]] bool endTimeTrace(const std::string &path);
+void discardTimeTrace();
 [[nodiscard]] bool timeTraceAvailable();
 
 // One named region in the compile-time profile. Scopes nest naturally and

@@ -1,0 +1,32 @@
+// A mut method called through a stored mut reference needs mut on its holder.
+//@ analyze-pass
+struct Counter {
+  mut int count = 0;
+  Counter() = default;
+  void bump() mut { this.count += 1; }
+  int get() { return this.count; }
+  mut int& slot() mut { return this.count; }
+  void operator()(int step) mut { this.count += step; }
+};
+struct Holder<lifetime a> {
+  mut Counter&<a> counter;
+  Holder(mut Counter&<a> counter) : counter(counter) {}
+};
+struct Number<lifetime a> {
+  mut int&<a> value;
+  Number(mut int&<a> value) : value(value) {}
+};
+void method(mut Counter& counter) {
+  mut Holder holder{counter};
+  holder.counter.bump();
+}
+void call(mut Counter& counter) {
+  mut Holder holder{counter};
+  holder.counter(2);
+}
+int main() {
+  mut Counter counter{};
+  method(counter);
+  call(counter);
+  return 0;
+}

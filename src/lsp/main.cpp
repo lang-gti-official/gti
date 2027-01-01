@@ -1,4 +1,4 @@
-#include "../driver/native_macro.h"
+#include "../driver/procedural_worker.h"
 #include "gti/driver/compilation.h"
 #include "gti/driver/project_facts.h"
 #include "gti/format_config.h"
@@ -7,9 +7,11 @@
 #include "gti/language_queries.h"
 #include "gti/lexer.h"
 #include "gti/module_name.h"
+#include "gti/region_check.h"
 #include "gti/standard_library.h"
 #include "gti/support.h"
 #include "gti/token.h"
+#include "gti/token_classification.h"
 
 #include "analysis_budget.h"
 #include "frontend_snapshot_state.h"
@@ -1178,126 +1180,31 @@ JsonValue codeActionJson(const CodeActionCandidate &candidate,
 }
 
 std::optional<SemanticClassification>
-basicSemanticType(const std::vector<lang::Token> &tokens, std::size_t index) {
-  using enum lang::TokenKind;
-  const lang::Token &token = tokens[index];
-
-  // Tree-sitter has more precise captures for these syntax-owned tokens than
-  // the LSP semantic-token vocabulary. Emitting them would override captures
-  // such as @keyword.directive.define, @function.macro, @boolean,
-  // @constant.builtin, and @variable.builtin.
-  if (token.kind == TRUE || token.kind == FALSE || token.kind == NULLPTR ||
-      token.kind == THIS || token.kind == HASH_DEFINE) {
+basicSemanticType(const lang::Token &token,
+                  std::optional<lang::LexicalTokenClass> lexical) {
+  // Tree-sitter has a more precise capture (@keyword.directive.define) than
+  // the LSP semantic-token vocabulary.
+  if (!lexical || token.kind == lang::TokenKind::HASH_DEFINE)
     return std::nullopt;
-  }
-  if (lang::isDirectiveToken(token.kind)) {
-    return SemanticClassification{Macro, 0};
-  }
-  // `inline` remains a reserved word outside a declaration attribute. Recognize
-  // its attribute context before keyword coloring, including comma lists.
-  if (token.lexeme == "inline" || token.lexeme == "cold" ||
-      token.lexeme == "noinline") {
-    std::size_t begin = index;
-    while (begin > 0 && (tokens[begin - 1].kind == IDENTIFIER ||
-                         tokens[begin - 1].kind == COMMA ||
-                         (tokens[begin - 1].kind == CPP_RESERVED &&
-                          tokens[begin - 1].lexeme == "inline")))
-      --begin;
-    if (begin >= 2 && tokens[begin - 2].kind == LEFT_BRACKET &&
-        tokens[begin - 1].kind == LEFT_BRACKET)
-      return SemanticClassification{Decorator, 0};
-  }
-  if (lang::isKeywordToken(token.kind)) {
+  switch (*lexical) {
+  case lang::LexicalTokenClass::Keyword:
     return SemanticClassification{Keyword, 0};
-  }
-  if (lang::isTypeKeywordToken(token.kind)) {
+  case lang::LexicalTokenClass::BuiltinValue:
+    // Leave @boolean, @constant.builtin and @variable.builtin in place.
+    return std::nullopt;
+  case lang::LexicalTokenClass::Type:
     return SemanticClassification{Type, 0};
-  }
-  if (token.kind == STRING_LITERAL || token.kind == CHARACTER_LITERAL) {
+  case lang::LexicalTokenClass::String:
     return SemanticClassification{String, 0};
-  }
-  if (token.kind == INT_LITERAL || token.kind == FLOAT_LITERAL) {
+  case lang::LexicalTokenClass::Number:
     return SemanticClassification{Number, 0};
-  }
-  if (lang::isOperatorToken(token.kind)) {
+  case lang::LexicalTokenClass::Operator:
     return SemanticClassification{Operator, 0};
-  }
-  if (token.kind != IDENTIFIER) {
-    return std::nullopt;
-  }
-
-  // `implicit` is a modifier only before a constructor's name or constant
-  // specifier, or before a conversion operator: `operator` and its target type,
-  // possibly after `virtual`.
-  const auto conversionOperatorAt = [&](std::size_t at) {
-    return at + 1 < tokens.size() && tokens[at].kind == OPERATOR &&
-           (tokens[at + 1].kind == IDENTIFIER ||
-            lang::isTypeKeywordToken(tokens[at + 1].kind));
-  };
-  if (token.lexeme == "implicit" && index + 2 < tokens.size() &&
-      (tokens[index + 1].kind == CONSTEXPR ||
-       tokens[index + 1].kind == CONSTEVAL || conversionOperatorAt(index + 1) ||
-       (tokens[index + 1].kind == VIRTUAL && conversionOperatorAt(index + 2)) ||
-       (tokens[index + 1].kind == IDENTIFIER &&
-        (tokens[index + 2].kind == LEFT_PAREN ||
-         tokens[index + 2].kind == LESS)))) {
-    return SemanticClassification{Keyword, 0};
-  }
-
-  if (token.lexeme == "discard" && index >= 2 && index + 2 < tokens.size() &&
-      tokens[index - 2].kind == LEFT_BRACKET &&
-      tokens[index - 1].kind == LEFT_BRACKET &&
-      tokens[index + 1].kind == RIGHT_BRACKET &&
-      tokens[index + 2].kind == RIGHT_BRACKET) {
+  case lang::LexicalTokenClass::Directive:
+    return SemanticClassification{Macro, 0};
+  case lang::LexicalTokenClass::Attribute:
     return SemanticClassification{Decorator, 0};
-  }
-
-  if (token.lexeme == "c_array" && index >= 2 && index + 5 < tokens.size() &&
-      tokens[index - 2].kind == LEFT_BRACKET &&
-      tokens[index - 1].kind == LEFT_BRACKET &&
-      tokens[index + 1].kind == LEFT_PAREN &&
-      tokens[index + 2].kind == IDENTIFIER &&
-      tokens[index + 3].kind == RIGHT_PAREN &&
-      tokens[index + 4].kind == RIGHT_BRACKET &&
-      tokens[index + 5].kind == RIGHT_BRACKET) {
-    return SemanticClassification{Decorator, 0};
-  }
-
-  if (token.lexeme == "link_name" && index >= 2 && index + 5 < tokens.size() &&
-      tokens[index - 2].kind == LEFT_BRACKET &&
-      tokens[index - 1].kind == LEFT_BRACKET &&
-      tokens[index + 1].kind == LEFT_PAREN &&
-      tokens[index + 2].kind == STRING_LITERAL &&
-      tokens[index + 3].kind == RIGHT_PAREN &&
-      tokens[index + 4].kind == RIGHT_BRACKET &&
-      tokens[index + 5].kind == RIGHT_BRACKET) {
-    return SemanticClassification{Decorator, 0};
-  }
-
-  std::size_t attributeBegin = index;
-  while (attributeBegin > 0 && (tokens[attributeBegin - 1].kind == IDENTIFIER ||
-                                tokens[attributeBegin - 1].kind == COMMA)) {
-    --attributeBegin;
-  }
-  std::size_t attributeEnd = index + 1;
-  while (attributeEnd < tokens.size() &&
-         (tokens[attributeEnd].kind == IDENTIFIER ||
-          tokens[attributeEnd].kind == COMMA)) {
-    ++attributeEnd;
-  }
-  if (attributeBegin >= 2 && attributeEnd + 2 < tokens.size() &&
-      tokens[attributeBegin - 2].kind == LEFT_BRACKET &&
-      tokens[attributeBegin - 1].kind == LEFT_BRACKET &&
-      tokens[attributeEnd].kind == RIGHT_BRACKET &&
-      tokens[attributeEnd + 1].kind == RIGHT_BRACKET &&
-      (tokens[attributeEnd + 2].kind == CLASS ||
-       tokens[attributeEnd + 2].kind == STRUCT ||
-       tokens[attributeEnd + 2].kind == INTERFACE ||
-       tokens[attributeEnd + 2].kind == UNION)) {
-    return SemanticClassification{Decorator, 0};
-  }
-
-  if (token.lexeme == "target") {
+  case lang::LexicalTokenClass::Target:
     return SemanticClassification{Variable, Readonly};
   }
   return std::nullopt;
@@ -1351,48 +1258,8 @@ void collectCommentTokens(std::string_view source,
                           std::vector<SemanticToken> &result,
                           std::string_view original) {
   SemanticTokenWriter writer(original, result);
-  for (std::size_t index = 0; index < source.size();) {
-    if (source[index] == 'R' && index + 1 < source.size() &&
-        source[index + 1] == '"' &&
-        (index == 0 ||
-         !(std::isalnum(static_cast<unsigned char>(source[index - 1])) != 0 ||
-           source[index - 1] == '_'))) {
-      // A raw string may hold quotes and `//` without ending.
-      index = lang::scanRawStringLiteral(source, index).end;
-      continue;
-    }
-    if (source[index] == '"' || source[index] == '\'') {
-      const char delimiter = source[index];
-      for (++index; index < source.size();) {
-        if (source[index] == '\\' && index + 1 < source.size()) {
-          index += 2;
-        } else if (source[index++] == delimiter) {
-          break;
-        }
-      }
-      continue;
-    }
-    if (source[index] != '/' || index + 1 >= source.size()) {
-      ++index;
-      continue;
-    }
-
-    if (source[index + 1] == '/') {
-      const std::size_t start = index;
-      const std::size_t newline = source.find('\n', start);
-      index = newline == std::string_view::npos ? source.size() : newline;
-      writer.append(start, index, {Comment, 0});
-      continue;
-    }
-    if (source[index + 1] == '*') {
-      const std::size_t start = index;
-      const std::size_t close = source.find("*/", start + 2);
-      index = close == std::string_view::npos ? source.size() : close + 2;
-      writer.append(start, index, {Comment, 0});
-      continue;
-    }
-    ++index;
-  }
+  for (const auto &[start, end] : lang::commentRanges(source))
+    writer.append(start, end, {Comment, 0});
 }
 
 SemanticClassification classificationForSymbol(const lang::SymbolRecord &symbol,
@@ -1587,9 +1454,11 @@ collectSemanticTokens(std::string_view source,
   }
   const std::vector<std::optional<lang::ConfigurationTokenKind>>
       configurationRoles = configurationTokenRoles(tokens, unit);
+  const auto lexicalClasses = lang::classifyTokens(tokens);
   classifications.reserve(tokens.size());
   for (std::size_t index = 0; index < tokens.size(); ++index) {
-    classifications.push_back(basicSemanticType(tokens, index));
+    classifications.push_back(
+        basicSemanticType(tokens[index], lexicalClasses[index]));
   }
   if (snapshot != nullptr && sourceUnit != 0) {
     for (std::size_t index = 0; index < tokens.size(); ++index) {
@@ -2276,6 +2145,7 @@ public:
     if (stopAuditWorker()) {
       std::exit(code);
     }
+    lang::driver::worker::endWorkers();
     std::cout.flush();
     std::cerr.flush();
     std::_Exit(code);
@@ -2492,6 +2362,25 @@ private:
     frontendSnapshots.invalidate(canonicalPath);
   }
 
+  static bool holdsText(const std::filesystem::path &path,
+                        std::string_view text) {
+    std::ifstream file(path, std::ios::binary);
+    return file &&
+           std::string(std::istreambuf_iterator<char>(file), {}) == text;
+  }
+
+  // Macros built from text that is not on disk are not saved: each pause while
+  // someone types in a macro would leave tens of megabytes nothing reads
+  // again, and push out what `gti` and later sessions do use. Completion,
+  // preamble and audit work all run macros, so one switch covers them.
+  void noteSavedLocked(const std::string &uri, bool saved) {
+    if (saved)
+      unsavedDocuments.erase(uri);
+    else
+      unsavedDocuments.insert(uri);
+    lang::driver::worker::allowSaving(unsavedDocuments.empty());
+  }
+
   void didOpen(const JsonValue *params) {
     const JsonValue *document = member(params, "textDocument");
     const std::string clientUri = stringMember(document, "uri");
@@ -2502,9 +2391,13 @@ private:
     const auto openedPath = filePathFromUri(uri);
     const auto savedHeader =
         openedPath ? savedModuleHeaderDigest(*openedPath) : std::nullopt;
+    const bool saved =
+        openedPath && holdsText(*openedPath, stringMember(document, "text"));
     std::vector<AnalysisRequest> requests;
     {
       const std::lock_guard lock(stateMutex);
+      if (openedPath)
+        noteSavedLocked(uri, saved);
       clientUris[uri] = clientUri;
       openClientUris[uri].insert(clientUri);
       const bool alreadyOpen = documents.contains(uri);
@@ -2641,6 +2534,7 @@ private:
         documents[uri] = source;
         if (const std::optional<std::filesystem::path> path =
                 filePathFromUri(uri)) {
+          noteSavedLocked(uri, false);
           const std::string canonical = canonicalPath(*path).string();
           invalidateFrontendSourceLocked(canonical, true);
         }
@@ -2682,6 +2576,7 @@ private:
     std::vector<AnalysisRequest> requests;
     {
       const std::lock_guard lock(stateMutex);
+      noteSavedLocked(uri, true);
       if (const auto pending = pendingAudits.find(uri);
           pending != pendingAudits.end()) {
         pending->second.readyAt = SteadyClock::now();
@@ -2726,6 +2621,7 @@ private:
     std::vector<AnalysisRequest> requests;
     {
       const std::lock_guard lock(stateMutex);
+      noteSavedLocked(uri, true);
       std::unordered_set<std::string> affected{uri};
       if (const auto found = diagnosticsByRoot.find(uri);
           found != diagnosticsByRoot.end()) {
@@ -4117,6 +4013,10 @@ private:
       if (frontend.mirValid && !hasNonHint)
         result.remainingCompleteMirEdits = completeMirWindow;
     }
+    lang::printRegionCheck(
+        frontendOptions, [&](const lang::FrontendOptions &checked) {
+          return analyzeSource(*filePath, request, project, checked);
+        });
     result.frontendElapsedMicroseconds = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(
             SteadyClock::now() - frontendStart)
@@ -5408,6 +5308,8 @@ private:
   // locks belong between these steps, outside that frame.
   template <class Work> static GuardedAnalysis isolatedStep(Work work) {
     GuardedAnalysis result;
+    // A signal may skip the inner frontend's request accounting guard.
+    const lang::WorkContextScope workContext(lang::WorkContext{});
     const bool completed = lang::runGuarded([&] {
       try {
         result.analysis = std::make_unique<DocumentAnalysis>(work());
@@ -5442,6 +5344,8 @@ private:
     // only scheduling and publication. As with primary analysis, no shared
     // server state is touched inside crash recovery.
     std::unique_ptr<lang::IncludeSuggestionResult> advice;
+    // A signal may skip the inner frontend's request accounting guard.
+    const lang::WorkContextScope workContext(lang::WorkContext{});
     const bool completed = lang::runGuarded([&] {
       try {
         advice = std::make_unique<lang::IncludeSuggestionResult>(
@@ -6572,10 +6476,45 @@ private:
     if (!frontendTracePath) {
       return;
     }
+    const auto programWork = [&](lang::WorkCategory category) {
+      using lang::WorkKind;
+      const auto &counts = metrics.programWork[category];
+      const auto count = [&](WorkKind field) {
+        return static_cast<std::int64_t>(counts[field]);
+      };
+      JsonObject work{{"analysed", count(WorkKind::SemanticFunctionBody)},
+                      {"generic", count(WorkKind::SemanticFunctionInstance)},
+                      {"hir", count(WorkKind::HirFunction)},
+                      {"mir", count(WorkKind::MirBody)},
+                      {"passes", count(WorkKind::MirProgramRound)},
+                      {"checked", count(WorkKind::MirBodyVerification)}};
+      if (category != lang::WorkCategory::Application) {
+        work["attempts"] = count(WorkKind::PreparationAttempt);
+        work["prepared"] = count(WorkKind::Prepared);
+        work["executions"] = count(WorkKind::Execution);
+        work["replays"] = count(WorkKind::Replay);
+        work["prepareUs"] = count(WorkKind::PrepareNanoseconds) / 1000;
+        work["executeUs"] = count(WorkKind::ExecuteNanoseconds) / 1000;
+        work["replayUs"] = count(WorkKind::ReplayNanoseconds) / 1000;
+      }
+      if (category == lang::WorkCategory::Macro) {
+        work["memoryHits"] = count(WorkKind::MemoryHits);
+        work["proofHits"] = count(WorkKind::ProofHits);
+        work["proofUs"] = count(WorkKind::ProofNanoseconds) / 1000;
+        work["plans"] = count(WorkKind::NativePlans);
+        work["planUs"] = count(WorkKind::PlanNanoseconds) / 1000;
+        work["images"] = count(WorkKind::NativeImages);
+        work["imageUs"] = count(WorkKind::ImageNanoseconds) / 1000;
+      }
+      return work;
+    };
     JsonObject record{
         {"schema", 1},
         {"kind", std::string(kind)},
         {"uri", std::string(uri)},
+        {"macroWork", programWork(lang::WorkCategory::Macro)},
+        {"constantWork", programWork(lang::WorkCategory::Constant)},
+        {"applicationWork", programWork(lang::WorkCategory::Application)},
         {"generation", static_cast<std::int64_t>(generation)},
         {"elapsedMicroseconds", static_cast<std::int64_t>(elapsedMicroseconds)},
         // Monotonic time since server start, so concurrent work can be
@@ -6972,6 +6911,8 @@ private:
   std::unordered_map<std::string, ActiveCompletionRequest>
       activeCompletionRequests;
   std::unordered_set<std::string> canceledRequests;
+  // Open files whose text is not what is on disk; see noteSavedLocked.
+  std::unordered_set<std::string> unsavedDocuments;
   lang::lsp::AnalysisBudget analysisBudget;
   std::unordered_set<std::string> backgroundAnalyses;
   // Documents whose analysis is running on a pool worker.
@@ -7027,8 +6968,14 @@ private:
 } // namespace
 
 int main(int argc, char *argv[]) {
-  lang::configureNativeMacros();
+  // A macro worker is this executable started again, so this comes first.
+  if (auto status = lang::driver::worker::configure(argc, argv))
+    return *status;
   lang::installCrashHandlers(argc > 0 ? argv[0] : "gti_lsp");
+  if (const auto wrong = lang::settleRegionCheckSetting()) {
+    std::cerr << "gti_lsp: " << *wrong << '\n';
+    return 64;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--version") {
     std::cout << "gti_lsp " << GTI_VERSION << '\n';
     return 0;

@@ -1,0 +1,18 @@
+// An element's reference field supplies what an argument stores in a region,
+// and the element's own storage is the argument's referent. Kept apart from
+// coerced_storage_accepted.gti, which also runs as a package: the LLVM backend
+// does not yet export these definitions (see the PR's remaining issues).
+//@ check-pass
+import std.vector;
+struct Box2<lifetime a> {
+  int&<a> target;
+  mut int own = 9;
+  Box2(int&<a> t) : target(t) {}
+};
+// Calls through a vector of carriers belong to the multi-region result tests.
+int&<a> element_target<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].target; }
+int& element_own<lifetime a>(std::vector<Box2<a>>& v) { return v[0u64].own; }
+int&<b> element_own_in<lifetime a, lifetime b>(std::vector<Box2<a>>&<b> v) {
+  return v[0u64].own;
+}
+int main() { return 0; }

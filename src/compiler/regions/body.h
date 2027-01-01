@@ -1,0 +1,94 @@
+#pragma once
+
+// Turns one MIR body into the plain borrow-check problem (RFC 0021 LC-3).
+//
+// Every flow of a value becomes subset constraints between the slots of its
+// source and destination, stated by one exhaustive switch over instruction
+// kinds. Conclusions of the older borrow analysis that MIR also carries (loan
+// dependencies, return borrow origins, declared stores, EndBorrow) are not
+// read. Anything the switch cannot state is reported as unsupported.
+
+#include "types.h"
+#include "written.h"
+
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace lang::regions {
+
+// Inferred relations per declaration instance, by body address.
+using InferredTable =
+    std::map<std::pair<MirBodyKind, std::size_t>, InferredRelations>;
+
+// What a body without a known callee lacks. A need of that callee can only add
+// errors to it, or relations that its own callers must provide.
+inline constexpr std::string_view missingCalleeBody =
+    "a call of a function without a body here";
+
+// A function, constructor or closure by the number of its instance.
+using CalleeKey = std::pair<MirBodyKind, std::size_t>;
+
+struct FlowOrigin {
+  MirInstructionId instruction = 0;
+  std::string_view what;
+};
+
+// Whether MIR has to run this initializer of a constructor by an instruction.
+// Only a field that is left to its default has none.
+[[nodiscard]] inline bool
+needsInstruction(const MirConstructorInitializer &initializer) {
+  return initializer.kind == ConstructorInitializerTargetKind::Base ||
+         !initializer.generatedDefault || !initializer.arguments.empty();
+}
+
+struct GeneratedBody {
+  Problem problem;
+  // Parallel to the problem's flows, loans and accesses.
+  std::vector<FlowOrigin> flows;
+  // Both directions of a fixed receiver/argument tie, by exact flow.
+  // These are ordinary constraints, never optional in a successful proof.
+  std::vector<std::pair<FlowIndex, CalleeKey>> invocationTies;
+  std::vector<MirInstructionId> loans;
+  // The names of the `thread_local` variables among the loans.
+  std::map<LoanIndex, std::string> threadLocals;
+  std::vector<FlowOrigin> accesses;
+  std::map<std::string, std::size_t> unsupported;
+  // All that a called function without its body could need, by function.
+  InferredTable missingNeeds;
+  // The functions it calls or converts whose needs were not known. A function
+  // that is judged and needs nothing is among them.
+  std::set<CalleeKey> withoutNeeds;
+  // The body's own signature: a caller lifetime for each position.
+  const SignatureShape *signature = nullptr;
+  // Position of each caller lifetime that has one.
+  std::map<Region, std::size_t> positionOf;
+  // The result's copies of `static`: what `return` needs is no store.
+  std::set<Region> staticResults;
+  // The slot of the result that each of its copies stands for.
+  std::map<Region, std::size_t> resultSlots;
+  // LC-5: whether the elements that this `operator*() mut` of a cursor returns
+  // are made from what the cursor refers to, and never from the cursor itself.
+  bool lends = false;
+  // The one relation that the cursor's attribute then excuses: the element has
+  // a written lifetime that the `mut` reference to the cursor doesn't outlive.
+  std::optional<std::pair<Region, Region>> excused;
+  // The signature's position that each lifetime of a call stands for.
+  std::map<Region, std::size_t> callPositions;
+  // The slot of a call's result that a lifetime of this body receives there.
+  std::map<std::pair<MirInstructionId, Region>, std::size_t> receivedSlots;
+};
+
+// Where control can go after a block; 0 is nowhere.
+[[nodiscard]] std::vector<MirBlockId>
+successors(const MirTerminator &terminator);
+
+[[nodiscard]] GeneratedBody
+generateBody(const HirProgram &hir, const MirProgram &program, TypeTable &types,
+             MirBodyAddress address, const InferredTable &inferred,
+             const std::set<CalleeKey> &lending, const HirBody *source,
+             const BodyWrites &writes);
+
+} // namespace lang::regions

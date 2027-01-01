@@ -1,0 +1,14 @@
+// An operator: the argument stays borrowed while the text is used.
+import std.string;
+class Book {
+public:
+  Book() {}
+  std::string_view<a> operator()<lifetime a>(std::string_view<a> text) { return text; }
+};
+int main() {
+  mut std::string text{"cd"};
+  Book book{};
+  std::string_view kept = book(text.view());
+  text.append("x");  //~ ERROR GTI-S2017
+  return int(kept.size()) - 2;
+}

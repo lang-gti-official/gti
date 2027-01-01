@@ -1,18 +1,14 @@
-// Imported global owners initialize once and outlive their importing roots.
+// Imported global owners are initialized once and never destroyed.
 //@ run-pass
 //@ stdout: 1
 //@ stdout: 2
 //@ stdout: 3
 //@ stdout: 4
-//@ stdout: 4
-//@ stdout: 3
-//@ stdout: 2
-//@ stdout: 1
 // --- main.gti
 import "shared.gti";
 import "left.gti";
 import "right.gti";
-Marker main_root{4};
+Marker main_root{4}; //~ WARN GTI-S2143 never destroyed
 int main() { return 0; }
 // --- shared.gti
 export module storage_shared;
@@ -22,12 +18,12 @@ public:
   Marker(int value) : value(value) { std::println(value); }
   ~Marker() { std::println(value); }
 };
-Marker shared_root{1};
+Marker shared_root{1}; //~ WARN GTI-S2143 never destroyed
 // --- left.gti
 export module storage_left;
 import "shared.gti";
-Marker left_root{2};
+Marker left_root{2}; //~ WARN GTI-S2143 never destroyed
 // --- right.gti
 export module storage_right;
 import "shared.gti";
-Marker right_root{3};
+Marker right_root{3}; //~ WARN GTI-S2143 never destroyed

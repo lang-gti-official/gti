@@ -1,0 +1,31 @@
+import scale;
+import std.memory;
+import std.string_view;
+interface Slot { int kind(); };
+struct Plain : public Slot {
+  Plain() = default;
+  int kind() override { return 1; }
+};
+interface Inner { int id(); };
+struct InnerPlain : public Inner {
+  std::string_view text = "x";
+  InnerPlain() = default;
+  int id() override { return 2; }
+};
+struct Outer : public Slot {
+  mut std::shared_ptr<Inner> nested{};
+  Outer() = default;
+  int kind() override { return 3; }
+};
+// Only diagnostic analysis sees the concrete Inner implementation.
+int make_outer() {
+  mut Outer outer{};
+  outer.nested = std::upcast_shared<Inner, InnerPlain>(std::make_shared<InnerPlain>());
+  return outer.kind();
+}
+int helper(int value) { return value + 1; }
+int main() {
+  Plain plain{};
+  Outer outer{};
+  return plain.kind() + outer.kind() + helper(0) + scale::twice(1);
+}

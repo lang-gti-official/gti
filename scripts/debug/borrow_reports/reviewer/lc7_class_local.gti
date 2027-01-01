@@ -1,0 +1,13 @@
+// RULE: LC-7
+// EXPECT: reject
+// PAIR: lc7_class_param_ok
+// WHY: a local is not an input
+import std.vector;
+class Ref {
+  int& r;
+public:
+  Ref(int& x) : r(x) {}
+  int get() { return this.r; }
+};
+void bad(mut std::vector<Ref>& list) { int local = 1; list.push_back(Ref(local)); }
+int main() { return 0; }

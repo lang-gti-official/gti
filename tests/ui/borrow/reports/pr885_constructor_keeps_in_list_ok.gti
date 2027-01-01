@@ -1,0 +1,19 @@
+// PR #885: The owner is unchanged while the object is used.
+//@ check-pass
+import std.utility;
+import std.vector;
+class View {
+public:
+  int& value;
+  View(int& value) : value(value) {}
+};
+class Shelf {
+public:
+  mut std::vector<View> list{};
+  Shelf(View first) { this.list.push_back(first); }
+};
+int main() {
+  int owner = 0;
+  Shelf shelf{View(owner)};
+  return shelf.list[0u64].value;
+}

@@ -967,6 +967,47 @@ bool isPayloadFieldMove(const MirInstruction &stage) {
          !source.value && !source.literal;
 }
 
+bool publishesHierarchyTemporary(const MirBody &body,
+                                 const MirInstruction &stage) {
+  if (stage.kind != MirInstructionKind::Initialize || !stage.destination ||
+      stage.operands.size() != 1 || stage.lifecycle.size() != 1 ||
+      stage.operation != MirOperation::None || stage.constructorInitializer ||
+      stage.replacementCleanup || stage.receiver || stage.loan || stage.result)
+    return false;
+  const auto &input = stage.operands.front();
+  const auto &event = stage.lifecycle.front();
+  if (input.kind != MirOperandKind::Value ||
+      input.type.kind != SemanticType::Class ||
+      event.kind != MirLifecycleEventKind::Reparent || event.conditional ||
+      event.failureCleanup || body.usesOf(input.value).size() != 1)
+    return false;
+  const auto *from = body.findDropObligation(event.source);
+  const auto *to = body.findDropObligation(event.target);
+  if (!from || !to || from->kind != MirDropObligationKind::Value ||
+      to->kind != MirDropObligationKind::Binding ||
+      to->place != *stage.destination || to->initiallyActive ||
+      from->initiallyActive || from->dropType != to->dropType ||
+      from->dropType.type != input.type)
+    return false;
+  const auto *local = body.findPlace(to->place);
+  const auto *slot = body.findPlace(from->place);
+  if (!local || local->root != MirPlaceRootKind::Binding || !local->binding ||
+      local->binding != to->binding || local->initiallyAvailable ||
+      local->capture || local->foreignStorage || !local->projections.empty() ||
+      local->type != input.type || !slot ||
+      slot->root != MirPlaceRootKind::Temporary || slot->type != input.type ||
+      slot->capture || slot->foreignStorage || !slot->projections.empty())
+    return false;
+  // Match the value actually materialized in the hidden slot, not a
+  // borrowed base view or a later read of an unrelated temporary.
+  const auto result = findMirTemporaryMaterialization(body, *slot, from->value);
+  return result && result.value->id == input.value &&
+         result.producer->kind == MirInstructionKind::Move &&
+         result.producer->operands.size() == 1 &&
+         result.producer->operands.front().kind == MirOperandKind::Move &&
+         result.producer->operands.front().place == slot->id;
+}
+
 bool isFreshHierarchyTransferProducer(const MirInstruction &stage) {
   if (isPayloadFieldMove(stage))
     return true;
@@ -1351,6 +1392,14 @@ public:
             // generated relocation; the spawn takes over its obligation.
             result.publication = &stage;
             result.publishes = FreshHierarchyPublication::Task;
+          } else if (result.kind == ConstructorKind::Move && index == 2 &&
+                     mir_detail::objectInitializeOwned(program, stage) &&
+                     stage.parameterTypes[2] == owner.type) {
+            // The moved object waits in its own value storage until the
+            // initialization relocates it to the address its new owner
+            // supplies; the initialization takes over its obligation.
+            result.publication = &stage;
+            result.publishes = FreshHierarchyPublication::ObjectConstruction;
           } else if (result.kind == ConstructorKind::Move &&
                      stage.kind == MirInstructionKind::Call &&
                      stage.intrinsic == IntrinsicKind::RestoringExchange &&
@@ -1563,6 +1612,12 @@ public:
             !handedObligation(result.valueDrop, result.publication))
           unsupported("LLVM thread task transfer must hand its value "
                       "obligation to the spawn");
+      } else if (result.publishes ==
+                 FreshHierarchyPublication::ObjectConstruction) {
+        if (result.valueDrop &&
+            !handedObligation(result.valueDrop, result.publication))
+          unsupported("LLVM owned initialization must take over its value "
+                      "obligation");
       } else if (result.publishes == FreshHierarchyPublication::Exchange) {
         if (result.valueDrop &&
             !handedObligation(result.valueDrop, result.publication))
@@ -1937,6 +1992,11 @@ private:
             task = true;
           // Object construction takes the moved value's cleanup and
           // relocates it from its own temporary into the supplied address.
+          else if (type.kind == SemanticType::Enum && !extraction &&
+                   index == 2 &&
+                   mir_detail::objectInitializeOwned(program, stage) &&
+                   stage.parameterTypes[2] == type)
+            construct = true;
           else if (type.kind == SemanticType::Enum && !extraction &&
                    stage.kind == MirInstructionKind::Call &&
                    stage.intrinsic == IntrinsicKind::ObjectConstruct &&

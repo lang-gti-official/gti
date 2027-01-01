@@ -1,0 +1,16 @@
+// A concept test takes as many lifetime names as the concept declares.
+concept Counted<T> { int count(T source); };
+concept Within<T, lifetime a> { int use(int&<a> value); };
+class Bag { public: Bag() {} };
+for concept Counted<Bag> { int count(Bag source) { return 1; } };
+for<lifetime a> concept Within<Bag, a> { int use(int&<a> value) { return value; } };
+int among<T>(T value) {
+  if constexpr (Counted<T, static>)  //~ ERROR GTI-S2049 has no lifetime parameter for 'static'
+    return 1;
+  return 0;
+}
+int main() {
+  bool counted = Counted<Bag, static>;  //~ ERROR GTI-S2049 has no lifetime parameter for 'static'
+  bool within = Within<Bag, static, static>;  //~ ERROR GTI-S2049 has no lifetime parameter for 'static'
+  return counted ? 0 : 1;
+}

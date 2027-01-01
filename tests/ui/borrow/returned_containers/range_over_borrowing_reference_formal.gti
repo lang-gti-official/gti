@@ -1,0 +1,56 @@
+// A loop over a reference parameter whose elements borrow can copy them into a returned container or return the parameter itself.
+//@ run-pass
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<T> copies<T>(std::vector<T>& source) requires std::vector_element<T> {
+  mut std::vector<T> out{};
+  for (auto& element : source) {
+    out.push_back(element);
+  }
+  return out;
+}
+
+std::vector<T> counted<T>(std::vector<T>& source, int& count) requires std::vector_element<T> {
+  mut std::vector<T> out{};
+  for (auto& element : source) {
+    out.push_back(element);
+  }
+  return out;
+}
+
+std::vector<Plain> by_value(std::vector<Plain>& source) {
+  mut std::vector<Plain> out{};
+  for (Plain element : source) {
+    out.push_back(element);
+  }
+  return out;
+}
+
+std::vector<Plain>& checked(std::vector<Plain>& source) {
+  mut int sum = 0;
+  for (auto& element : source) {
+    sum += element.get();
+  }
+  return source;
+}
+
+int main() {
+  int x = 41;
+  mut std::vector<Plain> source{};
+  source.push_back(Plain(x));
+  std::vector<Plain> first = copies<Plain>(source);
+  mut int count = 1;
+  std::vector<Plain> second = counted(source, count);
+  count = 3;
+  std::vector<Plain> third = by_value(source);
+  std::vector<Plain>& same = checked(source);
+  return first[0u64].get() + second[0u64].get() + third[0u64].get() +
+         same[0u64].get() + count - 167;
+}

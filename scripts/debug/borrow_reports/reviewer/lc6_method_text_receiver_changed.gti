@@ -1,0 +1,13 @@
+// RULE: LC-6
+// EXPECT: reject
+// PAIR: lc6_method_text_receiver_ok
+// WHY: the unwritten text result borrows the receiver, which is changed while the result is used
+import std.string;
+class Book {
+  mut std::string title;
+public:
+  Book() : title("ab") {}
+  std::string_view name(std::string_view hint) { return this.title.view(); }
+  void rename() mut { this.title.append("x"); }
+};
+int main() { mut Book b{}; std::string s = "cd"; std::string_view v = b.name(s.view()); b.rename(); return int(v.size()) - 2; }

@@ -1,0 +1,18 @@
+export module library;
+import std.syntax;
+import std.memory;
+import std.string;
+import std.vector;
+
+class Text { public: mut int z = 7; mut std::string s{}; constexpr Text() {} };
+class Ends { public: mut int a = 1; constexpr Ends(int k) : a(k) {} ~Ends() { this.a = 0; } };
+class Own { public: mut Ends e = Ends(3); mut std::unique_ptr<int> o = std::make_unique<int>(4); constexpr Own() {} };
+constexpr int id(int k) { return k; }
+constexpr bool probe() {
+  mut Own w{}; unsafe { Own* p=&w; p->e=Ends(p->e.a+39); } return w.e.a==42;
+}
+export #macro(proc) std::syntax::expr check(std::syntax::tokens t) {
+  auto origin = std::syntax::location(t,1u64,2u64);
+  if (!(probe())) return std::syntax::fail(origin,"unexpected pointer value");
+  return std::syntax::parse(std::syntax::slice(t,1u64,2u64));
+}

@@ -1,0 +1,7 @@
+// The cases of tests/project/macro_saved_outputs beyond its first: a macro
+// with warnings that reads below the build directory, an error in a macro's
+// helper, the raw pointer audit, a one-file compile before the project build
+// and records left by an earlier build. macro_saved_outputs_project has the
+// rest.
+slow
+$ python3 check.py "$GTI" warned rejected audited direct seeded

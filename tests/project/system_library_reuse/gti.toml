@@ -1,0 +1,7 @@
+manifest-version = 1
+[package]
+name = "system_library_reuse"
+version = "0.1.0"
+[package.native]
+c-sources = ["native/round.c"]
+libraries = ["m"]

@@ -1,0 +1,40 @@
+// A call through the root keeps only the root's suppliers borrowed, so an
+// override cannot return what another parameter lends it (gti#1414).
+import std.string;
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Root {
+public:
+  Root() {}
+  virtual std::string_view<a> text<lifetime a>(std::string&<a> x, std::string& y) {
+    return x.view();
+  }
+  virtual std::string_view elided(std::string& x) { return "none"; }
+  virtual View<a> object<lifetime a>(int&<a> x, int& y) { return View<a>(x); }
+};
+class Other : public Root {
+public:
+  Other() : Root() {}
+  std::string_view<a> text<lifetime a>(std::string& x, std::string&<a> y) override {  //~ ERROR GTI-S2042
+    return y.view();
+  }
+  std::string_view<a> elided<lifetime a>(std::string&<a> x) override {  //~ ERROR GTI-S2042
+    return x.view();
+  }
+  View<a> object<lifetime a>(int& x, int&<a> y) override {  //~ ERROR GTI-S2042
+    return View<a>(y);
+  }
+};
+interface Picker {
+  std::string_view<a> pick<lifetime a>(std::string&<a> x, std::string& y);
+};
+class Wrong : public Picker {
+public:
+  Wrong() {}
+  std::string_view<a> pick<lifetime a>(std::string& x, std::string&<a> y) override {  //~ ERROR GTI-S2042
+    return y.view();
+  }
+};
+int main() { return 0; }

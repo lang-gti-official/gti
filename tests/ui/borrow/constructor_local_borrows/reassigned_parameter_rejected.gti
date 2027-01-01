@@ -1,0 +1,70 @@
+// A by-value view parameter, or a copy of one, that the constructor reassigns
+// no longer holds what its caller passed.
+//@ check-fail
+import std.utility;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Retargeted<lifetime a> {
+public:
+  mut View<a> item;
+  Retargeted(mut View<a> first) : item(first) {
+    int t = 3;
+    first = View<a>(t);
+    this.item = View<a>(first.value);  //~ ERROR GTI-S2045
+  }
+};
+
+// So does a local copy of it that the constructor reassigns.
+class RetargetedCopy<lifetime a> {
+public:
+  mut View<a> item;
+  RetargetedCopy(View<a> first) : item(first) {
+    mut View<a> copy = first;
+    int t = 3;
+    copy = View<a>(t);
+    this.item = View<a>(copy.value);  //~ ERROR GTI-S2045
+  }
+};
+
+// Reassigning the copy on one path is enough.
+class RetargetedOnBranch<lifetime a> {
+public:
+  mut View<a> item;
+  RetargetedOnBranch(View<a> first, bool flag) : item(first) {
+    int t = 3;
+    mut View<a> copy = first;
+    if (flag) {
+      copy = View<a>(t);
+    }
+    this.item = copy;  //~ ERROR GTI-S2045
+  }
+};
+
+// Moving the copy out and binding it again leaves it holding the local.
+class RetargetedAfterMove<lifetime a> {
+public:
+  mut View<a> item;
+  RetargetedAfterMove(View<a> first) : item(first) {
+    int t = 3;
+    mut View<a> copy = first;
+    View<a> moved = std::move(copy);
+    copy = View<a>(t);
+    this.item = copy;  //~ ERROR GTI-S2045
+  }
+};
+
+int main() {
+  int x = 1;
+  Retargeted<_> retargeted{View<_>(x)};
+  RetargetedCopy<_> copy{View<_>(x)};
+  RetargetedOnBranch<_> branch{View<_>(x), true};
+  RetargetedAfterMove<_> moved{View<_>(x)};
+  return retargeted.item.get() + copy.item.get() + branch.item.get() +
+         moved.item.get();
+}

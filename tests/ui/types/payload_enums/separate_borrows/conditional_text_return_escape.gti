@@ -1,0 +1,23 @@
+// Conditionally stored local text still cannot leave in a plain result.
+import std.utility;
+import std.string;
+class Hold {
+public:
+  int& value;
+  mut std::string_view text;
+  Hold(int& value, std::string_view text) : value(value), text(text) {}
+};
+enum Maybe { none, some(Hold value) };
+Hold broken(int& value, bool flag) {
+  std::string owner = std::string("abc");
+  mut auto held = Hold(value, "static");
+  if (flag) {
+    held.text = owner.view();
+  }
+  return held; //~ ERROR GTI-S2017
+}
+int main() {
+  int owner = 2;
+  auto held = broken(owner, true);
+  return 0;
+}

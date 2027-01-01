@@ -77,7 +77,8 @@ MIR_RECEIPT_FIELDS(
     HirFunctionInstance, id, sourceUnit, declaration, source, owner,
     typeArguments, valueArguments, returnType, parameterTypes,
     publishedTextFields,
-    declaredStores, dependentTextReturn, ownerlessTextContractProof, parameterBindings,
+    declaredStores, storedOnlyResultParameters, referenceResultSuppliers, dependentTextReturn,
+    ownerlessTextContractProof, parameterBindings,
     entryKind, entryArgumentAppendTarget, returnBorrowOrigin,
     explicitReturnBorrowOrigin, returnBorrowParameter, returnBorrowAccess,
     returnBorrowParameters, returnBorrowFields, completeReturnBorrow,
@@ -106,7 +107,7 @@ MIR_RECEIPT_FIELDS(HirNativeCallbackAdapter, id, target, type, cThreadCallback)
 MIR_RECEIPT_FIELDS(HirProgramInitializationPlan, unitOrder, steps)
 #define HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS(idOf) \
   id, sourceUnit, kind, role, source, idOf(Symbol, symbol), ownerClass, \
-      requiresActiveCleanup, nativeRetirement, sourceCleanup, binding, \
+      requiresActiveCleanup, binding, \
       initializer, statement, dataConstant
 MIR_LABELED_RECORD(HirProgramInitializationStep, HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS)
 #undef HIR_PROGRAM_INITIALIZATION_STEP_MEMBERS
@@ -195,6 +196,8 @@ MIR_RECEIPT_FIELDS(SemanticBorrowDependencySet, dependencies,
                    possibleAlternatives)
 MIR_RECEIPT_FIELDS(SemanticLoanDependency, place, designatedFields, access,
                    protectsStorage, parent, conditions)
+MIR_RECEIPT_FIELDS(CompiledDeclarationFacts, noAmbientStorage,
+                   relationPositions)
 MIR_RECEIPT_FIELDS(SemanticSourceDependencySeal, source, target, kind,
                    directiveSource, directiveStart, directiveEnd, directiveLine,
                    includeSpelling, includeOccurrence)
@@ -203,7 +206,7 @@ MIR_RECEIPT_FIELDS(SemanticSourceGraphSeal, entry, preludeRoots, units,
 MIR_RECEIPT_FIELDS(SemanticSourceUnitSeal, id, path, declarationStart,
                    declarationCount, standardLibraryName, packageIdentity,
                    packageRelativePath, role, entry, prelude,
-                   compiledScalarInterface, noAmbientStorageDeclarations, moduleName)
+                   compiledScalarInterface, compiledDeclarations, moduleName)
 #define SYMBOL_RECORD_MEMBERS(idOf) \
   idOf(Symbol, id), kind, name, qualifiedName, sourceUnit, expansion, \
       nameSpan, declarationSpan, definitionSpan, type, traits, access, \

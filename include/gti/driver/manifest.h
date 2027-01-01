@@ -275,7 +275,7 @@ struct ProjectProfile {
 struct TransitiveBuildScriptApproval {
   std::string dependency;
   // The direct dependency's exact source, followed by the sorted sources of
-  // every script-owning package reachable through that dependency.
+  // every script-owning package, then their sorted host helper sources.
   std::vector<std::string> resolved;
 
   friend bool operator==(const TransitiveBuildScriptApproval &,

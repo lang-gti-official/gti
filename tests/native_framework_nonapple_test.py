@@ -15,7 +15,7 @@ import tempfile
 
 def main():
     source = pathlib.Path(sys.argv[1]).read_text()
-    function = re.search(r"std::optional<std::string>\nresolveNativeFrameworks\(.*?\n\}",
+    function = re.search(r"std::optional<std::string>\nresolveNativeLinkNames\(.*?\n\}",
                          source, re.DOTALL)
     assert function, "native framework resolver changed; update the branch harness"
     with tempfile.TemporaryDirectory(prefix="gti-nonapple-framework-") as temporary:
@@ -28,8 +28,11 @@ def main():
             + function.group(0) + '\n'
             'int main() {\n'
             '  ExecutableBuildRequest request; NativeLinkIdentityPlan plan;\n'
-            '  if (resolveNativeFrameworks(request, {}, plan)) return 1;\n'
-            '  const auto reason = resolveNativeFrameworks(request, {"Security"}, plan);\n'
+            '  if (resolveNativeLinkNames(request, {}, {}, plan)) return 1;\n'
+            '  const auto library = resolveNativeLinkNames(request, {"m"}, {"Security"}, plan);\n'
+            '  if (library != "native library \'-lm\' does not resolve inside the declared "\n'
+            '                 "native library search directories") return 3;\n'
+            '  const auto reason = resolveNativeLinkNames(request, {}, {"Security"}, plan);\n'
             '  return reason == "name-resolved frameworks require an Apple linker resolution trace" ? 0 : 2;\n'
             '}\n')
         executable = root / "framework"

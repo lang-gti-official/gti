@@ -1,0 +1,38 @@
+// RULE: LC-1/LC-4
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.memory;
+import std.panic;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Slot<std::layout_queryable T> {
+  mut std::uninitialized<T> bytes{};
+  mut bool live = false;
+public:
+  Slot() {}
+  Slot(Slot<T>& other) = delete;
+  Slot(Slot<T>&& other) = delete;
+  void put(T value) mut {
+    if (this.live) { std::panic("occupied"); }
+    unsafe { std::construct_at(this.bytes.data(), value); }
+    this.live = true;
+  }
+  T& get() {
+    if (!this.live) { std::panic("empty"); }
+    unsafe { return std::assume_ref(this.bytes.data(), this.bytes); }
+  }
+  void clear() mut {
+    if (this.live) { this.live = false; unsafe { std::destroy_at(this.bytes.data()); } }
+  }
+  ~Slot() { this.clear(); }
+};
+int main() {
+  int x = 7;
+  mut Slot<View<_>> held{};
+  held.put(View<_>(x));
+  return held.get().get() - 7;
+}

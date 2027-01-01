@@ -1,0 +1,26 @@
+// Text stored in a nested object reaches the payload.
+import std.utility;
+import std.string;
+class Inner {
+public:
+  mut std::string_view text;
+  Inner(std::string_view text) : text(text) {}
+};
+class Hold {
+public:
+  int& value;
+  mut Inner inner;
+  Hold(int& value) : value(value), inner(Inner("static")) {}
+};
+enum Maybe { none, some(Hold value) };
+Maybe broken(int& value) {
+  std::string owner = std::string("abc");
+  mut auto held = Hold(value);
+  held.inner.text = owner.view();
+  return Maybe::some(std::move(held));  //~ ERROR GTI-S2045 cannot follow all of its borrows
+}
+int main() {
+  int owner = 2;
+  auto result = broken(owner);
+  return 0;
+}

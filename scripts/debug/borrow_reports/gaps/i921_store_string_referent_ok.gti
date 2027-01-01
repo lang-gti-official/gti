@@ -1,0 +1,11 @@
+// #921: The owner is unchanged while the object is used.
+import std.string;
+class Holder { public: std::string& p; Holder(std::string& p) : p(p) {} };
+void put(mut Holder& h, std::string& s) { h = Holder(s); }
+int main() {
+  std::string owner{"text"};
+  std::string other{"other"};
+  mut Holder v{other};
+  put(v, owner);
+  return v.p == "text" ? 0 : 1;
+}

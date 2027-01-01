@@ -30,7 +30,7 @@ std::map<RegistryPackageKey, RegistrySelection> resolveRegistryPackages(
     const auto &tag = dep.requirement;
     auto range = PackageVersionRequirement::parse(tag);
     if ((!range && !validRegistryTag(tag)) ||
-        !validRegistryName(key.registry) || !validRegistryName(key.package))
+        !validRegistryPackage(key.registry, key.package))
       throw RegistryError("GTI-B1710",
                           "Invalid registry package identity or requirement.");
     if (range) {

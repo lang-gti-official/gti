@@ -1,0 +1,23 @@
+// RULE: LC-5
+// EXPECT: accept
+// WHY: the store cannot reach the write
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void f<lifetime a>(mut std::vector<int>&<a> src, mut std::vector<View<a>>& out, bool k) {
+  if (k) { out.push_back(View<_>(src[0u64])); return; }
+  src.push_back(2);
+}
+int main() { mut std::vector<int> src{}; src.push_back(5); mut std::vector<View<_>> out{}; f(src, out, true); return out[0u64].get() - 5; }

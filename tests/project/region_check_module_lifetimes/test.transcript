@@ -1,0 +1,11 @@
+// A lifetime that a module's alias, associated type or default argument writes
+// counts as written in the body that uses it. rustc 1.99 rejects the same two
+// bodies, where the module says `static`. A default argument that is not used
+// says nothing.
+env GTI_REGION_CHECK=all
+$ gti main.gti --emit-mir -o main.mir
+stderr: kind=not-static function=alias line=4
+stderr: kind=not-static function=associated line=5
+stderr: region-check body defaulted
+stderr: accepted=8 rejected=2 unsupported=0
+!stderr: NOT JUDGED

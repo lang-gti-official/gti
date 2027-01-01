@@ -1,0 +1,18 @@
+// What a by-value parameter holds must match the result part by part as well.
+//@ check-fail
+
+struct Pair<lifetime a, lifetime b> {
+  int&<a> x;
+  int&<b> y;
+  Pair(int&<a> x, int&<b> y) : x(x), y(y) {}
+};
+
+Pair<a, b> parameter<lifetime a, lifetime b>(int&<a> x, int&<b> y, Pair<b, a> other, bool k) {
+  mut Pair<_, _> t = Pair<_, _>(x, y);
+  if (k) {
+    t = other;
+  }
+  return t;  //~ ERROR GTI-S2127
+}
+
+int main() { return 0; }

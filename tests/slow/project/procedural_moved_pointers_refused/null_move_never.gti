@@ -1,0 +1,2 @@
+import "library.gti";
+int main() { return m_null_move_never!({42}); }

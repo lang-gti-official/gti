@@ -1,0 +1,16 @@
+// RULE: LC-1
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.optional;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+int main() {
+  int x = 7;
+  mut std::optional<View<_>> held{};
+  held.emplace(View<_>(x));
+  return held.value().get() - 7;
+}

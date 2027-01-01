@@ -6,6 +6,7 @@
 #include "mir_verification_queries.h"
 #include "mir_verification_session.h"
 #include "staged_syntax_identity.h"
+#include "verified_macro_unit.h"
 
 #include <llvm/ADT/ArrayRef.h>
 #include <llvm/ADT/SmallVector.h>
@@ -59,6 +60,24 @@ struct FunctionReceiptIdentities {
 };
 
 namespace {
+// Only the producer uses this translation. Stable declaration anchors and
+// first-use ordinals preserve sharing and distinguish generated symbols even
+// when declarations have the same spelling. No iteration over hash tables
+// determines the stream. Instance and local MIR indices already belong to the
+// single-root deterministic lowering, independent of the application.
+struct ProducerEvidence {
+  const SemanticModel &model;
+  std::unordered_map<SymbolId, const SymbolRecord *> concrete;
+  std::map<ReceiptSpace, std::unordered_map<std::size_t, std::size_t>> numbers;
+  std::vector<SourceUnitId> sources;
+  llvm::BLAKE3 hash, plan;
+  ProducerEvidence(const SemanticModel &model, const HirProgram &hir)
+      : model(model) {
+    for (const auto &s : hir.instanceSymbols())
+      concrete.emplace(s.id, &s);
+  }
+};
+
 // A receipt names the exact structural inputs to verifyMirBodyImpl. Encode
 // logical values (including inactive proof fields), never object padding,
 // process addresses or presentation text. Structured bindings intentionally
@@ -83,10 +102,117 @@ public:
   using Space = ReceiptSpace;
   const FunctionReceiptIdentities *identities = nullptr;
 
+  ProducerEvidence *producer = nullptr;
+  void flushProducer() {
+    producer->hash.update(llvm::ArrayRef(
+        reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()));
+    bytes.clear();
+  }
+
+  void producerName(Space space, std::size_t id) {
+    if (!id) {
+      write(0u);
+      return;
+    }
+    switch (space) {
+    case Space::HostSymbol:
+      space = Space::Symbol;
+      break;
+    case Space::HostFunction:
+      space = Space::Function;
+      break;
+    case Space::HostClass:
+      space = Space::Class;
+      break;
+    case Space::HostEnum:
+      space = Space::Enum;
+      break;
+    case Space::HostSource:
+      space = Space::Source;
+      break;
+    case Space::Source:
+    case Space::Symbol:
+    case Space::Function:
+    case Space::Class:
+    case Space::Enum:
+    case Space::Site:
+    case Space::HostAlias:
+    case Space::HostExpansion:
+    case Space::HostParameter:
+    case Space::HostLambda:
+    case Space::HostSelection:
+      break;
+    default:
+      write(id);
+      return;
+    }
+    auto &numbers = producer->numbers[space];
+    auto [it, first] = numbers.try_emplace(id, numbers.size() + 1);
+    write(it->second);
+    if (!first)
+      return;
+
+    // The portable identity renumbers these. A detached host plan stores
+    // the original symbol and type numbers. Bind each first-use ordinal to
+    // its original number, in traversal order (including per-body resets).
+    // Other IDs are already exact in the portable stream.
+    std::array<uint8_t, 9> binding{};
+    binding[0] = static_cast<uint8_t>(space);
+    for (unsigned i = 0; i != 8; ++i)
+      binding[1 + i] = static_cast<uint8_t>(uint64_t(id) >> (8 * i));
+    producer->plan.update(binding);
+
+    const auto &model = producer->model;
+    auto declaration = [&](const auto *info) {
+      write(info != nullptr);
+      if (info) {
+        fields(label(Space::Source, info->sourceUnit), info->qualifiedName);
+        write(info->declaration != nullptr);
+        if (info->declaration)
+          write(info->declaration->name().position);
+      }
+    };
+    switch (space) {
+    case Space::Source:
+      producer->sources.push_back(id);
+      break;
+    case Space::Function:
+      declaration(model.findFunction(id));
+      break;
+    case Space::Class:
+      declaration(model.findClassType(id));
+      break;
+    case Space::Enum:
+      declaration(model.findEnumType(id));
+      break;
+    case Space::Symbol: {
+      auto found = producer->concrete.find(id);
+      const auto *s = found == producer->concrete.end()
+                          ? model.database().findSymbol(id)
+                          : found->second;
+      write(s != nullptr);
+      if (s)
+        fields(label(Space::Source, s->sourceUnit), s->kind, s->name,
+               s->qualifiedName, s->nameSpan.start, s->nameSpan.end);
+      break;
+    }
+    default:
+      break;
+    }
+  }
+
   // The raw and resolved forms have distinct tags. A missing or ambiguous
   // identity retains the old exact-number requirement. Each space has an
   // injective mapping, so aliasing, non-aliasing and zeroes are preserved.
   void identity(Space space, std::size_t id) {
+    if (producer) {
+      producerName(space, id);
+      return;
+    }
+    if (space >= Space::HostSource) {
+      write(id);
+      return;
+    }
     if (locals && id && space == Space::Symbol) {
       stagedSymbol(id);
       return;
@@ -176,6 +302,7 @@ public:
   llvm::SmallVector<char, 2048> bytes;
   bool complete = true;
   bool relativeSourceLabels = false;
+  bool bindingOnly = false;
 
   template <typename... T> void fields(const T &...values) {
     (write(values), ...);
@@ -235,6 +362,8 @@ public:
   template <typename T> void write(const std::vector<T> &values) {
     write(values.size());
     for (const auto &value : values) {
+      if (producer && bytes.size() >= 65536)
+        flushProducer();
       if (!complete || bytes.size() > maxBytes) {
         complete = false;
         return;
@@ -263,7 +392,7 @@ public:
   template <typename T> void write(const std::shared_ptr<T> &value) {
     write(bool(value));
     if (value) {
-      if (++depth <= 128 && bytes.size() <= maxBytes && complete)
+      if ((++depth <= 128 || producer) && bytes.size() <= maxBytes && complete)
         write(*value);
       else
         complete = false;
@@ -283,7 +412,7 @@ public:
     const auto id = value.snapshot();
     if (!semanticSnapshot || id != semanticSnapshot)
       complete = false;
-    write(id == placeSnapshot);
+    write(!bindingOnly && id == placeSnapshot);
   }
   // Keep ordinary function receipts small. A staged program may contain
   // many bodies; its caller supplies a separate bound for the entire key.
@@ -530,8 +659,17 @@ private:
   }
   std::size_t firstValue = 0, firstStatement = 0;
   unsigned depth = 0;
+  // Concrete bodies can be analysed with independent selection counters.
+  // Preserve aliasing within a body, never across unrelated bodies.
+  void beginRecord(const auto &) {}
+  void beginRecord(const MirBody &) {
+    if (producer)
+      producer->numbers.erase(Space::HostSelection);
+  }
+
 #define MIR_RECEIPT_FIELDS(Type, ...)                                          \
   void write(const Type &record) {                                             \
+    beginRecord(record);                                                       \
     const auto &[__VA_ARGS__] = record;                                        \
     this->fields(__VA_ARGS__);                                                 \
   }
@@ -549,11 +687,25 @@ private:
                    : record.kind == MirPlaceRootKind::Symbol ? Space::Symbol
                                                              : Space::Raw,
                    value);
-    else if constexpr (kind == Space::ProjectionSelection)
-      return label(record.kind == MirProjectionKind::Base ? Space::ClassInstance
-                                                          : Space::Raw,
-                   value);
-    else if constexpr (kind == Space::AggregateIdentity)
+    else if constexpr (kind == Space::ProjectionSelection) {
+      // A dynamic subscript carries the same semantic selection in the
+      // ownership event, place key and MIR projection. Its number depends
+      // on which expressions the caller caused to be analysed first.
+      if constexpr (std::same_as<R, PlaceProjection>)
+        return label(record.kind == PlaceProjectionKind::DynamicIndex
+                         ? Space::HostSelection
+                         : Space::Raw,
+                     value);
+      else {
+        if (record.kind == MirProjectionKind::Base)
+          return label(Space::ClassInstance, value);
+        return label(record.kind == MirProjectionKind::Index &&
+                             !record.constantIndex
+                         ? Space::HostSelection
+                         : Space::Raw,
+                     value);
+      }
+    } else if constexpr (kind == Space::AggregateIdentity)
       return label(record.kind == ConstantAggregateKind::Object ? Space::Class
                    : record.kind == ConstantAggregateKind::PayloadEnum
                        ? Space::Enum
@@ -582,6 +734,8 @@ private:
   MIR_RECEIPT_FIELDS(SourceDebugRecord<HirSourceDebugTables>, collection,
                      tables)
   void write(const HirSourceDebugTables &) { complete = false; }
+  // Not a fact that a verification reads.
+  void write(const MirScopeEnds &) {}
   // Debug source tables carry independently sealed pointer mappings; miss
   // conservatively until they have their own portable identity.
   void write(const BindingDependency &) { complete = false; }
@@ -732,9 +886,134 @@ VerificationSession::identitiesFor(const MirBody &body) const {
   return identities.get();
 }
 
-// Use absolute IDs and a common snapshot to preserve cross-body links.
-// Decompose even private fields exhaustively to make format changes explicit.
+// Both projections decompose private fields exhaustively. The archived HIR
+// input retains absolute IDs for rebinding. The independent host producer
+// instead names declarations and renumbers external references.
 struct StagedProgramIdentity {
+  static void seal(VerifiedMacroUnit &unit, const HirProgram &hir,
+                   const SourceGraph &graph, const SemanticModel &model) {
+    const auto &program = unit.mir;
+    ProducerEvidence evidence(model, hir);
+    BodyKeyWriter w(program.module(), &program);
+    w.producer = &evidence;
+    w.maxBytes = std::numeric_limits<std::size_t>::max();
+    using Space = ReceiptSpace;
+    // Decompose all program fields, as for the authenticated archive.
+    // The snapshot and global source table include the unfinished caller.
+    // Normalize their references, never hash the entire application.
+    const auto &[foreignStorage, nativeObjectLayout, semanticSnapshot, valid,
+                 incompleteBodies, sourceDebugProfile, target, executionProfile,
+                 programKind, failureMetadata, embeddingPlan,
+                 programInitialization, textStaticSymbols, pendingImmutableData,
+                 hostedStartupPlan, hostedStartupBody, moduleBody,
+                 threadLocalStorage, payloadEnums, integralEnums, classes,
+                 classesByType, noAmbientStorageImports,
+                 checkedPackageDefinitions, omitsApplicationDefinitions,
+                 hiddenImplementations, assumedPointerTargets,
+                 packageRetentions, packageConstructors, regionRelations,
+                 packageDestructors, functions, nativeCallbacks, threadTasks,
+                 constructors, destructors, lambdas] = program;
+    // A derived lookup index, like the archive's.
+    static_cast<void>(classesByType);
+    // As for the archive, a unit never stands for a partial application:
+    // its verification must not rest on assumptions about omitted code.
+    // Staging binds no package definition either, so there is none to name.
+    if (omitsApplicationDefinitions || !hiddenImplementations.empty() ||
+        !assumedPointerTargets.empty() || !checkedPackageDefinitions.empty() ||
+        !packageRetentions.empty() || !packageConstructors.empty() ||
+        !packageDestructors.empty() || !incompleteBodies.empty())
+      throw std::logic_error("Incomplete verified macro identity");
+
+    // The program-wide native layout flag is not part of the identity: it can
+    // come from the caller, and the code does not depend on it. The layouts
+    // that the code does depend on are named one by one below.
+    static_cast<void>(nativeObjectLayout);
+    w.fields(unit.profile, unit.host, unit.root, unit.input, unit.types, target,
+             executionProfile, programKind, sourceDebugProfile, foreignStorage,
+             embeddingPlan, programInitialization,
+             w.label(Space::Symbol, textStaticSymbols), hostedStartupPlan,
+             hostedStartupBody, moduleBody, threadLocalStorage, payloadEnums,
+             integralEnums, classes, noAmbientStorageImports, functions,
+             nativeCallbacks, threadTasks, constructors, destructors, lambdas);
+    // A scalar import may carry a row. No code depends on it, so it is named
+    // and never refused.
+    w.fields(regionRelations.size());
+    for (const auto &[body, row] : regionRelations) {
+      w.fields(body.first, body.second, row.determined, row.positions,
+               row.pairs.size());
+      for (const auto &[longer, shorter] : row.pairs)
+        w.fields(longer, shorter);
+    }
+    w.fields(failureMetadata.assignments().size());
+    for (const auto &a : failureMetadata.assignments())
+      w.fields(w.label(Space::Source, a.sourceUnit), a.start, a.end, a.line,
+               a.outcomes, w.label(Space::Site, a.site));
+    w.fields(failureMetadata.callerAssignments().size());
+    for (const auto &a : failureMetadata.callerAssignments())
+      w.fields(a.origin, w.label(Space::Site, a.site));
+    w.fields(failureMetadata.callerOutcomes(), unit.layouts.size());
+    for (const auto &fact : unit.layouts) {
+      w.fields(fact.type, fact.native, fact.object.has_value());
+      if (fact.object)
+        w.fields(fact.object->size, fact.object->alignment, fact.object->valid);
+    }
+    w.write(unit.origins.size());
+    for (const auto &origin : unit.origins) {
+      const auto &t = origin.token;
+      w.fields(origin.value, t.source, t.position, t.line, t.kind,
+               t.sourceLength, t.lexeme, t.generated,
+               w.label(Space::HostExpansion, t.expansion));
+      if (w.bytes.size() >= 65536)
+        w.flushProducer();
+    }
+    // Keep the resolution of the producing modules and selected
+    // configuration. Unrelated application bodies, caller syntax and
+    // whole-file source digests are deliberately absent.
+    w.write(evidence.sources.size());
+    for (const auto id : evidence.sources) {
+      const auto *s = graph.findUnit(id);
+      w.write(s != nullptr);
+      if (!s)
+        continue;
+      auto &dependency = unit.sources.emplace_back(
+          VerifiedMacroUnit::Dependency{id,
+                                        s->path.generic_string(),
+                                        s->packageIdentity,
+                                        s->packageRelativePath,
+                                        graph.isCompilerTrusted(id),
+                                        {}});
+      w.fields(dependency.path, s->role, dependency.package,
+               dependency.relativePath, s->standardLibraryName,
+               dependency.compilerTrusted, s->inactiveSpans);
+      for (const auto &edge : graph.dependencyEdges()) {
+        if (edge.source != id)
+          continue;
+        const auto *targetUnit = graph.findUnit(edge.target);
+        if (targetUnit) {
+          dependency.imports.push_back(targetUnit->path.generic_string());
+          w.fields(true, edge.kind, edge.includeSpelling,
+                   dependency.imports.back(), targetUnit->packageIdentity,
+                   targetUnit->packageRelativePath);
+        }
+      }
+      w.write(false);
+    }
+    if (!w.complete)
+      throw std::logic_error("Incomplete verified macro identity");
+    w.flushProducer();
+    static constexpr char digits[] = "0123456789abcdef";
+    const auto append = [&](std::string &out, const auto &digest) {
+      for (auto byte : digest) {
+        out.push_back(digits[byte >> 4]);
+        out.push_back(digits[byte & 15]);
+      }
+    };
+    const auto producer = evidence.hash.final();
+    append(unit.identity, producer);
+    evidence.plan.update(producer);
+    append(unit.planBinding, evidence.plan.final());
+  }
+
   static std::string input(const HirProgram &hir,
                            const FailureMetadata &metadata,
                            const SourceGraph &graph, const SemanticModel &model,
@@ -771,6 +1050,98 @@ std::string stagedSourceKey(const SourceUnit &unit, std::string_view text) {
   writer.maxBytes = 48 * 1024 * 1024;
   writer.fields(unit.path.string(), text, *unit.tokens);
   return writer.finish('U');
+}
+
+// Keep every signature, delimiter, helper and parser input. Only the
+// interior of a different procedural body can be dropped. Each segment
+// owns its exact spelling and relative token positions. Its absolute base
+// is reconstructed from the live declaration boundaries on a proof hit.
+// Parse recovery, projected syntax and incomplete lexical evidence fall
+// back to the same whole-source digest used for ordinary imports.
+void stagedMacroDefinitions(SourceUnit &unit, std::string_view text,
+                            const std::vector<Token> &tokens,
+                            const StmtList &declarations) {
+  const auto path = unit.path.string();
+  BodyKeyWriter outline;
+  outline.fields(path);
+  auto bodies = std::make_shared<SourceUnit::MacroDefinitions>();
+  std::size_t cursor = 0, index = 0, omitted = 0;
+  int baseLine = 0;
+  auto emit = [&](BodyKeyWriter &writer, std::size_t end, bool last = false) {
+    writer.fields(text.substr(cursor, end - cursor));
+    while (index < tokens.size() && (last || tokens[index].position < end)) {
+      Token token = tokens[index++];
+      if (token.position < cursor || token.line < baseLine)
+        return false;
+      token.position -= cursor;
+      token.line -= baseLine;
+      writer.fields(true, token);
+    }
+    writer.fields(false);
+    cursor = end;
+    if (index)
+      baseLine = tokens[index - 1].line;
+    return true;
+  };
+  for (const auto &token : tokens)
+    if (token.generated || token.expansion || token.completion ||
+        token.source != path || token.position > text.size())
+      return;
+  // Keep lexical order through nested and reopened namespaces. The
+  // namespace declarations and all their export markers remain in the
+  // shared segments; only disjoint procedure interiors are separated.
+  const auto collect = [&](auto &visit, const StmtList &group) -> bool {
+    for (const auto &item : group) {
+      if (const auto *space = stmtAs<NamespaceDecl>(item.get())) {
+        if (!visit(visit, space->declarations()))
+          return false;
+        continue;
+      }
+      const auto *fn = stmtAs<FunctionDecl>(item.get());
+      if (!fn || !fn->isProceduralMacro() || !fn->body() ||
+          !fn->body()->extent())
+        continue;
+      const auto &span = *fn->body()->extent();
+      const auto at = fn->name().position;
+      if (span.source != path || fn->name().source != path || at < cursor ||
+          span.start <= at || span.end > text.size() ||
+          span.end <= span.start + 1 || text[span.start] != '{' ||
+          text[span.end - 1] != '}')
+        return false;
+      if (!emit(outline, span.start + 1) || !index ||
+          tokens[index - 1].kind != TokenKind::LEFT_BRACE ||
+          tokens[index - 1].position != span.start)
+        return false;
+      BodyKeyWriter body;
+      const int firstLine = baseLine;
+      if (!emit(body, span.end - 1) || index == tokens.size() ||
+          tokens[index].line < firstLine ||
+          tokens[index].kind != TokenKind::RIGHT_BRACE ||
+          tokens[index].position != span.end - 1)
+        return false;
+      // The next segment starts at the closing brace, including when the
+      // previous body ends with comments or whitespace on several lines.
+      baseLine = tokens[index].line;
+      SourceUnit::MacroDefinition row{body.finish('B'), at - omitted,
+                                      span.start + 1, span.end - 1,
+                                      baseLine - firstLine};
+      outline.fields(row.name, row.begin - omitted);
+      omitted += row.end - row.begin;
+      if (row.key.empty() || !bodies->emplace(at, std::move(row)).second)
+        return false;
+    }
+    return true;
+  };
+  if (!collect(collect, declarations))
+    return;
+  if (bodies->size() < 2 || !emit(outline, text.size(), true))
+    return;
+  const auto shared = outline.finish('D');
+  if (shared.empty())
+    return;
+  for (auto &[_, row] : *bodies)
+    row.key += shared;
+  unit.stagedMacroDefinitions = std::move(bodies);
 }
 
 std::string stagedInputKey(const HirProgram &hir,
@@ -852,6 +1223,14 @@ functionBodyVerificationKey(const MirBody &body, const MirProgram *program,
   return writer.finish(structureReceiptTag);
 }
 
+std::string functionBodyBindingKey(const MirBody &body,
+                                   const MirProgram &program) {
+  BodyKeyWriter writer(body, &program);
+  writer.bindingOnly = true;
+  writer.fields(body);
+  return writer.finish('B');
+}
+
 bool immutableStaticLoan(const MirBody &body, MirLoanId id,
                          const MirProgram *program) {
   const auto *loan = body.findLoan(id);
@@ -878,7 +1257,7 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
                             const FunctionReceiptIdentities *identities) {
   BodyKeyWriter writer;
   writer.identities = identities;
-  writer.fields(std::string_view("mir-loan-query-inputs-v1"), structuralKey,
+  writer.fields(std::string_view("mir-loan-query-inputs-v2"), structuralKey,
                 carried);
   if (!writer.complete)
     return {};
@@ -896,6 +1275,21 @@ functionLoanVerificationKey(std::string_view structuralKey, const MirBody &body,
     for (const auto &[target, held] : stores)
       if (target.kind == MirPlaceRootKind::Symbol && held && !held->empty())
         writer.write(isStaticTextSymbol(program, target.identity));
+  // The members of a union are one storage: paths that part there overlap.
+  const auto unionMembers =
+      program ? mirUnionMembers(*program) : std::unordered_set<SymbolId>{};
+  for (const auto &place : body.places)
+    for (const auto &part : place.projections)
+      if (part.kind == MirProjectionKind::Field)
+        writer.write(unionMembers.contains(part.field));
+  // Whether a returned value may carry borrows its type does not name.
+  writer.write(program && opaqueBorrowResult(*program, body.returnType));
   return writer.finish(loanReceiptTag);
 }
 } // namespace lang::mir_detail
+
+void lang::VerifiedMacroUnit::sealIdentity(const HirProgram &hir,
+                                           const SourceGraph &graph,
+                                           const SemanticModel &model) {
+  mir_detail::StagedProgramIdentity::seal(*this, hir, graph, model);
+}

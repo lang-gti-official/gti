@@ -1,0 +1,53 @@
+// A helper that stores one container and forwards another keeps the stored elements' owners borrowed.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+int set(mut int& value, int next) {
+  value = next;
+  return 0;
+}
+int size(std::vector<Guard>& items) { return int(items.size()); }
+
+interface Sink {
+  int put(std::vector<Guard> items) mut;
+};
+class Tally : public Sink {
+public:
+  Tally() = default;
+  int put(std::vector<Guard> items) mut override { return size(items); }
+};
+class Keeper {
+public:
+  mut std::vector<std::vector<Guard>> kept;
+  Keeper() : kept(std::vector<std::vector<Guard>>()) {}
+  int count() { return int(this.kept.size()); }
+};
+int split(mut Sink& sink, mut Keeper& keeper, bool keep, std::vector<Guard> items) {
+  if (keep) {
+    keeper.kept.push_back(std::move(items));
+    return 1;
+  }
+  return sink.put(std::move(items));
+}
+
+int main() {
+  mut int n = 41;
+  mut Tally tally{};
+  mut Keeper keeper{};
+  int put = split(tally, keeper, true, guards(n));
+  int written = set(n, 1);  //~ ERROR GTI-S2017
+  return put + written - keeper.count();
+}

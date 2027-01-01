@@ -7,6 +7,17 @@
 
 namespace lang {
 
+namespace {
+
+[[nodiscard]] bool writtenClass(const HirClassInstance &owner) {
+  if (!owner.source)
+    return false;
+  const Token &name = owner.source->name();
+  return !name.generated && name.expansion == 0 && !name.source.text().empty();
+}
+
+} // namespace
+
 bool sourceOwnedGeneratedDefaultConstructor(const HirProgram &program,
                                             const HirConstructorInstance &row) {
   if (!row.generatedDefault || row.bodyOmitted || row.declaration ||
@@ -17,8 +28,19 @@ bool sourceOwnedGeneratedDefaultConstructor(const HirProgram &program,
       !owner.generatedDefaultRequiresSchedule ||
       owner.defaultConstructor != SpecialMemberStatus::Generated)
     return false;
-  const Token &name = owner.source->name();
-  return !name.generated && name.expansion == 0 && !name.source.text().empty();
+  return writtenClass(owner);
+}
+
+bool sourceOwnedGeneratedConstructor(const HirProgram &program,
+                                     const HirConstructorInstance &row) {
+  if (sourceOwnedGeneratedDefaultConstructor(program, row))
+    return true;
+  if (row.bodyOmitted || !row.source || !row.source->body() ||
+      !row.source->name().generated || !row.owner ||
+      row.owner > program.classInstances().size())
+    return false;
+  const auto &owner = program.classInstances()[row.owner - 1];
+  return row.sourceUnit == owner.sourceUnit && writtenClass(owner);
 }
 
 const HirValue *HirBody::valueForSource(const Expr &source) const {
@@ -656,8 +678,10 @@ verifyHirSourceDebug(const SemanticModel &semantics,
           instance.classValues = owner->valueArguments;
         }
     }
+    // A body that another object defines has its signature only.
     check(function.body, SourceDebugBodyKind::Function, function.source,
-          function.source && function.source->body(), &instance);
+          !function.bodyOmitted && function.source && function.source->body(),
+          &instance);
   }
   for (const auto &constructor : program.constructorInstances()) {
     InitializerRoots roots;
@@ -687,8 +711,8 @@ verifyHirSourceDebug(const SemanticModel &semantics,
     }
     check(constructor.body, SourceDebugBodyKind::Constructor,
           constructor.source,
-          !constructor.generatedDefault && constructor.source &&
-              constructor.source->body(),
+          !constructor.bodyOmitted && !constructor.generatedDefault &&
+              constructor.source && constructor.source->body(),
           &instance);
   }
   for (const auto &destructor : program.destructorInstances()) {
@@ -707,7 +731,9 @@ verifyHirSourceDebug(const SemanticModel &semantics,
       }
     }
     check(destructor.body, SourceDebugBodyKind::Destructor, destructor.source,
-          destructor.source && destructor.source->body(), &instance);
+          !destructor.bodyOmitted && destructor.source &&
+              destructor.source->body(),
+          &instance);
   }
   for (const auto &lambda : program.lambdaInstances()) {
     checkInitializers(lambda.body, {});
@@ -3652,18 +3678,7 @@ verifyHirProgramPlans(const SemanticModel &semantics,
         step.kind != semantic.kind || step.role != semantic.role ||
         step.source != semantic.declaration || step.symbol != semantic.symbol ||
         step.dataConstant != semantic.dataConstant ||
-        step.requiresActiveCleanup != semantic.requiresActiveCleanup ||
-        step.nativeRetirement.has_value() !=
-            semantic.requiresNativeRetirement ||
-        step.sourceCleanup.has_value() != semantic.requiresSourceCleanup ||
-        (step.sourceCleanup &&
-         (step.nativeRetirement || semanticBinding == nullptr ||
-          step.sourceCleanup->type != semanticBinding->type ||
-          !step.sourceCleanup->requiresActiveCleanup)) ||
-        (step.nativeRetirement &&
-         (semanticBinding == nullptr ||
-          step.nativeRetirement->type != semanticBinding->type ||
-          !step.nativeRetirement->requiresActiveCleanup))) {
+        step.requiresActiveCleanup != semantic.requiresActiveCleanup) {
       result.errors.emplace_back(
           "program initialization step identity differs from semantics");
     }
@@ -4249,6 +4264,66 @@ verifyHirProgramPlans(const SemanticModel &semantics,
         "owned-argument hosted entry lacks exact HIR startup targets");
   }
   return result;
+}
+
+std::vector<HirConstantInstances::Instance>
+HirConstantInstances::written(const HirProgram &program) {
+  std::vector<Instance> found;
+  const auto ownerOf = [&](HirClassInstanceId id) {
+    return id && id <= program.classInstances().size()
+               ? program.classInstances()[id - 1].type
+               : SemanticType(SemanticType::Unknown);
+  };
+  for (const HirClassInstance &row : program.classInstances())
+    if (row.source)
+      found.push_back({.source = row.source, .owner = row.type});
+  for (const HirFunctionInstance &row : program.functionInstances())
+    if (row.source && row.source->body() && !row.bodyOmitted)
+      found.push_back({.source = row.source,
+                       .owner = ownerOf(row.owner.value_or(0)),
+                       .types = row.typeArguments,
+                       .values = row.valueArguments,
+                       .returnType = row.returnType,
+                       .parameterTypes = row.parameterTypes});
+  for (const HirConstructorInstance &row : program.constructorInstances())
+    if (row.source && row.source->body() && !row.bodyOmitted)
+      found.push_back({.source = row.source,
+                       .owner = ownerOf(row.owner),
+                       .types = row.typeArguments,
+                       .values = row.valueArguments,
+                       .parameterTypes = row.parameterTypes,
+                       .borrowOrigin = row.borrowOrigin,
+                       .borrowParameter = row.borrowParameter,
+                       .borrowAccess = row.borrowAccess,
+                       .borrowParameters = row.borrowParameters});
+  for (const HirDestructorInstance &row : program.destructorInstances())
+    if (row.source && row.source->body() && !row.bodyOmitted)
+      found.push_back({.source = row.source, .owner = ownerOf(row.owner)});
+  // No closure is here: a constant whose functions contain one is refused.
+  return found;
+}
+
+void HirConstantInstances::note(const HirProgram &constant,
+                                const FunctionDecl *entry) {
+  for (Instance &one : written(constant))
+    if (one.source != decltype(one.source)(entry) &&
+        std::ranges::none_of(
+            noted, [&](const Instance &known) { return known.sameBody(one); }))
+      noted.push_back(std::move(one));
+}
+
+std::vector<HirConstantInstances::Instance>
+HirConstantInstances::missingFrom(const HirProgram &program) const {
+  if (noted.empty())
+    return {};
+  const auto present = written(program);
+  std::vector<Instance> missing;
+  for (const Instance &one : noted)
+    if (std::ranges::none_of(present, [&](const Instance &known) {
+          return known.sameBody(one);
+        }))
+      missing.push_back(one);
+  return missing;
 }
 
 } // namespace lang

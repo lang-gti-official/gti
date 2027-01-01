@@ -1,0 +1,42 @@
+// A stored callback calls an object that reaches an interface it owns. The
+// interface keeps nothing of the callback's argument.
+//@ run-pass
+import std.functional;
+import std.memory;
+import std.string;
+import std.utility;
+
+interface Sink {
+  void put(std::string text) mut;
+  int size();
+};
+
+class Buffer : public Sink {
+  mut std::string last{};
+
+public:
+  Buffer() = default;
+  void put(std::string text) mut override { this.last = std::move(text); }
+  int size() override { return int(this.last.size()); }
+};
+
+class Canvas {
+  mut std::unique_ptr<Sink> sink;
+
+public:
+  Canvas()
+      : sink(std::upcast_unique<Sink, Buffer>(std::make_unique<Buffer>())) {}
+  void draw(int value) mut { this.sink->put(std::to_string(value)); }
+  int drawn() { return this.sink->size(); }
+};
+
+int main() {
+  auto width = std::make_shared<int>(42);
+  mut Canvas canvas{};
+  mut auto paint = std::move_only_function<void(mut Canvas&)>(
+      [size = width.clone()](mut Canvas& target) -> void {
+        target.draw(*size);
+      });
+  paint(canvas);
+  return canvas.drawn() == 2 ? 0 : 1;
+}

@@ -1,0 +1,18 @@
+// A later invocation uses a checked raw layout and program storage absent from the first path.
+//@ run-pass
+// --- main.gti
+import "layout.gti";
+int main(){return probe!({3}) + probe!({4,5}) - 7;}
+// --- layout.gti
+export module layout;
+import std.syntax;
+import std.memory;
+constexpr int table[3] = {3,5,7};
+constexpr int read(int i) {return table[i];}
+export #macro(proc) std::syntax::expr probe(std::syntax::tokens input) {
+    if (std::syntax::size(input) > 3u64) {
+        if (std::layout_of<int>().bytes != 4u64 || read(1) != 5)
+            return std::syntax::fail(std::syntax::location(input,1u64,2u64), "bad layout");
+    }
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+}

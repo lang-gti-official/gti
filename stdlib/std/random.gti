@@ -41,7 +41,7 @@ export namespace std {
     }
   };
 
-  class random_engine {
+  [[releases_memory_only]] class random_engine {
   public:
     random_engine(uint64_t seed) : state(std::detail::seed_random_engine(seed)) {}
 

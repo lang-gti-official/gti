@@ -1,0 +1,54 @@
+// A container returned by an interface method keeps the object and what it refers to borrowed.
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+
+interface Source {
+  std::vector<Guard> all();
+};
+class Owning : public Source {
+  mut int value = 2;
+public:
+  Owning() = default;
+  std::vector<Guard> all() override { return guards(this.value); }
+  void set(int value) mut { this.value = value; }
+};
+class Referring : public Source {
+  int& value;
+public:
+  Referring(int& value) : value(value) {}
+  std::vector<Guard> all() override { return guards(this.value); }
+};
+
+std::vector<Guard> relayed(Source& source) { return source.all(); }
+
+int owned_part() {
+  mut Owning owning{};
+  std::vector<Guard> owned = relayed(owning);
+  owning.set(4);  //~ ERROR GTI-S2017
+  return owned[0u64].get();
+}
+int referred_part() {
+  mut int number = 3;
+  Referring referring{number};
+  std::vector<Guard> referred = relayed(referring);
+  number = 5;  //~ ERROR GTI-S2017
+  return referred[0u64].get();
+}
+
+int main() { return owned_part() + referred_part(); }

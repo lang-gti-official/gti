@@ -1,0 +1,12 @@
+import std.io;
+import std.string;
+import words;
+
+int main() {
+  std::string text{"text"};
+  mut std::string changed{"changed"};
+  std::string_view kept = words::first(text, changed);
+  changed.append("!");
+  std::println(kept);
+  return 0;
+}

@@ -1,0 +1,36 @@
+// An object holding views beside a reference field may copy views from a reference input's referent while their owners live.
+//@ run-pass
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Cloned<lifetime a> {
+  mut std::vector<View<a>>&<a> out;
+  mut std::vector<View<a>> held;
+public:
+  Cloned(mut std::vector<View<a>>&<a> out, std::vector<View<a>>&<a> src)
+      : out(out), held(src.clone()) {}
+  int peek() { return this.held[0u64].get(); }
+};
+
+int main() {
+  mut std::vector<View<_>> out{};
+  int x = 41;
+  mut std::vector<int> xs{};
+  xs.push_back(1);
+  mut std::vector<View<_>> src{};
+  src.push_back(View<_>(x));
+  mut int seen = 0;
+  {
+    Cloned<_> h{out, src};
+    seen = h.peek();
+  }
+  src.clear();
+  xs.clear();
+  return seen - 41;
+}

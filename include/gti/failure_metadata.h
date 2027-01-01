@@ -12,6 +12,9 @@
 
 namespace lang {
 
+namespace mir_detail {
+struct StagedProgramCodec;
+}
 class HirProgram;
 class SourceManager;
 class SourceGraph;
@@ -140,6 +143,7 @@ public:
 
 private:
   friend class FailureMetadataBuilder;
+  friend struct mir_detail::StagedProgramCodec;
 
   FailureArtifactIdentity identity;
   std::vector<std::uint8_t> serialization;

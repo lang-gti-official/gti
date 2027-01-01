@@ -1,0 +1,107 @@
+// A callback that stores what it captured, or what that holds, keeps it too.
+import std.string;
+import std.utility;
+import std.vector;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+  Slot(std::string_view text) : label(text) {}
+};
+
+void apply<F>(mut F f, std::string_view text) { f(text); }
+void apply_second<F>(mut F f, std::string_view text, std::string_view stored) { f(stored); }
+
+int captured_text() {
+  mut std::vector<std::string_view> texts{};
+  {
+    std::string title{"text"};
+    std::string_view view = title.view();
+    apply([mut &texts, &view](std::string_view text) -> void { texts.push_back(view); }, "literal");
+  }
+  return int(texts[0].size());  //~ ERROR GTI-S2017
+}
+
+int captured_object() {
+  mut std::vector<std::string_view> texts{};
+  {
+    std::string title{"text"};
+    Slot slot{title.view()};
+    apply([mut &texts, &slot](std::string_view text) -> void { texts.push_back(slot.label); }, "literal");
+  }
+  return int(texts[0].size());  //~ ERROR GTI-S2017
+}
+
+int captured_copy() {
+  mut std::vector<std::string_view> texts{};
+  {
+    std::string title{"text"};
+    Slot slot{title.view()};
+    apply([mut &texts, slot](std::string_view text) -> void { texts.push_back(slot.label); }, "literal");
+  }
+  return int(texts[0].size());  //~ ERROR GTI-S2017
+}
+
+int captured_container() {
+  mut std::vector<std::string_view> texts{};
+  {
+    std::string title{"text"};
+    mut std::vector<std::string_view> inner{};
+    inner.push_back(title.view());
+    apply([mut &texts, &inner](std::string_view text) -> void { texts.push_back(inner[0]); }, "literal");
+  }
+  return int(texts[0].size());  //~ ERROR GTI-S2017
+}
+
+int captured_owner() {
+  mut std::vector<std::string_view> texts{};
+  {
+    std::string title{"text"};
+    apply([mut &texts, &title](std::string_view text) -> void { texts.push_back(title.view()); }, "literal");  //~ ERROR GTI-S2017
+  }
+  return int(texts[0].size());
+}
+
+int argument_beside_captures() {
+  mut std::vector<std::string_view> texts{};
+  mut int count = 0;
+  {
+    std::string title{"text"};
+    apply([mut &texts, mut &count](std::string_view text) -> void { texts.push_back(text); count = count + 1; }, title.view());
+  }
+  return count + int(texts[0].size());  //~ ERROR GTI-S2017
+}
+
+int second_argument() {
+  mut std::vector<std::string_view> texts{};
+  {
+    std::string title{"text"};
+    apply_second([mut &texts](std::string_view text) -> void { texts.push_back(text); }, "literal", title.view());
+  }
+  return int(texts[0].size());  //~ ERROR GTI-S2017
+}
+
+int second_fill() {
+  std::string first{"first"};
+  mut std::vector<std::string_view> texts{};
+  apply([mut &texts](std::string_view text) -> void { texts.push_back(text); }, first.view());
+  {
+    std::string title{"text"};
+    apply([mut &texts](std::string_view text) -> void { texts.push_back(text); }, title.view());
+  }
+  return int(texts[1].size());  //~ ERROR GTI-S2017
+}
+
+int read_after_change() {
+  mut std::string title{"text"};
+  mut std::vector<std::string_view> texts{};
+  texts.push_back(title.view());
+  auto size = [&texts]() -> int { return int(texts[0].size()); };
+  title.clear();  //~ ERROR GTI-S2017
+  return size();
+}
+
+int main() {
+  return captured_text() + captured_object() + captured_copy() + captured_container() + captured_owner() +
+         argument_beside_captures() + second_argument() + second_fill() + read_after_change();
+}

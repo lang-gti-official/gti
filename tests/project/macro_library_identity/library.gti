@@ -1,0 +1,17 @@
+export module library;
+import std.syntax;
+import std.macro;
+
+constexpr int value<T>() { return 3; }
+
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
+    if (value<int>() < 1) return std::syntax::fail(std::syntax::location(t, 1u64, 2u64), "wrong value");
+    auto file = std::macro::caller().read("theme.txt");
+    if (file && file->contents() == "alt")
+        return std::syntax::parse(std::syntax::literal("1", std::syntax::location(t, 1u64, 2u64)));
+    return std::syntax::parse(std::syntax::slice(t, 1u64, 2u64));
+}
+
+export #macro(proc) std::syntax::expr raw(std::syntax::source t) {
+    return std::syntax::parse(std::syntax::lex(t, 1u64, 6u64));
+}

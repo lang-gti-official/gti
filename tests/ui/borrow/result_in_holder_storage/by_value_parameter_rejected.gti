@@ -1,0 +1,27 @@
+// A reference into a by-value object that also stores a reference does not outlive
+// the function that destroys the object (rustc: E0597).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+// Refers to one list and owns another.
+class Keeper<lifetime a> {
+public:
+  int&<a> item;
+  mut std::vector<int> own{};
+  Keeper(int&<a> item) : item(item) { this.own.push_back(4); }
+};
+
+int& get(Keeper& k) { return k.own[0u64]; }
+
+void keepCopy<lifetime a>(mut View<a>& out, Keeper<a> k) {
+  out = View<a>(get(k));  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

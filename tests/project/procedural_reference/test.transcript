@@ -1,0 +1,2 @@
+// Read a nested field through a stored reference and compare both failure sites.
+$ python3 reference.py "$GTI"

@@ -1,0 +1,16 @@
+// PR #887: The owner is unchanged while the list is used.
+//@ check-pass
+import std.string;
+import std.utility;
+import std.vector;
+void forward(mut std::vector<std::string_view>& list, mut std::vector<std::string_view>& texts) {
+  std::swap(list, texts);
+}
+int main() {
+  std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  mut std::vector<std::string_view> texts{};
+  texts.push_back(owner.view());
+  forward(list, texts);
+  return list[0u64] == "text" ? 0 : 1;
+}

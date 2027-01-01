@@ -1,0 +1,90 @@
+// A returned local may not hold a borrow of the function's own storage on any
+// path, whichever value it holds last.
+//@ check-fail
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+View<a> one_branch<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut View<_> view = View<_>(x);
+  if (k) {
+    view = View<_>(local);
+  }
+  return view;  //~ ERROR GTI-S2017
+}
+
+View<a> first_value<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut View<_> view = View<_>(local);
+  if (k) {
+    view = View<_>(x);
+  }
+  return view;  //~ ERROR GTI-S2017
+}
+
+View<a> by_value<lifetime a>(int&<a> x, int n, bool k) {
+  mut View<_> view = View<_>(x);
+  if (k) {
+    view = View<_>(n);
+  }
+  return view;  //~ ERROR GTI-S2017
+}
+
+View<a> in_loop<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut View<_> view = View<_>(x);
+  for (mut int i = 0; i < 2; ++i) {
+    if (i == 0) {
+      view = View<_>(local);
+      continue;
+    }
+    view = View<_>(y);
+  }
+  return view;  //~ ERROR GTI-S2017
+}
+
+View<a> before_loop<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut View<_> view = View<_>(local);
+  for (mut int i = 0; i < y; ++i) {
+    view = View<_>(x);
+  }
+  return view;  //~ ERROR GTI-S2017
+}
+
+View<a> return_in_loop<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut View<_> view = View<_>(x);
+  for (mut int i = 0; i < 2; ++i) {
+    if (i == 1) {
+      return view;  //~ ERROR GTI-S2017
+    }
+    view = View<_>(local);
+  }
+  return View<_>(y);
+}
+
+View<a> inner_scope<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut View<_> view = View<_>(x);
+  if (k) {
+    int local = 3;
+    view = View<_>(local);
+  }
+  return view;  //~ ERROR GTI-S2017
+}
+
+View<a> changed_parameter<lifetime a>(mut View<a> view, bool k) {
+  int local = 3;
+  if (k) {
+    view = View<_>(local);
+  }
+  return view;  //~ ERROR GTI-S2017
+}
+
+int main() { return 0; }

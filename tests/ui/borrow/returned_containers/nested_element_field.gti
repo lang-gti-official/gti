@@ -1,0 +1,19 @@
+// An element of an inner vector is read through the outer one (#1394).
+//@ run-pass
+import std.utility;
+import std.vector;
+
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+int main() {
+  int o = 1;
+  mut std::vector<std::vector<View<_>>> out{};
+  mut std::vector<View<_>> part{};
+  part.push_back(View<_>(o));
+  out.push_back(std::move(part));
+  std::vector<View<_>>& inner = out[0u64];
+  return out[0u64][0u64].value + inner[0u64].value - 2;
+}

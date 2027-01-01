@@ -1,0 +1,14 @@
+// #1353: A read-only raw pointer is covariant, so one lifetime for both arguments binds
+// nothing after the call.
+//@ check-pass
+import std.string;
+struct Slot<lifetime a> { std::string_view<a> label; Slot(std::string_view<a> label) : label(label) {} };
+bool same<lifetime a>(const Slot<a>* target, std::string_view<a> text) { unsafe { return target->label == text; } }
+int main() {
+  Slot<_> slot{"text"};
+  {
+    std::string owner{"text"};
+    if (!same(&slot, owner.view())) { return 1; }
+  }
+  return slot.label == "text" ? 0 : 1;
+}

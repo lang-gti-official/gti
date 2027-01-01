@@ -1,0 +1,16 @@
+// RULE: LC-3/LC-5
+// EXPECT: reject
+// PAIR: lc3_async_task_ok
+// WHY: the argument flows into the frame, so the task holds the loan until it is awaited
+import std.async;
+import std.string;
+import std.vector;
+async uint64_t tick() { return 1u64; }
+async uint64_t measure<lifetime a>(std::string_view<a> text) { uint64_t one = await tick(); return text.size() + one - 1u64; }
+async int main() {
+  mut std::string owner{"text"};
+  auto task = measure(owner.view());
+  owner = std::string("a new text that needs another buffer");
+  uint64_t n = await task;
+  return n == 4u64 ? 0 : 1;
+}

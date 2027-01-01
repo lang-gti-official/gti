@@ -1,0 +1,17 @@
+// A secondary reference origin remains protected by the outer payload.
+import std.utility;
+enum Inner<lifetime a> { pair(int&<a> first, int&<a> second) };
+enum Outer<lifetime a> { wrapped(Inner<a> value) };
+Inner<a> two<lifetime a>(int&<a> first, int&<a> second) { return Inner<a>::pair(first, second); }
+Outer<a> nested<lifetime a>(int&<a> first, int&<a> second) {
+  auto inner = two(first, second);
+  return Outer<a>::wrapped(std::move(inner));
+}
+int observe<lifetime a>(Outer<a> outer);
+int main() {
+  int first = 3;
+  mut int second = 7;
+  auto outer = nested(first, second);
+  second = 9; //~ ERROR GTI-S2017
+  return observe(outer);
+}

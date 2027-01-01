@@ -1,7 +1,7 @@
 import numbers;
 int& escape(int& keep) {
     int local = 42;
-    int& ref = numbers::pick(true, keep, local);
+    int& ref = numbers::pick(0, keep, local);
     return ref;
 }
 int main() { int value = 1; return escape(value); }

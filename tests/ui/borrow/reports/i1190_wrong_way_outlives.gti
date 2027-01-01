@@ -1,0 +1,9 @@
+// #1190: The declared relation is a outlives b, but the result needs the opposite.
+//@ check-fail
+struct Pair<lifetime a, lifetime b> {
+  int&<a> first;
+  int&<b> second;
+  Pair(int&<a> first, int&<b> second) : first(first), second(second) {}
+};
+int&<a> f<lifetime a, lifetime b>(Pair<a, b>& p) requires outlives<a, b> { return p.second; }  //~ ERROR GTI-S2127
+int main() { int o = 1; int q = 0; return f(Pair<_, _>(o, q)); }  //~ ERROR GTI-S2017

@@ -24,6 +24,7 @@ POLICIES = {
     "http.h": ("call-bounded request and output buffers", "explicit status", "none"),
     "math.h": ("scalar values", "IEEE values; no GTI failure", "none"),
     "memory.h": ("raw native allocation authority; exact matching release family", "status/null; see individual header contract", "none"),
+    "package_archive.h": ("borrowed input views; uniquely owned process-local archive handles, destroyed explicitly", "explicit status; sizes and counts for reads", "none"),
     "random.h": ("call-bounded output buffers", "explicit status", "none"),
     "runtime.h": ("borrowed buffers and explicit descriptor/process/socket handles", "status/count or documented terminal contract", "none"),
     "runtime_execution.h": ("attached TLS lifetime; borrowed failure records", "contract violation terminates; cleanup uses failure ABI", "registered TLS cleanup; no unwind across C"),

@@ -7,6 +7,8 @@
 // tests/ui/constexpr files.)
 #include "../../src/compiler/staged_closure_journal.h"
 #include "../../src/compiler/staged_dependency_results.h"
+#include "../../src/compiler/staged_mir_program.h"
+#include "../../src/compiler/verified_macro_unit.h"
 #include "../../src/lsp/staged_macro_store.h"
 #include "../llvm_backend_test_support.h"
 #include "../lowered_program_test_support.h"
@@ -32,6 +34,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -2275,6 +2278,8 @@ GTI_UNIT_TEST(procedural_body_workers) {
              calls +
              "return std::syntax::parse(std::syntax::slice(input, uint64_t(1), "
              "n - uint64_t(1)));\n}";
+  // Each pass must stage and run the macro, not find the last pass's record.
+  setenv("GTI_MACRO_DISABLE_CACHE", "1", 1);
   gti_test::TemporaryDirectory project;
   for (unsigned jobs : {1u, 4u}) {
     lang::FrontendWorkMetrics metrics;
@@ -2361,6 +2366,9 @@ GTI_UNIT_TEST(editor_macro_store_bounds) {
 }
 
 GTI_UNIT_TEST(imported_macro_edit_reuse) {
+  // This counts what the frontend itself keeps. The native engine's own saved
+  // results would answer a repeated attempt.
+  setenv("GTI_MACRO_DISABLE_CACHE", "1", 1);
   const std::string library = R"(
 export module portable_reuse;
 import std.syntax;
@@ -2474,4 +2482,147 @@ GTI_UNIT_TEST(constant_evaluation_api) {
   testNativeStackSegmentsAreInvisible();
   testBorrowedCleanupQueries();
   return failures == 0 ? 0 : 1;
+}
+
+// Destroy all frontend state before executing a verified unit twice.
+namespace {
+using namespace lang;
+static_assert(!std::is_constructible_v<VerifiedMacroUnit, MirProgram>);
+static_assert(!std::is_copy_constructible_v<VerifiedMacroUnit>);
+
+std::unique_ptr<const VerifiedMacroUnit>
+detachMacroUnit(TargetInfo target = TargetInfo::host()) {
+  const auto root =
+      std::filesystem::path(__FILE__).parent_path().parent_path().parent_path();
+  const auto stdlib = root / "stdlib";
+  const auto frontend =
+      Frontend({.target = target})
+          .analyze(root / "caller.gti",
+                   R"(import "library.gti"; int main(){return pick!({1});})",
+                   {stdlib / "prelude.gti"},
+                   {{(root / "library.gti").string(), R"(
+export module library;
+import std.syntax;
+constexpr int recurse(int n) {
+  if (n > 0) return recurse(n - 1);
+  return n;
+}
+constexpr int unrelated() { return 9; }
+export #macro(proc) std::syntax::expr pick(std::syntax::tokens t) {
+  auto start = 1u64;
+  if (recurse(3) != 0) return std::syntax::fail(std::syntax::location(t,start,2u64), "bad recursion");
+  return std::syntax::parse(std::syntax::slice(t, start, 2u64));
+}
+)"}},
+                   {stdlib});
+  if (!frontend.canGenerateCode()) {
+    for (const auto &d : frontend.diagnostics)
+      std::cerr << d.message << '\n';
+    return {};
+  }
+  SemanticVisitor provider(target, &frontend.sourceGraph, false, nullptr,
+                           &frontend.sources);
+  if (!provider.check(frontend.program))
+    return {};
+  const auto &model = provider.model();
+  VerifiedMacroUnit::SyntaxTypes types;
+  for (const auto &symbol : model.database().symbols()) {
+    if (symbol.type.kind != SemanticType::Class)
+      continue;
+    const auto *info = model.findClassType(symbol.type.classId);
+    if (info && info->syntaxKind != CompileTimeSyntaxKind::None)
+      types[static_cast<std::size_t>(info->syntaxKind) - 1] = symbol.type;
+  }
+  FunctionId entry = 0;
+  std::vector<FunctionId> completed;
+  for (const auto &file : frontend.sourceGraph.sourceUnits())
+    for (const auto *fn : model.registeredSignatures(file.id).functions) {
+      if (fn->declaration->isProceduralMacro())
+        entry = fn->id;
+      if (fn->declaration->isProceduralMacro() || fn->constexprFunction)
+        completed.push_back(fn->id);
+    }
+  auto hir = HirLowerer(target).lowerConstantFunction(model, provider, entry,
+                                                      completed);
+  if (!hir.valid() || hir.program.functionInstances().size() != 2)
+    return {};
+  const auto metadata = FailureMetadataBuilder().build(
+      frontend.sourceGraph, frontend.sources, hir.program, root / "caller.gti");
+  if (!metadata.valid())
+    return {};
+  std::vector<MirLoweringError> errors;
+  auto extract = [&](const FailureMetadata &map, std::size_t rootId,
+                     const auto &syntax) {
+    std::string reference;
+    bool restored = false;
+    return VerifiedMacroUnit::extract(
+        {hir.program, map, frontend.sourceGraph, model, errors}, rootId, syntax,
+        [](const SemanticType &t) {
+          return VerifiedMacroUnit::Layout{.type = t};
+        },
+        reference, restored);
+  };
+  // A missing failure map must not turn verified instruction bodies into
+  // an executable unit. A pending root cannot produce the witness either.
+  if (extract(FailureMetadata{}, 1, types) ||
+      HirLowerer(target)
+          .lowerConstantFunction(model, provider, entry, {})
+          .valid())
+    return {};
+  auto wrong = types;
+  std::swap(wrong[0], wrong[1]);
+  if (extract(metadata.metadata, 2, types) ||
+      extract(metadata.metadata, 1, wrong))
+    return {};
+  return extract(metadata.metadata, 1, types);
+}
+} // namespace
+
+GTI_UNIT_TEST(verified_macro_unit) {
+  const auto unit = detachMacroUnit();
+  if (!unit || unit->grammar() != SyntaxCategory::Tokens ||
+      !verifyMirProgram(unit->program()).valid() ||
+      unit->producerIdentity().size() != 64 ||
+      unit->functionName(2) != "recurse" ||
+      std::ranges::none_of(unit->dependencies(),
+                           [](const auto &dep) {
+                             return dep.path.ends_with("library.gti") &&
+                                    !dep.imports.empty();
+                           }) ||
+      !unit->intrinsics().contains(IntrinsicKind::SyntaxSlice)) {
+    std::cerr << "missing independent verified producer\n";
+    return 1;
+  }
+  const auto other = parseTargetTriple(TargetInfo::host().arch == "arm64"
+                                           ? "x86_64-unknown-linux-gnu"
+                                           : "arm64-apple-macos");
+  auto secondTarget = other ? detachMacroUnit(*other) : nullptr;
+  if (!secondTarget || secondTarget->hostTarget() != unit->hostTarget() ||
+      secondTarget->program().target() == unit->program().target() ||
+      secondTarget->producerIdentity() == unit->producerIdentity()) {
+    std::cerr << "application target lost or confused with host\n";
+    return 1;
+  }
+  auto run = [&](std::string source, std::size_t steps) {
+    Lexer lexer;
+    auto tokens = lexer.scan(source, "fresh.gti");
+    tokens.pop_back();
+    SyntaxArena arena(10, 20, [] { return 100U; });
+    const auto input = arena.capture(captureSyntax(tokens, source));
+    bool native = false;
+    MirProceduralRequest request{.arena = arena, .input = input};
+    return unit->evaluate(request, steps, 64, native);
+  };
+  auto first = run("{3}", 10000);
+  auto exhausted = run("{7}", 1);
+  auto second = run("{7}", 10000);
+  if (!first.expression || !second.expression ||
+      first.expression->syntax->text != "3" ||
+      second.expression->syntax->text != "7" ||
+      first.execution.steps != second.execution.steps ||
+      exhausted.execution.failure != ConstantEvaluationFailure::ResourceLimit) {
+    std::cerr << "detached execution lost syntax or work isolation\n";
+    return 1;
+  }
+  return 0;
 }

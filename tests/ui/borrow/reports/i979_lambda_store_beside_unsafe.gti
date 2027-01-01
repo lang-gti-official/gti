@@ -1,0 +1,25 @@
+// #979: A lambda behind a function pointer stores text; an unrelated unsafe call must
+// not hide it.
+//@ check-fail
+import std.functional;
+import std.string;
+extern "C" { void free(void* p); }
+struct Holder {
+  mut std::string_view value = "";
+  Holder() = default;
+  void put(std::string_view input) mut { this.value = input; }
+};
+int main() {
+  std::function_ptr<void(mut Holder&, std::string_view)> store{
+    [](mut Holder& target, std::string_view input) -> void {
+      unsafe { free(nullptr); }  //~ ERROR GTI-S2017
+      target.put(input);
+    }
+  };
+  mut Holder holder{};
+  {
+    std::string owner{"text"};
+    store(holder, owner.view());
+  }
+  return holder.value == "text" ? 0 : 1;
+}

@@ -1,0 +1,28 @@
+// An elided container result with several borrowed inputs must declare its suppliers.
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+};
+
+class Anonymous {
+  int& value;
+public:
+  Anonymous(int& value) : value(value) {}
+};
+
+std::vector<Anonymous> two(int& x, int& y) {  //~ ERROR GTI-S2017
+  mut std::vector<Anonymous> items{};
+  items.push_back(Anonymous(x));
+  return items;
+}
+
+std::vector<Plain<_>> either(int& x, int& y) {  //~ ERROR GTI-S2017
+  mut std::vector<Plain<_>> items{};
+  items.push_back(Plain(y));
+  return items;
+}
+
+int main() { return 0; }

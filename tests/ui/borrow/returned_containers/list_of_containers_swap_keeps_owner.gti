@@ -1,0 +1,29 @@
+// The exchanged element holds borrows of an owner that is gone.
+import std.forward_list;
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+int main() {
+  mut std::forward_list<std::vector<View>> lists{};
+  lists.push_front(std::vector<View>());
+  {
+    int owner = 7;
+    mut std::vector<View> views{};
+    views.push_back(View(owner));
+    for (mut auto& element : lists)
+      element.swap(views);
+  }
+  mut int found = 0;
+  for (mut auto& element : lists) //~ ERROR GTI-S2017
+    for (auto& view : element)
+      found = view.get();
+  return found - 7;
+}

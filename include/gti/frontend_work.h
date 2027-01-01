@@ -71,6 +71,7 @@ struct FrontendWorkMetrics {
   // declaration is not compiler-trusted), and entries this analysis stored.
   bool traceInstanceRequests = false;
   WorkCensus instanceWork;
+  WorkBreakdown programWork;
   std::size_t semanticInstanceReuseHits = 0;
   std::size_t semanticInstanceReuseMisses = 0;
   std::size_t semanticInstanceReuseRejected = 0;
@@ -143,6 +144,10 @@ struct FrontendWorkMetrics {
   // Staged constant evaluations that executed a call closure lowered earlier
   // in the same request instead of lowering it again.
   std::size_t constexprClosureReuses = 0;
+  // Semantic models copied so that preparing a staged constant leaves no mark
+  // on the analysis that requires it. Only a delta may need one; a copy of the
+  // canonical model repeats every fact of the program.
+  std::size_t constexprStagedModelCopies = 0;
   std::size_t semanticRawAuditQueries = 0;
   // Within the verified constant and procedural closures prepared during
   // semantics.
@@ -188,6 +193,7 @@ struct FrontendWorkMetrics {
     hirMicroseconds = 0;
     hirFunctionInstances = 0;
     instanceWork = {};
+    programWork = {};
     semanticInstanceReuseHits = 0;
     semanticInstanceReuseMisses = 0;
     semanticInstanceReuseRejected = 0;
@@ -222,6 +228,7 @@ struct FrontendWorkMetrics {
     proceduralExpansionReuses = 0;
     constexprStagedReuses = 0;
     constexprClosureReuses = 0;
+    constexprStagedModelCopies = 0;
     semanticRawAuditQueries = 0;
     stagedMirBodyLowerings = stagedMirBodyReuses = 0;
     stagedMirVerificationWorkers = 0;

@@ -1,0 +1,14 @@
+// #934: A global list receives a view of a local string, which then changes.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+mut std::vector<std::string_view> kept{};
+int main() {
+  mut std::string owner{"text"};
+  mut std::vector<std::string_view> list{};
+  list.push_back(owner.view());
+  kept = std::move(list);  //~ ERROR GTI-S2045
+  owner = std::string("a new text");
+  return kept[0u64] == "text" ? 0 : 1;
+}

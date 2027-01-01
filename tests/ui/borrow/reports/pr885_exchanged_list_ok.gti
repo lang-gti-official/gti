@@ -1,0 +1,17 @@
+// PR #885: The owner is unchanged while the list is used.
+//@ check-pass
+import std.utility;
+import std.vector;
+class View {
+public:
+  int& value;
+  View(int& value) : value(value) {}
+};
+int main() {
+  int owner = 0;
+  mut std::vector<View> list{};
+  mut std::vector<View> other{};
+  other.push_back(View(owner));
+  auto previous = std::exchange(list, std::move(other));
+  return list[0u64].value;
+}

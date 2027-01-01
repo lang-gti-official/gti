@@ -1,0 +1,122 @@
+// A borrow used again in a later operand, after the condition or in the next
+// iteration still protects its owner.
+//@ check-fail
+import std.string;
+import std.string_view;
+
+class Cache {
+  mut std::string text{"key!"};
+  mut int count = 1;
+
+public:
+  Cache() = default;
+  std::string_view get() mut {
+    this.count += 1;
+    return this.text.view();
+  }
+  int misses() { return this.count; }
+  int replace() mut {
+    this.count += 1;
+    this.text = std::string("another text that is long enough to allocate");
+    return this.count;
+  }
+};
+
+int both_operands(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (second != "key!" || cache.misses() + int(second.size()) != 6) {  //~ ERROR GTI-S2017
+    return 1;
+  }
+  return 0;
+}
+
+int right_operand(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (cache.misses() != 2 || second != "key!") {  //~ ERROR GTI-S2017
+    return 1;
+  }
+  return 0;
+}
+
+int later_operand(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (second != "key!" || cache.replace() != 3 || second != "key!") {  //~ ERROR GTI-S2017
+    return 1;
+  }
+  return 0;
+}
+
+int after(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (second != "key!" || cache.replace() != 3) {  //~ ERROR GTI-S2017
+    return 1;
+  }
+  return int(second.size());
+}
+
+int in_branch(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if (second == "key!" && cache.replace() == 3) {  //~ ERROR GTI-S2017
+    return int(second.size());
+  }
+  return 1;
+}
+
+int copied(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  std::string_view copy = second;
+  if (second != "key!" || cache.replace() != 3) {  //~ ERROR GTI-S2017
+    return 1;
+  }
+  return int(copy.size());
+}
+
+int nested(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  if ((k || (second != "key!" || cache.replace() != 3)) && second == "key!") {  //~ ERROR GTI-S2017
+    return 1;
+  }
+  return 0;
+}
+
+int loop_condition(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  mut int n = 0;
+  while (second == "key!" && cache.replace() < 9) {  //~ ERROR GTI-S2017
+    n += 1;
+  }
+  return n;
+}
+
+int loop_body(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  for (mut int i = 0; i < 3; ++i) {
+    if (second != "key!" || cache.replace() == 0) {  //~ ERROR GTI-S2017
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int conditional_arm(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  return k ? cache.replace() + int(second.size()) : 0;  //~ ERROR GTI-S2017
+}
+
+int conditional_both(mut Cache& cache, bool k) {
+  std::string_view second = cache.get();
+  return second == "key!" ? cache.replace() + int(second.size()) : 0;  //~ ERROR GTI-S2017
+}
+
+int assigned_in_loop(mut Cache& cache) {
+  mut std::string_view current = "key!";
+  for (mut int i = 0; i < 3; ++i) {
+    if (current != "key!" || cache.replace() == 0) {  //~ ERROR GTI-S2017
+      return 1;
+    }
+    current = cache.get();
+  }
+  return 0;
+}
+
+int main() { return 0; }

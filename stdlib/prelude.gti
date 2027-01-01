@@ -170,8 +170,8 @@ namespace std {
         }
         return (found & Required) == Required;
       } else {
-        // Preserve the primitive equality domain; ordering is admitted by
-        // its separate numeric predicate. Raw-pointer validity is unchanged.
+        // Preserve the primitive equality domain; ordering has its own
+        // primitive predicates. Raw-pointer validity is unchanged.
         return Required == uint64_t(3) &&
                (std::meta::is_numeric<T>() || std::meta::is_bool<T>() ||
                 std::meta::type<T>().is_char() ||
@@ -198,7 +198,8 @@ namespace std {
       };
   [[unsatisfied("Provide equality and available, safe, public, read-only bool <, <=, > and >= operators with exact T& parameters and no method-level type parameters.")]]
   concept totally_ordered<T> = std::equality_comparable<T> &&
-      (std::meta::is_numeric<T>() || detail::read_ordering_members<T>()) &&
+      (std::meta::is_numeric<T>() || std::meta::is_same<T, char>() ||
+       detail::read_ordering_members<T>()) &&
       requires(T& left, T& right) {
         { left < right } -> bool;
         { left <= right } -> bool;

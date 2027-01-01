@@ -1,0 +1,10 @@
+// PR #371: The owner is unchanged while the text is used.
+//@ check-pass
+import std.string;
+int main() {
+  std::string owner{"text"};
+  std::string_view view = owner.view();
+  auto captured = [view]() -> std::string_view { return view; };
+  std::string_view held = captured();
+  return held == "text" ? 0 : 1;
+}

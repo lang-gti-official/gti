@@ -1,0 +1,27 @@
+// Empty and mixed-reference alternatives retain their exact result domains.
+//@ run-pass
+enum Pair<lifetime a> { none, pair(int&<a> first, mut int&<a> second) };
+Pair<a> choose<lifetime a>(int&<a> first, mut int&<a> second, bool empty) {
+  if (empty) return Pair<a>::none;
+  return Pair<a>::pair(first, second);
+}
+int tag(Pair<_>& value) {
+  switch (value) {
+    case Pair<_>::none: return 0;
+    case Pair<_>::pair: return 1;
+  }
+}
+int main() {
+  int first = 17;
+  mut int second = 25;
+  {
+    auto some = choose(first, second, false);
+    if (tag(some) != 1) return 1;
+  }
+  {
+    auto none = choose(first, second, true);
+    if (tag(none) != 0) return 2;
+  }
+  second = 9;
+  return second - 9;
+}

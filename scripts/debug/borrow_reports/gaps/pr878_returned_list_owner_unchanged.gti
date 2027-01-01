@@ -1,0 +1,20 @@
+// PR #878: The argument is unchanged while the list is used.
+import std.string;
+import std.vector;
+class Note {
+  mut std::string body;
+public:
+  Note() : body("text") {}
+  std::string_view text() mut { return this.body.view(); }
+  void change() mut { this.body = std::string("a new text"); }
+};
+std::vector<std::string_view> texts(mut Note& note) {
+  mut std::vector<std::string_view> result{};
+  result.push_back(note.text());
+  return result;
+}
+int main() {
+  mut Note note{};
+  auto list = texts(note);
+  return list[0u64] == "text" ? 0 : 1;
+}

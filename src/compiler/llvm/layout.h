@@ -148,6 +148,7 @@ public:
   polymorphicStorage(const SemanticType &type);
   [[nodiscard]] const MirClassInstance &
   instance(const SemanticType &type) const;
+  [[nodiscard]] llvm::StructType *proceduralReference() const;
   [[nodiscard]] unsigned fieldIndex(const SemanticType &type,
                                     SymbolId field) const;
   [[nodiscard]] unsigned baseIndex(const SemanticType &type,

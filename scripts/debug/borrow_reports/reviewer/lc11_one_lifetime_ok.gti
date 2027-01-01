@@ -1,0 +1,5 @@
+// RULE: LC-11/LC-6
+// EXPECT: accept
+// WHY: both inputs have the lifetime of the result
+int&<a> pick<lifetime a>(int&<a> x, int&<a> y, bool k) { if (k) { return x; } return y; }
+int main() { int only = 0; return pick(only, only, false); }

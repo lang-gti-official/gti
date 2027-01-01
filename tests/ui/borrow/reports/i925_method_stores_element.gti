@@ -1,0 +1,21 @@
+// #925: A method leaves a borrow of its list's element in an argument; the list then
+// grows.
+//@ check-fail
+import std.vector;
+class Point { public: int y; Point(int y) : y(y) {} };
+class Holder { public: Point& p; Holder(Point& p) : p(p) {} };
+class Store {
+public:
+  mut std::vector<Point> list{};
+  Store() = default;
+  void put(mut Holder& h) { h = Holder(this.list[0u64]); }  //~ ERROR GTI-S2045
+};
+int main() {
+  mut Store owners{};
+  owners.list.push_back(Point(0));
+  Point other{1};
+  mut Holder v{other};
+  owners.put(v);
+  for (mut int i = 0; i < 1000; ++i) { owners.list.push_back(Point(7)); }
+  return v.p.y;
+}

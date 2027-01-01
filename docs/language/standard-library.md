@@ -9,6 +9,18 @@ a project/package compilation (`GTI-I0012` otherwise) and remains explicit
 rather than joining the portable `std` aggregate. Build scripts additionally
 have `std::build::context::package_name()` and `package_version()` accessors.
 
+`import std.package.archive;` is a separate, ordinary library module and does
+not require package metadata. `std::package::archive::writer::create()` returns
+an `expected<writer, errc>`; `add(path, contents, executable)` accepts counted
+bytes, and `encode()` returns owned archive bytes. The writer enforces the
+package archive's portable path, size, collision, and root `gti.toml` rules at
+encoding. `reader::open(bytes)` validates the complete archive and returns an
+owned reader. `count()`, `at(index)`, and `find(path)` expose each file's exact
+path, binary contents, and executable flag. `at` reports `out_of_range`; `find`
+returns an empty optional when absent. Neither class accesses the filesystem.
+Malformed archives and entries report `errc` rather than producing partial
+results. The on-disk format is shared with the `gti` package driver.
+
 
 Status: Partial normative draft
 

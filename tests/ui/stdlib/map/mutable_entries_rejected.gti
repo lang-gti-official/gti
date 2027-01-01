@@ -1,0 +1,63 @@
+// An entry of a mutable map iterator ends with the next step, entry or change of the map.
+//@ check-fail
+import std.map;
+import std.unordered_map;
+
+int twoEntries() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  mut auto& two = *at; //~ ERROR GTI-S2017
+  two.second() = 2;
+  one.second() = 1;
+  return 0;
+}
+int entryPastStep() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  values.insert_or_assign(2, 20);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  ++at; //~ ERROR GTI-S2017
+  one.second() = 1;
+  return 0;
+}
+int changedMap() {
+  mut std::map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  values.insert_or_assign(3, 30); //~ ERROR GTI-S2017
+  one.second() = 1;
+  return 0;
+}
+int unorderedTwo() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  mut auto& two = *at; //~ ERROR GTI-S2017
+  two.second() = 2;
+  one.second() = 1;
+  return 0;
+}
+int unorderedStep() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  ++at; //~ ERROR GTI-S2017
+  one.second() = 1;
+  return 0;
+}
+int unorderedChanged() {
+  mut std::unordered_map<int, int> values{};
+  values.insert_or_assign(1, 10);
+  mut auto at = values.begin_mut();
+  mut auto& one = *at;
+  values.insert_or_assign(3, 30); //~ ERROR GTI-S2017
+  one.second() = 1;
+  return 0;
+}
+int main() { return 0; }

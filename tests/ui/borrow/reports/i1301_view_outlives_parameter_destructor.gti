@@ -1,0 +1,24 @@
+// #1301: A returned view was made through a parameter whose destructor changes the
+// owner.
+//@ check-fail
+import std.vector;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Growing<lifetime a> {
+public:
+  mut std::vector<int>&<a> values;
+  Growing(mut std::vector<int>&<a> values) : values(values) {}
+  ~Growing() { this.values.reserve(4096u64); }
+};
+View<a> first<lifetime a>(Growing<a> growing, int&<a> other) { return View<_>(growing.values[0u64]); }  //~ ERROR GTI-S2017
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(0);
+  int other = 0;
+  View<_> view = first(Growing<_>(values), other);
+  return view.get();
+}

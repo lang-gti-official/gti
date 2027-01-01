@@ -1,0 +1,3 @@
+// Offline local archive creation, inspection, verification, corruption and overwrite protection.
+$ python3 check.py "$GTI"
+stdout: Local package CLI checks passed.

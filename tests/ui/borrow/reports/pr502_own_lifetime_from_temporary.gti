@@ -1,0 +1,16 @@
+// PR #502: The method promises the lifetime of that reference.
+//@ check-pass
+struct Box { int value; Box(int value) : value(value) {} };
+class Pair<lifetime a, lifetime b> {
+  Box&<a> first;
+  Box&<b> second;
+public:
+  Pair(Box&<a> first, Box&<b> second) : first(first), second(second) {}
+  int&<b> get() && { return this.second.value; }
+};
+int main() {
+  Box x{1};
+  Box y{0};
+  int& r = Pair<_, _>(x, y).get();
+  return r;
+}

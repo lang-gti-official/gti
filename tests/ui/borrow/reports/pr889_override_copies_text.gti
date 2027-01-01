@@ -1,0 +1,20 @@
+// PR #889: The override keeps a copy.
+//@ check-pass
+import std.string;
+import std.vector;
+interface Sink { void add(std::string_view text) mut; };
+class Recorder : public Sink {
+public:
+  mut std::vector<std::string> lines{};
+  Recorder() = default;
+  void add(std::string_view text) mut override { this.lines.push_back(std::string(text)); }
+};
+void write(mut Sink& sink) {
+  std::string text{"text"};
+  sink.add(text.view());
+}
+int main() {
+  mut Recorder recorder{};
+  write(recorder);
+  return recorder.lines[0u64] == "text" ? 0 : 1;
+}

@@ -1,0 +1,3 @@
+// Resident images are loaded from private directories in the temporary
+// directory, never under a macro store, and none outlives the compilation.
+$ python3 check.py "$GTI"

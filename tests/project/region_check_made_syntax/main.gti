@@ -1,0 +1,4 @@
+import "pass.gti";
+
+int once<T>(T x) { return pass!({ 1 + 2 }); }
+int main() { return once<int>(1) - 3; }

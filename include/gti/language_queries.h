@@ -11,9 +11,20 @@
 
 namespace lang {
 
+// Package reference pages show a declaration under its short name, with the
+// facts the canonical signature leaves out. The callbacks supply spelling.
+struct SignaturePresentation {
+  SemanticTypePrinter::NominalDecorator nominal;
+  std::function<std::string(const NamePath &)> conceptName;
+  std::function<std::string(const Expr &)> defaultArgument;
+};
+
 class SignaturePrinter {
 public:
-  explicit SignaturePrinter(const SemanticModel &semantics);
+  // The presentation, when present, must outlive the printer.
+  explicit SignaturePrinter(
+      const SemanticModel &semantics,
+      const SignaturePresentation *presentation = nullptr);
 
   [[nodiscard]] std::string
   function(const FunctionInfo &info,
@@ -33,6 +44,7 @@ public:
   [[nodiscard]] std::string constructor(const ClassTypeInfo &owner,
                                         const ConstructorInfo &info) const;
   [[nodiscard]] std::string classType(const ClassTypeInfo &info) const;
+  [[nodiscard]] std::string baseType(const ClassBaseTypeInfo &base) const;
   [[nodiscard]] std::string enumType(const EnumTypeInfo &info) const;
   [[nodiscard]] std::string enumerator(const EnumTypeInfo &owner,
                                        std::string_view name) const;
@@ -67,8 +79,14 @@ private:
                         const std::vector<SemanticType> &parameterTypes,
                         const std::vector<Parameter> *parameters,
                         bool preservePackSyntax) const;
-  static void appendConceptApplication(std::string &result,
-                                       const ConceptApplication &application);
+  void appendConceptApplication(std::string &result,
+                                const ConceptApplication &application) const;
+  [[nodiscard]] std::string conceptPath(const NamePath &name) const;
+  // The name a signature gives its own declaration.
+  [[nodiscard]] std::string declaredName(std::string_view qualifiedName) const;
+  // The same for a class, which an exact specialization spells with its
+  // arguments.
+  [[nodiscard]] std::string className(const ClassTypeInfo &info) const;
   void appendRequirements(std::string &result, const FunctionInfo &info,
                           const ResolvedCallInfo *selected) const;
   void appendRequirements(
@@ -76,6 +94,7 @@ private:
       const std::vector<AppliedConceptRequirement> &requirements) const;
 
   const SemanticModel &semantics;
+  const SignaturePresentation *presentation;
   SemanticTypePrinter types;
 };
 

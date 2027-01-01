@@ -1,0 +1,2 @@
+// Match every native request to independent execution, including repeated calls and a macro error.
+$ python3 check.py "$GTI"

@@ -1,0 +1,13 @@
+// #1346: Text whose elided lifetime is that of the parameter is stored in the caller's
+// list.
+import std.string;
+import std.vector;
+struct Text { std::string_view text; Text(std::string_view text) : text(text) {} };
+struct Entry { std::string_view name; Entry(std::string_view name) : name(name) {} };
+std::string_view text_of(Text& text) { return text.text; }
+void keep(mut std::vector<Entry>& out, Text text) { out.push_back(Entry(text_of(text))); }
+int main() {
+  mut std::vector<Entry> out{};
+  keep(out, Text("abc"));
+  return out[0u64].name.size() == 3u64 ? 0 : 1;
+}

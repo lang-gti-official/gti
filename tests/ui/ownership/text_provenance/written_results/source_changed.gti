@@ -1,0 +1,85 @@
+// Every parameter that names the lifetime stays borrowed, also one the call does not return.
+import std.string;
+std::string_view<a> one<lifetime a>(std::string&<a> x) { return x.view(); }
+std::string_view<a> two<lifetime a>(std::string&<a> x, std::string_view<a> y, bool first) {
+  if (first) { return x.view(); }
+  return y;
+}
+class Book {
+public:
+  Book() = default;
+  std::string_view<a> pick<lifetime a>(std::string&<a> x) { return x.view(); }
+  std::string_view<a> either<lifetime a>(std::string&<a> x, std::string_view<a> y, bool first) {
+    if (first) { return x.view(); }
+    return y;
+  }
+  static std::string_view<a> shared<lifetime a>(std::string&<a> x) { return x.view(); }
+  static std::string_view<a> choose<lifetime a>(std::string&<a> x, std::string_view<a> y, bool first) {
+    if (first) { return x.view(); }
+    return y;
+  }
+};
+uint64_t function_one() {
+  mut std::string x{"ab"};
+  std::string_view kept = one(x);
+  x.append("c");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t method_one() {
+  Book book{};
+  mut std::string x{"ab"};
+  std::string_view kept = book.pick(x);
+  x.append("c");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t static_one() {
+  mut std::string x{"ab"};
+  std::string_view kept = Book::shared(x);
+  x.append("c");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t function_two_x() {
+  mut std::string x{"ab"};
+  std::string y{"cd"};
+  std::string_view kept = two(x, y.view(), false);
+  x.append("e");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t function_two_y() {
+  std::string x{"ab"};
+  mut std::string y{"cd"};
+  std::string_view kept = two(x, y.view(), true);
+  y.append("e");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t method_two_x() {
+  Book book{};
+  mut std::string x{"ab"};
+  std::string y{"cd"};
+  std::string_view kept = book.either(x, y.view(), false);
+  x.append("e");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t method_two_y() {
+  Book book{};
+  std::string x{"ab"};
+  mut std::string y{"cd"};
+  std::string_view kept = book.either(x, y.view(), true);
+  y.append("e");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t static_two_x() {
+  mut std::string x{"ab"};
+  std::string y{"cd"};
+  std::string_view kept = Book::choose(x, y.view(), false);
+  x.append("e");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+uint64_t static_two_y() {
+  std::string x{"ab"};
+  mut std::string y{"cd"};
+  std::string_view kept = Book::choose(x, y.view(), true);
+  y.append("e");  //~ ERROR GTI-S2017
+  return kept.size();
+}
+int main() { return int(function_one() + method_one() + static_one() + function_two_x() + function_two_y() + method_two_x() + method_two_y() + static_two_x() + static_two_y()); }

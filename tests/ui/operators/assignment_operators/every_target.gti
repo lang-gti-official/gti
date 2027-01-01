@@ -1,0 +1,79 @@
+// An assignment to any mutable target calls the operator= that its class declares, and never the generated assignment. Each call adds 100 here.
+//@ run-pass
+import std.memory;
+import std.vector;
+
+struct Counted {
+  mut int calls = 0;
+  int id = 0;
+  Counted(int id) : id(id) {}
+  Counted& operator=(Counted& other) mut {
+    this.calls += 100 + other.id;
+    return this;
+  }
+};
+class Owner {
+public:
+  mut Counted held;
+  Owner() : held(Counted(0)) {}
+  void set(Counted next) mut { this.held = next; }
+  mut Counted& access() mut { return this.held; }
+};
+struct Nested {
+  mut Owner owner;
+  Nested() : owner(Owner()) {}
+};
+class Cell<T> {
+public:
+  mut T item;
+  Cell(T item) : item(item) {}
+  void set(T& next) mut { this.item = next; }
+};
+bool called(Counted& target, int calls) { return target.calls == calls && target.id == 0; }
+
+int main() {
+  Counted two{2};
+
+  mut Counted local{0};
+  local = two;
+  local = Counted(3);
+  if (!called(local, 205)) { return 1; }
+
+  mut Counted target{0};
+  mut Counted& reference = target;
+  reference = two;
+  if (!called(target, 102)) { return 2; }
+
+  mut Owner owner{};
+  owner.held = two;
+  owner.set(two);
+  owner.access() = two;
+  if (!called(owner.held, 306)) { return 3; }
+
+  mut Nested nested{};
+  nested.owner.held = two;
+  if (!called(nested.owner.held, 102)) { return 4; }
+
+  mut std::unique_ptr<Owner> pointer = std::make_unique<Owner>();
+  pointer->held = two;
+  if (!called(pointer->held, 102)) { return 5; }
+
+  mut std::unique_ptr<Counted> pointee = std::make_unique<Counted>(0);
+  *pointee = two;
+  if (!called(*pointee, 102)) { return 6; }
+
+  mut Counted array[2] = {Counted(0), Counted(0)};
+  array[1] = two;
+  if (!called(array[0], 0) || !called(array[1], 102)) { return 7; }
+
+  mut std::vector<Counted> list{};
+  list.push_back(Counted(0));
+  list[0u64] = two;
+  if (!called(list[0u64], 102)) { return 8; }
+
+  mut Cell<Counted> cell{Counted(0)};
+  cell.set(two);
+  cell.item = two;
+  if (!called(cell.item, 204)) { return 9; }
+  return 0;
+}

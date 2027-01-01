@@ -1,0 +1,29 @@
+// #906: A loop leaves text of a local string in the returned object.
+//@ check-fail
+import std.string;
+import std.utility;
+import std.vector;
+class Rule {
+public:
+  std::string_view name;
+  Rule(std::string_view name) : name(name) {}
+};
+class Node {
+public:
+  mut std::vector<std::string_view> names{};
+  Node() = default;
+  Node style(Rule rule) && {
+    this.names.push_back(rule.name);
+    return std::move(this);
+  }
+};
+Node build(int count) {
+  std::string owner{"bold"};
+  mut Node root{};
+  for (mut int i = 0; i < count; ++i) {
+    mut Node node{};  //~ WARN GTI-S2096
+    root = std::move(node).style(Rule(owner.view()));
+  }
+  return root;  //~ ERROR GTI-S2017
+}
+int main() { return int(build(1).names.size()) - 1; }

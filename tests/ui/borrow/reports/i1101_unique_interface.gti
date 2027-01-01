@@ -1,0 +1,21 @@
+// #1101: An object behind an interface pointer holds an enum with a view of a local.
+//@ check-fail
+import std.memory;
+import std.string;
+enum class Pay { none, text(std::string_view value) };
+bool good(Pay& pay) { switch (pay) { case Pay::text(auto& value): return value == "text"; default: return false; } }
+interface Shape { bool check(); };
+class Label : public Shape {
+  Pay pay;
+public:
+  Label(Pay pay) : pay(pay) {}
+  bool check() override { return good(this.pay); }
+};
+std::unique_ptr<Shape> make() {
+  std::string owner{"text"};
+  return std::upcast_unique<Shape, Label>(std::make_unique<Label>(Pay::text(owner.view())));  //~ ERROR GTI-S2017
+}
+int main() {
+  auto shape = make();
+  return shape->check() ? 0 : 1;
+}

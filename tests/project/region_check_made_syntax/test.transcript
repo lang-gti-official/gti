@@ -1,0 +1,8 @@
+// The check reads what a procedural macro made for one instance of a generic
+// function. Freed memory is overwritten, so that a read of it cannot pass.
+env GTI_REGION_CHECK=all
+env MallocScribble=1
+env MALLOC_PERTURB_=165
+$ gti main.gti --emit-mir -o main.mir
+stderr: region-check body once
+!stderr: NOT JUDGED

@@ -1,0 +1,37 @@
+// A function may keep the text of an object it is passed, through a raw
+// pointer: storing an object that holds the text is a store of the text.
+import std.string;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot() = default;
+  Slot(std::string_view text) : label(text) {}
+};
+
+struct Surface {
+  mut Slot* slot = nullptr;
+  mut std::string_view label = "none";
+  Surface() = default;
+};
+
+int keep(Surface surface) {
+  unsafe { *surface.slot = Slot(surface.label); }
+  return 0;
+}
+
+int show(mut Slot& slot, std::string_view title) {
+  mut Surface surface{};
+  surface.slot = &slot;
+  surface.label = title;
+  return keep(std::move(surface));
+}
+
+int main() {
+  mut Slot slot{};
+  mut int result = 0;
+  {
+    std::string title{"text on the heap that main frees here"};
+    result = show(slot, title.view());  //~ ERROR GTI-S2017
+  }
+  return result + int(slot.label.size());
+}

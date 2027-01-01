@@ -30,6 +30,10 @@ persistentInstanceIdentities(const SemanticModel &, const HirProgram &);
 // distinguishes the stored environments of closures at the same position.
 [[nodiscard]] std::vector<std::string>
 applicationClassShapes(const SemanticModel &, const HirProgram &);
+// The same for each payload enum: its variants and what they hold. Empty for
+// an integral enum and for one that cannot be named.
+[[nodiscard]] std::vector<std::string>
+applicationEnumShapes(const SemanticModel &, const HirProgram &);
 
 // Lookup before body demand and again at the lowering boundary. Only concrete
 // identities whose call contract can be reconstructed without a body qualify.

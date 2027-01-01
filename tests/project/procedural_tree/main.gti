@@ -1,0 +1,5 @@
+import "library.gti";
+int main() {
+  int local = 85;
+  return combine!({local - 42});
+}

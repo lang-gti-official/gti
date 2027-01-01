@@ -1,0 +1,30 @@
+// A constructor run from another constructor's member initializer is checked.
+//@ check-fail
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Inner<lifetime a> {
+public:
+  mut View<a> item;
+  Inner(int&<a> x) : item(View<a>(x)) {
+    int t = 3;
+    this.item = View<a>(t);  //~ ERROR GTI-S2045
+  }
+};
+
+class Outer<lifetime a> {
+public:
+  Inner<a> inner;
+  Outer(int&<a> x) : inner(Inner<a>(x)) {}
+};
+
+int main() {
+  int x = 1;
+  Outer<_> outer{x};
+  return outer.inner.item.get();
+}

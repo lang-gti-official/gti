@@ -1,0 +1,14 @@
+// #1187: The reference has the lifetime of the object.
+//@ check-pass
+import std.vector;
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+};
+class Index<lifetime a> {
+public:
+  mut std::vector<Plain<a>> items{};
+  Index(int&<a> x) { this.items.push_back(Plain<a>(x)); }
+};
+int main() { return 0; }

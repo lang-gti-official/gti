@@ -1190,7 +1190,7 @@ auto SemanticVisitor::Impl::ephemeralBorrowResultSupported(
     const auto summary = functionReturnBorrowSummary(
         function.returnType, function.parameterTypes, function.ownerClass,
         function.staticMember, function.record().intrinsic,
-        exactMovedReturnParameter(*declaration));
+        exactMovedReturnParameter(*declaration), false, function.declaration);
     if (summary.origin == BorrowOriginKind::None)
       return false;
     CallableCandidate concrete = function;
@@ -2830,6 +2830,9 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
         continue;
       }
       const SemanticType &parameter = selected.parameterTypes[index];
+      ResultUseScope argumentUse(*this, argument.expression->get(),
+                                 std::vector{bindResultUseStep({parameter})},
+                                 ResultUseAccess::Unknown);
       if (isDesignatedArgument(*argument.expression)) {
         argument.type = analyzeInitializer(*argument.expression, parameter);
         if (argument.type == SemanticType::Unknown)
@@ -2938,9 +2941,8 @@ auto SemanticVisitor::Impl::selectConstructorCallArguments(
       continue;
     }
     const SemanticLoanPlace place = transientLoanPlace(*argument.expression);
-    recordMutableBindingUse(place.root);
-    if (place.root != 0 || place.receiver) {
-    }
+    recordMutableAccess(semanticPlace(*argument.expression),
+                        std::span(&place, 1));
   }
   std::vector<SemanticType> concreteParameterTypes;
   std::vector<const ExprPtr *> concreteArguments;
@@ -8112,11 +8114,13 @@ auto SemanticVisitor::Impl::resolveGenericParameterDefaults(
                  "and earlier generic parameters.",
                  "GTI-S2023");
         } else if (type != SemanticType::Unknown) {
-          // Structural member signatures are not complete while generic
-          // parameters are registered. Their exact concept application is
-          // checked by applyGenericDefaults when this default is selected.
+          // Registration may precede the members needed even by an atomic
+          // constraint. The lexical pass checks closed defaults; selecting a
+          // dependent default checks its substituted type.
           if (const auto failed =
-                  firstUnsatisfiedConstraint(type, found->constraints)) {
+                  deferringNominalDefaultConstraints
+                      ? std::optional<GenericConstraintKind>{}
+                      : firstUnsatisfiedConstraint(type, found->constraints)) {
             reportConstraintFailure(
                 parameter.defaultType->name.last(),
                 ConstraintFailure{.parameter = found->name,
@@ -8786,6 +8790,13 @@ auto SemanticVisitor::Impl::resolveRequirements(
                "GTI-S2049");
       continue;
     }
+    if (const Token *lifetime =
+            restated ? nullptr
+                     : surplusConceptLifetime(application, conceptInfo)) {
+      report(*lifetime, surplusConceptLifetimeMessage(*lifetime, conceptInfo),
+             "GTI-S2049");
+      continue;
+    }
 
     AppliedConceptRequirement requirement{.conceptId = *resolved,
                                           .syntax = &application,
@@ -9021,18 +9032,33 @@ void SemanticVisitor::Impl::finishInstanceResult(
   if (!lateDemandResultClean || lateDemandFailed || !result.valid())
     return;
   for (const auto &[declaration, info] : result.model.lambdas) {
-    if (info.specialization || semanticModel.findLambda(info.id) ||
+    const bool specialized = info.specialization != nullptr;
+    if ((specialized ? !recordsLambdaSchemes
+                     : semanticModel.findLambda(info.id) != nullptr) ||
         !info.type.hasLambdaShape() || containsOpenTypeParameter(info.type))
       continue;
     // A dependent constexpr branch can first introduce its lambda in this
     // instance. Export only the call contract, never AST pointers, capture
     // bindings or a body. The complete type distinguishes enclosing arguments.
-    auto &calls = requestSession.instanceLambdaCalls;
+    auto &calls = specialized ? requestSession.specializedLambdaCalls
+                              : requestSession.instanceLambdaCalls;
     if (!calls)
       calls = std::make_shared<RequestSessionContext::InstanceLambdaCalls>();
     else if (calls.use_count() != 1)
       calls =
           std::make_shared<RequestSessionContext::InstanceLambdaCalls>(*calls);
+    std::vector<LambdaCaptureMode> captureModes;
+    if (recordsLambdaSchemes)
+      for (const LambdaCaptureInfo &capture : info.captures)
+        captureModes.push_back(capture.mode);
+    // Without the declaration a written lifetime cannot be described later.
+    const bool writtenLifetimes =
+        !recordsLambdaSchemes || info.declaration == nullptr ||
+        writesLifetimes(info.declaration->returnType()) ||
+        std::ranges::any_of(info.declaration->parameters(),
+                            [](const Parameter &parameter) {
+                              return writesLifetimes(parameter.type);
+                            });
     calls->insert_or_assign(
         info.type,
         LambdaInfo{.id = info.id,
@@ -9047,7 +9073,9 @@ void SemanticVisitor::Impl::finishInstanceResult(
                    .returnBorrowAccess = info.returnBorrowAccess,
                    .async = info.async,
                    .returnBorrowParameters = info.returnBorrowParameters,
-                   .capturedTextResult = info.capturedTextResult});
+                   .capturedTextResult = info.capturedTextResult,
+                   .captureModes = std::move(captureModes),
+                   .writesLifetimes = writtenLifetimes});
   }
 }
 

@@ -57,8 +57,37 @@ codegenAttributePrefix(const FunctionCodegenAttributes &attributes) {
 }
 } // namespace
 
-SignaturePrinter::SignaturePrinter(const SemanticModel &semantics)
-    : semantics(semantics), types(semantics) {}
+SignaturePrinter::SignaturePrinter(const SemanticModel &semantics,
+                                   const SignaturePresentation *presentation)
+    : semantics(semantics), presentation(presentation),
+      types(semantics,
+            presentation == nullptr ? nullptr : &presentation->nominal) {}
+
+std::string
+SignaturePrinter::declaredName(std::string_view qualifiedName) const {
+  if (presentation != nullptr) {
+    const std::size_t separator = qualifiedName.rfind("::");
+    if (separator != std::string_view::npos)
+      qualifiedName.remove_prefix(separator + 2);
+  }
+  return std::string(qualifiedName);
+}
+
+std::string SignaturePrinter::className(const ClassTypeInfo &info) const {
+  if (info.exactSpecializationPrimary == 0)
+    return declaredName(info.qualifiedName);
+  std::string printed = types.print(SemanticType::classType(info.id));
+  if (presentation == nullptr)
+    return printed;
+  const std::size_t arguments = printed.find('<');
+  return declaredName(info.qualifiedName) + (arguments == std::string::npos
+                                                 ? std::string()
+                                                 : printed.substr(arguments));
+}
+
+std::string SignaturePrinter::conceptPath(const NamePath &name) const {
+  return presentation != nullptr ? presentation->conceptName(name) : path(name);
+}
 
 std::string SignaturePrinter::nativeCall(const ResolvedCallInfo &selected,
                                          std::string_view name) const {
@@ -140,6 +169,10 @@ SignaturePrinter::function(const FunctionInfo &info,
   if (info.declaration != nullptr && info.declaration->isStatic()) {
     result += "static ";
   }
+  if (presentation != nullptr && declaration != nullptr &&
+      declaration->isVirtual()) {
+    result += "virtual ";
+  }
   if (declaration != nullptr && declaration->isConstexpr()) {
     result += declaration->isConsteval() ? "consteval " : "constexpr ";
   }
@@ -207,6 +240,12 @@ SignaturePrinter::function(const FunctionInfo &info,
                  ReceiverMutability::Consuming) {
     result += " &&";
   }
+  if (presentation != nullptr && declaration != nullptr) {
+    if (declaration->isOverride())
+      result += " override";
+    if (declaration->isPure())
+      result += " = 0";
+  }
   appendRequirements(result, info, selected);
   return result;
 }
@@ -248,7 +287,7 @@ std::vector<std::string> SignaturePrinter::parameterLabels(
 std::string
 SignaturePrinter::conceptSignature(const SymbolRecord &symbol,
                                    const ConceptDecl *declaration) const {
-  std::string result = "concept " + symbol.qualifiedName;
+  std::string result = "concept " + declaredName(symbol.qualifiedName);
   if (declaration == nullptr) {
     return result;
   }
@@ -362,10 +401,7 @@ SignaturePrinter::constructor(const ClassTypeInfo &owner,
 [[nodiscard]] std::string
 SignaturePrinter::constructor(const ClassTypeInfo &owner,
                               const ConstructorInfo &info) const {
-  const std::string ownerName =
-      owner.exactSpecializationPrimary == 0
-          ? owner.qualifiedName
-          : types.print(SemanticType::classType(owner.id));
+  const std::string ownerName = className(owner);
   const auto appendSpecifier = [&](std::string result) {
     result = codegenAttributePrefix(info.codegenAttributes) + result;
     if (info.declaration != nullptr && info.declaration->specifier()) {
@@ -427,24 +463,41 @@ SignaturePrinter::classType(const ClassTypeInfo &info) const {
     result += "union ";
     break;
   }
-  if (info.exactSpecializationPrimary != 0) {
-    result += types.print(SemanticType::classType(info.id));
-  } else {
-    result += info.qualifiedName;
-  }
+  result += className(info);
   if (info.exactSpecializationPrimary == 0 && !info.genericParameters.empty()) {
     result += '<';
-    if (info.genericArgumentPatterns.empty()) {
-      appendGenericParameters(result, info.genericParameters);
-    } else {
+    if (!info.genericArgumentPatterns.empty()) {
       appendTypes(result, info.genericArgumentPatterns);
+    } else if (presentation != nullptr && info.declaration != nullptr) {
+      appendSourceGenericParameters(
+          result, info.genericParameters,
+          info.declaration->sourceGenericParameters());
+    } else {
+      appendGenericParameters(result, info.genericParameters);
     }
     result += '>';
+  }
+  if (presentation != nullptr) {
+    std::string_view separator = " : ";
+    for (const ClassBaseTypeInfo &base : info.bases) {
+      result += separator;
+      separator = ", ";
+      result += baseType(base);
+    }
+    return result;
   }
   if (info.cOpaqueHandle) {
     result += ';';
   }
   return result;
+}
+
+std::string SignaturePrinter::baseType(const ClassBaseTypeInfo &base) const {
+  if (base.syntax == nullptr)
+    return types.print(base.type);
+  return (base.syntax->access ? base.syntax->access->lexeme + " "
+                              : std::string()) +
+         regionType(base.type, &base.syntax->type);
 }
 
 [[nodiscard]] std::string
@@ -453,7 +506,7 @@ SignaturePrinter::enumType(const EnumTypeInfo &info) const {
   if (info.declaration != nullptr && info.declaration->classKeyword()) {
     result += "class ";
   }
-  result += info.qualifiedName;
+  result += declaredName(info.qualifiedName);
   if (!info.genericParameters.empty()) {
     result += '<';
     appendGenericParameters(result, info.genericParameters);
@@ -477,12 +530,13 @@ SignaturePrinter::enumerator(const EnumTypeInfo &owner,
                      return candidate.declaration != nullptr &&
                             candidate.declaration->name.lexeme == unqualified;
                    });
+  std::string result = presentation != nullptr
+                           ? std::string(unqualified)
+                           : owner.qualifiedName + " " + owner.qualifiedName +
+                                 "::" + std::string(unqualified);
   if (!owner.payload || found == owner.enumerators.end()) {
-    return owner.qualifiedName + " " + owner.qualifiedName +
-           "::" + std::string(unqualified);
+    return result;
   }
-  std::string result = owner.qualifiedName + " " + owner.qualifiedName +
-                       "::" + std::string(unqualified);
   if (!found->payloadTypes.empty()) {
     result += '(';
     const std::vector<Parameter> *parameters =
@@ -495,7 +549,17 @@ SignaturePrinter::enumerator(const EnumTypeInfo &owner,
 
 [[nodiscard]] std::string
 SignaturePrinter::typeAlias(const TypeAliasInfo &info) const {
-  return "using " + info.qualifiedName + " = " +
+  std::string parameters;
+  if (presentation != nullptr && info.declaration != nullptr) {
+    for (const GenericParameter &parameter :
+         info.declaration->sourceGenericParameters())
+      parameters += (parameters.empty() ? "<" : ", ") +
+                    std::string(parameter.lifetimeKeyword ? "lifetime " : "") +
+                    parameter.name.lexeme + (parameter.pack ? "..." : "");
+    if (!parameters.empty())
+      parameters += '>';
+  }
+  return "using " + declaredName(info.qualifiedName) + parameters + " = " +
          regionType(info.type, info.declaration == nullptr
                                    ? nullptr
                                    : &info.declaration->target());
@@ -530,13 +594,10 @@ SignaturePrinter::destructor(const DestructorInfo &info) const {
   if (owner == nullptr || owner->declaration == nullptr) {
     return "destructor";
   }
-  const std::string ownerName =
-      owner->exactSpecializationPrimary == 0
-          ? owner->qualifiedName
-          : types.print(SemanticType::classType(owner->id));
-  std::string result = codegenAttributePrefix(info.codegenAttributes) +
-                       ownerName + "::~" + owner->declaration->name().lexeme +
-                       "()";
+  std::string result =
+      codegenAttributePrefix(info.codegenAttributes) +
+      (presentation != nullptr ? "" : className(*owner) + "::") + "~" +
+      owner->declaration->name().lexeme + "()";
   if (info.declaration != nullptr && info.declaration->specifier()) {
     result += info.declaration->specifier()->kind ==
                       SpecialMemberSpecifierKind::Defaulted
@@ -559,20 +620,22 @@ SignaturePrinter::destructor(const DestructorInfo &info) const {
 
 [[nodiscard]] std::string
 SignaturePrinter::functionName(const FunctionInfo &info) const {
-  const ClassTypeInfo *owner =
-      info.ownerClass == 0 ? nullptr : semantics.findClassType(info.ownerClass);
+  const ClassTypeInfo *owner = info.ownerClass == 0 || presentation != nullptr
+                                   ? nullptr
+                                   : semantics.findClassType(info.ownerClass);
   const std::string exactOwner =
       owner != nullptr && owner->exactSpecializationPrimary != 0
           ? types.print(SemanticType::classType(owner->id)) + "::"
           : std::string{};
   if (info.declaration == nullptr || !info.declaration->operatorName()) {
-    return exactOwner.empty() ? info.qualifiedName
+    return exactOwner.empty() ? declaredName(info.qualifiedName)
                               : exactOwner + info.declaration->name().lexeme;
   }
   const std::size_t separator = info.qualifiedName.rfind("::");
-  const std::string scope = separator == std::string::npos
-                                ? std::string{}
-                                : info.qualifiedName.substr(0, separator + 2);
+  const std::string scope =
+      separator == std::string::npos || presentation != nullptr
+          ? std::string{}
+          : info.qualifiedName.substr(0, separator + 2);
   if (info.declaration->operatorName()->kind ==
       OverloadedOperator::Conversion) {
     return (exactOwner.empty() ? scope : exactOwner) + "operator " +
@@ -665,7 +728,7 @@ void SignaturePrinter::appendGenericParameters(
     if (parameter.value) {
       result += "uint64_t ";
     } else if (parameter.constraintName) {
-      result += path(*parameter.constraintName) + " ";
+      result += conceptPath(*parameter.constraintName) + " ";
     }
     result += parameter.name.lexeme;
     if (parameter.pack) {
@@ -818,13 +881,17 @@ void SignaturePrinter::appendParameters(
       result += " " + parameter->name.lexeme;
     }
     if (parameter != nullptr && parameter->hasDefault()) {
-      result += " = <default>";
+      result += " = ";
+      result += presentation == nullptr
+                    ? "<default>"
+                    : presentation->defaultArgument(
+                          *parameter->defaultArgument->expression);
     }
   }
 }
 
 void SignaturePrinter::appendConceptApplication(
-    std::string &result, const ConceptApplication &application) {
+    std::string &result, const ConceptApplication &application) const {
   if (application.predicate) {
     result += semantic_spelling::expressionSpelling(*application.predicate);
     return;
@@ -834,7 +901,7 @@ void SignaturePrinter::appendConceptApplication(
         semantic_spelling::expressionSpelling(*application.memberRequirement);
     return;
   }
-  result += path(application.name);
+  result += conceptPath(application.name);
   result += '<';
   for (std::size_t index = 0; index < application.arguments.size(); ++index) {
     if (index != 0) {
@@ -880,7 +947,7 @@ void SignaturePrinter::appendRequirements(
         break;
       }
     }
-    result += path(syntax[index].name);
+    result += conceptPath(syntax[index].name);
     result += '<';
     for (std::size_t argumentIndex = 0;
          argumentIndex < syntax[index].arguments.size(); ++argumentIndex) {

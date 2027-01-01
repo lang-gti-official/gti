@@ -1,0 +1,46 @@
+// The caller keeps every owner borrowed that the returned local may refer to.
+//@ check-fail
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+View<a> either<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut View<_> view = View<_>(x);
+  if (k) {
+    view = View<_>(y);
+  }
+  return view;
+}
+
+int write_first() {
+  mut int a = 1;
+  int b = 2;
+  View<_> view = either(a, b, true);
+  a = 3;  //~ ERROR GTI-S2017
+  return view.get();
+}
+
+int write_second() {
+  int a = 1;
+  mut int b = 2;
+  View<_> view = either(a, b, false);
+  b = 3;  //~ ERROR GTI-S2017
+  return view.get();
+}
+
+int after_last_use() {
+  mut int a = 1;
+  mut int b = 2;
+  View<_> view = either(a, b, true);
+  int seen = view.get();
+  a = 3;
+  b = 4;
+  return seen;
+}
+
+int main() { return after_last_use(); }

@@ -1,0 +1,89 @@
+// A returned local may hold a different borrow on each path.
+//@ run-pass
+import std.utility;
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+View<a> one_branch<lifetime a>(int&<a> first, int&<a> second, bool k) {
+  mut View<_> view = View<_>(first);
+  if (k) {
+    view = View<_>(second);
+  }
+  return view;
+}
+
+View<a> both_branches<lifetime a>(int&<a> first, int&<a> second, bool k) {
+  mut View<_> view = View<_>(first);
+  if (k) {
+    view = View<_>(second);
+  } else {
+    view = View<_>(first);
+  }
+  return view;
+}
+
+View<a> early_return<lifetime a>(int&<a> first, int&<a> second, int k) {
+  if (k == 0) {
+    return View<_>(second);
+  }
+  mut View<_> view = View<_>(first);
+  if (k == 1) {
+    view = View<_>(second);
+  }
+  return view;
+}
+
+View<a> loop<lifetime a>(int&<a> first, int&<a> second, int n) {
+  mut View<_> view = View<_>(first);
+  for (mut int i = 0; i < n; ++i) {
+    view = View<_>(second);
+  }
+  return view;
+}
+
+View<a> broken_loop<lifetime a>(int&<a> first, int&<a> second, bool k) {
+  mut View<_> view = View<_>(first);
+  while (true) {
+    if (k) {
+      view = View<_>(second);
+      break;
+    }
+    break;
+  }
+  return view;
+}
+
+View<a> copied<lifetime a>(int&<a> first, int&<a> second, bool k) {
+  mut View<_> view = View<_>(first);
+  if (k) {
+    view = View<_>(second);
+  }
+  View<_> copy = view;
+  return std::move(copy);
+}
+
+int main() {
+  int a = 1;
+  int b = 2;
+  if (one_branch(a, b, true).get() != 2 || one_branch(a, b, false).get() != 1)
+    return 1;
+  if (both_branches(a, b, true).get() != 2 ||
+      both_branches(a, b, false).get() != 1)
+    return 2;
+  if (early_return(a, b, 0).get() != 2 || early_return(a, b, 1).get() != 2 ||
+      early_return(a, b, 2).get() != 1)
+    return 3;
+  if (loop(a, b, 3).get() != 2 || loop(a, b, 0).get() != 1)
+    return 4;
+  if (broken_loop(a, b, true).get() != 2 ||
+      broken_loop(a, b, false).get() != 1)
+    return 5;
+  return copied(a, b, true).get() == 2 && copied(a, b, false).get() == 1 ? 0
+                                                                          : 6;
+}

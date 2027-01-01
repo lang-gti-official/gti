@@ -1,0 +1,15 @@
+// #46: A view kept in a field is read after its owner changed.
+//@ check-fail
+import std.string;
+class Named {
+  std::string_view name;
+public:
+  Named(std::string_view name) : name(name) {}
+  uint64_t size() { return this.name.size(); }
+};
+int main() {
+  mut std::string text{"abc"};
+  Named named{text.view()};
+  text.clear();  //~ ERROR GTI-S2017
+  return named.size() == 3u64 ? 0 : 1;
+}

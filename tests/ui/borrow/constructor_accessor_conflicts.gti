@@ -1,0 +1,38 @@
+// Constructor accessor selection preserves shared and exclusive loan conflicts.
+//@ check-fail
+struct Shelf {
+  mut int value = 3;
+  Shelf() = default;
+  int& get() { return this.value; }
+  mut int& get() mut { return this.value; }
+  int read() { return this.value; }
+  void set() mut { this.value = 4; }
+};
+
+struct Keep<lifetime a> {
+  int&<a> e;
+  Keep(int&<a> e) : e(e) {}
+};
+
+struct Edit<lifetime a> {
+  mut int&<a> e;
+  Edit(mut int&<a> e) : e(e) {}
+};
+
+int shared_conflict(mut Shelf& shelf) {
+  Keep keep{shelf.get()};
+  shelf.set(); //~ ERROR GTI-S2017
+  return keep.e;
+}
+
+int exclusive_conflict(mut Shelf& shelf) {
+  Edit edit{shelf.get()};
+  int n = shelf.read(); //~ ERROR GTI-S2017
+  return edit.e + n;
+}
+
+int existing_shared_conflict(mut Shelf& shelf) {
+  int& held = shelf.get();
+  Edit edit{shelf.get()}; //~ ERROR GTI-S2017
+  return edit.e + held;
+}

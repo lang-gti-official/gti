@@ -1,0 +1,109 @@
+// Such a result still borrows everything the object refers to (rustc: E0506,
+// E0597).
+//@ check-fail
+
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+
+// Refers to one integer, owns a list and holds a list of views.
+class Keeper<lifetime a> {
+public:
+  mut std::vector<int> own{};
+  mut std::vector<View<a>> views{};
+  int&<a> link;
+  Keeper(int&<a> link) : link(link) { this.own.push_back(41); }
+};
+
+// Refers to one integer, owns a list and holds a list of lists of views.
+class Nested<lifetime a> {
+public:
+  mut std::vector<int> own{};
+  mut std::vector<std::vector<View<a>>> views{};
+  int&<a> link;
+  Nested(int&<a> link) : link(link) { this.own.push_back(41); }
+};
+
+int&<a> link_of<lifetime a>(Keeper<a>& k) {
+  return k.link;
+}
+
+int&<a> nested_link_of<lifetime a>(Nested<a>& k) {
+  return k.link;
+}
+
+int&<a> first_of<lifetime a>(Keeper<a>& k) {
+  return k.views[0u64].value;
+}
+
+int list_item_changed() {
+  mut int item = 1;
+  Keeper<_> k{item};
+  int& link = link_of(k);
+  item = 7;  //~ ERROR GTI-S2017
+  return link;
+}
+
+int list_item_ended() {
+  int other = 0;
+  mut View<_> kept = View<_>(other);
+  {
+    int item = 1;
+    Keeper<_> k{item};
+    kept = View<_>(link_of(k));
+  }
+  return kept.value;  //~ ERROR GTI-S2017
+}
+
+int nested_item_changed() {
+  mut int item = 1;
+  Nested<_> k{item};
+  int& link = nested_link_of(k);
+  item = 7;  //~ ERROR GTI-S2017
+  return link;
+}
+
+int nested_item_ended() {
+  int other = 0;
+  mut View<_> kept = View<_>(other);
+  {
+    int item = 1;
+    Nested<_> k{item};
+    kept = View<_>(nested_link_of(k));
+  }
+  return kept.value;  //~ ERROR GTI-S2017
+}
+
+int link_beside_changed_view() {
+  int item = 1;
+  mut int viewed = 1;
+  mut Keeper<_> k{item};
+  k.views.push_back(View<_>(viewed));
+  int& result = link_of(k);
+  viewed = 7;  //~ ERROR GTI-S2017
+  return result;
+}
+
+int element_beside_changed_view() {
+  int item = 1;
+  mut int viewed = 1;
+  mut Keeper<_> k{item};
+  k.views.push_back(View<_>(viewed));
+  int& result = first_of(k);
+  viewed = 7;  //~ ERROR GTI-S2017
+  return result;
+}
+
+int main() {
+  return list_item_changed() +
+         list_item_ended() +
+         nested_item_changed() +
+         nested_item_ended() +
+         link_beside_changed_view() +
+         element_beside_changed_view();
+}

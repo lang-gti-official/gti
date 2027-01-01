@@ -1,0 +1,18 @@
+// A constructor copy retains its shared owners when stored back into the field.
+//@ run-pass
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class C<lifetime a> {
+public:
+  mut View<a> item;
+  mut int seen = 0;
+  C(int&<a> x) : item(View<a>(x)) {
+    View<a> v = this.item; this.item = v; this.seen = v.get();
+  }
+  int copied() { View<a> v = this.item; return v.get(); }
+};
+int main() { int x = 3; C<_> c{x}; return c.item.get() == 3 ? 0 : 1; }

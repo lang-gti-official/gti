@@ -1,4 +1,6 @@
 #include "gti/driver/compiled_scalar_library.h"
+#include "../compiler/verified_macro_unit.h"
+#include "build_source_identity.h"
 #include "compilation_pipeline.h"
 #include "compiled_module_archive.h"
 #include "compiled_scalar_support.h"
@@ -12,6 +14,7 @@
 #include "gti/hir_expression_cache.h"
 #include "gti/persistent_declaration.h"
 #include "gti/project_template.h"
+#include "gti/region_check.h"
 #include "gti/source_loader.h"
 #include "gti/staged_dependency_cache.h"
 #include "sha256.h"
@@ -29,7 +32,12 @@
 namespace lang::driver {
 // A distinct row in the same bounded, authenticated package section as
 // staged MIR. Its decoded contents are scoped to the exact producer graph.
-static constexpr char expansionRow[] = "package-expansions-v1";
+// Named for the engine that made the expansions, so that a consumer can tell
+// its own from the other's.
+static constexpr std::string_view expansionRows = "package-expansions-";
+static std::string expansionRow() {
+  return std::string(expansionRows) + "v2:" + proceduralEngine();
+}
 using compiled_module::appendEmbeddedInputs;
 using compiled_module::encodePackage;
 using compiled_module::field;
@@ -189,6 +197,12 @@ PersistentFunctionKey decodedKey(const CompiledScalarSignature &signature) {
       signature.key,
       compiledInterfaceSyntheticRegistry(signature.typeMetadata));
 }
+constexpr std::string_view interfaceMagic = "gti.callable-interface.4\n";
+constexpr std::string_view storageInterfaceMagic = "gti.callable-interface.5\n";
+// Each function also says whether its borrow relations are known. In an older
+// interface they are not.
+constexpr std::string_view relationInterfaceMagic =
+    "gti.callable-interface.6\n";
 std::string interface(const std::vector<CompiledScalarSignature> &signatures) {
   if (signatures.empty() || signatures.size() > 256)
     throw std::invalid_argument("invalid callable interface count");
@@ -209,8 +223,13 @@ std::string interface(const std::vector<CompiledScalarSignature> &signatures) {
             [](const auto &a, const auto &b) { return a.key < b.key; });
   const bool hasStorageContracts =
       std::ranges::any_of(sorted, &CompiledScalarSignature::noAmbientStorage);
-  std::string out = hasStorageContracts ? "gti.callable-interface.5\n"
-                                        : "gti.callable-interface.4\n";
+  const bool hasRelations =
+      std::ranges::any_of(sorted, [](const auto &signature) {
+        return !signature.relationPositions.empty();
+      });
+  std::string out(hasRelations          ? relationInterfaceMagic
+                  : hasStorageContracts ? storageInterfaceMagic
+                                        : interfaceMagic);
   std::string previous;
   for (const auto &signature : sorted) {
     if (signature.key == previous)
@@ -231,8 +250,10 @@ std::string interface(const std::vector<CompiledScalarSignature> &signatures) {
                    ? "hint"
                    : "never");
     field(out, signature.codegenAttributes.cold ? "1" : "0");
-    if (hasStorageContracts)
+    if (hasStorageContracts || hasRelations)
       field(out, signature.noAmbientStorage ? "none" : "unknown");
+    if (hasRelations)
+      field(out, signature.relationPositions);
     out += '\n';
     if (out.size() > 1024U * 1024U)
       throw std::invalid_argument("callable interface exceeds metadata limit");
@@ -240,11 +261,12 @@ std::string interface(const std::vector<CompiledScalarSignature> &signatures) {
   return out;
 }
 std::vector<CompiledScalarSignature> readInterface(std::string_view bytes) {
+  const bool hasRelations = bytes.starts_with(relationInterfaceMagic);
   const bool hasStorageContracts =
-      bytes.starts_with("gti.callable-interface.5\n");
-  const std::string_view header = hasStorageContracts
-                                      ? "gti.callable-interface.5\n"
-                                      : "gti.callable-interface.4\n";
+      hasRelations || bytes.starts_with(storageInterfaceMagic);
+  const std::string_view header = hasRelations          ? relationInterfaceMagic
+                                  : hasStorageContracts ? storageInterfaceMagic
+                                                        : interfaceMagic;
   if (bytes.size() > 1024U * 1024U || !bytes.starts_with(header))
     throw std::invalid_argument("unsupported compiled interface profile");
   auto rest = bytes.substr(header.size());
@@ -293,6 +315,14 @@ std::vector<CompiledScalarSignature> readInterface(std::string_view bytes) {
         throw std::invalid_argument(
             "invalid compiled persistent storage contract");
       signature.noAmbientStorage = storage == "none";
+    }
+    if (hasRelations) {
+      signature.relationPositions = takeField(rest);
+      if (!signature.relationPositions.empty()) {
+        const auto row = decodeRegionRelations(signature.relationPositions);
+        if (!row.determined || !row.pairs.empty())
+          throw std::invalid_argument("invalid compiled borrow relations");
+      }
     }
     if (rest.empty() || rest.front() != '\n')
       throw std::invalid_argument("malformed callable interface");
@@ -370,7 +400,8 @@ std::string templateLibraryIdentity(const CompiledLibraryTarget &target);
 LibraryBundleIdentity
 environment(const CompilationRequest &request,
             const std::filesystem::path &runtime,
-            LibraryProfile profile = LibraryProfile::Project) {
+            LibraryProfile profile = LibraryProfile::Project,
+            std::string *otherEngine = nullptr) {
   if (request.backend() != BackendKind::Llvm || request.debugInfo() ||
       request.llvmInstrumentation() != LlvmInstrumentationMode::None ||
       request.program().kind != ProgramKind::Executable ||
@@ -423,6 +454,19 @@ environment(const CompilationRequest &request,
       field(config, "toolchain-package");
       field(config, package->digest);
     }
+  // A project's library holds what its macros expanded to. The toolchain's own
+  // serves programs of both engines.
+  if (profile == LibraryProfile::Project) {
+    const std::string_view engine = proceduralEngine();
+    if (otherEngine) {
+      auto other = config;
+      field(other, "macro-engine");
+      field(other, engine == "aot" ? "interpreter" : "aot");
+      *otherEngine = hash(other);
+    }
+    field(config, "macro-engine");
+    field(config, engine);
+  }
   id.configuration = hash(config);
   return id;
 }
@@ -430,7 +474,10 @@ std::shared_ptr<const ToolchainPackage>
 toolchainPackage(const CompilationRequest &request,
                  const std::filesystem::path &runtime, std::string *unused) {
   const auto &target = request.target();
-  if (!request.standardLibrary().useInstalledBundles ||
+  // The package has no region rows, and a build that keeps rows needs those of
+  // every body. Such a build has cache keys of its own.
+  if (regionRecordMode() != RegionRecordMode::Disabled ||
+      !request.standardLibrary().useInstalledBundles ||
       request.backend() != BackendKind::Llvm ||
       (request.optimization() != OptimizationLevel::O0 &&
        request.optimization() != OptimizationLevel::O3) ||
@@ -507,9 +554,14 @@ toolchainPackage(const CompilationRequest &request,
       requireLibraryBundleCompatibility(bundle, expected, {});
       reason = "its archive is damaged";
       auto package = readPackage(bundle);
-      if (package.nativeClosure.empty() || package.symbols.empty() ||
-          !package.storage.empty())
+      if (package.nativeClosure.empty() || package.symbols.empty()) {
+        reason = "its archive holds no usable functions";
         throw std::invalid_argument("incomplete toolchain package");
+      }
+      if (!package.storage.empty()) {
+        reason = "one of its functions may access program storage";
+        throw std::invalid_argument("toolchain package accesses storage");
+      }
       auto imports = runtimeImports(runtime, target, expected.runtime);
       imports.insert(imports.end(), package.foreignImports.begin(),
                      package.foreignImports.end());
@@ -520,6 +572,7 @@ toolchainPackage(const CompilationRequest &request,
       entries->scope = expected.library + package.nativeClosure;
       entries->symbols = std::move(package.symbols);
       entries->retentions = std::move(package.retentions);
+      entries->relations = std::move(package.relations);
       entries->toolchain = true;
       result = std::make_shared<const ToolchainPackage>(ToolchainPackage{
           std::move(digest), std::move(entries),
@@ -1142,6 +1195,9 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     LlvmPackageCode code{.producer = true};
     code.allowBindings = true;
     code.inlineInConsumer = request.optimization() != OptimizationLevel::O0;
+    // Its consumers read no storage contract. One function that has one would
+    // make them refuse the whole archive.
+    code.omitStorageAccess = profile == LibraryProfile::ToolchainPackage;
     code.runtimeSymbols.insert(allowedImports.begin(), allowedImports.end());
     auto archive =
         snapshotPackage(inputs, *target, id.library, code, result.sourceFiles);
@@ -1175,6 +1231,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     reuse.mir = std::make_shared<MirVerificationCache>();
     reuse.mir->restoreVerifiedFunctionSnapshot({});
     reuse.mir->setStagedMacroStore(programs);
+    if (profile == LibraryProfile::Project && !closure.digest.empty())
+      compiled_module::PackageStagedPrograms::bindProducers(*reuse.mir, true);
     std::shared_ptr<StagedDependencyCache> expansions;
     if (!analysed && profile == LibraryProfile::Project &&
         !closure.digest.empty()) {
@@ -1192,7 +1250,12 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
                                    std::move(inputs), nullptr);
     if (request.rawPointerAudit() == RawPointerAuditMode::Off &&
         frontend.canGenerateCode() && !closure.digest.empty() &&
-        frontend.diagnostics.empty() && !frontend.hadSuppressedDiagnostics) {
+        // A warning about a global says nothing about the code that is reused.
+        std::ranges::all_of(frontend.diagnostics,
+                            [](const Diagnostic &diagnostic) {
+                              return diagnostic.group == "global-destructor";
+                            }) &&
+        !frontend.hadSuppressedDiagnostics) {
       archive.checkedClosure = std::move(closure.digest);
       if (closure.units.size() <= compiled_module::maxCheckedUnits)
         archive.checkedUnits = std::move(closure.units);
@@ -1201,7 +1264,7 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
         archive.verifiedBodies = reuse.mir->verifiedFunctionSnapshot();
         archive.hirExpressions = reuse.hirExpressions->snapshot();
         if (expansions)
-          programs->write(expansionRow, expansions->snapshot());
+          programs->write(expansionRow(), expansions->snapshot());
         archive.stagedPrograms = programs->take();
       }
       compiled_module::collectCheckedFunctions(archive, frontend, *target,
@@ -1211,7 +1274,8 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
         auto entries = projectPackageEntries(
             frontend.sourceGraph, frontend.semantics, frontend.hir,
             frontend.mir, id.library + nativeClosure.digest,
-            code.storageEffects, code.retentions, code.storageSymbols);
+            code.storageEffects, code.retentions, code.relations,
+            code.storageSymbols);
         std::erase_if(code.storageSymbols, [&](const auto &item) {
           const auto *s = frontend.semantics.database().findSymbol(item.first);
           return !s || !nativeClosure.closure.contains(s->sourceUnit);
@@ -1243,9 +1307,12 @@ buildScalarLibrary(const CompilationRequest &originalRequest,
     archive.symbols = std::move(code.symbols);
     archive.storage = std::move(code.storageEffects);
     archive.retentions = std::move(code.retentions);
-    std::erase_if(archive.retentions, [&](const auto &row) {
+    archive.relations = std::move(code.relations);
+    const auto unbound = [&](const auto &row) {
       return !archive.symbols.contains(row.first);
-    });
+    };
+    std::erase_if(archive.retentions, unbound);
+    std::erase_if(archive.relations, unbound);
     archive.foreignImports = std::move(code.foreignImports);
     compiled_module::markNativeEntries(archive, nativeRows);
     const auto &object = result.compilation.artifact->singleObject();
@@ -1499,7 +1566,7 @@ struct LibraryFacade {
   std::string source;
   std::vector<CompiledScalarSignature> signatures;
   std::shared_ptr<const CompiledTemplateModule> recipe;
-  std::vector<std::size_t> noAmbientStorage;
+  CompiledDeclarationFacts declarations;
   std::vector<CompiledModuleEntry> moduleEntries;
   std::shared_ptr<const CompiledModuleScope> scope;
 };
@@ -1525,8 +1592,7 @@ struct AdmittedLibraries {
         graph.attachCompiledTemplate(unit, std::move(facade.recipe));
         continue;
       }
-      graph.markCompiledScalarInterface(unit,
-                                        std::move(facade.noAmbientStorage));
+      graph.markCompiledScalarInterface(unit, std::move(facade.declarations));
       for (auto &signature : facade.signatures) {
         auto found = optimizationBodies.find(compiledScalarSymbol(signature));
         inputs.imports.push_back(
@@ -1542,19 +1608,32 @@ struct AdmittedLibraries {
 
 struct AdmissionEnvironment {
   LibraryBundleIdentity identity;
+  // The configuration of the same library built with the other macro engine. A
+  // build makes its own libraries with its own engine
+  // (reusableCompiledScalarLibrarySnapshot). One it is given finished may come
+  // from either: selecting an engine must not make it unusable.
+  std::string otherEngine;
+  bool admitOtherEngine(LibraryBundleIdentity &expected,
+                        const LibraryBundle &bundle) const {
+    if (otherEngine.empty() || bundle.identity.configuration != otherEngine)
+      return false;
+    expected.configuration = otherEngine;
+    return true;
+  }
   std::vector<std::string> runtimeSymbols;
 };
 
 AdmissionEnvironment admissionEnvironment(const CompilationRequest &request,
                                           const std::filesystem::path &runtime,
                                           LibraryProfile profile) {
-  auto identity = environment(request, runtime, profile);
+  std::string otherEngine;
+  auto identity = environment(request, runtime, profile, &otherEngine);
   auto symbols = runtimeImports(runtime, request.target(), identity.runtime);
   if (profile == LibraryProfile::Project)
     if (const auto package = toolchainPackage(request, runtime))
       symbols.insert(symbols.end(), package->entries->symbols.begin(),
                      package->entries->symbols.end());
-  return {std::move(identity), std::move(symbols)};
+  return {std::move(identity), std::move(otherEngine), std::move(symbols)};
 }
 
 AdmittedLibraries admitScalarLibraries(const CompilationRequest &request,
@@ -1589,6 +1668,7 @@ AdmittedLibraries admitScalarLibraries(const CompilationRequest &request,
       auto expected = system.identity;
       expected.library = identity;
       expected.sources = input.bundle.identity.sources;
+      system.admitOtherEngine(expected, input.bundle);
       requireLibraryBundleCompatibility(input.bundle, expected, {});
       NativeModule module{input.bundle.interfaceMetadata};
       if (nativeModule)
@@ -1784,6 +1864,7 @@ AdmittedLibraries admitScalarLibraries(const CompilationRequest &request,
     auto expected = system.identity;
     expected.library = metadata.library;
     expected.sources = bundle.identity.sources;
+    system.admitOtherEngine(expected, bundle);
     requireLibraryBundleCompatibility(bundle, expected, expectedDependencies);
     if (metadata.recipe) {
       const auto &root = interfacePaths[index];
@@ -1860,12 +1941,12 @@ AdmittedLibraries admitScalarLibraries(const CompilationRequest &request,
         }
       for (const auto &dependency : typePaths)
         source += "import " + importPath(group.path, dependency) + ";\n";
-      std::vector<std::size_t> noAmbientStorage;
-      appendCompiledInterfaceSource(source, group.signatures, noAmbientStorage);
+      CompiledDeclarationFacts declarations;
+      appendCompiledInterfaceSource(source, group.signatures, declarations);
       facades.push_back({.path = group.path.string(),
                          .source = std::move(source),
                          .signatures = std::move(group.signatures),
-                         .noAmbientStorage = std::move(noAmbientStorage)});
+                         .declarations = std::move(declarations)});
       for (auto &owner : sources)
         if (registered(group.path, name) &&
             owners.ownerForPath(group.path)->identity == owner.identity)
@@ -1919,6 +2000,7 @@ CompiledLibraryInputs prepareScalarConsumer(
     std::set<std::string> symbols;
     PackageStorageEffects storage;
     PackageRetentions retentions;
+    PackageRelations relations;
   };
   std::vector<LocalObject> localObjects;
   std::vector<LibraryBundleMember> packageObjects;
@@ -1938,9 +2020,14 @@ CompiledLibraryInputs prepareScalarConsumer(
     const bool detached = !selected.packageCode && !selected.automatic &&
                           !selected.interfacePath.empty() &&
                           selected.moduleName.empty();
+    auto expected = system.identity;
+    // The other engine's package supplies its sources alone. This build expands
+    // them itself, so that a macro its engine refuses is reported.
+    const bool foreign = detached && system.admitOtherEngine(expected, bundle);
     const bool mayLink =
-        compiledPackageMatches(selected.packageProof, input.digest) ||
-        findLocalCompiledPackage(input.digest);
+        !foreign &&
+        (compiledPackageMatches(selected.packageProof, input.digest) ||
+         findLocalCompiledPackage(input.digest));
     if (!detached && ((!selected.packageCode && !selected.automatic) ||
                       selected.sourceFiles.empty() || !mayLink))
       throw std::invalid_argument(
@@ -1961,7 +2048,6 @@ CompiledLibraryInputs prepareScalarConsumer(
     }
     const SourceOwnerRegistry registry(packageOwners);
     const auto *owner = registry.ownerForPath(root);
-    auto expected = system.identity;
     expected.library =
         templateLibraryIdentity({selected.package, selected.target, {}});
     expected.sources = bundle.identity.sources;
@@ -1999,7 +2085,8 @@ CompiledLibraryInputs prepareScalarConsumer(
                ? nullptr
                : std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
                      expected.library + package.nativeClosure, package.symbols,
-                     std::move(package.storage), package.retentions})});
+                     std::move(package.storage), package.retentions,
+                     package.relations})});
     auto packageImports = system.runtimeSymbols;
     packageImports.insert(packageImports.end(), package.foreignImports.begin(),
                           package.foreignImports.end());
@@ -2012,10 +2099,10 @@ CompiledLibraryInputs prepareScalarConsumer(
       code->symbols.insert(package.symbols.begin(), package.symbols.end());
       if (detached && !package.nativeClosure.empty() &&
           !package.symbols.empty() && package.modules.contains(package.module))
-        localObjects.push_back({root / package.modules.at(package.module),
-                                expected.library, std::move(package.symbols),
-                                std::move(package.storage),
-                                std::move(package.retentions)});
+        localObjects.push_back(
+            {root / package.modules.at(package.module), expected.library,
+             std::move(package.symbols), std::move(package.storage),
+             std::move(package.retentions), std::move(package.relations)});
       packageObjects.push_back(std::move(bundle.objects.front()));
     }
     if (selected.directDependency)
@@ -2125,6 +2212,19 @@ CompiledLibraryInputs prepareScalarConsumer(
               current.closure.merge(extra.closure);
           }
         }
+        detail::IdentityBuilder records;
+        records.add("closure", record.digest);
+        records.add("receipts", record.verifiedBodies);
+        records.add("hir", record.hirExpressions);
+        for (const auto &[name, row] : record.stagedPrograms) {
+          records.add("program", name);
+          records.add("bytes", row);
+        }
+        // Keep the whole archive evidence, including the receipts, bound
+        // to its own source units. A different package using the same
+        // prelude cannot provide these units' checked declarations.
+        const auto evidence = records.finish();
+        bool scoped = false;
         if (!record.verifiedBodies.empty())
           inputs.compilation.packageFunctionReceipts.push_back(
               std::move(record.verifiedBodies));
@@ -2133,7 +2233,7 @@ CompiledLibraryInputs prepareScalarConsumer(
               std::move(record.hirExpressions));
         // Keep each authenticated table scoped to its own proven sources.
         // Do not pool expansion rows across packages or with project MIR.
-        if (auto row = record.stagedPrograms.extract(expansionRow);
+        if (auto row = record.stagedPrograms.extract(expansionRow());
             !row.empty()) {
           auto expansions = std::make_shared<StagedDependencyCache>();
           expansions->prepare(record.digest, {}, row.mapped());
@@ -2142,6 +2242,10 @@ CompiledLibraryInputs prepareScalarConsumer(
                 unit && current.closure.contains(unit))
               inputs.compilation.packageExpansions.emplace(unit, expansions);
         }
+        // Neither the other engine's nor an earlier format's is a program.
+        std::erase_if(record.stagedPrograms, [](const auto &row) {
+          return row.first.starts_with(expansionRows);
+        });
         inputs.compilation.packageStagedPrograms.merge(record.stagedPrograms);
         for (const auto &path : record.sources)
           if (auto id = graph.sourceUnitForPath(path.string());
@@ -2163,8 +2267,16 @@ CompiledLibraryInputs prepareScalarConsumer(
             if (!std::as_const(graph).findUnit(id)->verifiedPackageBodies)
               ++code->verifiedUnits;
             graph.markVerifiedPackageBodies(id, std::move(checked),
-                                            std::move(types));
+                                            std::move(types), evidence);
+            scoped = true;
           }
+        if (!scoped) {
+          // Unknown ownership is not evidence of independence.
+          detail::IdentityBuilder all;
+          all.add("earlier", inputs.compilation.packageRecords);
+          all.add("unscoped", evidence);
+          inputs.compilation.packageRecords = all.finish();
+        }
         // The producer retained and checked every application body in its
         // dependency closure, including ordinary source dependencies without
         // an archive of their own. Only their unreachable-body scheduling
@@ -2199,7 +2311,8 @@ CompiledLibraryInputs prepareScalarConsumer(
           auto entries =
               std::make_shared<CheckedPackageEntries>(CheckedPackageEntries{
                   object.library + native.digest, std::move(object.symbols),
-                  std::move(object.storage), std::move(object.retentions)});
+                  std::move(object.storage), std::move(object.retentions),
+                  std::move(object.relations)});
           attach(native.closure, object.library, entries);
         }
     }

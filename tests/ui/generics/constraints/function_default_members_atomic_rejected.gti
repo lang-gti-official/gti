@@ -1,0 +1,7 @@
+// Deferring atomic default checks preserves closed invalid function, class and enum diagnostics.
+class NoDefault { public: NoDefault(int value) {} };
+void unused<T, std::default_initializable U = NoDefault>(T input); //~ ERROR GTI-S2029
+void overridden<T, std::default_initializable U = NoDefault>(T input) {} //~ ERROR GTI-S2029
+class Defaults<T, std::default_initializable U = NoDefault> { public: Defaults() = default; }; //~ ERROR GTI-S2029
+enum Option<T, std::default_initializable U = NoDefault> { none, some(T value) }; //~ ERROR GTI-S2029
+int main() { overridden<int, int>(1); return 0; }

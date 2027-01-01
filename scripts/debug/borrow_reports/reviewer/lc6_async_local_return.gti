@@ -1,0 +1,14 @@
+// RULE: LC-6
+// EXPECT: reject
+// PAIR: lc6_async_param_return_ok
+// WHY: the result of an async function is checked against its signature like any other
+import std.async;
+import std.string;
+import std.vector;
+async uint64_t tick() { return 1u64; }
+async std::string_view leak() {
+  std::string local{"text"};
+  uint64_t one = await tick();
+  return local.view();
+}
+async int main() { std::string_view v = await leak(); return int(v.size()); }

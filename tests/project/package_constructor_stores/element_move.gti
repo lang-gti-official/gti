@@ -1,0 +1,11 @@
+import indices;
+import std.vector;
+import std.utility;
+int main() {
+    int first = 40;
+    mut std::vector<int> values{};
+    values.push_back(2);
+    indices::Index<_> index{first, values[0]};
+    auto moved = std::move(values);
+    return index.sum() == 42 ? 0 : 1;
+}

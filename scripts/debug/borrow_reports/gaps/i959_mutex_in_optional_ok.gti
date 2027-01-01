@@ -1,0 +1,17 @@
+// #959: The string is declared first and stays unchanged.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.optional;
+import std.string;
+import std.utility;
+import std.vector;
+using Names = std::vector<std::string_view>;
+int main() {
+  std::string owner{"text"};
+  mut Names names{};
+  mut std::optional<std::mutex<Names>> slot{};
+  names.push_back(owner.view());
+  slot.emplace(std::move(names));
+  mut auto guard = (*slot).lock();
+  return guard.get()[0u64] == "text" ? 0 : 1;
+}

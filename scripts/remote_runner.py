@@ -13,6 +13,7 @@ import argparse
 import agent_storage
 import importlib.util
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -546,21 +547,140 @@ def add_link(archive, name, target):
     archive.addfile(entry)
 
 
+def snapshot_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            info.st_ctime_ns, info.st_mode)
+
+
+class SnapshotTree:
+    """Bounded descriptor traversal: no component of a source read follows a link."""
+
+    def __init__(self, root):
+        if (not all(hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))
+                or any(function not in os.supports_dir_fd
+                       for function in (os.open, os.stat, os.readlink))
+                or os.stat not in os.supports_follow_symlinks):
+            raise RunnerError("snapshot requires descriptor-relative nofollow filesystem operations")
+        self.flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+        self.root = Path(root)
+        self.fd = os.open(self.root.anchor, self.flags)
+        self.directories = {}
+        self.cached_parent = None
+        self.cached_key = None
+        try:
+            # Also pin the canonical root's ancestors, instead of following an
+            # absolute pathname whose intermediate component could be swapped.
+            for component in self.root.parts[1:]:
+                child = os.open(component, self.flags, dir_fd=self.fd)
+                os.close(self.fd)
+                self.fd = child
+            self.directories[()] = snapshot_stamp(os.fstat(self.fd))
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def close(self):
+        try:
+            if self.cached_parent is not None:
+                os.close(self.cached_parent)
+                self.cached_parent = None
+                self.cached_key = None
+        finally:
+            os.close(self.fd)
+
+    @contextlib.contextmanager
+    def parent(self, name):
+        parts = PurePosixPath(name).parts
+        if not parts or PurePosixPath(name).is_absolute() or any(p in (".", "..") for p in parts):
+            raise RunnerError(f"invalid snapshot path: {name}")
+        key = parts[:-1]
+        if key == self.cached_key:
+            # One pinned lexical parent is enough for sorted Git entries.
+            # A renamed namespace can only expose its original contents here;
+            # final fresh-root traversal still checks every recorded path.
+            current = os.dup(self.cached_parent)
+            try:
+                yield current, parts[-1]
+            finally:
+                os.close(current)
+            return
+        current = os.dup(self.fd)
+        try:
+            if snapshot_stamp(os.fstat(current)) != self.directories[()]:
+                raise RunnerError(f"source directory changed during snapshot: {name}; retry")
+            for index, component in enumerate(parts[:-1], 1):
+                info = os.stat(component, dir_fd=current, follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    raise RunnerError(f"snapshot entry lies beyond a symlink: {name}")
+                if not stat.S_ISDIR(info.st_mode):
+                    raise NotADirectoryError(name)
+                child = os.open(component, self.flags, dir_fd=current)
+                try:
+                    stamp = snapshot_stamp(os.fstat(child))
+                    key = parts[:index]
+                    if stamp != snapshot_stamp(info) or stamp != self.directories.setdefault(key, stamp):
+                        raise RunnerError(f"source directory changed during snapshot: {name}; retry")
+                except BaseException:
+                    os.close(child)
+                    raise
+                os.close(current)
+                current = child
+            cached = os.dup(current)
+            if self.cached_parent is not None:
+                os.close(self.cached_parent)
+            self.cached_parent, self.cached_key = cached, key
+            yield current, parts[-1]
+        finally:
+            os.close(current)
+
+    def inspect(self, name):
+        with self.parent(name) as (parent, leaf):
+            info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+            target = os.readlink(leaf, dir_fd=parent) if stat.S_ISLNK(info.st_mode) else None
+            if snapshot_stamp(info) != snapshot_stamp(os.stat(leaf, dir_fd=parent, follow_symlinks=False)):
+                raise RunnerError(f"source changed during snapshot: {name}; retry")
+            return info, target
+
+    def read(self, name, stamp):
+        with self.parent(name) as (parent, leaf):
+            # A FIFO or device substituted after inspect must not block or be
+            # read before its descriptor's regular-file identity is checked.
+            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            try:
+                opened = os.fstat(fd)
+                if not stat.S_ISREG(opened.st_mode) or snapshot_stamp(opened) != stamp:
+                    raise RunnerError(f"source changed during snapshot: {name}; retry")
+                # One byte past the checked size detects growth without an
+                # unbounded read or buffering a second copy of a large file.
+                with os.fdopen(fd, "rb", closefd=False) as source:
+                    data = source.read(stamp[2] + 1)
+                if len(data) != stamp[2] or snapshot_stamp(os.fstat(fd)) != stamp:
+                    raise RunnerError(f"source changed during snapshot: {name}; retry")
+                return data
+            finally:
+                os.close(fd)
+
+
 def snapshot(repo, destination):
     """Copy the actual working tree, including nonignored new files and deletions."""
     repo = Path(git(repo, "rev-parse", "--show-toplevel").decode().strip()).resolve()
+    try:
+        with contextlib.closing(SnapshotTree(repo)) as tree:
+            return snapshot_tree(repo, destination, tree)
+    except OSError as error:
+        raise RunnerError(f"source changed or could not be read during snapshot: {error}; retry") from error
+
+
+def snapshot_tree(repo, destination, tree):
     head = git(repo, "rev-parse", "HEAD").decode().strip()
     status = git(repo, "status", "--porcelain=v1", "-z")
     if any(line.startswith(b"160000 ") for line in git(repo, "ls-files", "--stage").splitlines()):
         raise RunnerError("submodules are not supported by the disposable snapshot runner")
     names = sorted(set(git(repo, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
                        .decode().rstrip("\0").split("\0")))
-    def stamp_of(info):
-        return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_mode)
-
-    entries = []  # (name, path, lstat stamp, link target or None)
+    entries = []  # (name, checked descriptor identity, link target or None)
     excluded = []
-    parents = {}
+    missing = []
     for name in names:
         if not name:
             continue
@@ -568,33 +688,25 @@ def snapshot(repo, destination):
         if any(reserved(p) for p in parts):
             excluded.append(name)
             continue
-        path = repo / name
         try:
-            info = path.lstat()
+            info, target = tree.inspect(name)
         except (FileNotFoundError, NotADirectoryError):
+            missing.append(name)
             continue  # tracked deletion
-        # The entry's directory must be the real in-repository directory, not
-        # reached through a symlink (tracked or not) or a path outside it.
-        parent = PurePosixPath(name).parent
-        if parent not in parents:
-            parents[parent] = path.parent.resolve() == repo.joinpath(*parent.parts)
-        if not parents[parent]:
-            raise RunnerError(f"snapshot entry lies beyond a symlink or outside the repository: {name}")
         if stat.S_ISLNK(info.st_mode):
-            target = os.readlink(path)
             try:
                 target.encode()
             except UnicodeEncodeError as error:
                 raise RunnerError(f"symlink target is not valid UTF-8: {name}") from error
-            entries.append((name, path, stamp_of(info), target))
+            entries.append((name, snapshot_stamp(info), target))
         elif stat.S_ISREG(info.st_mode):
-            entries.append((name, path, stamp_of(info), None))
+            entries.append((name, snapshot_stamp(info), None))
         else:
             raise RunnerError(f"snapshot accepts only regular files and contained symlinks: {name}")
     if len(entries) > 100000:
         raise RunnerError("source snapshot exceeds 512 MiB/100000 files; ignore generated files")
-    links = {name: target for name, _, _, target in entries if target is not None}
-    resolved = resolve_links({name for name, _, _, target in entries if target is None}, links)
+    links = {name: target for name, _, target in entries if target is not None}
+    resolved = resolve_links({name for name, _, target in entries if target is None}, links)
     for name, target in links.items():
         # The snapshot model must agree with the working tree's real resolution.
         confirm_link(repo / name, repo.joinpath(*PurePosixPath(resolved[name]).parts),
@@ -602,17 +714,19 @@ def snapshot(repo, destination):
     digest = hashlib.sha256()
     total = 0
     with tarfile.open(destination / "source.tar", "w") as archive:
-        for name, path, stamp, target in entries:
+        for name, stamp, target in entries:
             if target is None:
-                data = path.read_bytes()
-                if stamp != stamp_of(path.lstat()):
+                if stamp[2] > MAX_INPUT // 2 - total:
+                    raise RunnerError("source snapshot exceeds 512 MiB/100000 files; ignore generated files")
+                data = tree.read(name, stamp)
+                if stamp != snapshot_stamp(tree.inspect(name)[0]):
                     raise RunnerError(f"source changed during snapshot: {name}; retry when edits settle")
                 total += len(data)
                 if total > MAX_INPUT // 2:
                     raise RunnerError("source snapshot exceeds 512 MiB/100000 files; ignore generated files")
-                digest.update(name.encode() + b"\0" + str(stamp[3] & 0o777).encode() + b"\0")
+                digest.update(name.encode() + b"\0" + str(stamp[-1] & 0o777).encode() + b"\0")
                 digest.update(hashlib.sha256(data).digest())
-                add_bytes(archive, name, data, stamp[3] & 0o777)
+                add_bytes(archive, name, data, stamp[-1] & 0o777)
             else:
                 # The "symlink" marker cannot collide with a file's decimal mode.
                 digest.update(name.encode() + b"\0symlink\0")
@@ -621,14 +735,22 @@ def snapshot(repo, destination):
     # History preserves source identity. It must not contain secrets: excluding
     # .env from the working archive does not redact committed Git objects.
     git(repo, "bundle", "create", str(destination / "head.bundle"), "HEAD")
-    for name, path, stamp, target in entries:
-        try:
-            current = path.lstat()
-            changed = stamp != stamp_of(current) or (target is not None and os.readlink(path) != target)
-        except OSError:
-            changed = True
-        if changed:
-            raise RunnerError(f"source changed during snapshot: {path}; retry")
+    # Reopen from the canonical root, rather than trusting the pinned directory
+    # still occupies its original name after the Git bundle was written.
+    with contextlib.closing(SnapshotTree(repo)) as current:
+        if snapshot_stamp(os.fstat(current.fd)) != tree.directories[()]:
+            raise RunnerError("source root changed during snapshot; retry")
+        current.directories.update(tree.directories)
+        for name, stamp, target in entries:
+            info, link = current.inspect(name)
+            if stamp != snapshot_stamp(info) or target != link:
+                raise RunnerError(f"source changed during snapshot: {name}; retry")
+        for name in missing:
+            try:
+                current.inspect(name)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            raise RunnerError(f"source inventory changed during snapshot: {name}; retry")
     if git(repo, "rev-parse", "HEAD").decode().strip() != head or git(repo, "status", "--porcelain=v1", "-z") != status:
         raise RunnerError("HEAD or working-tree inventory changed during snapshot; retry")
     return {"head": head, "status": status.decode(errors="replace").replace("\0", "\n"),

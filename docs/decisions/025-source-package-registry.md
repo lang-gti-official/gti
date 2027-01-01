@@ -38,6 +38,18 @@ depending on platform archive commands. Compression or another codec must
 extend the GTI protocol deliberately. The exact wire layout and limits are
 specified in the existing build/driver architecture document.
 
+### Indexed source archives (v2)
+
+Adopt an indexed second encoding for new publications and local packages.
+Retain v1 decoding and unchanged lock and registry metadata protocols.
+The driver and the runtime behind `std.package.archive` share one codec.
+Per-file LZ4 blocks keep files independently decodable without requiring
+an installed compression library. Raw storage handles incompressible files.
+File digests verify decoded bytes, while the registry checksum covers the
+entire archive including paths, modes and ordering. The index also lets a
+registry locate the authored manifest without parsing unrelated payloads.
+See the [wire format](../architecture/build-and-driver.md#local-source-packages-and-archive-format).
+
 ## Consequences
 
 ### Secure login amendment

@@ -1,0 +1,11 @@
+export module lookup;
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr lookup(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto found = std::macro::caller().read("mode.txt");
+  if (!found)
+    return std::syntax::parse(std::syntax::string_literal("absent", at));
+  return std::syntax::parse(std::syntax::string_literal(found->contents(), at));
+}

@@ -391,3 +391,7 @@ root = "stdlib/std/async/channel.gti"
 [targets.async_tcp]
 kind = "gti-library"
 root = "stdlib/std/async/tcp.gti"
+
+[targets.package_archive]
+kind = "gti-library"
+root = "stdlib/std/package/archive.gti"

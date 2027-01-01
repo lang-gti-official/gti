@@ -1,0 +1,2 @@
+// Compare checked raw storage, lifetime and borrow behavior in both macro engines.
+$ python3 run.py "$GTI"

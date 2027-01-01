@@ -1,0 +1,12 @@
+// PR #1119: Part of an array element is used after the owner of that text changed.
+//@ check-fail
+import std.string;
+int main() {
+  mut std::string x{"text"};
+  std::string y{"other"};
+  std::string_view a[2] = {x.view(), y.view()};
+  std::string_view element = a[0];
+  std::string_view part = element.substr(0, 4);
+  x = std::string("a new text");  //~ ERROR GTI-S2017
+  return part == "text" ? 0 : 1;
+}

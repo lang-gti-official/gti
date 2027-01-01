@@ -1,0 +1,12 @@
+// RULE: LC-7
+// EXPECT: accept
+// WHY: wrapping in a class behaves like the plain view
+import std.vector;
+class Ref {
+  int& r;
+public:
+  Ref(int& x) : r(x) {}
+  int get() { return this.r; }
+};
+void add(mut std::vector<Ref>& list, int& x) { list.push_back(Ref(x)); }
+int main() { int x = 0; mut std::vector<Ref> l{}; add(l, x); return l[0u64].get(); }

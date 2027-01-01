@@ -57,6 +57,8 @@ struct ProjectFactsPackage {
   std::string identity;
   std::string name;
   std::string version;
+  std::string description;
+  std::string license;
   ProjectPackageMembership membership = ProjectPackageMembership::Dependency;
   std::filesystem::path manifestPath;
   std::filesystem::path packageRoot;

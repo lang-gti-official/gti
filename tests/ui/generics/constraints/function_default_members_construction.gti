@@ -1,0 +1,31 @@
+// The selected default is instantiated through its explicit default-initializable capability.
+//@ run-pass
+mut int built = 0;
+class Ordered<std::totally_ordered T> {
+public:
+  Ordered() { built += 1; }
+  int marker() { return 7; }
+};
+class Key {
+public:
+  Key() = default;
+  bool operator==(Key& other) { return true; }
+  bool operator!=(Key& other) { return false; }
+  bool operator<(Key& other) { return false; }
+  bool operator<=(Key& other) { return true; }
+  bool operator>(Key& other) { return false; }
+  bool operator>=(Key& other) { return true; }
+};
+U construct<T, std::default_initializable U = Ordered<Key>>(T input) {
+  return U();
+}
+class Defaults<T, std::default_initializable U = Ordered<Key>> {
+public: Defaults() = default;
+};
+enum Option<T, std::default_initializable U = Ordered<Key>> { none, some(T value) };
+int main() {
+  auto value = construct(1);
+  Defaults<int> defaults{};
+  auto option = Option<int>::none;
+  return value.marker() == 7 && built == 1 ? 0 : 1;
+}

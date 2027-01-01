@@ -1,0 +1,19 @@
+// Closed invalid defaults reject even unused or explicitly overridden.
+//@ check-fail
+class Ordered<std::totally_ordered T> {
+public:
+  Ordered() = default;
+  int marker() { return 7; }
+};
+class Key {
+public:
+  Key() = default;
+  bool operator==(Key& other) { return true; }
+  bool operator!=(Key& other) { return false; }
+  bool operator<(Key& other) { return false; }
+  bool operator<=(Key& other) { return true; }
+  bool operator>(Key& other) { return false; }
+};
+void unused<T, U = Ordered<Key>>(T input) {} //~ ERROR GTI-S2029
+void overridden<T, U = Ordered<Key>>(T input) {} //~ ERROR GTI-S2029
+int main() { overridden<int, int>(1); return 0; }

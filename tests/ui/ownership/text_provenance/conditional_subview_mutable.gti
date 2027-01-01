@@ -1,0 +1,7 @@
+// Proving owner retention grants no mutable access to a temporary descriptor.
+import std.string;
+int replace(mut std::string_view& value) { value = "other"; return 0; }
+int selected(bool choose) {
+  std::string owner{"hello"};
+  return replace((choose ? owner.view() : "world").substr(0, 2)); //~ ERROR GTI-S2017
+}

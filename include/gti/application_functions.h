@@ -30,6 +30,9 @@ struct ApplicationFunction {
   // Program storage it uses, by name, and whether it changes it.
   std::map<std::string, bool> storage;
   std::string retention;
+  // What the RFC 0021 check found, also part of `facts`: a caller is checked
+  // again when it changes.
+  RegionRelations relations;
 
   friend bool operator==(const ApplicationFunction &,
                          const ApplicationFunction &) = default;
@@ -62,10 +65,14 @@ struct ApplicationInventory {
   std::set<std::string> pointerTargets;
   [[nodiscard]] bool covers(const ApplicationInventory &edited) const;
 };
+// Retained selections can contribute to nested inventory facts only after
+// the edited dependency graph proves both executable and diagnostic shapes.
+enum class InventoryProof { Unverified, MatchedDemandClosure };
 [[nodiscard]] std::optional<ApplicationInventory>
 applicationInventory(const SemanticModel &, const SourceGraph &,
                      const HirProgram &, const MirProgram &,
-                     const PersistentInstanceIdentities &);
+                     const PersistentInstanceIdentities &,
+                     InventoryProof = InventoryProof::Unverified);
 
 // What indirect calls and adapters reach without naming it. Callers reach
 // these through a pointer, a native callback or a thread task.
@@ -124,8 +131,9 @@ struct ApplicationDemandGraph {
   // An index addresses roots first, followed by the instance node table.
   using Index = std::uint32_t;
 
-  static constexpr std::size_t maxRows = 250'000;
-  static constexpr std::size_t maxStringBytes = 16 * 1024 * 1024;
+  static constexpr std::size_t maxRows = HirDemandTrace::maxRows;
+  // Names and shapes, and each root path once.
+  static constexpr std::size_t maxStringBytes = 512 * 1024 * 1024;
   static constexpr std::size_t maxIdentityBytes = 128;
   static constexpr std::size_t maxSourcePathBytes = 4096;
 
@@ -133,13 +141,18 @@ struct ApplicationDemandGraph {
     Kind kind;
     std::string identity;
     bool unresolvedOwner = false;
-    // Concrete class shape or integral enum representation. Payload enum
-    // shapes are unavailable here and cannot be substituted by the overlay.
+    // Concrete class shape, payload enum shape or integral enum
+    // representation. The overlay cannot substitute an enum without one.
     std::string shape;
     // Only an edited trace can set this: the unchanged, source-backed body
     // was deliberately bound to this application's verified prior record.
     // Complete producer graphs never persist this transient authorization.
     bool boundUnchangedApplicationBody = false;
+    // No edit of a function body can change this body: a dependency's checked
+    // record stands for it, or its declaration has none (foreign, provided by
+    // the compiler or defaulted). What it demands may be unknown here, so the
+    // matcher requires both programs to reach the same ones.
+    bool fixedBody = false;
   };
   struct Edge {
     Index from;
@@ -151,7 +164,8 @@ struct ApplicationDemandGraph {
   // map the ranges, authenticate the owners and account for all source roots.
   std::vector<HirDemandTrace::Root> roots;
   std::vector<Node> nodes;
-  // Keep encounter order and repeated occurrences, including identical edges.
+  // Executable demands precede diagnostic ones. The matcher compares sets, so
+  // a repeated row adds nothing.
   std::vector<Edge> edges;
   // Only a complete graph can be considered for persistence as a producer
   // certificate. A closed partial graph describes rechecked demand only.
@@ -201,6 +215,7 @@ struct ApplicationBodyIds {
 applicationBodies(const SemanticModel &, const SourceGraph &,
                   const HirProgram &, const MirProgram &,
                   const ApplicationBodyIds *only = nullptr,
-                  const PersistentInstanceIdentities *ids = nullptr);
+                  const PersistentInstanceIdentities *ids = nullptr,
+                  InventoryProof = InventoryProof::Unverified);
 
 } // namespace lang

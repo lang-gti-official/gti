@@ -1,0 +1,112 @@
+// A container that borrows takes a new value on some paths, and its owners may change once it no longer holds them.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<View<a>> views<lifetime a>(int&<a> value) {
+  mut std::vector<View<a>> made{};
+  made.push_back(View<a>(value));
+  return made;
+}
+
+int replaced() {
+  mut std::vector<int> old{};
+  old.push_back(1);
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<View<_>> kept = views(old[0u64]);
+  kept = views(owner[0u64]);
+  old.clear();
+  old.shrink_to_fit();
+  return kept[0u64].get() - 41;
+}
+
+int one_branch(bool replace) {
+  int x = 1;
+  int y = 2;
+  mut std::vector<View<_>> kept = views(x);
+  if (replace) {
+    kept = views(y);
+  }
+  return kept[0u64].get();
+}
+
+int either_branch(bool replace) {
+  int x = 1;
+  int y = 2;
+  mut std::vector<View<_>> kept{};
+  if (replace) {
+    kept = views(y);
+  } else {
+    kept = views(x);
+  }
+  return kept[0u64].get();
+}
+
+int in_loop(int count) {
+  int x = 1;
+  int y = 2;
+  mut std::vector<View<_>> kept = views(x);
+  mut int step = 0;
+  while (step < count) {
+    kept = views(y);
+    if (step == 1) {
+      break;
+    }
+    step += 1;
+  }
+  return kept[0u64].get();
+}
+
+int early_return(bool replace) {
+  int x = 1;
+  int y = 2;
+  mut std::vector<View<_>> kept = views(x);
+  if (replace) {
+    kept = views(y);
+    return kept[0u64].get();
+  }
+  return kept[0u64].get();
+}
+
+int copied_element(bool replace) {
+  int x = 1;
+  int y = 2;
+  mut std::vector<std::vector<View<_>>> shelves{};
+  shelves.push_back(views(y));
+  mut std::vector<View<_>> kept = views(x);
+  if (replace) {
+    kept = shelves[0u64].clone();
+  }
+  return kept[0u64].get();
+}
+
+std::vector<View<a>> exchanged<lifetime a>(int&<a> first, int&<a> second, bool replace) {
+  mut std::vector<View<_>> kept = views(first);
+  mut std::vector<View<_>> spare = views(second);
+  if (replace) {
+    spare = std::exchange(kept, std::move(spare));
+  }
+  return kept;
+}
+
+int main() {
+  int x = 1;
+  int y = 2;
+  mut int wrong = replaced();
+  wrong += one_branch(true) - 2 + one_branch(false) - 1;
+  wrong += either_branch(true) - 2 + either_branch(false) - 1;
+  wrong += in_loop(3) - 2 + in_loop(0) - 1;
+  wrong += early_return(true) - 2 + early_return(false) - 1;
+  wrong += copied_element(true) - 2 + copied_element(false) - 1;
+  wrong += exchanged(x, y, true)[0u64].get() - 2;
+  wrong += exchanged(x, y, false)[0u64].get() - 1;
+  return wrong;
+}

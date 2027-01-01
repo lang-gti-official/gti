@@ -1,0 +1,16 @@
+// PR #1218: The local object borrows the argument.
+//@ check-pass
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+class Keeper<lifetime a> {
+public:
+  mut View<a> item;
+  Keeper(int&<a> x) : item(View<a>(x)) { View<a> view = View<a>(x); this.item = view; }
+};
+int main() {
+  int owner = 0;
+  Keeper<_> keeper{owner};
+  return keeper.item.value;
+}

@@ -1,0 +1,34 @@
+// A container result keeps every supplier its region names borrowed, including one its body returns nothing from.
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain<a>> second<lifetime a>(int&<a> x, Plain<a> v) {
+  mut std::vector<Plain<a>> items{};
+  items.push_back(v);
+  return items;
+}
+
+int unreturned() {
+  mut int n = 1;
+  int m = 41;
+  auto items = second(n, Plain(m));
+  n = 4;  //~ ERROR GTI-S2017
+  return items[0u64].get() - 41;
+}
+
+int returned() {
+  int n = 1;
+  mut int m = 41;
+  auto items = second(n, Plain(m));
+  Plain<_>& element = items[0u64];
+  m = 4;  //~ ERROR GTI-S2017
+  return element.get() - 4;
+}
+
+int main() { return unreturned() + returned(); }

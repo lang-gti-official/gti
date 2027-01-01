@@ -1,0 +1,51 @@
+struct Total {
+  mut int64_t value = 0;
+  Total() = default;
+};
+
+int64_t returned(int value) { return value; }
+
+int64_t passed(int64_t value) { return value; }
+
+int64_t initialized(int value) {
+  int64_t copied = value;
+  return copied;
+}
+
+int64_t assigned(int value) {
+  mut int64_t sum = 1;
+  sum = value;
+  return sum;
+}
+
+int64_t computed(int value) {
+  int64_t next = value + 1;
+  return next;
+}
+
+int64_t chosen(bool first, int value) {
+  int64_t result = first ? value : value - 1;
+  return result;
+}
+
+int64_t counted(int limit) {
+  mut int64_t sum = 0;
+  for (mut int64_t index = limit; index > 0; --index) {
+    sum += index;
+  }
+  return sum;
+}
+
+uint32_t extended(uint8_t value) {
+  uint32_t wide = value;
+  return wide;
+}
+
+int main() {
+  mut Total total{};
+  total.value = 3;
+  bool same = returned(-3) == -3 && passed(3) == 3 && initialized(-3) == -3 &&
+              assigned(-3) == -3 && computed(3) == 4 && chosen(false, 3) == 2 &&
+              counted(3) == 6 && extended(200) == 200 && total.value == 3;
+  return same ? 0 : 1;
+}

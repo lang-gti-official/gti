@@ -1,0 +1,17 @@
+// PR #1119: The owners are unchanged while the part is used.
+//@ check-pass
+import std.string;
+struct Box {
+  mut std::string_view a[2] = {"", ""};
+  Box() = default;
+};
+int main() {
+  std::string x{"text"};
+  std::string y{"other"};
+  mut Box box{};
+  box.a[0] = x.view();
+  box.a[1] = y.view();
+  std::string_view element = box.a[0];
+  std::string_view part = element.substr(0, 4);
+  return part == "text" ? 0 : 1;
+}

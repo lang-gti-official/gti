@@ -1,0 +1,21 @@
+// #1381: The method returns the text that the object holds.
+//@ check-pass
+import std.string;
+import std.string_view;
+class Own<lifetime a> {
+  std::string name;
+  std::string_view<a> text;
+public:
+  Own(std::string_view<a> text) : name("a name long enough to live on the heap"), text(text) {}
+  std::string_view<a> get() { return this.text; }
+};
+int main() {
+  std::string held = "held";
+  mut std::string_view seen = "";
+  {
+    Own<_> own = Own<_>(held.view());
+    seen = own.get();
+  }
+  std::string other = "another text of the very same length!!";
+  return seen == "held" ? 0 : 1;
+}

@@ -106,6 +106,11 @@ private:
 [[nodiscard]] bool
 isFreshHierarchyTransferProducer(const MirInstruction &instruction);
 
+// A verified move out of a branch result with a single cleanup handoff
+// into an uninitialized whole local. The Move itself only names the slot.
+[[nodiscard]] bool publishesHierarchyTemporary(const MirBody &body,
+                                               const MirInstruction &stage);
+
 // The one field of a payload alternative moved out of its enum by a
 // by-value extraction. It is a transfer candidate like a moved class.
 [[nodiscard]] bool isPayloadFieldMove(const MirInstruction &instruction);

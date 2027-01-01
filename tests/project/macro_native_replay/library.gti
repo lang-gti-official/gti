@@ -1,0 +1,19 @@
+export module replay;
+import std.macro;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr identity(std::syntax::tokens input) {
+  return std::syntax::parse(std::syntax::slice(input, 1u64, std::syntax::size(input) - 1u64));
+}
+
+export #macro(proc) std::syntax::expr theme(std::syntax::tokens input) {
+  auto at = std::syntax::location(input, 0u64, 1u64);
+  auto package = std::macro::caller();
+  auto path = package.read("selection.txt");
+  if (!path) return std::syntax::parse(std::syntax::literal("1", at));
+  auto file = package.read(path->contents());
+  if (!file) return std::syntax::fail(at, "missing theme");
+  if (file->contents() == "red")
+    return std::syntax::parse(std::syntax::literal("2", at));
+  return std::syntax::parse(std::syntax::literal("3", at));
+}

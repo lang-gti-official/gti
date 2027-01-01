@@ -895,11 +895,6 @@ auto SemanticVisitor::Impl::closeConcreteProgramEffects(
     visit(visit,
           {.kind = ProgramEffectOwnerKind::Initializer, .id = step.symbol}, 0);
   }
-  for (const auto &step : plan.steps)
-    if (step.requiresSourceCleanup && !unitChecked(step.sourceUnit))
-      visit(visit,
-            {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol},
-            0);
   while (!selectedQueries.empty()) {
     const auto id = *selectedQueries.begin();
     selectedQueries.erase(selectedQueries.begin());
@@ -2165,11 +2160,6 @@ auto SemanticVisitor::Impl::collectProgramInitializationStatement(
        .symbol = binding->symbol,
        .ownerClass = enclosingClass.value_or(0),
        .requiresActiveCleanup = requiresActiveCleanupFor(binding->type),
-       .requiresNativeRetirement = !variable->isThreadLocal() &&
-                                   requiresActiveCleanupFor(binding->type) &&
-                                   !requiresSourceCleanupFor(binding->type),
-       .requiresSourceCleanup = !variable->isThreadLocal() &&
-                                requiresSourceCleanupFor(binding->type),
        .threadLocal = variable->isThreadLocal(),
        .ensureFailure =
            variable->isThreadLocal()
@@ -2446,69 +2436,135 @@ auto SemanticVisitor::Impl::validateProgramInitializationEffects(
   }
 }
 
-// A global destructor runs after later program roots and thread-local roots
-// have ended. Reuse the closed source call graph used for initialization;
-// representation and backend emission must not invent this lifetime proof.
-void SemanticVisitor::Impl::validateProgramCleanupEffects(
+auto SemanticVisitor::Impl::effectiveDestructor(
+    const SemanticType &type, std::vector<SemanticType> &active) const
+    -> EffectiveDestructor {
+  if (std::ranges::find(active, type) != active.end())
+    return {};
+  active.push_back(type);
+  EffectiveDestructor hidden;
+  // A destructor that surely runs decides; keep looking after a hidden one.
+  const auto certain = [&](const SemanticType &part) {
+    const EffectiveDestructor found = effectiveDestructor(part, active);
+    if (found.hidden && !hidden.hidden)
+      hidden = found;
+    return found.owner ? found : EffectiveDestructor{};
+  };
+  const auto behindOwner = [&](const SemanticType &object) {
+    const EffectiveDestructor found = certain(object);
+    const ClassInfo *owner =
+        object.kind == SemanticType::Class ? classInfo(object) : nullptr;
+    if (!found.owner && !hidden.hidden && owner &&
+        (owner->polymorphic || owner->kind == ClassKind::Interface))
+      hidden.hidden = object;
+    return found;
+  };
+  switch (type.kind) {
+  case SemanticType::UniqueOwner:
+  case SemanticType::SharedPointer:
+    if (const auto found = behindOwner(type.arguments.front()); found.owner)
+      return found;
+    break;
+  case SemanticType::Array:
+    if (const auto found = certain(type.arguments.front()); found.owner)
+      return found;
+    break;
+  case SemanticType::Enum:
+    if (const auto concrete = enumTypeFor(type))
+      for (const auto &enumerator : concrete->enumerators)
+        for (const auto &payload : enumerator.payloadTypes)
+          if (const auto found = certain(payload); found.owner)
+            return found;
+    break;
+  case SemanticType::Lambda:
+    if (type.hasLambdaShape()) {
+      for (const auto &capture : type.lambdaCaptureTypes())
+        if (const auto found = certain(capture); found.owner)
+          return found;
+    } else if (const auto *lambda = semanticModel.findLambda(type.lambdaId)) {
+      for (const auto &capture : lambda->captures)
+        if (const auto found = certain(capture.type); found.owner)
+          return found;
+    }
+    break;
+  case SemanticType::Class: {
+    const ClassInfo *owner = classInfo(type);
+    if (!owner)
+      break;
+    const bool destructor = hasSourceDestructorBody(*owner);
+    if (destructor && !owner->releasesMemoryOnly &&
+        !owner->destructor->declaration->body()->statements().empty())
+      return {.owner = owner};
+    // Elements that a marked class or a compiler-bound store destroys are its
+    // type arguments. Any other class destroys only its fields and base.
+    if (destructor ||
+        owner->compilerCapability != CompilerCapabilityTypeKind::None)
+      for (const SemanticType &argument : type.arguments)
+        if (const auto found = behindOwner(argument); found.owner)
+          return found;
+    const GenericSubstitution substitution = classSubstitution(type);
+    if (const ClassBaseTypeInfo *base = concreteBase(*owner))
+      if (const auto found = certain(substituteType(base->type, substitution));
+          found.owner)
+        return found;
+    for (const FieldInfo &field : owner->fields) {
+      if (!field.declaration)
+        continue;
+      const auto member = owner->members.find(field.declaration->name().lexeme);
+      if (member == owner->members.end())
+        continue;
+      if (const auto found = certain(substituteType(
+              field.typeForTraits(member->second.symbol.type), substitution));
+          found.owner)
+        return found;
+    }
+    break;
+  }
+  default:
+    break;
+  }
+  return hidden;
+}
+
+// Nothing destroys program-wide storage. That is silent for memory, which the
+// system takes back, but not for a destructor with another effect.
+void SemanticVisitor::Impl::warnGlobalsNeverDestroyed(
     const ProgramInitializationPlan &plan) {
-  std::unordered_map<SymbolId, ProgramInitializationStepId> stepForSymbol;
-  for (const auto &step : plan.steps)
-    stepForSymbol.emplace(step.symbol, step.id);
   for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
+    if (!step.requiresActiveCleanup || step.declaration->isConstexpr() ||
+        unitChecked(step.sourceUnit) ||
+        isCompilerTrustedRequester(step.declaration->name()))
       continue;
-    std::unordered_set<ProgramEffectOwner, ProgramEffectOwnerHash> visited;
-    const auto report = [&](SourceSpan span, const std::string &reason,
-                            const SymbolRecord *target) {
-      Diagnostic diagnostic = makeDiagnostic(
-          "GTI-S2061", DiagnosticPhase::Semantics, span,
-          "Cannot safely destroy namespace or static object '" +
-              step.declaration->name().lexeme + "': " + reason + ".");
+    const auto *binding = semanticModel.findBinding(*step.declaration);
+    if (!binding)
+      continue;
+    std::vector<SemanticType> active;
+    const auto found = effectiveDestructor(binding->type, active);
+    if (!found.owner && !found.hidden)
+      continue;
+    const std::string &name = step.declaration->name().lexeme;
+    Diagnostic diagnostic = makeDiagnostic(
+        DiagnosticId::GlobalNeverDestroyed, step.declarationSpan,
+        {name,
+         found.owner
+             ? "the destructor of '" + found.owner->name.lexeme + "' never runs"
+             : "a destructor behind '" + typeSpelling(*found.hidden) +
+                   "' may never run"});
+    if (found.owner)
       diagnostic.related.push_back(
-          {step.declarationSpan, "This object's program lifetime ends here in "
-                                 "reverse initialization order."});
-      if (target)
-        diagnostic.related.push_back(
-            {target->declarationSpan,
-             "The referenced storage is declared here."});
-      diagnostic.hints.emplace_back(
-          "Keep destructor dependencies in earlier program storage; do not "
-          "access thread-local storage during program shutdown.");
-      diagnostics.push_back(std::move(diagnostic));
-    };
-    const auto visit = [&](auto &&self, ProgramEffectOwner owner) -> bool {
-      if (!visited.insert(owner).second)
-        return false;
-      initializerEffectOwners.insert(owner);
-      needInitializerBody(owner);
-      const auto found = programEffects.find(owner);
-      if (found == programEffects.end())
-        return false;
-      const auto &summary = found->second;
-      if (!summary.unknown.empty()) {
-        const auto &unknown = summary.unknown.front();
-        report(unknown.span,
-               "its cleanup effects are not closed because " + unknown.reason,
-               nullptr);
-        return true;
-      }
-      for (const auto &use : summary.uses) {
-        const auto target = stepForSymbol.find(use.symbol);
-        if (isThreadLocalStorage(use.symbol) || target == stepForSymbol.end() ||
-            target->second >= step.id) {
-          report(use.span,
-                 "cleanup may access storage whose lifetime has already ended",
-                 semanticModel.database().findSymbol(use.symbol));
-          return true;
-        }
-      }
-      for (const auto &edge : summary.edges)
-        if (self(self, edge.target))
-          return true;
-      return false;
-    };
-    visit(visit,
-          {.kind = ProgramEffectOwnerKind::ProgramCleanup, .id = step.symbol});
+          {tokenSpan(found.owner->destructor->declaration->tilde()),
+           "This destructor can have an effect that is lost."});
+    diagnostic.hints.push_back(
+        "Keep '" + name +
+        "' in 'main' and pass it on, or release it before 'main' returns.");
+    if (found.owner && !isCompilerTrustedRequester(found.owner->name))
+      diagnostic.hints.push_back(
+          "If the destructor only releases memory, write "
+          "'[[releases_memory_only]]' before the class '" +
+          found.owner->name.lexeme +
+          "'. You promise with it that nothing is lost when the destructor "
+          "never runs. A single global can't be marked.");
+    diagnostics.push_back(std::move(diagnostic));
   }
 }
 
@@ -2606,24 +2662,11 @@ auto SemanticVisitor::Impl::finalizeProgramInitialization(
   for (std::size_t index = 0; index < plan.steps.size(); ++index) {
     plan.steps[index].id = index + 1;
   }
-  const auto savedEffectOwner = currentProgramEffectOwner;
-  for (const auto &step : plan.steps) {
-    if (!step.requiresSourceCleanup || unitChecked(step.sourceUnit))
-      continue;
-    const auto *binding = semanticModel.findBinding(*step.declaration);
-    if (!binding)
-      continue;
-    currentProgramEffectOwner = {.kind = ProgramEffectOwnerKind::ProgramCleanup,
-                                 .id = step.symbol};
-    programEffects[currentProgramEffectOwner] = {};
-    recordProgramCleanupEffects(binding->type, step.declarationSpan);
-  }
-  currentProgramEffectOwner = savedEffectOwner;
   closeConcreteProgramEffects(plan);
   closeConcreteProgramEffects(semanticModel.threadLocalInitializationPlan());
   finalizeDeferredProgramConstantSubstitutions(plan);
   validateProgramInitializationEffects(plan);
-  validateProgramCleanupEffects(plan);
+  warnGlobalsNeverDestroyed(plan);
   semanticModel.setProgramInitializationPlan(std::move(plan));
   finalizeHostedProgramEntry(program);
 }
@@ -4723,6 +4766,9 @@ auto SemanticVisitor::Impl::analyze(const Expr &expr,
          .function = functionItemDeclaration,
          .staticMember = staticMember});
   }
+  // Observe only after this expression has recorded its place and binding.
+  if (recordsProjectedStores)
+    observeProjectedStore(expr);
   if (fullExpression)
     finishProgramFullExpression(*fullExpression);
   if (evaluation.owner.valid() &&
@@ -4757,6 +4803,27 @@ auto SemanticVisitor::Impl::recordMutableBindingUse(const ExprPtr &expression)
   }
   const SemanticLoanPlace loan = loanPlace(expression);
   recordMutableBindingUse(loan.root);
+}
+
+auto SemanticVisitor::Impl::recordMutableAccess(
+    const SemanticPlace &place, std::span<const SemanticLoanPlace> origins)
+    -> void {
+  for (const auto &origin : origins)
+    recordMutableBindingUse(origin.root);
+  // Access through a stored `mut` reference reaches another owner, but it
+  // still needs `mut` on the object holding that reference. A pointer or an
+  // overloaded dereference on the way decides its own receiver's access.
+  if (place.root != nullptr &&
+      std::none_of(place.projections.begin(), place.projections.end(),
+                   [](const PlaceProjection &projection) {
+                     return projection.kind == PlaceProjectionKind::Dereference;
+                   }))
+    recordMutableBindingUse(toolingSymbolFor(*place.root));
+}
+
+auto SemanticVisitor::Impl::recordMutableArgument(const ExprPtr &argument)
+    -> void {
+  recordMutableAccess(semanticPlace(argument), loanPlaces(argument, true));
 }
 
 auto SemanticVisitor::Impl::finalizeAdvisoryDiagnostics() -> void {
@@ -5165,6 +5232,16 @@ auto SemanticVisitor::Impl::isMemoryLibraryUnit(SourceUnitId sourceUnit) const
   const SourceUnit *unit = sourceGraph->findUnit(sourceUnit);
   return unit != nullptr && unit->role == SourceUnitRole::StandardLibrary &&
          unit->standardLibraryName == "std/detail/memory_capabilities";
+}
+
+auto SemanticVisitor::Impl::isStorageLibraryUnit(SourceUnitId sourceUnit) const
+    -> bool {
+  if (sourceGraph == nullptr) {
+    return false;
+  }
+  const SourceUnit *unit = sourceGraph->findUnit(sourceUnit);
+  return unit != nullptr && unit->role == SourceUnitRole::StandardLibrary &&
+         unit->standardLibraryName == "std/detail/memory_storage";
 }
 
 auto SemanticVisitor::Impl::isOptionalLibraryUnit(SourceUnitId sourceUnit) const
@@ -8389,6 +8466,9 @@ auto SemanticVisitor::Impl::analyzePayloadConstruction(
                  typeSpelling(enumerator.payloadTypes[index]) + "'.",
              "GTI-S2067");
     }
+    if (field.kind == SemanticType::Reference &&
+        field.referenceAccess == AccessMode::Mutable)
+      recordMutableArgument(call.arguments()[index]);
   }
   for (std::size_t index = common; index < call.arguments().size(); ++index) {
     analyze(call.arguments()[index]);
@@ -9286,7 +9366,14 @@ auto SemanticVisitor::Impl::freshTemporaryBorrowValue(
     const ExprPtr &expression, bool allowFullExpressionOwners)
     -> FreshTemporaryValueAssessment {
   FreshTemporaryValueAssessment result = freshTemporaryValue(expression);
-  if (result.failure != FreshTemporaryValueFailure::BorrowedState) {
+  // A container result whose elements borrow is a carrier too, although its
+  // type does not say so.
+  const bool opaqueCarrier =
+      allowFullExpressionOwners &&
+      result.failure == FreshTemporaryValueFailure::UnsupportedProducer &&
+      holdsOpaqueBorrows(result.type);
+  if (result.failure != FreshTemporaryValueFailure::BorrowedState &&
+      !opaqueCarrier) {
     return result;
   }
 
@@ -9773,37 +9860,48 @@ auto SemanticVisitor::Impl::resolveMember(const SemanticType &objectType,
       !field.variableDeclaration->type().arrayExtents.empty() &&
       !semanticModel.findBinding(*field.variableDeclaration)) {
     const auto open = openClassType(field.ownerClass);
-    auto &worker = stagedWorkerFor(requestSession.constexprWork);
-    // This probe publishes the field binding before its worker scope closes.
-    // Keep its read model independent from that write.
-    SemanticModel base = constexprStagingModel();
-    base.setFunctionDemandSink(nullptr);
-    base.setCallJournal(nullptr);
-    const StagedBaseScope stagingBase(worker, base);
-    InstanceAnalysisScope scope(
-        worker, {.kind = InstanceAnalysisKind::ClassFieldInitializers,
-                 .declaration = field.ownerClass,
-                 .classTypes = open.arguments,
-                 .classValues = open.valueArguments});
-    worker.prepareInstanceAnalysis();
-    const auto previousOrder =
-        std::exchange(worker.currentDeclarationOrder, currentDeclarationOrder);
-    if (worker.prepareClassInstanceContext(field.ownerClass, open.arguments,
-                                           open.valueArguments)) {
-      const auto &declaration = *field.variableDeclaration;
-      const auto type =
-          worker.typeOf(declaration.type(), declaration.mutability());
-      worker.finishClassInstanceContext();
-      if (type != SemanticType::Unknown) {
-        auto binding =
-            bindingInfo(type, field.assignable ? AccessMode::Mutable
-                                               : AccessMode::ReadOnly);
-        binding.symbol = toolingSymbolFor(field);
-        semanticModel.record(declaration, std::move(binding));
+    auto type = SemanticType(SemanticType::Unknown);
+    {
+      auto &worker = stagedWorkerFor(requestSession.constexprWork);
+      // The probe's reads are not this analysis's. A model with a base or a
+      // reuse journal has marks that pausing its demand sink does not cover.
+      const SemanticModel &canonical = constexprStagingModel();
+      const bool inPlace = canonical.onlyDemandObservesReads();
+      std::optional<SemanticModel> snapshot;
+      if (!inPlace) {
+        snapshot.emplace(canonical);
+        snapshot->setFunctionDemandSink(nullptr);
+        snapshot->setCallJournal(nullptr);
+        if (workMetrics)
+          ++workMetrics->constexprStagedModelCopies;
       }
+      const StagedModelReading reading(inPlace ? &canonical : nullptr, nullptr);
+      const StagedBaseScope stagingBase(worker,
+                                        inPlace ? canonical : *snapshot);
+      InstanceAnalysisScope scope(
+          worker, {.kind = InstanceAnalysisKind::ClassFieldInitializers,
+                   .declaration = field.ownerClass,
+                   .classTypes = open.arguments,
+                   .classValues = open.valueArguments});
+      worker.prepareInstanceAnalysis();
+      const auto previousOrder = std::exchange(worker.currentDeclarationOrder,
+                                               currentDeclarationOrder);
+      if (worker.prepareClassInstanceContext(field.ownerClass, open.arguments,
+                                             open.valueArguments)) {
+        const auto &declaration = *field.variableDeclaration;
+        type = worker.typeOf(declaration.type(), declaration.mutability());
+        worker.finishClassInstanceContext();
+      }
+      worker.currentDeclarationOrder = previousOrder;
+      (void)scope.finish();
     }
-    worker.currentDeclarationOrder = previousOrder;
-    (void)scope.finish();
+    // Published only after the probe, which reads this model, has closed.
+    if (type != SemanticType::Unknown) {
+      auto binding = bindingInfo(type, field.assignable ? AccessMode::Mutable
+                                                        : AccessMode::ReadOnly);
+      binding.symbol = toolingSymbolFor(field);
+      semanticModel.record(*field.variableDeclaration, std::move(binding));
+    }
   }
   if (!isCompilerTrustedRequester(name) && member->symbol.compilerPrivate) {
     reportCompilerPrivateAccess(name, owner->name.lexeme + "." + name.lexeme);
@@ -11294,7 +11392,8 @@ auto SemanticVisitor::Impl::rawPointerFieldsAt(const PlaceKey &place)
       auto prefix = field.projections;
       prefix.resize(storage.projections.size());
       const auto relation =
-          placeRelation(placeKey(storage), projectedPlaceKey(storage, prefix));
+          placeRelation(placeKey(storage), projectedPlaceKey(storage, prefix),
+                        unionMemberQuery());
       weak |= relation.relation == PlaceRelation::MayAlias;
       if (relation.relation == PlaceRelation::Equal ||
           relation.relation == PlaceRelation::MayAlias)
@@ -12469,7 +12568,8 @@ auto SemanticVisitor::Impl::rawProducedFields(
               .receiver = true, .projections = source.origin.place.projections};
           const PlaceKey candidate{.receiver = true,
                                    .projections = input.projections};
-          const auto relation = placeRelation(expected, candidate);
+          const auto relation =
+              placeRelation(expected, candidate, unionMemberQuery());
           if (relation.relation == PlaceRelation::Equal ||
               relation.relation == PlaceRelation::MayAlias) {
             auto forwarded = input.origins;
@@ -12994,7 +13094,8 @@ auto SemanticVisitor::Impl::applyRawCallWrites(const Expr &expression,
                             : std::vector<ProjectedRawPointerOrigins>{};
       for (const auto &input : inputs) {
         const auto relation = placeRelation(
-            selected, {.receiver = true, .projections = input.projections});
+            selected, {.receiver = true, .projections = input.projections},
+            unionMemberQuery());
         if (relation.relation == PlaceRelation::Equal ||
             relation.relation == PlaceRelation::MayAlias)
           mergeRawPointerOrigins(selectedOrigins, input.origins);
@@ -13453,7 +13554,8 @@ auto SemanticVisitor::Impl::rawPointerStoragePlaces(const SemanticPlace &place,
             continue;
           const auto relation =
               placeRelation(placeKey(selected),
-                            projectedPlaceKey(selected, field.projections));
+                            projectedPlaceKey(selected, field.projections),
+                            unionMemberQuery());
           if (relation.relation == PlaceRelation::Equal ||
               relation.relation == PlaceRelation::MayAlias)
             mergeRawPointerOrigins(origins, field.origins);
@@ -13539,13 +13641,25 @@ auto SemanticVisitor::Impl::applyRawPointerFields(
     }
     // Only an exact destination replaces its old subtree. A write that may
     // select several objects/elements cannot prove any previous fact cleared.
-    if (!destinationWeak)
+    if (!destinationWeak) {
+      const auto &path = destination.projections;
+      // A pointer stored in a union member replaces a pointer in another one.
+      const SymbolRecord *member =
+          !path.empty() && path.back().kind == PlaceProjectionKind::Field &&
+                  isUnionMember(path.back().field)
+              ? semanticModel.database().findSymbol(path.back().field)
+              : nullptr;
+      const bool pointerMember =
+          member && member->type.kind == SemanticType::RawPointer;
       std::erase_if(destination.root->rawPointerFields, [&](const auto &field) {
-        return field.projections.size() >= destination.projections.size() &&
-               std::equal(destination.projections.begin(),
-                          destination.projections.end(),
-                          field.projections.begin());
+        if (field.projections.size() < path.size())
+          return false;
+        const auto parted = std::ranges::mismatch(path, field.projections).in1;
+        return parted == path.end() ||
+               (pointerMember && parted == path.end() - 1 &&
+                field.projections.size() == path.size());
       });
+    }
     auto fields = incoming;
     for (auto &field : fields)
       field.projections.insert(field.projections.begin(),
@@ -13572,7 +13686,8 @@ auto SemanticVisitor::Impl::applyRawPointerLifetimeInvalidations(
   if (origin.parameterPointee || !origin.place.valid())
     return;
   for (const auto &place : places) {
-    const auto relation = placeRelation(place, origin.place);
+    const auto relation =
+        placeRelation(place, origin.place, unionMemberQuery());
     if (!relation.compatibleDomain ||
         relation.relation != PlaceRelation::Disjoint)
       origin.invalidated = true;
@@ -14915,6 +15030,36 @@ auto SemanticVisitor::Impl::analyzeContextualIntegerOperand(
   return result;
 }
 
+auto SemanticVisitor::Impl::operatorArgumentUse(
+    const SemanticType &receiver, OverloadedOperator operation) const
+    -> std::optional<ResultUseStep> {
+  // A built-in operator reads its operand's value.
+  if (classInfo(receiver) == nullptr)
+    return receiver == SemanticType::Unknown ||
+                   receiver.kind == SemanticType::TypeParameter
+               ? std::nullopt
+               : std::optional{bindResultUseStep({SemanticType::Int32})};
+  std::vector<SemanticType> parameters;
+  for (const CallableCandidate &candidate :
+       structuralOperatorCandidates(receiver, operation))
+    if (candidate.parameterTypes.size() == 1)
+      parameters.push_back(candidate.parameterTypes.front());
+  if (parameters.empty())
+    return std::nullopt;
+  return bindResultUseStep(std::move(parameters));
+}
+
+auto SemanticVisitor::Impl::analyzeOperatorArgument(
+    const ExprPtr &argument, const SemanticType &receiver,
+    std::optional<OverloadedOperator> operation) -> SemanticType {
+  std::optional<ResultUseScope> use;
+  if (operation && consultsResultUse(argument.get()))
+    if (auto step = operatorArgumentUse(receiver, *operation))
+      use.emplace(*this, argument.get(), std::vector{std::move(*step)},
+                  ResultUseAccess::Unknown);
+  return analyze(argument);
+}
+
 auto SemanticVisitor::Impl::analyzeBinaryOperands(const Binary &expression)
     -> std::pair<SemanticType, SemanticType> {
   // An overloaded operator is a member of its left operand and takes the
@@ -14930,14 +15075,8 @@ auto SemanticVisitor::Impl::analyzeBinaryOperands(const Binary &expression)
       if (expression.oper().kind == TokenKind::COMMA) {
         use.emplace(*this, right.get(), resultUseFor(expression));
       } else if (operation && left != nullptr && classInfo(*left) != nullptr) {
-        std::vector<SemanticType> parameters;
-        for (const CallableCandidate &candidate :
-             structuralOperatorCandidates(*left, *operation))
-          if (candidate.parameterTypes.size() == 1)
-            parameters.push_back(candidate.parameterTypes.front());
-        if (!parameters.empty())
-          use.emplace(*this, right.get(),
-                      std::vector{bindResultUseStep(std::move(parameters))},
+        if (auto step = operatorArgumentUse(*left, *operation))
+          use.emplace(*this, right.get(), std::vector{std::move(*step)},
                       ResultUseAccess::Unknown);
       } else if (operation && (left == nullptr ||
                                (*left != SemanticType::Unknown &&
@@ -14994,8 +15133,13 @@ auto SemanticVisitor::Impl::requireNumeric(SemanticType left,
 auto SemanticVisitor::Impl::requireOrdered(SemanticType left,
                                            SemanticType right,
                                            const Token &token) -> void {
-  if (left != SemanticType::Unknown && right != SemanticType::Unknown &&
-      (!isOrdered(left) || !isOrdered(right))) {
+  if (left == SemanticType::Unknown || right == SemanticType::Unknown)
+    return;
+  // Code units are ordered only against one another. They never participate
+  // in numeric promotion, including contextual integer literal conversion.
+  if (left == SemanticType::Char && right == SemanticType::Char)
+    return;
+  if (!isOrdered(left) || !isOrdered(right)) {
     report(token,
            "Operator '" + token.lexeme +
                "' requires ordered operands but found '" + typeSpelling(left) +

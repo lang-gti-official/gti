@@ -1,0 +1,16 @@
+// #978: The destructor reads a field whose text ended with an inner scope.
+//@ check-fail
+import std.string;
+struct Label {
+  mut std::string_view text = "literal";
+  Label() = default;
+  ~Label() { std::println(this.text); }
+};
+int main() {  //~ ERROR GTI-S2017
+  mut Label label{};
+  {
+    std::string owner{"text"};
+    label.text = owner.view();
+  }
+  return 0;
+}

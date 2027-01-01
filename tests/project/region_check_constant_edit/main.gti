@@ -1,0 +1,5 @@
+constexpr int twice(int& x) { return x * 2; }
+constexpr int four() { int two = 2; return twice(two); }
+constexpr int size = four();
+int other() { return 1; }
+int main() { return other() + size - 5; }

@@ -1,0 +1,10 @@
+// A part borrows the span it comes from, not only the storage: it cannot leave with a local span.
+//@ check-fail
+import std.span;
+import std.utility;
+
+std::mutable_span<int, a> head<lifetime a>(std::mutable_span<int, a> given) {
+  mut auto all = std::move(given);
+  return all.first(1u64); //~ ERROR GTI-S2045
+}
+int main() { return 0; }

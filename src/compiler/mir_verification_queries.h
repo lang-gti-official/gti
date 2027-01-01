@@ -2,14 +2,66 @@
 
 #include "gti/mir.h"
 #include "gti/mir_verifier.h"
+#include "mir_carrier_flow.h"
 
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace lang::mir_detail {
+
+// A ramp retains typed input occurrences, not one uniform access for all
+// references nested inside an object. Parameter indices are zero-based;
+// receiver is a separate occurrence. ValueDependencies transfers the value's
+// complete dependency set, preserving each nested loan's original access.
+struct AsyncTaskInput {
+  enum class Source { Receiver, Parameter };
+  enum class Retention { Reference, ValueDependencies };
+  Source source = Source::Parameter;
+  std::size_t parameter = 0; // Only meaningful for Parameter.
+  SemanticType type = SemanticType::Unknown;
+  Retention retention = Retention::ValueDependencies;
+  std::optional<AccessMode> access; // Exactly for Reference.
+  friend bool operator==(const AsyncTaskInput &,
+                         const AsyncTaskInput &) = default;
+};
+
+// Derives inputs from concrete types, independently of returnBorrow* metadata.
+// nullopt is incomplete or unsupported concrete type evidence; an empty vector
+// means no eligible parameter under the verifier rule.
+[[nodiscard]] std::optional<std::vector<AsyncTaskInput>>
+asyncTaskRetainedParameters(const MirProgram &program,
+                            const std::vector<SemanticType> &parameters);
+
+struct AsyncTaskContract {
+  MirBodyAddress callee;
+  SemanticType taskType = SemanticType::Unknown;
+  SemanticType resultType = SemanticType::Unknown;
+  std::vector<AsyncTaskInput> inputs; // Receiver first, then parameter order.
+  friend bool operator==(const AsyncTaskContract &,
+                         const AsyncTaskContract &) = default;
+};
+
+// Requires canonical program identity/shape (excluding recorded borrow
+// summaries). Recursive/opaque type shapes and consuming receivers currently
+// refuse. Type validation memoizes completed shapes and refuses at 4096 visits
+// or depth 64; exceeding these observation bounds never yields partial
+// evidence. A description of the direct ramp's retention obligation, NOT
+// evidence that its resume body, frame, cleanup, or recorded return-borrow
+// summary is valid. A consumer must also verify those facts. No concrete
+// call-site operands or region-slot numbers are inferred here. Task-only
+// retention does not describe the dependencies of the eventual result, which
+// need their own body proof.
+[[nodiscard]] std::optional<AsyncTaskContract>
+describeAsyncTaskContract(const MirProgram &program,
+                          const MirFunctionInstance &function);
+[[nodiscard]] std::optional<AsyncTaskContract>
+describeAsyncTaskContract(const MirProgram &program,
+                          const MirLambdaInstance &lambda);
 
 // Every reachable normal return copies the whole value behind one shared
 // reference formal. This proves contents forwarding, not a borrow of the
@@ -276,6 +328,12 @@ returnOriginFormal(std::span<const SemanticType> parameterTypes,
                                    std::size_t parameter,
                                    std::span<const BorrowedFieldOrigin> fields);
 
+// Text that a call copies out of the one field its contract names, from a
+// parameter or the receiver of this body, or from an object inside of it. The
+// caller owns that text, so the call has no loan here.
+[[nodiscard]] bool callerTextResult(const MirBody &body,
+                                    const MirInstruction &call);
+
 [[nodiscard]] bool functionPointerOperation(const MirProgram &program,
                                             const MirInstruction &instruction);
 // Unsafe raw text assertions retain a checked witness without assigning
@@ -324,6 +382,12 @@ byValueFormalStoredFieldAlias(const MirBody &body, const MirLoan &alias);
 referenceParameterReturnPublication(const MirBody &body, const MirBlock &block,
                                     const MirInstruction &instruction);
 
+// Prove the runtime address separately from the result lifetime authority.
+[[nodiscard]] bool storedMemberReturnAddress(const MirBody &body,
+                                             const MirBlock &block,
+                                             const MirInstruction &instruction,
+                                             const MirLoan &retained);
+
 // Recognize the exact, single-use signed-minimum literal schedule shared by
 // native emission and constant execution. Ordinary runtime negation is not
 // interchangeable with this failure-free literal formation.
@@ -360,12 +424,65 @@ borrowSourceForValue(const MirBody &body, MirValueId value, std::size_t depth);
 // A retired local Stored capability may still name a caller-owned referent.
 // This proves only physical extent; the return signature must separately admit
 // the formal as a supplier, and carrier flow must prove the value carries it.
+// RFC 0003 M6: whether a by-value value of this type may hold borrows that no
+// stored-reference path of its type describes.
+[[nodiscard]] bool opaqueBorrowResult(const MirProgram &program,
+                                      const SemanticType &type);
+// RFC 0003 M6: whether a class both stores a reference and holds such borrows.
+[[nodiscard]] bool storedAndOpaqueBorrows(const MirProgram &program,
+                                          const SemanticType &type);
+// RFC 0003 M6: whether a reference formal of type `parameter` supplies such a
+// result only with what its referent holds: no reference the result may keep
+// can designate the referent or any storage it owns. A caller then relays the
+// referent's contents from the callee's return relation instead of borrowing
+// the referent, as Rust's `fn cl<'a>(v: &Vec<P<'a>>) -> Vec<P<'a>>` ties its
+// result to 'a and not to the borrow of `v`.
+[[nodiscard]] bool
+opaqueResultLendsReferentContents(const MirProgram &program,
+                                  const SemanticType &result,
+                                  const SemanticType &parameter);
 [[nodiscard]] bool callerOwnedSharedContents(const MirBody &body,
+                                             const MirLoan &loan);
+// RFC 0003 M6: the stored groups that a temporary, or an argument prepared for
+// a call, holds when its type does not name its borrows: its call's own group,
+// or those of the temporaries that moved into it, as in `Bag(views(x))`.
+[[nodiscard]] std::vector<MirLoanId> temporaryHeldGroups(const MirBody &body,
+                                                         const MirPlace &place);
+// RFC 0003 M6: whether `place` is a referent an immutable by-value carrier
+// formal's entry group designates: the formal, then exactly one of the group's
+// reference-field paths, then the dereference of that reference. The caller
+// owns that referent; the formal holds only a copy of the reference.
+[[nodiscard]] bool entryDesignatedReferent(const MirBody &body,
+                                           MirPlaceId place);
+// RFC 0003 M6: whether every path of a multi-path capability names storage the
+// caller owns, each at its own access: a place in a reference formal's referent
+// or the receiver, an entry-designated referent, or a reborrow of either. The
+// opaque-return proof checks each path's supplier.
+[[nodiscard]] bool callerOwnedOpaqueContents(const MirBody &body,
                                              const MirLoan &loan);
 // A by-value text formal's view storage ends at the return, while its checked
 // text owner remains with the caller. This proves that exact distinction for
 // a retained read-only group; the caller's result relation is checked apart.
 [[nodiscard]] bool callerOwnedTextContents(const MirBody &body,
                                            const MirLoan &loan);
+// Locals a call may have written, and the groups they hold. A call can leave
+// a borrow of its argument's own storage in that argument, or, through a
+// constructor, a borrow flow does not follow. What flow knows such a local
+// holds is therefore not all that it may refer to.
+struct CallWrittenContents {
+  std::set<HirBindingId> locals;
+  std::unordered_set<MirLoanId> groups;
+};
+[[nodiscard]] CallWrittenContents
+callWrittenContents(const MirBody &body, const MirCarrierFlow &flow);
+// The formals, or the receiver, that own everything a shared group of a record
+// borrows, or nothing if this body owns any of it or an owner is unknown. The
+// return signature must admit each of them, as for callerOwnedSharedContents.
+[[nodiscard]] std::optional<std::vector<MirCarrierRoot>>
+callerOwnedSharedSuppliers(const MirBody &body, const MirLoan &loan);
+// Whether a Return loan takes over everything `group` protects: the same
+// owners, at the same access.
+[[nodiscard]] bool publishesWholeGroup(const MirLoan &published,
+                                       const MirLoan &group);
 
 } // namespace lang::mir_detail

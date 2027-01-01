@@ -1,0 +1,18 @@
+// #1092: The text is only read while its owner is alive.
+//@ check-pass
+import std.string;
+extern "C" { void free(void* p); }
+class Named {
+  mut std::string_view text = "";
+public:
+  Named(std::string_view text) {
+    this.text = text;
+    unsafe { free(nullptr); }
+  }
+  std::string_view label() { return this.text; }
+};
+int main() {
+  std::string owner{"text"};
+  Named named{owner.view()};
+  return named.label() == "text" ? 0 : 1;
+}

@@ -1,0 +1,27 @@
+// A consuming method's container result holds what the consumed receiver held.
+//@ run-pass
+import std.utility;
+import std.vector;
+
+class Plain<lifetime a> {
+  int&<a> value;
+public:
+  Plain(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Index<lifetime a> {
+public:
+  mut std::vector<Plain<a>> items;
+  Index() = default;
+  void add(int&<a> x) mut { this.items.push_back(Plain<a>(x)); }
+  std::vector<Plain<a>> take() && { return std::move(this.items); }
+};
+
+int main() {
+  int n = 41;
+  mut Index<_> index{};
+  index.add(n);
+  std::vector<Plain<_>> items = std::move(index).take();
+  return items[0u64].get() - 41;
+}

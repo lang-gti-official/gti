@@ -6,6 +6,7 @@
 #include "gti/diagnostic.h"
 #include "gti/hir_instance_index.h"
 #include "gti/optional_payload.h"
+#include "gti/region_relations.h"
 #include "gti/semantic_model.h"
 #include "gti/target.h"
 #include <map>
@@ -796,6 +797,12 @@ struct HirFunctionInstance {
   std::vector<SemanticType> parameterTypes;
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // FunctionInfo::storedOnlyResultParameters.
+  std::vector<std::size_t> storedOnlyResultParameters;
+  // Positive declaration proof for a reference result. Empty sourceFields
+  // means the referent itself. Stored paths include their exact alternatives.
+  // Independent of the caller's conservative dependency inventory.
+  std::vector<BorrowedFieldOrigin> referenceResultSuppliers;
   // FunctionInfo::dependentTextReturn.
   bool dependentTextReturn = false;
   std::optional<SemanticOwnerlessTextContractProof> ownerlessTextContractProof;
@@ -954,9 +961,6 @@ struct HirProgramInitializationStep {
   SymbolId symbol = 0;
   HirClassInstanceId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  std::optional<HirDropType> nativeRetirement;
-  // Source cleanup is a separate, potentially failing lifecycle operation.
-  std::optional<HirDropType> sourceCleanup;
   HirBindingId binding = 0;
   std::optional<HirValueId> initializer;
   HirStatementId statement = 0;
@@ -1022,6 +1026,8 @@ struct HirPackageEntry {
   std::shared_ptr<const struct CheckedPackageEntries> record;
   std::map<SymbolId, AccessMode> storage;
   std::string retention;
+  // Empty if the record has no row for the entry.
+  std::optional<RegionRelations> relations = {};
   // The names that the package's object and its users give the storage.
   std::map<SymbolId, std::string> storageNames = {};
 };
@@ -1211,9 +1217,10 @@ public:
   [[nodiscard]] const std::vector<HirValueId> &
   valueIdsForSource(const Expr &source) const;
 
-  // Reached synthetic statement roots whose descendants HIR references.
-  // Concrete semantic deltas and the HirLowerer may die before MIR lowering.
-  [[nodiscard]] const std::vector<std::shared_ptr<const Stmt>> &
+  // Everything that a source pointer of this program can name beside the
+  // parsed files: the syntax that its instances' analyses made. Those
+  // analyses and the HirLowerer may die before MIR lowering.
+  [[nodiscard]] const std::vector<std::shared_ptr<const void>> &
   sourceStatementOwners() const {
     return sourceStatementOwners_;
   }
@@ -1221,7 +1228,7 @@ public:
 private:
   std::vector<ForeignStorageInfo> foreignStorage_;
   friend struct mir_detail::StagedProgramIdentity;
-  std::vector<std::shared_ptr<const Stmt>> sourceStatementOwners_;
+  std::vector<std::shared_ptr<const void>> sourceStatementOwners_;
   friend class HirLowerer;
 
   bool nativeObjectLayout_ = false;
@@ -1262,6 +1269,12 @@ private:
 [[nodiscard]] bool
 sourceOwnedGeneratedDefaultConstructor(const HirProgram &,
                                        const HirConstructorInstance &);
+
+// Also a constructor generated from the fields of a written class, whose
+// lowered body is present.
+[[nodiscard]] bool
+sourceOwnedGeneratedConstructor(const HirProgram &,
+                                const HirConstructorInstance &);
 
 struct HirProgramPlanVerificationResult {
   std::vector<std::string> errors;
@@ -1305,8 +1318,14 @@ struct HirDemandTrace {
     Node from;
     Node to;
     Phase phase;
+    friend auto operator<=>(const Edge &, const Edge &) = default;
   };
+  // Bounds a trace's roots, edges and nodes together. It guards memory and is
+  // far beyond real programs.
+  static constexpr std::size_t maxRows = 16'000'000;
   std::vector<Root> roots;
+  // Each demand once. How often lowering repeats one depends on the order in
+  // which it discovers instances, not only on the program.
   std::vector<Edge> edges;
   // These nodes have no directly attributable written body in this trace.
   // Other nodes still need independent source and binding authentication.
@@ -1319,6 +1338,43 @@ struct HirDemandTrace {
   bool complete = false;
 };
 
+// The instances that constants were evaluated from during one analysis. A
+// program need not use them otherwise.
+class HirConstantInstances {
+public:
+  struct Instance {
+    // A class stands for the initializers of its fields.
+    std::variant<const FunctionDecl *, const ConstructorDecl *,
+                 const DestructorDecl *, const ClassDecl *>
+        source;
+    SemanticType owner = SemanticType::Unknown;
+    std::vector<SemanticType> types;
+    std::vector<CompileTimeValue> values;
+    // What the call that asks for the instance would say.
+    SemanticType returnType = SemanticType::Unknown;
+    std::vector<SemanticType> parameterTypes;
+    BorrowOriginKind borrowOrigin = BorrowOriginKind::None;
+    std::size_t borrowParameter = 0;
+    AccessMode borrowAccess = AccessMode::ReadOnly;
+    std::vector<std::size_t> borrowParameters;
+
+    [[nodiscard]] bool sameBody(const Instance &other) const {
+      return source == other.source && owner == other.owner &&
+             types == other.types && values == other.values;
+    }
+  };
+  // `entry` stands for an expression of its own and is not in the source.
+  void note(const HirProgram &constant, const FunctionDecl *entry);
+  [[nodiscard]] const std::vector<Instance> &all() const { return noted; }
+  // Those that `program` does not have, or has without their code.
+  [[nodiscard]] std::vector<Instance>
+  missingFrom(const HirProgram &program) const;
+
+private:
+  static std::vector<Instance> written(const HirProgram &program);
+  std::vector<Instance> noted;
+};
+
 struct HirLoweringResult {
   HirProgram program;
   // The prefix of `program` reachable from its program roots when that prefix
@@ -1329,7 +1385,17 @@ struct HirLoweringResult {
   // is smaller than `program` and verifies: what the MIR borrow checker must
   // see when unreferenced library declarations need not reach MIR.
   std::optional<HirProgram> borrowChecked;
+  // `program` with the bodies that `HirLoweringScope::inspectsApart` adds, for
+  // an inspection. Nothing of it is in `program`, whose instances have the same
+  // numbers here.
+  std::optional<HirProgram> inspected;
+  // Why `inspected` could not be made, though it would differ.
+  std::string inspectionGap;
+  // How many of the provider's diagnostics are not from making it.
+  std::optional<std::size_t> ownDiagnostics;
   std::optional<HirDemandTrace> demands;
+  // The trace was requested but exceeded its row limit.
+  bool demandsTooLarge = false;
   std::vector<Diagnostic> diagnostics;
 
   // Discovery stopped at these unchecked primary bodies. This is not usable
@@ -1403,11 +1469,24 @@ struct HirLoweringScope {
   // Lower every constructor that a package could export, as every function
   // is. Other lowering waits for a construction.
   bool packageConstructors = false;
+  // Lower for inspection what only the compiler runs or nothing calls: each
+  // constructor of a non-generic class, including those a package cannot
+  // export, consteval functions, macros and what they call, and what the
+  // provider's `constantInstances` names. It is lowered after everything else
+  // into `inspected`, with nothing left behind in `program`, the diagnostics
+  // or a cache. `beforeInspected` runs first, so that the caller can tell what
+  // the provider reports from then on.
+  bool inspectsApart = false;
+  std::function<void()> beforeInspected;
+  // Drops an error that the analysis of an instance found, as
+  // FrontendOptions::overlook does for the others.
+  std::function<bool(const Diagnostic &)> overlook;
   bool recordWrittenUses = false;
   // Seed a reachable prefix with what native code can enter or must publish,
   // and nothing for the signatures and types that only declarations name.
   bool executableRootsOnly = false;
   bool recordDemands = false;
+  std::size_t demandRowLimit = HirDemandTrace::maxRows;
 };
 
 class HirLowerer {
@@ -1448,7 +1527,8 @@ public:
       const GenericSubstitution &substitution = {},
       const std::vector<ConstructorId> &completedConstructors = {},
       const Expr *expressionRoot = nullptr,
-      std::span<const SymbolId> storageDependencies = {});
+      std::span<const SymbolId> storageDependencies = {},
+      const SourceGraph *producerGraph = nullptr);
 
   [[nodiscard]] HirLoweringResult lowerConstantConstructor(
       const SemanticModel &semantics,

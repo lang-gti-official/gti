@@ -1,0 +1,23 @@
+// operator= is called on an element of a global list, and changes that list.
+//@ check-fail
+import std.vector;
+
+void grow();
+class Item {
+public:
+  mut int value;
+  Item(int value) : value(value) {}
+  void operator=(int next) mut {
+    grow();
+    this.value = next;
+  }
+};
+mut std::vector<Item> list{};
+void grow() {
+  for (mut int i = 0; i < 100; ++i) { list.push_back(Item(i)); }
+}
+int main() {
+  list.push_back(Item(1));
+  list[0u64] = 5;  //~ ERROR GTI-S2045
+  return list[0u64].value - 5;
+}

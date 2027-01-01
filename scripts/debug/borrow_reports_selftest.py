@@ -1,0 +1,409 @@
+"""Checks borrow_reports.py with stand-in compilers.
+
+The tool must fail for a checker that accepts everything and for one that rejects
+everything, and must not let a listed gap hide a change.
+"""
+
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from debug import borrow_reports as tool
+from debug.rust_borrow_comparison import NOT_REACHED, UNSUPPORTED, Verdict
+
+# Answers as told by the first argument; `prove` also prints which checker ran.
+STAND_IN = """#!/usr/bin/env python3
+import pathlib, sys
+mode, arguments = sys.argv[1], sys.argv[2:]
+print("borrow checker: new" if "--prove" in arguments else "")
+if mode in ("GTI-S2017", "GTI-B0001", "GTI-S2003"):
+    print(f"error[{mode}]: no")
+    sys.exit(1)
+target = arguments[arguments.index("-o") + 1]
+if target != "/dev/null":
+    pathlib.Path(target).write_text(f"#!/bin/sh\\nexit {3 if mode == 'wrong' else 0}\\n")
+    pathlib.Path(target).chmod(0o755)
+"""
+
+
+class DataTest(unittest.TestCase):
+    def test_every_file_belongs_to_an_entry(self):
+        entries = tool.load()
+        programs = {entry.program for entry in entries}
+        rust = {entry.rust_file for entry in entries if "verdict" in entry.rust}
+        for folder, pattern, known in ((tool.RIGHT_TODAY, "*.gti", programs),
+                                       (tool.DATA, "**/*.gti", programs),
+                                       (tool.DATA, "**/*.rs", rust)):
+            self.assertEqual({p for p in folder.glob(pattern)} - known, set())
+        self.assertEqual({path for path in rust if not path.exists()}, set())
+
+    def test_known_gaps_are_where_the_programs_are(self):
+        known = tool.gaps("current")
+        for entry in tool.reported():
+            self.assertEqual(entry.program.parent.name == "gaps", entry.name in known, entry.name)
+        for name, gap in known.items():
+            self.assertTrue(gap["report"], name)
+
+    def test_reports_covered_elsewhere_name_an_existing_test(self):
+        for item in json.loads((tool.DATA / "elsewhere.json").read_text()):
+            self.assertTrue(item["reason"])
+            for test in item["tests"]:
+                self.assertTrue((tool.ROOT / test).exists(), test)
+
+    def test_a_reviewer_may_add_programs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "lc99_new.gti").write_text(
+                "// RULE: LC-99\n// EXPECT: reject\n// PAIR: lc99_new_ok\n// WHY: new.\n"
+                "int main() { return 0; }\n")
+            entry, = tool.reviewed(Path(folder))
+        self.assertEqual((entry.expect, entry.report), ("reject", "RFC 0021 LC-99"))
+        self.assertEqual(entry.pair, "reviewer/lc99_new_ok")
+
+
+class CheckTest(unittest.TestCase):
+    def entry(self, name="a", expect="reject", **kwargs):
+        kwargs.setdefault("rust", {"none": "no equivalent"})
+        if expect == "reject":
+            kwargs.setdefault("place", {"in": "main", "lines": [2], "origin": "source"})
+        return tool.Entry(name, expect, "why", Path(f"{name}.gti"), **kwargs)
+
+    def test_a_rejected_program_needs_a_valid_pair(self):
+        good = self.entry("b", "accept")
+        with mock.patch.object(tool, "same_place", lambda *_: False):
+            tool.check([self.entry(pair="b"), good])
+        for pair in (None, "missing", "a"):
+            with self.assertRaisesRegex(ValueError, "valid pair"):
+                tool.check([self.entry(pair=pair), good])
+
+    def test_a_rejected_program_needs_a_place(self):
+        good = self.entry("b", "accept")
+        with self.assertRaisesRegex(ValueError, "place"):
+            tool.check([self.entry(pair="b", place=None), good])
+        with self.assertRaisesRegex(ValueError, "place"):
+            tool.check([self.entry("b", "accept", place={"in": "main", "lines": [2]})])
+
+    def test_a_place_says_where_it_came_from(self):
+        good = self.entry("b", "accept")
+        for origin in ({}, {"origin": "the checker"}):
+            with self.assertRaisesRegex(ValueError, "came from"):
+                tool.check([self.entry(pair="b", place={"in": "main", "lines": [2], **origin}),
+                            good])
+
+    def test_a_place_is_not_in_a_function_that_the_valid_pair_shares(self):
+        program = ("struct View { int& v; View(int& v) : v(v) { %s } };\n"
+                   "int far() { return %d; }\nint near(int x) { return far() + %d; }\n"
+                   "int one() { View v{1}; return 0; }\nint two(int x) { return near(x); }\n")
+        with tempfile.TemporaryDirectory() as folder:
+            def same(function, *ours):
+                paths = [Path(folder, "a.gti"), Path(folder, "b.gti")]
+                for path, values in zip(paths, (ours, ("", 1, 1))):
+                    path.write_text(program % values)
+                bad, good = self.entry(pair="b"), self.entry("b", "accept")
+                bad.program, good.program = paths
+                bad.place = {"in": function, "lines": [2], "origin": "source"}
+                return tool.same_place(bad, good)
+
+            self.assertTrue(same("two", "", 1, 1))
+            self.assertFalse(same("far", "", 2, 1))
+            # A difference in what the function names counts, one further away does not.
+            self.assertFalse(same("near", "", 2, 1))
+            self.assertTrue(same("two", "", 2, 1))
+            self.assertFalse(same("one", "v = 2;", 1, 1))
+            self.assertFalse(same("View::constructor", "v = 2;", 1, 1))
+            with self.assertRaisesRegex(ValueError, "no function"):
+                same("three", "", 1, 1)
+
+    def test_every_recorded_place_can_tell_the_programs_apart(self):
+        entries = tool.load()  # refuses one that cannot
+        entry = next(e for e in entries if e.name == "pr930_function_pointer_writes_global")
+        entry.place["in"] = "read"
+        with self.assertRaisesRegex(ValueError, "read is the same"):
+            tool.check(entries)
+
+    def test_a_verdict_unlike_rustc_needs_a_reason(self):
+        with self.assertRaisesRegex(ValueError, "differs"):
+            tool.check([self.entry(expect="accept", rust={"verdict": "reject"})])
+        tool.check([self.entry(expect="accept", rust={"verdict": "reject"}, differs="LC-5")])
+        with self.assertRaisesRegex(ValueError, "differs"):
+            tool.check([self.entry(expect="accept", rust={"verdict": "accept"}, differs="x")])
+
+    def test_only_a_borrow_diagnostic_rejects(self):
+        def got(kind, reported=(), status=0, **kwargs):
+            return tool.result(self.entry(**kwargs), Verdict(kind, list(reported)), status)
+        self.assertEqual(got("reject", ["GTI-S2017"]), "reject")
+        self.assertEqual(got("ice", ["GTI-B0001"]), "ice")
+        self.assertEqual(got("other", ["GTI-S2003"]), "other")
+        self.assertEqual(got("other", ["GTI-S2019"], codes=["GTI-S2019"]), "reject")
+        self.assertEqual(got("accept", status=3, expect="accept"), tool.WRONG_RESULT)
+
+    def test_a_rejection_shared_with_the_valid_pair_is_pointed_out(self):
+        entries = [self.entry(pair="b"), self.entry("b", "accept")]
+        both = tool.undiscriminating
+        self.assertEqual(both(entries, {"a": "reject", "b": "reject"}), ["a"])
+        self.assertEqual(both(entries, {"a": "reject", "b": "accept"}), [])
+
+    def test_a_listed_gap_hides_nothing_else(self):
+        entries = [self.entry()]
+        def problems(got, gap=None):
+            known = {"a": {"name": "a", "got": gap}} if gap else {}
+            return [f.problem for f in tool.judge(entries, {"a": got}, known)]
+        self.assertEqual(problems("reject"), [])
+        self.assertIn("must be rejected", problems("accept")[0])
+        self.assertEqual(problems("accept", "accept"), [])
+        self.assertIn("changed from ice", problems("accept", "ice")[0])
+        self.assertIn("is right now", problems("reject", "accept")[0])
+
+
+class RunTest(unittest.TestCase):
+    """Runs the whole command over a few entries."""
+
+    def run_tool(self, mode, *options, gaps=()):
+        only = [option for name in ("i46_*", "i68_*") for option in ("--only", name)]
+        listed = {name: {"name": name, "got": got} for name, got in gaps}
+        with tempfile.TemporaryDirectory() as folder:
+            compiler = Path(folder, "gti")
+            compiler.write_text(STAND_IN)
+            compiler.chmod(0o755)
+            output = io.StringIO()
+            # The stand-in reads its mode where the tool puts the source file.
+            invoke = tool.invoke
+            with mock.patch.object(tool, "gaps", lambda _: listed), \
+                    mock.patch.object(tool, "invoke", lambda command, cwd: invoke(
+                        [command[0], mode, *command[1:]] if command[0] == str(compiler.resolve())
+                        else command, cwd)), contextlib.redirect_stdout(output):
+                status = tool.main(["run", "--compiler", str(compiler), *only, *options])
+        return status, output.getvalue()
+
+    def names(self, expect):
+        return [e.name for e in tool.reported()
+                if e.name.startswith(("i46_", "i68_")) and e.expect == expect]
+
+    def test_accepting_everything_fails(self):
+        status, output = self.run_tool("accept")
+        self.assertEqual((status, output.count("FAIL")), (1, len(self.names("reject"))))
+
+    def test_rejecting_everything_fails(self):
+        status, output = self.run_tool("GTI-S2017")
+        self.assertEqual((status, output.count("FAIL")), (1, len(self.names("accept"))))
+
+    def test_crashing_and_other_errors_reject_nothing(self):
+        every = len(self.names("accept")) + len(self.names("reject"))
+        for mode in ("GTI-B0001", "GTI-S2003"):
+            status, output = self.run_tool(mode)
+            self.assertEqual((status, output.count("FAIL")), (1, every))
+
+    def test_listed_gaps_pass_and_stale_ones_fail(self):
+        gaps = [(name, "accept") for name in self.names("reject")]
+        self.assertEqual(self.run_tool("accept", gaps=gaps)[0], 0)
+        status, output = self.run_tool("GTI-S2017", gaps=gaps)
+        self.assertEqual(status, 1)
+        self.assertIn("is right now", output)
+
+    def test_a_valid_program_must_run_correctly(self):
+        gaps = [(name, "accept") for name in self.names("reject")]
+        status, output = self.run_tool("wrong", gaps=gaps)
+        self.assertEqual(status, 1)
+        self.assertEqual(output.count("got: wrong result"), len(self.names("accept")))
+
+    def test_a_gap_without_an_entry_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "names no entry"):
+            self.run_tool("accept", gaps=[("removed", "accept")])
+
+    def test_a_selected_checker_must_prove_that_it_ran(self):
+        with self.assertRaisesRegex(ValueError, "lacks"):
+            self.run_tool("accept", "--proof", "checker: new", "--compiler-arg=--proev")
+        gaps = [(name, "accept") for name in self.names("reject")]
+        status, _ = self.run_tool("accept", "--proof", "checker: new", "--compiler-arg=--prove",
+                                  gaps=gaps)
+        self.assertEqual(status, 0)
+
+
+SOURCE = "int helper(int x) {\n  return x;\n}\nint main() {\n  return helper(0);\n}\n"
+MIR = ("body kind=3 owner=1 x\n    i1 op\nbody kind=3 owner=2 x\n    term 1 value=v1 a\n"
+       "body kind=3 owner=3 x\n    term 1 value=- a\nbody kind=7 owner=3 x\n    i1 op\n")
+
+
+def report(bodies=(("helper", "accepted"), ("main", "accepted")), mir="yes", errors=(5,),
+           file="a.gti", **changes):
+    """What the new checker prints, with some numbers replaced."""
+    verdicts = [verdict for _, verdict in bodies]
+    counts = {name: verdicts.count(name) for name in tool.region_check.VERDICTS}
+    skipped = 2 if bodies else 0  # an empty body and the start of the program
+    numbers = {"program": len(bodies) + skipped, "bodies": len(bodies), **counts,
+               "skipped-empty": skipped // 2, "skipped-startup": skipped // 2,
+               "verify-us": "1.5", **changes}
+    lines = [f"region-check summary: mir={mir} checked={len(bodies)} "
+             + " ".join(f"{name}={count}" for name, count in counts.items())]
+    for number, (name, verdict) in enumerate(bodies, 1):
+        lines.append(f"region-check body {name} [3 {number}]: {verdict} points=1")
+        if verdict == "rejected":
+            lines += [f"region-check reject: kind=x function={name} line={line or 0} column=0 "
+                      f"borrow-line=0 borrow-column=0 file={file}" for line in errors]
+    total = " ".join(f"{name}={count}" for name, count in numbers.items() if count is not None)
+    return "\n".join([*lines, f"region-check total: {total}", ""])
+
+
+class NewCheckerTest(unittest.TestCase):
+    """The new checker has a verdict only if its own report says so."""
+
+    ENTRY = tool.Entry("a", "reject", "why", Path("a.gti"), place={"in": "main", "lines": [5]})
+
+    def got(self, output, status=0, mir=MIR, entry=ENTRY):
+        return tool.shadow_verdict(entry, status, output, SOURCE, mir).kind
+
+    def rejected(self, **changes):
+        return report((("helper", "accepted"), ("main", "rejected")), **changes)
+
+    def test_a_complete_report_is_the_verdict(self):
+        today = "error[GTI-S2017]: today's checker\n"
+        # What today's checker says changes nothing, but it leaves no MIR to compare with.
+        self.assertEqual(self.got(report() + today, status=1), "accept")
+        self.assertEqual(self.got(report() + today, status=1, mir=None),
+                         "accepted, bodies not confirmed")
+        self.assertEqual(self.got(self.rejected() + today, status=1, mir=None), "reject")
+        self.assertEqual(self.got(self.rejected()), "reject")
+        self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted")))),
+                         UNSUPPORTED)
+        self.assertEqual(self.got(report((("helper", "unsupported"), ("main", "accepted"))),
+                                  mir=None), "unsupported, bodies not confirmed")
+        self.assertEqual(self.got(report((), mir="no") + today, status=1, mir=None),
+                         NOT_REACHED)
+
+    def test_a_missing_partial_or_unreadable_report_judges_nothing(self):
+        whole = report()
+        for output in ("", "region-check summary: mir=yes\n", whole.split("region-check total")[0],
+                       whole[whole.index("region-check total"):], whole + whole,
+                       whole.replace("mir=yes", "mir=maybe"), whole[:-10],
+                       report(accepted="two"), report(rejected=None), report(unsupported=1),
+                       report((), mir="yes"), report(mir="no"),
+                       whole.replace("region-check body main [3 2]", "region-check body main [3 1]"),
+                       whole.replace("region-check body main", "note main")):
+            self.assertEqual(self.got(output), tool.NOT_JUDGED, output)
+            # Nor does today's rejection stand in for it.
+            self.assertEqual(self.got(output + "\nerror[GTI-S2017]: no\n", status=1),
+                             tool.NOT_JUDGED, output)
+
+    def test_a_report_that_leaves_out_a_body_judges_nothing(self):
+        only_main = report((("main", "accepted"),))
+        self.assertEqual(self.got(only_main), tool.NOT_JUDGED)
+        # Without MIR the functions of the source are known.
+        self.assertEqual(self.got(only_main, mir=None), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(program=5)), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(program=None)), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(**{"skipped-empty": None})), tool.NOT_JUDGED)
+        self.assertEqual(self.got(report(), mir=MIR + "body kind=4 owner=9 x\n    i1 op\n"),
+                         tool.NOT_JUDGED)
+        self.assertEqual(self.got(report((), mir="no")), tool.NOT_JUDGED)
+
+    def test_an_internal_error_wins_over_a_rejection(self):
+        ice = "error[GTI-B0001]: Internal compiler error\n"
+        for output, status in ((self.rejected() + ice, 1), (ice + self.rejected(), 0),
+                               (self.rejected(), -6), (self.rejected(), 1)):
+            self.assertEqual(self.got(output, status=status), "ice")
+
+    def test_a_rejection_must_be_where_the_rule_is_broken(self):
+        self.assertEqual(self.got(self.rejected(errors=(4,))), tool.WRONG_PLACE)
+        self.assertEqual(self.got(self.rejected(errors=(4, 5))), "reject")
+        self.assertEqual(self.got(self.rejected(errors=(None,))), tool.NO_PLACE)
+        self.assertEqual(self.got(self.rejected(file="/lib/std/vector.gti")), tool.WRONG_PLACE)
+        self.assertEqual(self.got(self.rejected(errors=())), tool.NOT_JUDGED)
+        helper = report((("helper", "rejected"), ("main", "accepted")))
+        self.assertEqual(self.got(helper), tool.WRONG_PLACE)
+        unknown = tool.Entry("reviewer/a", "reject", "why", Path("a.gti"))
+        self.assertEqual(self.got(helper, entry=unknown), tool.NO_PLACE)
+
+
+# Today's checker rejects everything; the first argument says what the new one prints.
+SHADOW = """#!{python}
+import os, pathlib, sys
+sys.path.insert(0, {scripts!r})
+from debug import region_check
+from debug.borrow_reports_selftest import report
+program = pathlib.Path(next(a for a in sys.argv if a.endswith(".gti")))
+source = program.read_text()
+mode = sys.argv[1]
+assert os.environ["GTI_REGION_CHECK"] == "all"
+names = sorted({{"main", *region_check.FUNCTION.findall(source)}})
+if mode == "silent":
+    print("region-check summary: mir=yes checked=1 accepted=1 rejected=0 unsupported=0")
+elif mode == "plain":  # it leaves out methods, constructors and lambdas, and writes no MIR
+    print(report([(name, "accepted") for name in names]))
+elif mode == "partial":
+    print(report([("other", "accepted")]))
+elif mode != "nothing":
+    line = {{"reject": 0, "elsewhere": 1, "right": 12}}[mode]
+    print(report([(name, "rejected") for name in names], errors=(line,), file=program.name))
+print("error[GTI-S2017]: today's checker rejects it")
+sys.exit(1)
+"""
+
+
+class NewCheckerRunTest(unittest.TestCase):
+    """The whole command with stand-ins that must never pass."""
+
+    def run_tool(self, mode, *options):
+        with tempfile.TemporaryDirectory() as folder:
+            compiler = Path(folder, "gti")
+            compiler.write_text(SHADOW.format(
+                python=sys.executable, scripts=str(Path(__file__).resolve().parents[1])))
+            compiler.chmod(0o755)
+            real = tool.invoke
+            # The mode takes the place of the source file, as above.
+            def invoke(command, cwd):
+                at = command.index(str(compiler.resolve())) + 1
+                return real([*command[:at], mode, *command[at:]], cwd)
+            output = io.StringIO()
+            with mock.patch.object(tool, "invoke", invoke), \
+                    mock.patch.object(tool, "gaps", lambda _: {}), \
+                    contextlib.redirect_stdout(output):
+                status = tool.main(["run", "--checker", "new", "--compiler", str(compiler),
+                                    "--no-run", *options])
+        return status, output.getvalue()
+
+    def count(self, *globs):
+        return sum(any(e.name.startswith(g) for g in globs) for e in tool.reported())
+
+    def test_a_checker_that_judged_nothing_is_right_for_no_program(self):
+        for mode in ("nothing", "silent", "partial"):
+            status, output = self.run_tool(mode, "--only", "i46_*")
+            self.assertEqual(status, 1)
+            self.assertEqual(output.count("did not judge it"), self.count("i46_"), output)
+            self.assertNotIn("1 right", output)
+
+    def test_an_acceptance_without_mir_is_right_for_no_program(self):
+        status, output = self.run_tool("plain", "--only", "i46_*")
+        self.assertEqual(status, 1)
+        self.assertEqual(output.count("got: accepted, bodies not confirmed"),
+                         self.count("i46_"), output)
+        self.assertEqual(output.count(": 0 right"), 2, output)
+        rejected = sum(e.name.startswith("i46_") and e.expect == "reject"
+                       for e in tool.reported())
+        self.assertIn(f"  {rejected} of the {rejected} judged programs that must be rejected are accepted", output)
+
+    def test_a_rejection_with_its_pair_proves_nothing(self):
+        # Selecting the rejected program measures its valid pair as well.
+        status, output = self.run_tool("right", "--only", "i46_view_field_returned")
+        self.assertEqual(status, 1)
+        self.assertIn("got: rejected with its pair", output)
+        self.assertIn("must reject: 0 right", output)
+
+    def test_a_rejection_without_a_place_is_not_right(self):
+        program = "i46_view_field_returned"
+        status, output = self.run_tool("reject", "--only", program)
+        self.assertEqual(status, 1)
+        self.assertIn("must reject: 0 right, 1 rejected without a place", output)
+
+    def test_a_rejection_at_another_place_fails(self):
+        status, output = self.run_tool("elsewhere", "--only", "i46_view_field_returned")
+        self.assertIn("got: wrong place", output)
+        self.assertEqual(status, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

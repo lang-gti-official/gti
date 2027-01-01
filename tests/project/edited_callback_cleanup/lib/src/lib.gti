@@ -1,0 +1,18 @@
+export module deplambda;
+import std.functional;
+import std.memory;
+export namespace dep {
+// No program calls this, but diagnostic analysis records its callback.
+std::function_ptr<int(int)> diagnostic_only() {
+  return std::function_ptr<int(int)>([](int value) -> int {
+    auto shared = std::make_shared<int>(value);
+    return *shared;
+  });
+}
+std::function_ptr<int(int)> live_callback() {
+  return std::function_ptr<int(int)>([](int value) -> int {
+    auto shared = std::make_shared<int>(value);
+    return *shared;
+  });
+}
+}

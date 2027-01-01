@@ -1,0 +1,19 @@
+// A returned local may not hold a borrow of a local it was given last.
+//@ check-fail
+
+class View<lifetime a> {
+  int&<a> value;
+
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+View<a> assigned<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  int local = 3;
+  mut View<_> view = View<_>(x);
+  view = View<_>(local);
+  return view;  //~ ERROR GTI-S2127
+}
+
+int main() { return 0; }

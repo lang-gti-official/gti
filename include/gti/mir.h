@@ -4,6 +4,7 @@
 #include "gti/failure_metadata.h"
 #include "gti/hir.h"
 #include "gti/optional_payload.h"
+#include "gti/region_relations.h"
 #include <map>
 
 #include <algorithm>
@@ -640,8 +641,6 @@ enum class MirInstructionKind {
   EnsureThreadLocal,
   DrainThreadLocals,
   BeginThreadLocals,
-  RetireProgramStorage,
-  CleanupProgramStorage,
   // Draft RFC 0015: the running async frame's waker. Only an async body's
   // await lowering produces it.
   AsyncCurrentWaker,
@@ -1237,6 +1236,23 @@ struct MirSourceDebugTables {
                          const MirSourceDebugTables &) = default;
 };
 
+struct MirScopeEnd {
+  HirBindingId binding = 0;
+  MirDebugPoint point;
+};
+
+// Where the storage of the body's variables ends, for the lifetime check.
+// Lowering records it only if its `recordScopeEnds` is set. It changes nothing
+// about the body, so comparisons, verification keys and archives leave it out:
+// a body from an archive has none recorded.
+struct MirScopeEnds {
+  bool recorded = false;
+  std::vector<MirScopeEnd> ends;
+  friend bool operator==(const MirScopeEnds &, const MirScopeEnds &) {
+    return true;
+  }
+};
+
 // Where an async body's await stands in the source, for failure reports
 // (draft RFC 0015 question 16): the `await`, or the `?` whose exit waits.
 struct MirAwaitLocation {
@@ -1294,6 +1310,7 @@ struct MirBody {
   std::vector<MirValue> values;
   std::vector<std::vector<MirValueUse>> valueUses;
   SourceDebugRecord<MirSourceDebugTables> sourceDebug;
+  MirScopeEnds scopeEnds;
 
   [[nodiscard]] const MirBlock *findBlock(MirBlockId id) const {
     return id == 0 || id > blocks.size() ? nullptr : &blocks[id - 1];
@@ -1386,6 +1403,13 @@ struct MirTemporaryCarrierDependency {
 
 [[nodiscard]] MirTemporaryCarrierDependency
 findMirTemporaryCarrierDependency(const MirBody &body, const MirPlace &place);
+
+// RFC 0003 M6: the whole-value stored group a call publishes for a temporary
+// result whose type has no stored-reference path (an opaque-borrow result,
+// such as a container of carriers). The temporary's cleanup may read the
+// group, so the group, with its ancestry, may end after that cleanup.
+[[nodiscard]] const MirLoan *findMirOpaqueTemporaryLoan(const MirBody &body,
+                                                        const MirPlace &place);
 
 // Includes the loan itself, physical-parent/stored-owner edges, and the
 // independent input authorities retained by composed stored dependencies.
@@ -1756,6 +1780,14 @@ struct MirFunctionContract {
   // Formals a returned fresh value holds in a direct text field (L-OWN-02).
   std::vector<PublishedTextField> publishedTextFields;
   std::vector<DeclaredStore> declaredStores;
+  // FunctionInfo::storedOnlyResultParameters: a call's borrow of the
+  // argument at one of these positions reaches the result only through the
+  // references the argument stores.
+  std::vector<std::size_t> storedOnlyResultParameters;
+  // Positive declaration proof for a reference result. Empty sourceFields
+  // means the referent itself. Stored paths include their exact alternatives.
+  // Independent of the caller's conservative dependency inventory.
+  std::vector<BorrowedFieldOrigin> referenceResultSuppliers;
   // The returned value views the referent of read-only reference formal
   // returnBorrowParameter at the one returnBorrowFields path (L-OWN-02).
   bool dependentTextReturn = false;
@@ -1908,6 +1940,9 @@ struct MirConstructorInstance {
   std::size_t borrowParameter = 0;
   AccessMode borrowAccess = AccessMode::ReadOnly;
   std::vector<std::size_t> borrowParameters;
+  // Which inputs the constructor's written lifetimes let it store in the
+  // object (destination 0) or another input (RFC 0003 M6).
+  std::vector<DeclaredStore> declaredStores;
   std::optional<FunctionBorrowDependencySummary> completeBorrow;
   MirDefinitionKind definitionKind = MirDefinitionKind::Declaration;
   bool mayRaiseDefinedFailure = true;
@@ -2050,12 +2085,6 @@ struct MirProgramInitializationStep {
   SymbolId symbol = 0;
   HirClassInstanceId ownerClass = 0;
   bool requiresActiveCleanup = false;
-  // Only infallible native retirement, never source destruction or release of
-  // owning payloads. The endpoint retires published roots in reverse order.
-  std::optional<MirDropType> nativeRetirement;
-  // Exact ordinary cleanup recipe, never treated as infallible native
-  // retirement.
-  std::optional<MirDropType> sourceCleanup;
   HirBindingId binding = 0;
   MirPlaceId storagePlace = 0;
   MirBlockId entryBlock = 0;
@@ -2146,8 +2175,6 @@ enum class MirHostedStartupOperationKind {
   EndCThreadRuntime,
   DrainThreadLocals,
   BeginThreadLocals,
-  RetireProgramStorage,
-  CleanupProgramStorage,
   Count,
 };
 
@@ -2297,6 +2324,9 @@ public:
   hiddenImplementations() const {
     return hiddenImplementations_;
   }
+  void setHiddenImplementations(HirProgram::HiddenImplementations hidden) {
+    hiddenImplementations_ = std::move(hidden);
+  }
   // See HirProgram::assumedPointerTargets.
   [[nodiscard]] const HirProgram::AssumedPointerTargets &
   assumedPointerTargets() const {
@@ -2323,6 +2353,18 @@ public:
   packageConstructor(HirConstructorInstanceId id) const {
     const auto row = packageConstructors_.find(id);
     return row == packageConstructors_.end() ? nullptr : &row->second;
+  }
+  // What the callers of a function, constructor or destructor must observe
+  // (RFC 0021, LC-7): recorded by the check of a body in this program, or by
+  // the producer of one that is defined elsewhere. Null if nothing did.
+  [[nodiscard]] const RegionRelations *
+  regionRelations(MirBodyAddress body) const {
+    const auto row = regionRelations_.find({body.kind, body.owner});
+    return row == regionRelations_.end() ? nullptr : &row->second;
+  }
+  void recordRegionRelations(MirBodyAddress body, RegionRelations relations) {
+    regionRelations_.insert_or_assign({body.kind, body.owner},
+                                      std::move(relations));
   }
   [[nodiscard]] bool packageDestructor(HirDestructorInstanceId id) const {
     return packageDestructors_.contains(id);
@@ -2354,6 +2396,12 @@ public:
   }
 
   [[nodiscard]] bool valid() const { return valid_; }
+  // The bodies of an invalid program where lowering gave up on a part of the
+  // source and went on. They lack that part, so no analysis of one of them can
+  // show that it is safe.
+  [[nodiscard]] const std::vector<MirBodyAddress> &incompleteBodies() const {
+    return incompleteBodies_;
+  }
   [[nodiscard]] SourceDebugProfile sourceDebugProfile() const {
     return sourceDebugProfile_;
   }
@@ -2549,6 +2597,7 @@ private:
   bool nativeObjectLayout_ = false;
   std::uint64_t semanticSnapshot_ = 0;
   bool valid_ = true;
+  std::vector<MirBodyAddress> incompleteBodies_;
   SourceDebugProfile sourceDebugProfile_ = SourceDebugProfile::None;
   TargetInfo target_ = TargetInfo::host();
   ExecutionProfile executionProfile_ = ExecutionProfile::SingleThreaded;
@@ -2578,6 +2627,8 @@ private:
   HirProgram::AssumedPointerTargets assumedPointerTargets_;
   std::map<HirFunctionInstanceId, std::string> packageRetentions_;
   std::map<HirConstructorInstanceId, std::string> packageConstructors_;
+  std::map<std::pair<MirBodyKind, std::size_t>, RegionRelations>
+      regionRelations_;
   std::map<HirDestructorInstanceId, std::string> packageDestructors_;
   std::vector<MirFunctionInstance> functions;
   std::vector<MirNativeCallbackAdapter> nativeCallbacks;
@@ -2603,6 +2654,11 @@ struct MirConstantAddress {
   const SemanticType *referent = nullptr;
   bool erased = false;
 };
+
+// The fields of every union in the program. The members of one union are the
+// same memory, so two paths that part at such a field still overlap.
+[[nodiscard]] std::unordered_set<SymbolId>
+mirUnionMembers(const MirProgram &program);
 
 [[nodiscard]] const MirPlace *findMirConstantStorage(const MirProgram &program,
                                                      SymbolId symbol);
@@ -2668,11 +2724,15 @@ mirRangePublishedInstruction(const MirBody &body,
 [[nodiscard]] const MirRangeIteration *
 mirRangePublishedElementOwner(const MirBody &body, MirPlaceId place);
 
-// Complete protected-place set, preserving deterministic first-seen order.
-// Missing/malformed loan or dependency identities yield an empty set so
-// consumers cannot accidentally treat incomplete provenance as disjoint.
-[[nodiscard]] std::vector<MirPlaceId>
+// Exact protected places, in deterministic first-seen order. A missing
+// answer cannot support disjointness or justify removing a use.
+[[nodiscard]] std::optional<std::vector<MirPlaceId>>
 mirLoanProtectedSources(const MirBody &body, MirLoanId loan);
+
+// For may-alias and retention analyses only. When the set is unknown,
+// every place in this body may be protected.
+[[nodiscard]] std::vector<MirPlaceId>
+mirPossibleLoanSources(const MirBody &body, MirLoanId loan);
 
 // Conservative same-block lifecycle proof. A moved-from shell still needs
 // retirement, but cannot invoke its source destructor. Zero means block end.

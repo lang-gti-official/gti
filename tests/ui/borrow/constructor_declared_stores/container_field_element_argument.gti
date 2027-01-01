@@ -1,5 +1,5 @@
-// A constructor's stored argument must be kept borrowed by the object: an
-// element a call returned, such as `xs[0]`, is not, as for a `mut` method.
+// A shared accessor lets a constructor retain a vector element while its owner lives.
+//@ run-pass
 import std.vector;
 class View<lifetime a> {
   int&<a> value;
@@ -16,7 +16,7 @@ public:
 int element_argument() {
   mut std::vector<int> xs{};
   xs.push_back(1);
-  Idx<_> idx{xs[0]};  //~ ERROR GTI-S2045
+  Idx<_> idx{xs[0]};
   return idx.first();
 }
-int main() { return element_argument(); }
+int main() { return element_argument() - 1; }

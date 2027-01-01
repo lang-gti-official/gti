@@ -1,0 +1,4 @@
+// Names a destructuring declaration introduces: an address kept from an
+// earlier object of the frame is found ended in both macro engines, and one of
+// the current object is read.
+$ python3 run.py "$GTI"

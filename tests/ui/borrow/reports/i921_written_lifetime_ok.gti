@@ -1,0 +1,11 @@
+// #921: The owner is unchanged while the object is used.
+//@ check-pass
+class Holder<lifetime a> { public: int&<a> p; Holder(int&<a> p) : p(p) {} };
+void put<lifetime a>(mut Holder<a>& h, int&<a> s) { h = Holder<_>(s); }
+int main() {
+  int owner = 0;
+  int other = 1;
+  mut Holder<_> v{other};
+  put(v, owner);
+  return v.p;
+}

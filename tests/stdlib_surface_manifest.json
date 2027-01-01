@@ -2461,6 +2461,21 @@
       }
     },
     {
+      "id": "package-archive",
+      "mode": "run",
+      "source": "tests/ui/stdlib/package/archive_roundtrip.gti",
+      "backend": "llvm",
+      "optimizations": [
+        "O0",
+        "O3"
+      ],
+      "expected": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": ""
+      }
+    },
+    {
       "id": "paired-span",
       "mode": "run",
       "source": "tests/fixtures/paired_span.gti",
@@ -7884,6 +7899,34 @@
       ]
     },
     {
+      "id": "package.archive",
+      "source": "stdlib/std/package/archive.gti",
+      "status": "executable",
+      "operations": [
+        "std::package::archive::file::contents",
+        "std::package::archive::file::executable",
+        "std::package::archive::file::path",
+        "std::package::archive::reader::at",
+        "std::package::archive::reader::count",
+        "std::package::archive::reader::find",
+        "std::package::archive::reader::open",
+        "std::package::archive::writer::add",
+        "std::package::archive::writer::create",
+        "std::package::archive::writer::encode"
+      ],
+      "case_ids": [
+        "package-archive"
+      ],
+      "required_instantiations": [
+        "binary contents and executable metadata round trip",
+        "missing manifest, traversal path and corrupt input rejection",
+        "out-of-range index and exact-path lookup"
+      ],
+      "evidence": [
+        "tests/ui/stdlib/package/archive_roundtrip.gti"
+      ]
+    },
+    {
       "id": "package.generated",
       "source": "stdlib/std/package.gti",
       "status": "executable",
@@ -8100,11 +8143,12 @@
       "required_instantiations": [
         "available conditional equality members on user generic classes and nested pairs",
         "missing element equality does not satisfy the structural comparison contract",
-        "ordinary scalar and owning-string total ordering"
+        "unsigned character, numeric and owning-string total ordering"
       ],
       "evidence": [
         "stdlib/prelude.gti",
         "tests/ui/operators/conditional_members",
+        "tests/ui/operators/char_ordering.gti",
         "tests/fixtures/conditional_member_operators.gti",
         "tests/fixtures/string_ordering.gti"
       ]

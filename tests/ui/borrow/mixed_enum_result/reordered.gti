@@ -1,0 +1,21 @@
+// Reversing the mutable field and formal preserves each field's permission.
+//@ run-pass
+enum Pair<lifetime a> { pair(mut int&<a> first, int&<a> second) };
+Pair<a> make<lifetime a>(mut int&<a> first, int&<a> second) {
+  return Pair<a>::pair(first, second);
+}
+int difference(Pair<_>& value) {
+  switch (value) {
+    case Pair<_>::pair(auto& first, auto& second): return second - first;
+  }
+}
+int main() {
+  mut int first = 17;
+  int second = 25;
+  {
+    auto pair = make(first, second);
+    if (difference(pair) != 8) return 1;
+  }
+  first = 9;
+  return first - 9;
+}

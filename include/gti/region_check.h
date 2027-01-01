@@ -1,0 +1,366 @@
+#pragma once
+
+// The RFC 0021 borrow check. It runs beside today's checker only when a
+// developer asks for it, and never changes what the compiler accepts.
+
+#include "gti/diagnostic.h"
+#include "gti/frontend.h"
+#include "gti/mir.h"
+#include "gti/region_relations.h"
+#include "gti/region_scheme.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace lang {
+
+enum class RegionVerdict : std::uint8_t { Accepted, Rejected, Unsupported };
+
+struct RegionCheckError {
+  // A stable name for tools; see formatRegionReport.
+  std::string_view kind;
+  std::string message;
+  MirInstructionId instruction = 0;
+  // Where the error shows: the conflicting use, or the borrow when a scope
+  // ends without source of its own, or the declaration.
+  std::optional<SourceSpan> source;
+  // Where the borrow was made. For a missing relation, where it comes in, or
+  // the method that is overridden.
+  std::optional<SourceSpan> borrow;
+  // The steps that carry the borrow to where it is needed.
+  std::vector<std::string> path;
+};
+
+inline constexpr std::size_t staticSlotPosition =
+    std::numeric_limits<std::size_t>::max();
+
+// Lifetimes to write in the source. Every edit names one lifetime.
+struct LifetimeSuggestion {
+  struct Edit {
+    enum class Place {
+      // `<name>` behind the token, or `name` instead of it.
+      Behind,
+      Instead,
+      // The type or declaration that the token names gets `name` as the
+      // lifetime with the number `index` in its angle brackets.
+      Argument,
+      Parameter,
+    };
+    Place place = Place::Behind;
+    SourceSpan token;
+    std::string name;
+    std::size_t index = 0;
+    // How many of them the type has already.
+    std::size_t written = 0;
+  };
+  struct Declaration {
+    // Something inside the declaration, on its first line.
+    SourceSpan start;
+    SourceSpan name;
+    std::vector<Edit> edits;
+  };
+  // The one with the error first.
+  std::vector<Declaration> declarations;
+  // Where the error is in a caller: the functions whose results are not
+  // written as their bodies make them.
+  std::vector<std::string> callees;
+  // Set instead: why nothing is suggested.
+  std::string none;
+};
+
+// The same as text.
+struct WrittenSuggestion {
+  // A declaration up to its body, with the edits made.
+  struct Head {
+    std::string source;
+    int line = 0;
+    std::string text;
+  };
+  struct Edit {
+    std::string source;
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::string replacement;
+  };
+  // The body still writes a lifetime that its result had before.
+  struct Use {
+    std::string source;
+    int line = 0;
+    std::string name;
+  };
+  std::vector<Head> heads;
+  std::vector<Edit> edits;
+  std::vector<Use> uses;
+};
+
+[[nodiscard]] std::optional<WrittenSuggestion>
+writeSuggestion(const LifetimeSuggestion &suggestion,
+                const SourceManager &sources);
+
+struct RegionBodyReport {
+  MirBodyAddress address;
+  std::string name;
+  RegionVerdict verdict = RegionVerdict::Accepted;
+  std::vector<RegionCheckError> errors;
+  // What to write if the errors are about a relation that is not written.
+  std::optional<LifetimeSuggestion> suggestion;
+  // Why the body could not be checked, with how often.
+  std::map<std::string, std::size_t> unsupported;
+  // Set when the independent verifier refuses the solver's answer.
+  std::optional<std::string> verification;
+  // Relations callers must satisfy (LC-7), between positions in the
+  // signature's list of slots.
+  // The second is `staticSlotPosition` when a type argument must be static.
+  std::vector<std::pair<std::size_t, std::size_t>> inferred;
+  // What a later build can know of a body that it does not lower again. Not
+  // determined unless the body was accepted.
+  RegionRelations row;
+  // Digest of all that the solver was given, with program-wide numbers replaced
+  // by their order of appearance. Only if asked for.
+  std::string constraints;
+
+  std::size_t instructions = 0;
+  std::size_t points = 0;
+  std::size_t regions = 0;
+  std::size_t flows = 0;
+  std::size_t loans = 0;
+  std::size_t accesses = 0;
+  std::uint64_t nodeVisits = 0;
+  // How often the fixed point over recursive functions checked the body.
+  std::size_t rounds = 0;
+  double generateMicroseconds = 0;
+  double solveMicroseconds = 0;
+  double verifyMicroseconds = 0;
+};
+
+// LC-4 observation only. An empty set is a real lookup with no matching
+// implementation in this snapshot. It says nothing about another link.
+struct RegionClassQueries {
+  using Instances = std::map<HirClassInstanceId, std::set<HirClassInstanceId>>;
+  Instances local;
+  bool incomplete = false;
+  std::map<std::string, std::set<std::string>> named;
+};
+
+struct RegionCheckReport {
+  std::vector<RegionBodyReport> bodies;
+  // Bodies that need no verdict, because they have no code.
+  std::vector<MirBodyAddress> settled;
+  // All others that are not in `bodies`.
+  std::vector<MirBodyAddress> unjudged;
+  // What another analysis of the same sources finds each body by. Taken during
+  // the check: what its frontend returns no longer has what nothing calls.
+  struct Name {
+    std::string instance;
+    std::string declaration; // Empty for what only the compiler wrote.
+  };
+  std::map<std::pair<MirBodyKind, std::size_t>, Name> names;
+  // The bodies the program has, counted from its tables and not by the check:
+  // every one is in `bodies` or in `skipped`, which says why it was not
+  // judged. A declaration without code here is no body.
+  std::size_t programBodies = 0;
+  std::map<std::string, std::size_t> skipped;
+  // Bodies in the program's own generic code that nothing instantiates, as
+  // "NAME (FILE:LINE)". They have no MIR, and rustc would judge them.
+  std::vector<std::string> uninstantiated;
+  // False when the program was rejected before it had MIR.
+  bool hasMir = false;
+  // All of the check, its shared tables included.
+  double microseconds = 0;
+  std::map<std::pair<MirBodyKind, std::size_t>, RegionClassQueries>
+      classQueries;
+};
+
+[[nodiscard]] RegionCheckReport checkRegions(const HirProgram &hir,
+                                             const MirProgram &mir,
+                                             RegionSchemeProvider &schemes,
+                                             bool digests = false);
+
+// One line for each body whose solution the verifier refuses: a mistake in the
+// check itself, never in the program. Empty when there is none. A report ends
+// with them, and tools treat such a line as a failure.
+[[nodiscard]] std::string regionInternalErrors(const RegionCheckReport &report);
+
+// One line that shows the check ran, whatever it found. Tools read it, so its
+// fields keep their names and order.
+[[nodiscard]] std::string formatRegionSummary(const RegionCheckReport &report);
+
+// The summary, then what was found. More kinds of line are read by tools:
+//
+//   region-check total: program=N bodies=N accepted=N rejected=N ...
+//       skipped-empty=N skipped-startup=N skipped-omitted=N unaccounted=N
+//       incomplete=N
+//   region-check reject: kind=KIND function=NAME line=N column=N
+//       borrow-line=N borrow-column=N file=PATH
+//
+// each on one line. If generic code of the program has no instance, also
+//
+//   region-check uninstantiated: N generic bodies without a verdict
+//   region-check uninstantiated: NAME (FILE:LINE)
+//
+// with the names if `everyBody` is set. `unaccounted`
+// is 0 unless a body was neither judged nor skipped for a named reason.
+// `incomplete` counts the unsupported bodies that lowering stopped in, most of
+// them after an error of today's checker. A line or column that is not known is
+// 0. KIND is moved-while-borrowed, destroyed-while-borrowed,
+// written-while-borrowed, borrowed-while-mutably-borrowed,
+// mutably-borrowed-while-borrowed, lifetime-too-short, not-static or
+// relation-missing.
+//
+// `foreign` has the files that the program's author cannot change, so nothing
+// is written into them.
+[[nodiscard]] std::string
+formatRegionReport(const RegionCheckReport &report, bool everyBody,
+                   const SourceManager *sources = nullptr,
+                   const std::set<std::string> &foreign = {});
+
+// The report of one analysis, or the line "region-check NOT JUDGED: <reason>"
+// in place of all of it: without `report` the analysis never reached the
+// check, and after an internal error its verdicts count for nothing. The reason
+// starts with "refused today: " or "internal error: " when an error is the
+// reason. `besideErrors` adds what the check says about the MIR that an
+// internal error left, each line starting with "beside-error" in place of
+// "region-check", or "beside-error NO MIR".
+[[nodiscard]] std::string formatRegionCheck(const FrontendResult &result,
+                                            const RegionCheckReport *report,
+                                            bool everyBody,
+                                            bool besideErrors = false);
+
+// The report of an analysis that overlooked errors, one of `overlooked` for
+// each. It is not a verdict on the program: the first line is a NOT JUDGED
+// line, and every other starts with "past-refusal" in place of "region-check".
+[[nodiscard]] std::string
+formatPastRefusal(const std::vector<Diagnostic> &overlooked,
+                  const std::string &report);
+
+// Fills in the bodies without a verdict, `settled` and `unjudged`, and the
+// names of all.
+void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
+                        const RegionSchemeProvider &schemes,
+                        RegionCheckReport &report);
+
+// The bodies of one analysed program that `report` accounts for, named so that
+// another analysis of the same sources finds them again: judged, or without
+// code. Empty when the program was not judged.
+[[nodiscard]] std::set<std::string>
+accountedRegionBodies(const RegionCheckReport *report);
+
+// Compares them with the program that code generation gets, and prints
+//
+//   region-check linked: bodies=N by-declaration=N unaccounted=N
+//
+// with a line "region-check NOT JUDGED: NAME" for each unaccounted body.
+// `by-declaration` counts written bodies without a name of their own, as two
+// closures in one macro. They are accounted for when the check judged all that
+// share the declaration and there are no more of them here.
+[[nodiscard]] std::string
+formatLinkedBodies(const FrontendResult &built,
+                   const std::set<std::string> &accounted);
+
+// Only a successful build's own analysis can publish reusable rows. A
+// diagnostic or second analysis can still report the exact same evidence.
+enum class RegionRecordMode { Disabled, CompareOnly, Store };
+
+// Enters the rows of `report` in the program of `result`, which may number its
+// instances differently, and lists them, one line for each body that has a name
+// of its own:
+//
+//   region-check record: VERDICT WHAT row=ROW constraints=DIGEST
+//       errors=DIGEST name=NAME
+//
+// on one line; `errors` covers all that the check says against the body.
+// The lines of a `part` of a program start with "region-check part record", and
+//
+//   region-check reused: WHAT row=ROW name=NAME
+//
+// lists the bodies it lacks, with the row that came with each.
+[[nodiscard]] std::string recordRegionRows(FrontendResult &result,
+                                           const RegionCheckReport &report,
+                                           bool part, RegionRecordMode mode);
+
+// Reads GTI_REGION_CHECK once, when a program starts and before it has threads.
+// An empty value, `0` and `off` mean no check and remove the variable, so that
+// from then on it is set exactly when the check is on, here and in the
+// processes this one starts. Returns what is wrong with any other value that
+// `printRegionCheck` doesn't know.
+[[nodiscard]] std::optional<std::string> settleRegionCheckSetting();
+
+// Whether GTI_REGION_CHECK is set. A build then analyses every target: the
+// cache does not say whether this check judged what it holds.
+[[nodiscard]] bool regionCheckRequested();
+
+// Whether `records` is among the words of GTI_REGION_CHECK: a build then keeps
+// a row for each accepted body, uses the rows for what an edit leaves alone,
+// and prints both, so that they can be compared with a check of everything.
+// Its cache has keys of its own. The verdicts of a build still come from a
+// check of the whole program.
+[[nodiscard]] RegionRecordMode regionRecordMode();
+// Part of those keys. Raise it with every change of a verdict or of a row.
+inline constexpr std::string_view regionRulesVersion =
+    "13-structural-nonmaterial-identities";
+
+// With the variable set, says that a build stopped before this target.
+void printUnreachedTarget(std::string_view target);
+
+// With the variable set, says that this command does not compile a package's
+// build script. `gti build` judges the script's program.
+void printUncompiledBuildScript(const std::filesystem::path &script);
+
+// For compiler developers: with GTI_REGION_CHECK=1 in the environment, runs
+// `analyze` once more with its own options, checks that program and prints the
+// report to standard error. The value is a list of words with commas. `all`
+// lists accepted bodies too, and `beside-errors` also shows what
+// formatRegionCheck adds for them. `past-refusals` overlooks the lifetime
+// errors that this check replaces, GTI-S2017, GTI-S2045 and GTI-S2127, and
+// prints what formatPastRefusal says when there was one.
+// Nothing is shared with the caller's analysis, so its result cannot change.
+// Returns the bodies it accounts for. Without the variable this does nothing.
+std::optional<std::set<std::string>> printRegionCheck(
+    FrontendOptions options,
+    const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+
+// The same check in the analysis of the build itself, whose result it leaves
+// as it is. `attach` says whether it applies: the variable is set, and neither
+// `past-refusals` nor `second` is among its words. `second` asks for the
+// analysis of its own that printRegionCheck makes, to compare the two. `print`
+// takes the result of the last analysis with these options.
+class BuildRegionCheck {
+public:
+  BuildRegionCheck();
+  ~BuildRegionCheck();
+  BuildRegionCheck(const BuildRegionCheck &) = delete;
+  BuildRegionCheck &operator=(const BuildRegionCheck &) = delete;
+
+  [[nodiscard]] bool attach(FrontendOptions &options);
+  std::set<std::string> print(const FrontendResult &result);
+  // For the word `records`: gives the program of the last analysis its rows
+  // and prints them. A `part` of a program lacks the bodies that packages or
+  // an earlier build supply; it is not reported otherwise.
+  void record(FrontendResult &result, bool part);
+
+private:
+  struct State;
+  friend std::optional<std::set<std::string>> printRegionCheck(
+      FrontendOptions options,
+      const std::function<FrontendResult(const FrontendOptions &)> &analyze);
+  std::unique_ptr<State> state;
+};
+
+// The text of the last program `printRegionCheck` checked, printed by
+// `MirPrinter` without the check. `--emit-mir` writes it when today's checker
+// rejects the program. Empty without the variable, without MIR, and unless
+// `keepCheckedMir` was called before: the text of a large program needs
+// gigabytes.
+void keepCheckedMir();
+[[nodiscard]] std::string checkedMirText();
+
+} // namespace lang

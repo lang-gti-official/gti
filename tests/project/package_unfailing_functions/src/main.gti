@@ -1,0 +1,24 @@
+import kit;
+import std.string;
+import std.utility;
+
+class Window {
+public:
+    mut kit::Surface surface{};
+    Window() = default;
+    int present(std::string_view title) mut {
+        mut kit::Surface content{};
+        // If this could fail, the failure would destroy a content that is
+        // unknown here, which might keep the title.
+        std::swap(content, this.surface);
+        int width = kit::draw(std::move(content));
+        return kit::total(width + int(title.size()));
+    }
+};
+
+int main() {
+    mut Window window{};
+    window.surface.width = 36;
+    std::string title{"title"};
+    return window.present(title.view());
+}

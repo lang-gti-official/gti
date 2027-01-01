@@ -1,0 +1,11 @@
+// #68: The error is a view the caller passed in.
+//@ check-pass
+import std.string;
+expected<int, std::string_view> error_view(std::string_view text) {
+  return unexpected(text);
+}
+int main() {
+  std::string owner{"missing"};
+  auto result = error_view(owner.view());
+  return result.error() == "missing" ? 0 : 1;
+}

@@ -1,0 +1,21 @@
+// Copying a stored reference still keeps its selected owner borrowed.
+struct View<lifetime a> {
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+};
+struct Pair<lifetime a, lifetime b> {
+  mut int&<a> first;
+  mut int&<b> second;
+  Pair(mut int&<a> first, mut int&<b> second) : first(first), second(second) {}
+};
+View<b> pick<lifetime a, lifetime b, lifetime c>(Pair<a,b>&<c> pair) {
+  return View<_>(pair.second);
+}
+int main() {
+  mut int first=3;
+  mut int second=4;
+  Pair<_,_> pair{first,second};
+  auto view=pick(pair);
+  second=7; //~ ERROR GTI-S2017
+  return view.value;
+}

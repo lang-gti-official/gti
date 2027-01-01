@@ -1,0 +1,23 @@
+// Both owners and field identities survive a named enum payload move.
+//@ run-pass
+import std.utility;
+enum Inner<lifetime a> { pair(int&<a> first, int&<a> second) };
+enum Outer<lifetime a> { wrapped(Inner<a> value) };
+Inner<a> two<lifetime a>(int&<a> first, int&<a> second) { return Inner<a>::pair(first, second); }
+Outer<a> nested<lifetime a>(int&<a> first, int&<a> second) {
+  auto inner = two(first, second);
+  return Outer<a>::wrapped(std::move(inner));
+}
+int read<lifetime a>(Outer<a> outer) {
+  switch (outer) {
+  case Outer<a>::wrapped(inner):
+    switch (inner) { case Inner<a>::pair: return 1; }
+  }
+}
+int main() {
+  int first = 3;
+  int second = 7;
+  auto forward = nested(first, second);
+  auto reversed = nested(second, first);
+  return read(forward) == 1 && read(reversed) == 1 ? 0 : 1;
+}

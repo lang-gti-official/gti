@@ -1,0 +1,8 @@
+import keeper;
+import std.vector;
+int main() {
+  mut std::vector<View<_>> out{};
+  int owner = half(2);
+  keep(out, View<_>(owner));
+  return out[0u64].value - 1;
+}

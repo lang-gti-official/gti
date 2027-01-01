@@ -1,0 +1,5 @@
+// A variable initialized or assigned from a narrower integer keeps its own value with debug information.
+$ gti main.gti -g -O0 --progress=never -o debug
+$ ./debug
+$ gti main.gti -g -O3 --progress=never -o optimized
+$ ./optimized

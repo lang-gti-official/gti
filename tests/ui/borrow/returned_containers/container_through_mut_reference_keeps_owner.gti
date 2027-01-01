@@ -1,0 +1,47 @@
+// A container made through a `mut` reference keeps the referent borrowed until its elements are destroyed.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+int set(mut int& value, int next) {
+  value = next;
+  return 0;
+}
+
+int through_the_reference(mut int& n) {
+  std::vector<Guard> items = guards(n);
+  int count = int(items.size());
+  n = 2;  //~ ERROR GTI-S2017
+  return count;
+}
+std::vector<Guard> pass(std::vector<Guard> items) { return items; }
+int after_a_relay(mut int& n) {
+  std::vector<Guard> items = pass(guards(n));
+  int written = set(n, 2);  //~ ERROR GTI-S2017
+  return int(items.size()) + written;
+}
+int through_the_owner() {
+  mut int n = 1;
+  mut int& again = n;
+  std::vector<Guard> items = guards(again);
+  int count = int(items.size());
+  int written = set(n, 2);  //~ ERROR GTI-S2017
+  return count + written;
+}
+
+int main() {
+  mut int n = 1;
+  return through_the_reference(n) + after_a_relay(n) + through_the_owner();
+}

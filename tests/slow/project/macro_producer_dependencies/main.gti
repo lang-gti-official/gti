@@ -1,0 +1,9 @@
+import "selection.gti";
+import "sibling.gti";
+int ordinary() { return choose!({4}); }
+constexpr int between() { return 3; }
+int other<T>(T n) { return choose!({5}) + keep!({1}); }
+int main() {
+    auto message = "alpha";
+    return ordinary() + other<int>(0) + choose!({6}) + keep!({2});
+}

@@ -1,0 +1,23 @@
+// RULE: LC-8/LC-9
+// EXPECT: accept
+// WHY: x is declared first, so it is destroyed after the callable and what its target kept
+import std.functional;
+import std.vector;
+class Peek<lifetime a> {
+  int&<a> r;
+public:
+  Peek(int&<a> x) : r(x) {}
+  ~Peek() { int n = this.r; }
+};
+class Collector<std::vector_element Y> {
+  mut std::vector<Y> seen{};
+public:
+  Collector() = default;
+  void operator()(Y y) mut { this.seen.push_back(std::move(y)); }
+};
+int main() {
+  int x = 1;
+  mut std::move_only_function<void(Peek<_>) mut> f{Collector<Peek<_>>()};
+  f(Peek<_>(x));
+  return 0;
+}

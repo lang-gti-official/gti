@@ -1,0 +1,46 @@
+// A result tied to a reference argument's own storage lives only as long as that reference's region, not for a region the argument's type carries (accepted before).
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  mut int count = 77;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+  int& own() { return this.count; }
+  int&<this> own_t() { return this.count; }
+};
+class Outer<lifetime a> {
+public:
+  mut Pair<a> inner;
+  Outer(int&<a> r) : inner(Pair<a>(r)) {}
+};
+// The result borrows the argument's referent itself, in the reference's
+// own region: elided, or written as `b`.
+int& own_of<lifetime a>(Pair<a>& p) { return p.count; }
+int&<b> own_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.count; }
+// The result is what the argument's referent stores in region `a`.
+int&<a> pick<lifetime a>(Pair<a>& p) { return p.v.value; }
+int&<a> pick_in<lifetime a, lifetime b>(Pair<a>&<b> p) { return p.v.value; }
+int& relay(int& r) { return r; }
+
+int&<a> call<lifetime a>(Pair<a>& p) { return own_of(p); }  //~ ERROR GTI-S2127
+int&<a> written_region<lifetime a>(Pair<a>& p) { return own_in(p); }  //~ ERROR GTI-S2127
+int&<a> method<lifetime a>(Pair<a>& p) { return p.own(); }  //~ ERROR GTI-S2127
+int&<a> relayed_field<lifetime a>(Pair<a>& p) { return relay(p.count); }  //~ ERROR GTI-S2127
+int&<a> local_alias<lifetime a>(Pair<a>& p) { int& r = own_of(p); return r; }  //~ ERROR GTI-S2127
+int&<a> aliased_argument<lifetime a>(Pair<a>& p) { Pair<a>& q = p; return own_of(q); }  //~ ERROR GTI-S2127
+int&<a> nested_call<lifetime a>(Outer<a>& o) { return own_of(o.inner); }  //~ ERROR GTI-S2127
+int&<a> nested_method<lifetime a>(Outer<a>& o) { return o.inner.own_t(); }  //~ ERROR GTI-S2127
+int&<a> nested_field<lifetime a>(Outer<a>& o) { return o.inner.count; }  //~ ERROR GTI-S2127
+int&<a> other_region<lifetime a, lifetime b>(Pair<a>&<b> p) { return own_of(p); }  //~ ERROR GTI-S2127
+class Holder<lifetime a> {
+public:
+  int&<a> get(Pair<a>& p) { return own_of(p); }  //~ ERROR GTI-S2127
+  int&<a> field(Pair<a>& p) { return p.count; }  //~ ERROR GTI-S2127
+};
+int main() { return 0; }

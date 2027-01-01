@@ -1,0 +1,8 @@
+// RULE: LC-7
+// EXPECT: reject
+// PAIR: lc7_view_add_ok
+// WHY: owner changed while list is used
+import std.vector;
+import std.string;
+void add(mut std::vector<std::string_view>& list, std::string_view text) { list.push_back(text); }
+int main() { mut std::string s = "ab"; mut std::vector<std::string_view> l{}; add(l, s.view()); s.append("x"); return l[0u64].size() == 2u64 ? 0 : 1; }

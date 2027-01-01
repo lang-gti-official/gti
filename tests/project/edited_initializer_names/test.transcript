@@ -1,0 +1,18 @@
+// Editing a method compiles only what the edit affects, although a
+// constructor sets a field, or reads its own parameter, of the same name.
+env GTI_EDIT_COMPARE=1
+$ cp names.gti src/main.gti
+$ gti run
+? 51
+$ python3 edit.py "return 1;" "return 2;"
+$ gti run --verbose
+? 52
+stderr: compiled only 1 edited function
+// What a constructor stores depends on a method its initializer calls.
+$ cp calls.gti src/main.gti
+$ gti run
+? 1
+$ python3 edit.py "return 1;" "return 2;"
+$ gti run --verbose
+? 2
+stderr: compiled every function, because a constructor's initializer uses an edited function

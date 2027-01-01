@@ -1,0 +1,2 @@
+import "guard.gti";
+int main(){return inspect!({7});}

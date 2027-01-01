@@ -1,0 +1,4 @@
+// A saved macro proof repeats the warnings of its generic instances. Whether
+// it was made with or without the raw-pointer audit, a later compile with the
+// other setting reports exactly what it would without saved proofs.
+$ python3 check.py "$GTI"

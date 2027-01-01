@@ -1,9 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace lang {
 
@@ -18,6 +20,16 @@ inline constexpr std::string_view packageAnyStorage = "*";
 // after a call, as `packageRetention` encodes it. A function without a row
 // keeps none.
 using PackageRetentions = std::map<std::string, std::string>;
+// What a scalar interface's producer proved about its functions, by the
+// offset of each declaration in the generated source.
+struct CompiledDeclarationFacts {
+  // Ascending.
+  std::vector<std::size_t> noAmbientStorage;
+  // See `CompiledScalarSignature::relationPositions`.
+  std::map<std::size_t, std::string> relationPositions;
+  friend bool operator==(const CompiledDeclarationFacts &,
+                         const CompiledDeclarationFacts &) = default;
+};
 inline constexpr std::string_view compiledModuleFunctionPrefix =
     "__gtilib_module_v1_";
 inline constexpr std::string_view compiledModuleDataPrefix =

@@ -1,0 +1,14 @@
+// #46: The returned object keeps a view of a local string.
+//@ check-fail
+import std.string;
+class Named {
+  std::string_view name;
+public:
+  Named(std::string_view name) : name(name) {}
+  uint64_t size() { return this.name.size(); }
+};
+Named make() {
+  std::string text{"abc"};
+  return Named(text.view());  //~ ERROR GTI-S2017
+}
+int main() { return make().size() == 3u64 ? 0 : 1; }

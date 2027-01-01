@@ -614,6 +614,8 @@ void emitCheckedEntries(llvm::Module &product, llvm::Module &module,
                  byName.contains(effect.first);
         }))
       continue;
+    if (package.omitStorageAccess && !effects.empty())
+      continue;
     // A thread-local variable has three parts.
     if (roots.size() + 3 * (used.size() + effects.size()) >= packageSymbolLimit)
       continue;
@@ -821,8 +823,7 @@ std::string sharedConstantSymbol(const LoweredSymbol &symbol,
       symbol.generated || symbol.internalLinkage || symbol.staticMember ||
       symbol.qualifiedName.empty() || !step.dataConstant ||
       step.storageKind != ProgramStorageKind::NamespaceGlobal ||
-      step.requiresActiveCleanup || step.nativeRetirement ||
-      step.sourceCleanup || global.isThreadLocal() ||
+      step.requiresActiveCleanup || global.isThreadLocal() ||
       !global.hasInitializer() || !localConstant(*global.getInitializer()) ||
       global.getDataLayout().getTypeAllocSize(global.getValueType()) > 65536)
     return {};

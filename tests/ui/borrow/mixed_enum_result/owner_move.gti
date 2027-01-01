@@ -1,0 +1,28 @@
+// Moving either noncopyable owner cannot invalidate an in-use mixed enum.
+import std.utility;
+struct Owner {
+  mut int value;
+  Owner(int value) : value(value) {}
+  Owner(Owner& other) = delete;
+  Owner(Owner&& other) = default;
+};
+enum Pair<lifetime a> { pair(int&<a> first, mut int&<a> second) };
+Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
+  return Pair<a>::pair(first, second);
+}
+void observe(Pair<_>& pair) {}
+void shared_owner() {
+  Owner first{17};
+  mut Owner second{25};
+  auto pair = make(first.value, second.value);
+  auto moved = std::move(first); //~ ERROR GTI-S2017
+  observe(pair);
+}
+void mutable_owner() {
+  Owner first{17};
+  mut Owner second{25};
+  auto pair = make(first.value, second.value);
+  auto moved = std::move(second); //~ ERROR GTI-S2017
+  observe(pair);
+}
+int main() { shared_owner(); mutable_owner(); return 0; }

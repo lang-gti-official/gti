@@ -1,0 +1,31 @@
+// A returned nested container cannot hold a borrow of the body's own storage.
+import std.utility;
+import std.vector;
+
+class View {
+  int& value;
+public:
+  View(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<std::vector<View<a>>> wrap<lifetime a>(int&<a> x) {
+  mut std::vector<int> local{};
+  local.push_back(41);
+  mut std::vector<View<a>> inner{};
+  inner.push_back(View<a>(local[0]));
+  mut std::vector<std::vector<View<a>>> outer{};
+  outer.push_back(std::move(inner));
+  return outer;  //~ ERROR GTI-S2017
+}
+
+int main() {
+  int x = 1;
+  std::vector<std::vector<View>> outer = wrap(x);
+  for (auto& inner : outer) {
+    for (auto& view : inner) {
+      return view.get() - 41;
+    }
+  }
+  return 1;
+}

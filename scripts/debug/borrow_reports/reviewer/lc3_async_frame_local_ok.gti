@@ -1,0 +1,14 @@
+// RULE: LC-3
+// EXPECT: accept
+// WHY: a borrow of a frame local held across an await stays inside the frame
+import std.async;
+import std.string;
+import std.vector;
+async uint64_t tick() { return 1u64; }
+async uint64_t own() {
+  std::string local{"text"};
+  std::string_view view = local.view();
+  uint64_t one = await tick();
+  return view.size() + one - 5u64;
+}
+async int main() { uint64_t n = await own(); return int(n); }

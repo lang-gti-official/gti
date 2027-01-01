@@ -1,0 +1,14 @@
+// #941: The holder is a temporary, but the span borrows the list it refers to.
+import std.span;
+import std.vector;
+class Holder {
+public:
+  std::vector<int>& r;
+  Holder(std::vector<int>& r) : r(r) {}
+};
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(0);
+  auto span = Holder(x).r.as_span();
+  return span[0u64];
+}

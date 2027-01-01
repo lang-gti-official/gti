@@ -1,6 +1,8 @@
-// The loan receipt revalidates cleanup, immutable sources and static text.
+// The loan receipt revalidates cleanup, immutable sources, static text and
+// borrows held inside a returned value.
 #include "../../src/compiler/mir_body_verification_key.h"
 #include "../../src/compiler/mir_carrier_flow.h"
+#include "../../src/compiler/mir_verification_queries.h"
 #include "gti/frontend.h"
 #include "unit_test.h"
 
@@ -124,4 +126,30 @@ GTI_UNIT_TEST(mir_loan_receipt_storage_dependencies) {
   const auto staticText = key();
   return staticText.empty() || staticText == original ||
          !mir_detail::isStaticTextSymbol(&program, destination);
+}
+
+GTI_UNIT_TEST(mir_loan_receipt_returned_contents) {
+  using namespace lang;
+  // `Box<int&>` holds a borrow its fields do not name once it has storage.
+  SemanticType box{SemanticType::Class};
+  box.classId = 7;
+  box.arguments.push_back(SemanticType{SemanticType::Reference});
+  MirProgram program;
+  auto &classes =
+      const_cast<std::vector<MirClassInstance> &>(program.classInstances());
+  classes.emplace_back().type = box;
+  MirBody body;
+  body.returnType = box;
+  const MirCarrierFlow flow;
+  const auto key = [&] {
+    return mir_detail::functionLoanVerificationKey("structure", body, &program,
+                                                   flow, nullptr);
+  };
+  const auto original = key();
+  if (original.empty() || mir_detail::opaqueBorrowResult(program, box))
+    return 1;
+  classes.front().declaredFields.emplace_back().type = SemanticType::Int32;
+  const auto stored = key();
+  return stored.empty() || stored == original ||
+         !mir_detail::opaqueBorrowResult(program, box);
 }

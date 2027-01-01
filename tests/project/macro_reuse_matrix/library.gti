@@ -1,0 +1,8 @@
+export module library;
+import std.syntax;
+
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens t) {
+  if (std::syntax::size(t) == 2u64)
+    return std::syntax::fail(std::syntax::location(t, 0u64, 1u64), "missing value");
+  return std::syntax::parse(std::syntax::slice(t, 1u64, 2u64));
+}

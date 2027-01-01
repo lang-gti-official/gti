@@ -728,8 +728,12 @@ explicit `IntegerType(value)` syntax and the checked range/truncation rule in
 `float(value)` and `double(value)` accept integers or either floating width;
 converting to `float` is the required explicit narrowing operation.
 
-`char` remains a distinct nonnumeric unsigned eight-bit code-unit type. Explicit
-`uint8_t(character)` extracts the code-unit bits and `uint32_t(character)`
+`char` remains a distinct nonnumeric unsigned eight-bit code-unit type.
+Two `char` operands support `==`, `!=`, `<`, `<=`, `>` and `>=`. Ordering compares
+unsigned code-unit values from 0 through 255, including in constant expressions.
+This satisfies `std::totally_ordered<char>`. Mixed character and numeric
+comparisons require explicit conversion. Character arithmetic remains invalid.
+Explicit `uint8_t(character)` extracts the code-unit bits and `uint32_t(character)`
 zero-extends those bits to a value in `0..255` without decoding UTF-8.
 `char(byte)` constructs the same code unit from one `uint8_t`.
 Explicit `char(expression)` also accepts other integer types when the operand
@@ -792,6 +796,9 @@ accepted, while transferring a named move-only value requires `std::move`.
 Nonliteral numeric values require the exact field type in this initial slice;
 use an explicit numeric conversion when the types differ. Integer literals
 retain the usual representable-value initialization rules.
+Designated construction is a constant expression when its written inputs and
+the defaults of its omitted fields are, and every field has a supported
+constexpr value type. The struct needs no `constexpr` constructor.
 Written inputs evaluate left to right. Omitted defaults keep their declaration
 slots in the evaluation sequence. For example, given fields x, y, z, writing
 z then x evaluates z, the default for y, then x. The resulting fields retain
@@ -886,7 +893,8 @@ initialization guard.
 Execution-profile selection adds one declaration-wide process-storage rule.
 In the concurrent profile, every namespace global and non-generic class static
 field with process-wide (not `thread_local`) storage must be an immutable binding whose concrete resolved type is
-share-capable. The rule applies equally through aliases, concrete generic
+share-capable, or a `constexpr` value that holds
+[constant text](ownership-and-lifetimes.md). The rule applies equally through aliases, concrete generic
 instances, internal linkage, raw-pointer or borrowed-state carriers, declared
 cleanup, and nominal capability policy. The default single-threaded profile
 continues to permit ordinary mutable globals. An immutable value with a
@@ -1118,24 +1126,32 @@ borrows the receiver as shared. A use is read-only when the result, or a field
 or fixed-array element reached from it, is only read:
 
 - it initializes a read-only reference, including a read-only reference
-  parameter or return;
+  parameter of a function or constructor, or a read-only reference return;
 - it is copied into a value of its own type, or converted between built-in
   types, as a by-value variable, parameter or return;
 - it is a condition, an operand of `!`, `&&` or `||`, or an operand of a
-  built-in operator;
+  built-in operator, as the index of a built-in subscript or the right operand
+  of a built-in compound assignment;
+- it is the subject of a `switch` without a payload pattern, and not a class;
 - it is the receiver of a member or operator whose overloads all have
   read-only receivers, unless one returns an exclusive (non-copyable) borrow
   carrier such as a mutex guard, which may hold mutable capability over the
   receiver's state; or the argument of an operator whose parameters all read
   it.
 
-A use through another accessor pair is that pair's own use, and a range-for
+A use through another accessor pair is that pair's own use, so every pair in
+`nodes[i]->left` selects its read-only form when `left` is only read. A range-for
 loop uses its range as its element binding requests. Every other use selects
 the `mut` form, including assignment, increment, `mut` bindings and arguments,
 mutating members, and uses the compiler does not classify. While a read-only
 result is live, other reads of the same receiver remain valid, and a mutable
 use conflicts with it as with any shared borrow. The rule is structural: a
 user-defined class, `std::vector` and `expected` behave the same way.
+Constructor arguments follow this rule in both brace and parenthesized
+construction, including through a type alias. Before overload selection, all
+constructor candidates accepting the argument count must agree that the
+parameter at that position only reads the result; disagreement keeps the
+mutable preference.
 
 A concrete self-contained class or struct value produced directly by an
 ordinary constructor or by-value GTI function call is a fresh temporary
@@ -1828,6 +1844,11 @@ see [native C interoperation](native-c-interop.md#passive-native-records).
 `GTI-S2066` owns ordinary union declaration-shape failures, while
 the ordinary unsafe diagnostic owns safe member access.
 
+All members of one union are the same memory for borrow checking, also inside
+`unsafe`. While a borrow of one member is live, writing or mutably borrowing
+another member, or a part of one, is `GTI-S2017`. Fields inside the same member
+remain disjoint, as do members of two different unions.
+
 The declaration spellings `enum Name` and `enum class Name` have identical
 meaning. Both declare scoped nominal enums; neither injects enumerators into
 the enclosing namespace or permits implicit conversion to integers.
@@ -2114,9 +2135,27 @@ independent owner. This is a primitive library adapter, not user-defined
 nonmember operator lookup or an implicit conversion; user declarations cannot
 replace it. Argument evaluation, temporary materialization, borrow checking,
 and cleanup use ordinary ordered call rules.
-`operator=` takes one exact argument and requires a mutable receiver. A
+`operator=` takes one exact argument and requires a mutable receiver. An
+assignment to a variable, a field, an element or the target of a reference or
+pointer calls the operator that the target's class declares for the type of the
+value, also when its parameter is a reference to that type. A
 same-type assignment with no exact user operator continues to use the class's
 generated copy or move assignment policy.
+
+An assignment to a target that was moved from calls no operator. A value of the
+target's own type initializes the target: it is moved there, or copied if the
+class is copyable, and nothing is destroyed. A value of another type is an
+error (`GTI-S2018`), since there is no object to call the operator on. The same
+holds for a target with a moved-from part. `std::move` moves from a copyable
+value too, so the next assignment to such a variable initializes it and does
+not call its `operator=`. Known gap: if the target was moved from on only some
+of the paths to the assignment, the assignment is rejected with `GTI-S2018`
+when its class declares an `operator=` for the value (issue #1505). Assign the
+new value directly after the move, on the same path, or use a new variable.
+
+Known gap: the generated assignment does not yet call an `operator=` that the
+class of a field declares (issue #1501). A class with such a field can declare
+its own `operator=` and assign the field there.
 
 Unary `+`, `-`, and `~`, and binary arithmetic, remainder, bitwise, and shift
 operators are read-only or explicitly consuming member calls returning owned
@@ -2486,7 +2525,8 @@ C++ backend is not an authority for whether an expression is constant.
 
 The evaluator accepts fixed-width integer, `float`, `double`, `bool`, `char`,
 `std::string_view`, and `nullptr_t` literals; exact scoped-enum constants;
-concrete fixed arrays; structural class and struct values; layout-query
+concrete fixed arrays; structural class and struct values, including designated
+construction; layout-query
 constants; earlier constexpr bindings; grouping; supported scalar unary,
 binary, comparison, and short-circuit logical operations; lazy conditional
 expressions; read-only field and fixed-array indexing; literal-backed

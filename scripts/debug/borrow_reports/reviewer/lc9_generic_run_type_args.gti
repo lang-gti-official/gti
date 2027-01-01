@@ -1,0 +1,15 @@
+// RULE: LC-7/LC-9
+// EXPECT: reject
+// PAIR: lc9_generic_run_type_args_ok
+// WHY: the signature slots sit inside type arguments X and Y; the call through f must still require Y to outlive what X holds, and run must export it
+import std.vector;
+import std.string;
+import std.functional;
+void add(mut std::vector<std::string_view>& l, std::string_view t) { l.push_back(t); }
+void run<X, Y>(std::function<void(mut X&, Y)>& f, mut X& x, Y y) { f(x, y); }
+int main() {
+  std::function<void(mut std::vector<std::string_view>&, std::string_view)> g{add};
+  mut std::vector<std::string_view> l{};
+  { std::string s = "ab"; run(g, l, s.view()); }
+  return l[0u64].size() == 2u64 ? 0 : 1;
+}

@@ -1,0 +1,19 @@
+import kit;
+
+class View {
+public:
+  View() {}
+  int render() {
+    int base = 1;
+    return base + kit::read(kit::Cell<int>(10));
+  }
+};
+
+int main() {
+  // The copy of replace_right says that it writes slots, not which part, so a
+  // whole build compiles the package from source.
+  int& left = kit::slots.left;
+  kit::replace_right();
+  View view = View();
+  return view.render() + left + kit::twice(20);
+}

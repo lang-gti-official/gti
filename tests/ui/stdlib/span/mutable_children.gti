@@ -1,0 +1,17 @@
+// The parts of a mutable_span are used one after the other, also nested.
+//@ run-pass
+import std.span;
+import std.vector;
+
+int main() {
+  mut std::vector<int> values{};
+  values.push_back(1);
+  values.push_back(2);
+  values.push_back(3);
+  mut std::mutable_span<int> all = values.as_mutable_span();
+  { mut auto left = all.first(2u64); left[0u64] = 5; }
+  { mut auto middle = all.subspan(1u64, 2u64); mut auto deep = middle.first(1u64); deep[0u64] = 7; }
+  mut auto right = all.last(1u64);
+  right[0u64] = 9;
+  return values[0u64] == 5 && values[1u64] == 7 && values[2u64] == 9 ? 0 : 1;
+}

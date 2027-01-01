@@ -1538,6 +1538,155 @@ void checkDeferredStagingMetrics(const std::filesystem::path &root) {
   std::error_code ignored;
   std::filesystem::remove(trace, ignored);
 }
+
+// Distinct staged closures can all need the same concrete generic helper.
+// The helper's clean semantic analysis belongs to the request, while each
+// wrapper and each call still has its own value and execution. An assertion
+// failure in that helper must be analysed and reported at every call site.
+void checkStagedGenericAnalysisReuse() {
+  const std::string declarations = R"gti(
+constexpr int helper<T>(int value) { return value + 1; }
+constexpr int outer<uint64_t N>(int value) {
+  return helper<int>(value) + int(N);
+}
+)gti";
+  struct Observed {
+    bool valid = false;
+    std::size_t genericAnalyses = 0;
+    std::vector<lang::Diagnostic> diagnostics;
+  };
+  const auto run = [](const std::string &source, bool reuse = true) {
+    lang::FrontendOptions options;
+    options.reuseConstantEvaluations = reuse;
+    const auto before =
+        lang::workCensus()[lang::WorkKind::SemanticFunctionInstance];
+    const auto result =
+        lang::Frontend(options).analyze("staged-generic-reuse.gti", source);
+    const auto after =
+        lang::workCensus()[lang::WorkKind::SemanticFunctionInstance];
+    return Observed{result.canGenerateCode(), after - before,
+                    result.diagnostics};
+  };
+  const std::string valid = declarations + R"gti(
+static_assert(outer<1>(1) + 10 * outer<2>(2) + 100 * outer<3>(3)
+              + 1000 * outer<4>(4) == 9753);
+int main() { return 0; }
+)gti";
+  const auto fresh = run(valid, false);
+  expect(fresh.valid && fresh.diagnostics.empty() && fresh.genericAnalyses == 8,
+         "disabling constant reuse analyses each wrapper and helper afresh "
+         "(observed " +
+             std::to_string(fresh.genericAnalyses) + ")");
+  const auto accepted = run(valid);
+  expect(accepted.valid && accepted.diagnostics.empty() &&
+             accepted.genericAnalyses == 5,
+         "four staged closures analyse their shared clean generic helper "
+         "once and each distinct outer instance once (observed " +
+             std::to_string(accepted.genericAnalyses) + ")");
+
+  const std::string invalid = R"gti(
+constexpr int helper<T>(int value) {
+  static_assert(sizeof(T) == uint64_t(8), "helper requires eight-byte type");
+  return value + 1;
+}
+constexpr int outer<uint64_t N>(int value) {
+  return helper<int>(value) + int(N);
+}
+int main() {
+  if constexpr (outer<1>(1) == 3) {}
+  if constexpr (outer<2>(2) == 5) {}
+  return 0;
+}
+)gti";
+  const auto rejected = run(invalid);
+  const auto count = [&](std::string_view code) {
+    return std::ranges::count(rejected.diagnostics, code,
+                              &lang::Diagnostic::code);
+  };
+  expect(
+      !rejected.valid && rejected.genericAnalyses == 4 &&
+          rejected.diagnostics.size() == 3 && count("GTI-S2079") == 1 &&
+          count("GTI-S2057") == 2 &&
+          std::ranges::any_of(rejected.diagnostics,
+                              [](const lang::Diagnostic &diagnostic) {
+                                return diagnostic.code == "GTI-S2079" &&
+                                       diagnostic.message.find(
+                                           "helper requires eight-byte type") !=
+                                           std::string::npos;
+                              }),
+      "an invalid generic helper is analysed again and retains its "
+      "assertion and both caller diagnostics (observed " +
+          std::to_string(rejected.genericAnalyses) + " analyses)");
+}
+
+// Constraint queries stage predicates in private workers. A later query may
+// need a different predicate or type but can still start from the same sealed
+// catalog. The successful overload values prove that every query used its own
+// concrete result; the failed assertion keeps the selected overload visible.
+void checkStagedConstraintCatalogReuse() {
+  const std::string source = R"gti(
+constexpr bool small<T>() {
+  if constexpr (sizeof(T) <= uint64_t(4)) { return true; }
+  else { return false; }
+}
+constexpr bool large<T>() {
+  if constexpr (sizeof(T) > uint64_t(4)) { return true; }
+  else { return false; }
+}
+concept Small<T> = small<T>();
+concept Large<T> = large<T>();
+struct Box<T> { T value; constexpr Box(T v) : value(v) {} };
+constexpr int pick<T>(T value) requires Small<T> { return 1; }
+constexpr int pick<T>(Box<T> value) requires Large<T> { return 2; }
+static_assert(pick(uint8_t(0)) == 1);
+static_assert(pick(int(0)) == 1);
+static_assert(pick(float(0)) == 1);
+constexpr Box<double> box{double(0)};
+static_assert(pick(box) == 2);
+int main() { return 0; }
+)gti";
+  const auto trace =
+      std::filesystem::temp_directory_path() /
+      ("gti-staged-catalog-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()) +
+       ".json");
+  const bool tracing = lang::timeTraceAvailable();
+  if (tracing)
+    lang::beginTimeTrace("gti_staged_constraint_catalog_reuse");
+  const auto accepted =
+      lang::Frontend().analyze("staged-catalog-reuse.gti", source);
+  expect(accepted.canGenerateCode() && accepted.diagnostics.empty(),
+         "staged small and large concepts select their exact overloads");
+  if (tracing) {
+    expect(lang::endTimeTrace(trace.string()),
+           "the staged catalog trace is written");
+    std::ifstream input(trace);
+    const std::string text((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    expect(text.find("\"name\":\"constexpr-staged-catalog-reuse\"") !=
+               std::string::npos,
+           "later staged constraint queries reuse the sealed catalog");
+    std::error_code ignored;
+    std::filesystem::remove(trace, ignored);
+  }
+
+  std::string invalid = source;
+  const std::string expected = "pick(float(0)) == 1";
+  const auto at = invalid.find(expected);
+  expect(at != std::string::npos, "float overload assertion is present");
+  if (at == std::string::npos)
+    return;
+  invalid.replace(at, expected.size(),
+                  "pick(float(0)) == 2, \"float should choose small\"");
+  const auto rejected =
+      lang::Frontend().analyze("staged-catalog-reuse.gti", invalid);
+  expect(!rejected.canGenerateCode() && rejected.diagnostics.size() == 1 &&
+             rejected.diagnostics.front().code == "GTI-S2079" &&
+             rejected.diagnostics.front().message.find(
+                 "float should choose small") != std::string::npos,
+         "the float overload remains selected when its assertion fails");
+}
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -1549,6 +1698,8 @@ int main(int argc, char *argv[]) {
   checkLibraryOnlyOmission(root);
   checkPreambleGraphs(root);
   checkConstexprDeferralOption(root);
+  checkStagedGenericAnalysisReuse();
+  checkStagedConstraintCatalogReuse();
   std::vector<std::filesystem::path> entries;
   bool measure = false;
   // The budget cases are costly, so the corpus partitions leave them to the

@@ -1,0 +1,222 @@
+// An assignment to a moved-from target initializes it: nothing is destroyed there and no operator= is called.
+//@ run-pass
+import std.memory;
+import std.utility;
+
+mut int calls = 0;
+mut int destroyed = 0;
+class ByReference {
+public:
+  mut int value;
+  ByReference(int value) : value(value) {}
+  ~ByReference() { destroyed = destroyed + this.value; }
+  void operator=(ByReference& other) mut {
+    calls = calls + 1;
+    this.value = other.value;
+  }
+};
+class ByValue {
+public:
+  mut int value;
+  ByValue(int value) : value(value) {}
+  ~ByValue() { destroyed = destroyed + this.value; }
+  void operator=(ByValue other) mut {
+    calls = calls + 1;
+    this.value = other.value;
+  }
+};
+class PairByReference {
+public:
+  mut ByReference first;
+  mut ByReference second;
+  PairByReference(int first, int second) : first(ByReference(first)), second(ByReference(second)) {}
+  void refill() mut {
+    sink(std::move(this.first));
+    this.first = ByReference(4);
+  }
+};
+class PairByValue {
+public:
+  mut ByValue first;
+  mut ByValue second;
+  PairByValue(int first, int second) : first(ByValue(first)), second(ByValue(second)) {}
+  void refill() mut {
+    sink(std::move(this.first));
+    this.first = ByValue(4);
+  }
+};
+void sink<std::movable T>(T value) {}
+T same<std::movable T>(T value) { return value; }
+T replaced<std::movable T>(T first, T second) {
+  mut T held = std::move(first);
+  sink(std::move(held));
+  held = std::move(second);
+  return held;
+}
+bool changed(int objects, int operators) {
+  bool right = destroyed == objects && calls == operators;
+  destroyed = 0;
+  calls = 0;
+  return right;
+}
+void ref_temporary() {
+  mut ByReference a{1};
+  sink(std::move(a));
+  a = ByReference(2);
+}
+void ref_moved_value() {
+  mut ByReference a{1};
+  ByReference b{2};
+  sink(std::move(a));
+  a = std::move(b);
+}
+void ref_loop() {
+  mut ByReference a{1};
+  for (mut int i = 0; i < 2; ++i) {
+    sink(std::move(a));
+    a = ByReference(2);
+  }
+}
+void ref_field() {
+  mut PairByReference pair{1, 2};
+  sink(std::move(pair.first));
+  pair.first = ByReference(4);
+}
+void ref_own_field() {
+  mut PairByReference pair{1, 2};
+  pair.refill();
+}
+void ref_missing_part() {
+  mut PairByReference pair{1, 2};
+  sink(std::move(pair.first));
+  pair = PairByReference(4, 8);
+}
+void ref_element() {
+  mut ByReference list[2] = {ByReference(1), ByReference(2)};
+  sink(std::move(list[0]));
+  list[0] = ByReference(4);
+}
+void ref_through_function() {
+  mut ByReference a{1};
+  a = same(std::move(a));
+}
+void ref_every_branch() {
+  mut ByReference a{1};
+  if (calls > 100) { sink(std::move(a)); } else { sink(std::move(a)); }
+  a = ByReference(2);
+}
+void ref_in_generic() {
+  ByReference a = replaced(ByReference(1), ByReference(2));
+}
+void ref_filled_again() {
+  mut ByReference a{1};
+  if (calls < 100) {
+    sink(std::move(a));
+    a = ByReference(2);
+  }
+  a = ByReference(4);
+}
+void val_temporary() {
+  mut ByValue a{1};
+  sink(std::move(a));
+  a = ByValue(2);
+}
+void val_moved_value() {
+  mut ByValue a{1};
+  ByValue b{2};
+  sink(std::move(a));
+  a = std::move(b);
+}
+void val_loop() {
+  mut ByValue a{1};
+  for (mut int i = 0; i < 2; ++i) {
+    sink(std::move(a));
+    a = ByValue(2);
+  }
+}
+void val_field() {
+  mut PairByValue pair{1, 2};
+  sink(std::move(pair.first));
+  pair.first = ByValue(4);
+}
+void val_own_field() {
+  mut PairByValue pair{1, 2};
+  pair.refill();
+}
+void val_missing_part() {
+  mut PairByValue pair{1, 2};
+  sink(std::move(pair.first));
+  pair = PairByValue(4, 8);
+}
+void val_element() {
+  mut ByValue list[2] = {ByValue(1), ByValue(2)};
+  sink(std::move(list[0]));
+  list[0] = ByValue(4);
+}
+void val_through_function() {
+  mut ByValue a{1};
+  a = same(std::move(a));
+}
+void val_every_branch() {
+  mut ByValue a{1};
+  if (calls > 100) { sink(std::move(a)); } else { sink(std::move(a)); }
+  a = ByValue(2);
+}
+void val_in_generic() {
+  ByValue a = replaced(ByValue(1), ByValue(2));
+}
+void val_filled_again() {
+  mut ByValue a{1};
+  if (calls < 100) {
+    sink(std::move(a));
+    a = ByValue(2);
+  }
+  a = ByValue(4);
+}
+int main() {
+  ref_temporary();
+  if (!changed(3, 0)) { return 1; }
+  ref_moved_value();
+  if (!changed(3, 0)) { return 2; }
+  ref_loop();
+  if (!changed(5, 0)) { return 3; }
+  ref_field();
+  if (!changed(7, 0)) { return 4; }
+  ref_own_field();
+  if (!changed(7, 0)) { return 5; }
+  ref_missing_part();
+  if (!changed(15, 0)) { return 6; }
+  ref_element();
+  if (!changed(7, 0)) { return 7; }
+  ref_through_function();
+  if (!changed(1, 0)) { return 8; }
+  ref_every_branch();
+  if (!changed(3, 0)) { return 9; }
+  ref_in_generic();
+  if (!changed(3, 0)) { return 10; }
+  ref_filled_again();
+  if (!changed(9, 1)) { return 11; }
+  val_temporary();
+  if (!changed(3, 0)) { return 12; }
+  val_moved_value();
+  if (!changed(3, 0)) { return 13; }
+  val_loop();
+  if (!changed(5, 0)) { return 14; }
+  val_field();
+  if (!changed(7, 0)) { return 15; }
+  val_own_field();
+  if (!changed(7, 0)) { return 16; }
+  val_missing_part();
+  if (!changed(15, 0)) { return 17; }
+  val_element();
+  if (!changed(7, 0)) { return 18; }
+  val_through_function();
+  if (!changed(1, 0)) { return 19; }
+  val_every_branch();
+  if (!changed(3, 0)) { return 20; }
+  val_in_generic();
+  if (!changed(3, 0)) { return 21; }
+  val_filled_again();
+  if (!changed(9, 1)) { return 22; }
+  return 0;
+}

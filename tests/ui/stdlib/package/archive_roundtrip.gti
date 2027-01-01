@@ -1,0 +1,80 @@
+// Package archives preserve binary data, compression and modes and reject invalid input.
+//@ run-pass
+import std.package.archive;
+import std.string;
+
+int main() {
+  mut auto created = std::package::archive::writer::create();
+  if (!created) {
+    return 1;
+  }
+  mut auto writer = std::move(created).value();
+  if (!writer.add("gti.toml", "[package]\nname = \"sample\"\nversion = \"1.0.0\"\n")) {
+    return 2;
+  }
+  if (!writer.add("src/binary.dat", "\x00\x01\xff", true)) {
+    return 3;
+  }
+  mut std::string payload{};
+  for (mut int i = 0; i < 8193; i++) {
+    payload.push_back('x');
+  }
+  if (!writer.add("src/large.txt", payload.view())) {
+    return 18;
+  }
+  mut auto encoded = writer.encode();
+  if (!encoded) {
+    return 4;
+  }
+  mut auto opened = std::package::archive::reader::open(encoded.value().view());
+  if (!opened) {
+    return 5;
+  }
+  mut auto reader = std::move(opened).value();
+  if (reader.count() != std::size_t(3)) {
+    return 6;
+  }
+  mut auto found = reader.find("src/binary.dat");
+  if (!found || found.value().contents().size() != std::size_t(3) || !found.value().executable()) {
+    return 7;
+  }
+  if (uint8_t(found.value().contents()[std::size_t(0)]) != uint8_t(0) || uint8_t(found.value().contents()[std::size_t(2)]) != uint8_t(255)) {
+    return 8;
+  }
+  if (reader.at(std::size_t(3))) {
+    return 9;
+  }
+  mut auto large = reader.find("src/large.txt");
+  if (!large || large.value().contents() != payload.view() || reader.find("missing")) {
+    return 19;
+  }
+  if (std::package::archive::reader::open("corrupt")) {
+    return 10;
+  }
+  mut auto missing_manifest = std::package::archive::writer::create();
+  if (!missing_manifest) {
+    return 11;
+  }
+  mut auto incomplete = std::move(missing_manifest).value();
+  if (!incomplete.add("src/main.gti", "int main() { return 0; }")) {
+    return 12;
+  }
+  if (incomplete.encode()) {
+    return 13;
+  }
+  mut auto invalid_path = std::package::archive::writer::create();
+  if (!invalid_path) {
+    return 14;
+  }
+  mut auto invalid = std::move(invalid_path).value();
+  if (!invalid.add("gti.toml", "[package]")) {
+    return 15;
+  }
+  if (!invalid.add("../escape", "secret")) {
+    return 16;
+  }
+  if (invalid.encode()) {
+    return 17;
+  }
+  return 0;
+}

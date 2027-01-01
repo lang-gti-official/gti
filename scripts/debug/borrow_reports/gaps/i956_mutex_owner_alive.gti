@@ -1,0 +1,15 @@
+// #956: The owner is unchanged while the mutex is used.
+//@ execution-profile: concurrent
+import std.mutex;
+import std.string;
+import std.utility;
+import std.vector;
+using Names = std::vector<std::string_view>;
+int main() {
+  std::string owner{"text"};
+  mut Names names{};
+  names.push_back(owner.view());
+  std::mutex<Names> m{std::move(names)};
+  mut auto guard = m.lock();
+  return guard.get()[0u64] == "text" ? 0 : 1;
+}

@@ -1,0 +1,19 @@
+// PR #513: The method promises the lifetime the base class has.
+struct Box { int value; Box(int value) : value(value) {} };
+class Base<lifetime r> {
+public:
+  Box&<r> stored;
+  Base(Box&<r> stored) : stored(stored) {}
+};
+class Derived<lifetime a, lifetime b> : public Base<b> {
+  Box&<a> own;
+public:
+  Derived(Box&<a> own, Box&<b> other) : Base<b>(other), own(own) {}
+  int&<b> get() && { return this.stored.value; }
+};
+int main() {
+  Box x{1};
+  Box y{0};
+  int& r = Derived<_, _>(x, y).get();
+  return r;
+}

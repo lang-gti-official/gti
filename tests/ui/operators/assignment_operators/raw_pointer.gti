@@ -1,0 +1,51 @@
+// An assignment through a raw pointer calls operator= once, for the object and for a field of it.
+//@ run-pass
+
+class ByValue {
+public:
+  mut int value;
+  mut int calls = 0;
+  ByValue(int value) : value(value) {}
+  void operator=(ByValue other) mut {
+    this.value = other.value;
+    this.calls = this.calls + 1;
+  }
+};
+class ByReference {
+public:
+  mut int value;
+  mut int calls = 0;
+  ByReference(int value) : value(value) {}
+  void operator=(ByReference& other) mut {
+    this.value = other.value;
+    this.calls = this.calls + 1;
+  }
+};
+class Outer {
+public:
+  mut ByValue first;
+  mut ByReference second;
+  Outer() : first(ByValue(1)), second(ByReference(1)) {}
+};
+
+int main() {
+  mut Outer outer{};
+  mut Outer* pointer = &outer;
+  ByReference two{2};
+  unsafe {
+    pointer->first = ByValue(2);
+    pointer->second = two;
+  }
+  if (outer.first.value * outer.first.calls != 2) { return 1; }
+  if (outer.second.value * outer.second.calls != 2) { return 2; }
+  mut ByValue by_value{1};
+  mut ByValue* to_value = &by_value;
+  mut ByReference by_reference{1};
+  mut ByReference* to_reference = &by_reference;
+  unsafe {
+    *to_value = ByValue(2);
+    *to_reference = two;
+  }
+  if (by_value.value * by_value.calls != 2) { return 3; }
+  return by_reference.value * by_reference.calls == 2 ? 0 : 4;
+}

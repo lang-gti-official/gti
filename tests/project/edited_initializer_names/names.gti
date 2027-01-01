@@ -1,0 +1,27 @@
+// A field and a parameter with a method's name.
+class Leaf<F> {
+public:
+  Leaf(F render) : render(std::move(render)) {}
+  F render;
+};
+
+class Panel {
+public:
+  Panel(int render) : render(render + 1) {}
+  int render;
+};
+
+class View {
+public:
+  View() {}
+  int render() {
+    return 1;
+  }
+};
+
+int main() {
+  View view = View();
+  Leaf<int> leaf = Leaf<int>(20);
+  Panel panel = Panel(29);
+  return view.render() + leaf.render + panel.render;
+}

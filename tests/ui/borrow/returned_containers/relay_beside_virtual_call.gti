@@ -1,0 +1,44 @@
+// A function may return a container it was given while it calls a `mut` interface method on another argument.
+//@ run-pass
+import std.vector;
+
+class Guard<lifetime a> {
+  int&<a> value;
+public:
+  Guard(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+interface Sink {
+  int poll() mut;
+};
+class Count : public Sink {
+  mut int calls = 0;
+public:
+  Count() = default;
+  int poll() mut override {
+    this.calls += 1;
+    return this.calls;
+  }
+};
+
+std::vector<Guard<a>> guards<lifetime a>(int&<a> x) {
+  mut std::vector<Guard<a>> r{};
+  r.push_back(Guard<a>(x));
+  return r;
+}
+
+std::vector<Guard<a>> give<lifetime a>(mut Sink& sink, std::vector<Guard<a>> kept) {
+  int calls = sink.poll();
+  return kept;
+}
+
+int main() {
+  int x = 41;
+  mut Count count{};
+  std::vector<Guard<_>> kept = give(count, guards(x));
+  mut Count later{};
+  std::vector<Guard<_>> named = guards(x);
+  std::vector<Guard<_>> again = give(later, std::move(named));
+  return kept[0u64].get() + again[0u64].get() - 82;
+}

@@ -1,0 +1,6 @@
+// Return an expression containing a caller binding after native record construction.
+import "records.gti";
+int main() {
+    int local = 36;
+    return unwrap!({local + 6});
+}

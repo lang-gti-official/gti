@@ -1,0 +1,13 @@
+// #1103: Part of an element of an array with two owners is read after one owner moved.
+//@ check-fail
+import std.string;
+import std.utility;
+int main() {
+  std::string x{"abcdef"};
+  std::string y{"uvwxyz"};
+  std::string_view[2] a = {x.view(), y.view()};
+  std::string_view e = a[0];
+  std::string_view r = e.substr(0, 3);
+  std::string taken = std::move(x);  //~ ERROR GTI-S2017
+  return r == "abc" ? 0 : 1;
+}

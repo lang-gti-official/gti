@@ -1,0 +1,71 @@
+// A constructor cannot store what another parameter's elided region supplies
+// in a region written for the object: the signature does not say that region
+// outlives it (Rust's E0621). Signature checking reports these before the
+// constructor's body is verified.
+//@ check-fail
+class View<lifetime a> {
+public:
+  int&<a> value;
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut View<a> item;
+  Holder(View<a> item) : item(item) {}
+};
+
+class Pair<lifetime a> {
+public:
+  mut View<a> v;
+  Pair(int&<a> r) : v(View<a>(r)) {}
+  int&<a> ref() { return this.v.value; }
+};
+
+T& relay_ref<T>(T& x) { return x; }
+
+class Relayed<lifetime a> {
+public:
+  mut View<a> item;
+  Relayed(int&<a> x, int& other) : item(View<a>(x)) {
+    this.item = View<a>(relay_ref(other));  //~ ERROR GTI-S2127
+  }
+};
+
+class ViewValue<lifetime a> {
+public:
+  mut View<a> item;
+  ViewValue(View<a> first, View<_> second) : item(first) {
+    this.item = View<a>(second.value);  //~ ERROR GTI-S2127
+  }
+};
+
+class Getter<lifetime a> {
+public:
+  mut View<a> item;
+  Getter(View<a> first, Pair<_> p) : item(first) {
+    this.item = View<a>(p.ref());  //~ ERROR GTI-S2127
+  }
+};
+
+class Generic<T, lifetime a> {
+public:
+  mut View<a> item;
+  T extra;
+  Generic(View<a> first, View<_> second, T extra)
+      : item(first), extra(extra) {
+    this.item = View<a>(second.value);  //~ ERROR GTI-S2127
+  }
+};
+
+int main() {
+  int x = 1;
+  int y = 2;
+  Relayed<_> relayed{x, y};
+  ViewValue<_> value{View<_>(x), View<_>(y)};
+  Getter<_> getter{View<_>(x), Pair<_>(y)};
+  Generic<int, _> generic{View<_>(x), View<_>(y), 3};
+  return relayed.item.get() + value.item.get() + getter.item.get() +
+         generic.item.get();
+}

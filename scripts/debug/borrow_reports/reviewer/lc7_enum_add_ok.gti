@@ -1,0 +1,7 @@
+// RULE: LC-7
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.vector;
+enum class V { none, r(int& f) };
+void add(mut std::vector<V>& list, int& x) { list.push_back(V::r(x)); }
+int main() { int x = 7; mut std::vector<V> l{}; add(l, x); switch (l[0u64]) { case V::r(auto& f): return f - 7; default: return 1; } }

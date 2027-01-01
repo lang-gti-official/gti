@@ -1,0 +1,3 @@
+// A package query runs in each helper with fresh request state.
+import "library.gti";
+int main() { return example!({42}); }

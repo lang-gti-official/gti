@@ -59,6 +59,17 @@ semantics owns admissibility and consumes `ConstantValue`. Move execution
 toward verified MIR while preserving early evaluation.
 [Detailed engineering and safety checks](docs/decisions/012-outcome-first-systems-readiness.md#engineering-checks)
 
+When the native macro engine refuses or fails on a macro that the interpreter
+runs, close that gap before you resume your task. Reduce the macro to a small
+example, confirm the interpreter's result with `GTI_MACRO_ENGINE=interpreter`,
+and look for an open PR that covers it. Add the missing form generally, through
+verified MIR and the shared LLVM lowering, never as a case for one macro or a
+fallback to the interpreter. Add a project test that runs both engines and
+deliver the fix as its own PR. Use the interpreter only to compare or to keep
+other work moving while that PR lands. An ill-formed macro and a
+[named native limit](docs/architecture/backend.md) are not gaps. Ask the owner
+before you raise a limit, relax a safety check or change what macros mean.
+
 For compiler and build reuse, use [reuse-architecture](.codex/skills/reuse-architecture/SKILL.md)
 to identify the [owning system](docs/architecture/build-and-driver.md#four-reuse-systems)
 before adding a cache or artifact.

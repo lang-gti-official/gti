@@ -8,4 +8,4 @@ int inspect(mut Reading input) {
   case Reading::empty: return 0;
   }
 }
-int main() { mut Point p = Point(1, 2); return inspect(Reading::item(p)) - 7; }  //~ WARN GTI-S2096
+int main() { mut Point p = Point(1, 2); return inspect(Reading::item(p)) - 7; }

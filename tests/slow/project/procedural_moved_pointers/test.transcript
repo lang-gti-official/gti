@@ -1,0 +1,7 @@
+// A field or element moved through a pointer: both macro engines stop alike,
+// also one budget before the end, at the end, and inside every charge of
+// several steps (one interpreter charge, one native debit). Split from
+// procedural_moved_pointers_replaced to keep each transcript under gti-test's
+// CPU limit.
+slow
+$ python3 run.py "$GTI"

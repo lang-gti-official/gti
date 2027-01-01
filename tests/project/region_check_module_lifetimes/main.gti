@@ -1,0 +1,8 @@
+import "held.gti";
+
+void take<T>(T x) {}
+void alias<lifetime b>(V<b> y) { take<Always>(y); }
+void associated<lifetime b>(V<b> y) { take<observed<H>::element>(y); }
+void defaulted<lifetime b>(V<b> y) { put(1, y); }
+void plain<lifetime b>(V<b> y) { take<V<_>>(y); }
+int main() { return 0; }

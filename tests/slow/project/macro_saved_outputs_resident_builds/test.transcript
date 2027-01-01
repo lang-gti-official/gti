@@ -1,0 +1,5 @@
+// The audited and one-file cases of macro_saved_outputs with resident
+// libraries on (the aot default), each stated for resident reuse.
+slow
+env GTI_TEST_RESIDENT=on
+$ python3 check.py "$GTI" audited direct

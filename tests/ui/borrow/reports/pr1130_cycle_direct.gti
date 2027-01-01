@@ -1,0 +1,26 @@
+// PR #1130: The functions call each other directly.
+//@ check-fail
+import std.string;
+struct Holder {
+  mut std::string_view value;
+  Holder(std::string_view v) : value(v) {}
+  void put(std::string_view input) mut { this.value = input; }
+};
+void g(mut Holder& holder, std::string_view value, int depth) {
+  if (depth == 0) {
+    holder.put(value);
+    return;
+  }
+  f(holder, value, depth);
+}
+void f(mut Holder& holder, std::string_view value, int depth) {
+  g(holder, value, depth - 1);
+}
+int main() {
+  mut Holder holder{"none"};
+  {
+    std::string owner{"text"};
+    f(holder, owner.view(), 1);
+  }
+  return holder.value == "text" ? 0 : 1;  //~ ERROR GTI-S2017
+}

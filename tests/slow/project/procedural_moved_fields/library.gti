@@ -1,0 +1,24 @@
+export module library;
+import std.syntax;
+import std.memory;
+import std.optional;
+import std.string;
+import std.vector;
+
+export class I { public: mut int a = 4; mut int b = 5; constexpr I() {} constexpr I(int v) { a = v; } };
+export class S { public: mut std::string s{}; mut int b = 5; constexpr S() { s.append("abc"); } };
+export class Q { public: mut S s{}; mut int b = 5; constexpr Q() {}
+  constexpr int take() && { S t = std::move(s); return int(t.s.size()) + t.b; } };
+export constexpr int id(int k) { return k; }
+export constexpr int* adr(mut int& z) { unsafe { return &z; } }
+export constexpr int f(bool c) { mut Q q = Q(); if (c) { return std::move(q).take(); } return q.b; }
+export constexpr int g(Q q) { return std::move(q).take(); }
+
+constexpr int helper() {
+  return 42;
+}
+export #macro(proc) std::syntax::expr choose(std::syntax::tokens input) {
+  if (helper() >= 0)
+    return std::syntax::parse(std::syntax::slice(input, 1u64, 2u64));
+  return std::syntax::fail(std::syntax::location(input, 1u64, 2u64), "wrong");
+}

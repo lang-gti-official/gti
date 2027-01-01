@@ -1,0 +1,42 @@
+export module holder;
+import std.vector;
+export namespace holder {
+  class View<lifetime a> {
+    int&<a> value;
+  public:
+    View(int&<a> value) : value(value) {}
+    int get() { return this.value; }
+  };
+  // Each constructor keeps a borrow of its argument's referent in a
+  // container field, which its lifetimes allow.
+  class Idx<lifetime a> {
+  public:
+    mut std::vector<View<a>> items;
+    Idx(int&<a> x) { this.items.push_back(View<a>(x)); }
+    Idx(int&<a> x, int&<a> y) {
+      this.items.push_back(View<a>(x));
+      this.items.push_back(View<a>(y));
+    }
+    int at(uint64_t index) { return this.items[index].get(); }
+  };
+  class ViaMethod<lifetime a> {
+  public:
+    mut std::vector<View<a>> items;
+    void add(int&<a> v) mut { this.items.push_back(View<a>(v)); }
+    ViaMethod(int&<a> x) { this.add(x); }
+    int at(uint64_t index) { return this.items[index].get(); }
+  };
+  class Index<lifetime a> {
+  public:
+    mut std::vector<View<a>> items;
+    Index() = default;
+    void add(int&<a> v) mut { this.items.push_back(View<a>(v)); }
+    int at(uint64_t index) { return this.items[index].get(); }
+  };
+  class ViaField<lifetime a> {
+  public:
+    mut Index<a> inner;
+    ViaField(int&<a> x) { this.inner.add(x); }
+    int at(uint64_t index) { return this.inner.at(index); }
+  };
+}

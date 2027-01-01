@@ -7,7 +7,7 @@ export namespace forms {
         int draw();
     };
     T identity<T>(T value) { return value; }
-    bool complete(int width) { return width == 42; }
+    bool complete(int width) { return 84 / width == 2; }
     bool visible(int width) { return complete(width); }
-    int& read(int& value) { return value; }
+    int& read(int& value) { [[discard]] complete(value); return value; }
 }

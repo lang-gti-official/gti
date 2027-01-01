@@ -1,0 +1,3 @@
+// A value constant execution cannot hold stops both macro engines alike.
+slow
+$ python3 unstorable.py "$GTI"

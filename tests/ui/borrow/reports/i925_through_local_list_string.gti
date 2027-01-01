@@ -1,0 +1,18 @@
+// #925: The same with a string as the borrowed object.
+//@ check-fail
+import std.string;
+import std.vector;
+class Holder { public: std::string& p; Holder(std::string& p) : p(p) {} };
+void put(mut Holder& h, std::string& s) {
+  mut std::vector<Holder> t{};
+  t.push_back(Holder(s));
+  h = t[0u64];  //~ ERROR GTI-S2045
+}
+int main() {
+  mut std::string owner{"text"};
+  std::string other{"other"};
+  mut Holder v{other};
+  put(v, owner);
+  owner = std::string("a new text");
+  return v.p == "text" ? 0 : 1;
+}

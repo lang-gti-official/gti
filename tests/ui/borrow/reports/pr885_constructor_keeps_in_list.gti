@@ -1,0 +1,21 @@
+// PR #885: A constructor puts a borrowing argument in its own list; the owner then
+// changes.
+//@ check-fail
+import std.utility;
+import std.vector;
+class View {
+public:
+  int& value;
+  View(int& value) : value(value) {}
+};
+class Shelf {
+public:
+  mut std::vector<View> list{};
+  Shelf(View first) { this.list.push_back(first); }
+};
+int main() {
+  mut int owner = 0;
+  Shelf shelf{View(owner)};
+  owner = 1;  //~ ERROR GTI-S2017
+  return shelf.list[0u64].value;
+}

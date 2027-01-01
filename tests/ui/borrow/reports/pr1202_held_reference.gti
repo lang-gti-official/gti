@@ -1,0 +1,15 @@
+// PR #1202: The held reference is returned.
+//@ check-pass
+struct Pair<lifetime a> {
+  int&<a> held;
+  int count = 0;
+  Pair(int&<a> held) : held(held) {}
+};
+int&<a> own_of<lifetime a>(Pair<a>& pair) { return pair.held; }
+int&<a> bad<lifetime a>(Pair<a>& pair) { return own_of(pair); }
+int main() {
+  int owner = 0;
+  Pair<_> pair{owner};
+  int& r = bad(pair);
+  return r;
+}

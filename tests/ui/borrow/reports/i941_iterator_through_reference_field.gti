@@ -1,0 +1,16 @@
+// #941: An iterator taken through a reference field is read after the list is cleared.
+//@ check-fail
+import std.vector;
+class Holder {
+public:
+  std::vector<int>& r;
+  Holder(std::vector<int>& r) : r(r) {}
+};
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(0);
+  Holder h{x};
+  mut auto it = h.r.begin();
+  x.clear();  //~ ERROR GTI-S2017
+  return *it;
+}

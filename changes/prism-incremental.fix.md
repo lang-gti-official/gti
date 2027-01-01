@@ -1,0 +1,1 @@
+Fixed unnecessary full rebuilds after small edits in applications with independent macro invocations, macro-generated lambdas, or shared pointers to interfaces. Verbose builds now explain diagnostic-related fallbacks.

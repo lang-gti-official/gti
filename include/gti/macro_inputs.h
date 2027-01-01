@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -58,6 +59,9 @@ struct MacroFileRead {
   std::filesystem::path hostPath;
   // Why the read was rejected.
   std::string error;
+  // A failed directory probe preserves ordinary read() behaviour but
+  // cannot establish that an authenticated negative observation still holds.
+  bool verifiedAbsence = false;
 };
 
 // One file a build's procedural macros looked for, in host terms: the
@@ -95,6 +99,14 @@ parseMacroHostInputs(std::string_view text);
 // same bytes even if the file changes during the build. Reads are recorded
 // for the build's caches. Thread-safe.
 class MacroInputSnapshot {
+  using DirectPackages =
+      std::map<std::string, std::shared_ptr<const MacroPackage>, std::less<>>;
+  struct Captured {
+    std::thread::id thread;
+    std::vector<MacroObservation> observations;
+    bool complete = true;
+  };
+
 public:
   static constexpr std::size_t fileLimit = std::size_t(16) << 20;
   static constexpr std::size_t compilationLimit = std::size_t(64) << 20;
@@ -112,11 +124,52 @@ public:
   [[nodiscard]] std::shared_ptr<const MacroPackage>
   package(std::string_view identity) const;
 
+  // Package names and dependency aliases observable through std.macro,
+  // including negative lookups, rooted at the indicated package. Empty
+  // means no unambiguous evidence. File contents are checked separately.
+  [[nodiscard]] std::string packageIdentity(std::string_view identity) const;
+
   // Reads `path` (already validated by macroPathError) under the package
   // root with case-exact component matching. Symbolic links are followed,
   // including to targets outside the package.
   [[nodiscard]] MacroFileRead read(const MacroPackage &package,
-                                   std::string_view path);
+                                   std::string_view path,
+                                   std::set<MacroHostInput> *pending = nullptr);
+  // A worker shares snapshot bytes but commits dependencies only after
+  // validation of its complete invocation.
+  void commit(std::set<MacroHostInput> pending);
+
+  // Check authenticated execution observations against this snapshot
+  // without publishing a read, pinning its bytes, or charging a future
+  // invocation. A newly executed invocation still owns all of its reads.
+  [[nodiscard]] bool
+  matches(const std::vector<MacroObservation> &observations) const;
+
+  // While preparing a program, capture committed observations of nested
+  // expansions on this thread. Include cache hits even if a previous user
+  // already read the same file. Discard the scope before executing the
+  // program being prepared. A null answer prevents publication.
+  class Capture {
+  public:
+    explicit Capture(MacroInputSnapshot &snapshot);
+    ~Capture();
+    Capture(const Capture &) = delete;
+    Capture &operator=(const Capture &) = delete;
+    [[nodiscard]] std::optional<std::vector<MacroObservation>>
+    observations() const;
+
+  private:
+    MacroInputSnapshot &snapshot_;
+    std::size_t id_;
+  };
+  [[nodiscard]] Capture capture() { return Capture(*this); }
+  // Called when expansion succeeds, including in-memory expansion hits.
+  void record(const std::vector<MacroObservation> &observations,
+              std::string_view source = {});
+  // An earlier expansion can supply a constant used by a producer. Keep
+  // these observations with the source of the consuming declaration.
+  [[nodiscard]] std::optional<std::vector<MacroObservation>>
+  declarationInputs(std::string_view source) const;
 
   // Recheck a saved invocation in its original observation order. A hit
   // records the ordinary host inputs and consumes the same shared byte
@@ -130,6 +183,9 @@ public:
     const MacroInputSnapshot *owner = nullptr;
     std::map<std::pair<std::string, std::string>, MacroFileRead> reads;
     std::set<MacroHostInput> inputs;
+    std::map<std::size_t, Captured> captures;
+    std::map<std::string, Captured, std::less<>> declarations;
+    DirectPackages direct;
     std::size_t bytes = 0;
   };
   [[nodiscard]] Checkpoint checkpoint() const;
@@ -140,12 +196,23 @@ public:
   [[nodiscard]] std::vector<MacroHostInput> hostInputs() const;
 
 private:
+  const MacroPackage *uniquePackageLocked(std::string_view identity) const;
+  bool matchesLocked(const std::vector<MacroObservation> &observations,
+                     std::vector<const MacroPackage *> *replayOwners) const;
+  void recordLocked(const std::vector<MacroObservation> &observations);
+  std::size_t nextCapture_ = 0;
+  void appendLocked(Captured &, const std::vector<MacroObservation> &,
+                    bool mustReplay);
+  std::map<std::size_t, Captured> captures_;
+  std::map<std::string, Captured, std::less<>> declarations_;
+  // Records into `pending` when given (a worker's uncommitted set), else
+  // into the snapshot, appending new entries to `recorded`.
   MacroFileRead readLocked(const MacroPackage &, std::string_view,
-                           std::vector<MacroHostInput> *recorded = nullptr);
+                           std::vector<MacroHostInput> *recorded = nullptr,
+                           std::set<MacroHostInput> *pending = nullptr);
   mutable std::mutex mutex_;
   std::vector<std::shared_ptr<const MacroPackage>> packages_;
-  std::map<std::string, std::shared_ptr<const MacroPackage>, std::less<>>
-      direct_;
+  DirectPackages direct_;
   std::map<std::pair<std::string, std::string>, MacroFileRead> reads_;
   std::set<MacroHostInput> hostInputs_;
   std::size_t bytesRead_ = 0;
@@ -164,6 +231,7 @@ struct MacroInputAccess {
 
   // False when the per-invocation observation limit is exhausted.
   bool observe(MacroObservation observation);
+  std::set<MacroHostInput> *pending = nullptr;
 };
 
 } // namespace lang

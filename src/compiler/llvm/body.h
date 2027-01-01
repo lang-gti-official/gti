@@ -8,6 +8,7 @@
 
 namespace lang::native_llvm {
 
+void lowerProceduralProgram(Session &session);
 void lowerScalarProgram(Session &session, const LlvmAdmissionPlan &admission);
 
 #if defined(GTI_LLVM_C04_MIR_EVALUATION)

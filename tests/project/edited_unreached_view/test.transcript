@@ -1,0 +1,16 @@
+// An edited method stays checked when a later edit drops its last use. The
+// whole program then has no implementation that the edit sees, which is no
+// difference.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 10
+$ python3 edit.py "return 7;" "return 8;"
+$ gti run --verbose
+? 11
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+$ python3 edit.py "Mine mine{};@@  return use(mine) + value;" "Plain plain{};@@  return use(plain) + value - 1;"
+$ gti run --verbose
+? 3
+stderr: compiled only 2 edited functions
+stderr: gti edit compare: 1 edited bodies a whole build does not reach

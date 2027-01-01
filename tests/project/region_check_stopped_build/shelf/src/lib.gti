@@ -1,0 +1,2 @@
+export module shelf;
+export namespace shelf { int one() { return "no"; } }

@@ -49,5 +49,7 @@ struct LoweringInputs {
   std::span<const MirFunctionSummary> functions;
   OwnedContentInputs owned;
   std::vector<FailureInput> reads;
+  // Out: some of the source is missing from the lowered body.
+  bool incomplete = false;
 };
 } // namespace lang::mir_detail

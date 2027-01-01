@@ -1,0 +1,122 @@
+// The use of a whole place selects each accessor on the way to it.
+//@ run-pass
+
+// Every accessor counts which of its two forms ran, so the choice shows.
+mut int32_t reads = 0;
+mut int32_t writes = 0;
+
+struct Node {
+  mut int32_t left = 0;
+  Node() = default;
+  int32_t get() { return this.left; }
+  void set(int32_t value) mut { this.left = value; }
+};
+
+class Slot {
+  mut Node node{};
+
+public:
+  Slot() = default;
+  Node& operator->() { reads += 1; return this.node; }
+  mut Node& operator->() mut { writes += 1; return this.node; }
+  Node& operator*() { reads += 1; return this.node; }
+  mut Node& operator*() mut { writes += 1; return this.node; }
+};
+
+class Total {
+  mut int32_t sum = 0;
+
+public:
+  Total() = default;
+  void operator+=(Node& node) mut { this.sum += node.left; }
+  int32_t get() { return this.sum; }
+};
+
+class Table {
+  mut Slot slot{};
+
+public:
+  Table() = default;
+  Slot& operator[](int32_t index) { reads += 1; return this.slot; }
+  mut Slot& operator[](int32_t index) mut { writes += 1; return this.slot; }
+
+  // Two steps, each read-only: the receiver is mutable, the use is not.
+  int32_t height(int32_t value) { return value; }
+  int32_t refresh() mut { return this.height(this[0]->left); }
+};
+
+int32_t same(int32_t value) { return value; }
+void look(int32_t& value) {}
+void edit(mut int32_t& value) { value += 1; }
+
+// True when exactly `steps` accessors ran since the last call, all of one form.
+bool read(int32_t steps) {
+  bool result = reads == steps && writes == 0;
+  reads = 0;
+  writes = 0;
+  return result;
+}
+bool wrote(int32_t steps) {
+  bool result = writes == steps && reads == 0;
+  reads = 0;
+  writes = 0;
+  return result;
+}
+
+int32_t reading(mut Table& table) {
+  int32_t copy = table[0]->left;
+  if (!read(2)) { return 1; }
+  {
+    int32_t& bound = table[0]->left;
+    if (bound != 0 || !read(2)) { return 2; }
+  }
+  if (same(table[0]->left) != 0 || !read(2)) { return 3; }
+  look(table[0]->left);
+  if (!read(2)) { return 4; }
+  if (table[0]->get() != 0 || !read(2)) { return 5; }
+  if ((*table[0]).left != 0 || !read(2)) { return 6; }
+  mut int32_t sum = 0;
+  sum = table[0]->left;
+  if (!read(2)) { return 7; }
+  sum += table[0]->left;
+  if (!read(2)) { return 8; }
+  int32_t[1] values = {7};
+  if (values[table[0]->left] != 7 || !read(2)) { return 9; }
+  switch (table[0]->left) {
+  case 0: break;
+  default: return 10;
+  }
+  if (!read(2)) { return 11; }
+  if (table.refresh() != 0 || !read(2)) { return 12; }
+  mut Total total{};
+  total += *table[0];
+  if (total.get() != 0 || !read(2)) { return 13; }
+  return copy + sum;
+}
+
+int32_t writing(mut Table& table) {
+  table[0]->left = 1;
+  if (!wrote(2)) { return 21; }
+  table[0]->left += 1;
+  if (!wrote(2)) { return 22; }
+  table[0]->left++;
+  if (!wrote(2)) { return 23; }
+  edit(table[0]->left);
+  if (!wrote(2)) { return 24; }
+  table[0]->set(5);
+  if (!wrote(2)) { return 25; }
+  {
+    mut int32_t& bound = table[0]->left;
+    bound += 1;
+  }
+  if (!wrote(2)) { return 26; }
+  (*table[0]).left += 1;
+  if (!wrote(2)) { return 27; }
+  return table[0]->left - 7;
+}
+
+int main() {
+  mut Table table{};
+  int32_t failed = reading(table);
+  return failed != 0 ? failed : writing(table);
+}

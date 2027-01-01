@@ -4,16 +4,18 @@ $ gti run --verbose --progress=never
 stdout: first
 !stderr: reused compiled GTI object
 $ python3 check_digest.py
+$ sh -c "$GTI run --verbose --progress=never 2>&1 | grep -qE 'reused compiled GTI object; relinking|gti: cache hit'"
 $ gti run --verbose --progress=never
 stdout: first
-stderr: reused compiled GTI object; relinking
+!stderr: gti: cache miss
 $ rm theme.css
 $ gti run --verbose --progress=never
 stdout: theme-absent
 !stderr: reused compiled GTI object
+$ sh -c "$GTI run --verbose --progress=never 2>&1 | grep -qE 'reused compiled GTI object; relinking|gti: cache hit'"
 $ gti run --verbose --progress=never
 stdout: theme-absent
-stderr: reused compiled GTI object; relinking
+!stderr: gti: cache miss
 $ sh -c "printf second > theme.css"
 $ gti run --verbose --progress=never
 stdout: second
@@ -22,10 +24,12 @@ $ sh -c "printf third > theme.css"
 $ gti run --verbose --progress=never
 stdout: third
 !stderr: reused compiled GTI object
+$ sh -c "$GTI run --verbose --progress=never 2>&1 | grep -qE 'reused compiled GTI object; relinking|gti: cache hit'"
 $ gti run --verbose --progress=never
 stdout: third
-stderr: reused compiled GTI object; relinking
+!stderr: gti: cache miss
 $ rm theme.css
+$ sh -c "$GTI run --verbose --progress=never 2>&1 | grep -qE 'reused compiled GTI object; relinking|gti: cache hit'"
 $ gti run --verbose --progress=never
 stdout: theme-absent
-stderr: reused compiled GTI object; relinking
+!stderr: gti: cache miss

@@ -1,0 +1,15 @@
+// A constructor parameter that carries text and a reference to storage is not
+// treated as text alone. An array of such holders is rejected at the
+// parameter; holders_rejected.gti covers the forms rejected at their use.
+//@ check-fail
+import std.vector;
+import std.string_view;
+struct RH<T> { T& r; RH(T& r) : r(r) {} };
+class InArray<lifetime a> {
+public:
+  mut std::vector<RH<std::string_view>[1]>&<a> out;
+  InArray(mut std::vector<RH<std::string_view>[1]>&<a> out, RH<std::string_view>[1] h) : out(out) { //~ ERROR GTI-S2045
+    this.out.push_back(h);
+  }
+};
+int main() { return 0; }

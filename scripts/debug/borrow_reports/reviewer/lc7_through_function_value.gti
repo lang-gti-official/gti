@@ -1,0 +1,14 @@
+// RULE: LC-7/LC-9
+// EXPECT: reject
+// PAIR: lc7_through_function_value_ok
+// WHY: a callable value has no body to rely on: converting add, or the call, must be an error
+import std.vector;
+import std.string;
+import std.functional;
+void add(mut std::vector<std::string_view>& l, std::string_view t) { l.push_back(t); }
+int main() {
+  std::function<void(mut std::vector<std::string_view>&, std::string_view)> g{add};
+  mut std::vector<std::string_view> l{};
+  { std::string s = "ab"; g(l, s.view()); }
+  return l[0u64].size() == 2u64 ? 0 : 1;
+}

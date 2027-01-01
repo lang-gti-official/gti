@@ -1,0 +1,113 @@
+// A view made through an object keeps exclusive hold of the storage that object refers to, even when an existing local takes the view.
+import std.vector;
+
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Holder<lifetime a> {
+public:
+  mut std::vector<int>&<a> items;
+  mut int count = 0;
+  Holder(mut std::vector<int>&<a> items) : items(items) {}
+  int& near() { return this.items[0u64]; }
+  int size() { return this.count; }
+  void drop_all() mut {
+    this.items.clear();
+    this.items.shrink_to_fit();
+  }
+  int change_storage() mut {
+    int other = 1;
+    mut View<_> view = View<_>(other);
+    view = View<_>(this.near());
+    this.items.clear();  //~ ERROR GTI-S2017
+    return view.get() - 41;
+  }
+  int call_method() mut {
+    int other = 1;
+    mut View<_> view = View<_>(other);
+    view = View<_>(this.items[0u64]);
+    this.drop_all();  //~ ERROR GTI-S2017
+    return view.get() - 41;
+  }
+};
+
+View<a> wrap<lifetime a>(int&<a> value) { return View<a>(value); }
+void reset<lifetime a>(mut Holder<a>& holder) { holder.drop_all(); }
+
+int assigned() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  view = View<_>(holder.near());
+  holder.items.clear();  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int assigned_on_one_path(bool replace) {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = wrap(other);
+  if (replace) {
+    view = View<_>(holder.near());
+  }
+  holder.items.clear();  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int assigned_from_a_call() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = View<_>(other);
+  view = wrap(holder.near());
+  holder.items.clear();  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int assigned_from_a_call_on_one_path(bool replace) {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  int other = 1;
+  mut Holder<_> holder{owner};
+  mut View<_> view = wrap(other);
+  if (replace) {
+    view = wrap(holder.near());
+  }
+  holder.items.clear();  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int changed_by_a_method(mut Holder<_>& holder) {
+  int other = 1;
+  mut View<_> view = View<_>(other);
+  view = View<_>(holder.items[0u64]);
+  holder.drop_all();  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int changed_by_a_function(mut Holder<_>& holder) {
+  int other = 1;
+  mut View<_> view = View<_>(other);
+  view = View<_>(holder.items[0u64]);
+  reset(holder);  //~ ERROR GTI-S2017
+  return view.get() - 41;
+}
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut Holder<_> holder{owner};
+  mut int wrong = assigned() + assigned_on_one_path(true);
+  wrong += assigned_from_a_call() + assigned_from_a_call_on_one_path(true);
+  wrong += changed_by_a_method(holder) + changed_by_a_function(holder);
+  return wrong + holder.change_storage() + holder.call_method();
+}

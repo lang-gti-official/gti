@@ -1,0 +1,2 @@
+// Building the library alone does not run this.
+int main() { return 0; }

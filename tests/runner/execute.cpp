@@ -3,10 +3,14 @@
 #include "project.h"
 #include "snapshot.h"
 
+#include "../unit/region_choice.h"
 #include "gti/compile_limits.h"
 #include "gti/driver/build.h"
 #include "gti/driver/compilation.h"
+#include "gti/driver/compiled_scalar_library.h"
 #include "gti/driver/native_toolchain.h"
+#include "gti/driver/project.h"
+#include "gti/driver/project_facts.h"
 #include "gti/formatter.h"
 #include "gti/frontend.h"
 #include "gti/frontend_cache.h"
@@ -15,6 +19,9 @@
 #include "gti/lowered_program.h"
 #include "gti/optimization/report.h"
 #include "gti/parser.h"
+#include "gti/region_intrinsic_flow.h"
+#include "gti/region_scheme_printer.h"
+#include "gti/semantic_analyzer.h"
 #include "gti/semantic_preamble.h"
 #include "gti/standard_library.h"
 #include "gti/target.h"
@@ -1178,6 +1185,463 @@ void buildPackage(Compiled &compiled, const TestFile &test,
 }
 
 } // namespace
+
+namespace {
+
+// Applies the schemes of `result`'s concrete functions, constructors, classes
+// and lambdas, as the borrow checker does, and reports each that is not the
+// type the instance has.
+std::size_t checkSchemeInstances(lang::SemanticVisitor &semantics,
+                                 const lang::FrontendResult &result,
+                                 std::size_t &failures,
+                                 std::size_t &unverified) {
+  using Kind = lang::SchemeOwner::Kind;
+  std::size_t count = 0;
+  lang::SchemeRegion next = 1u << 20;
+  const lang::RegionSource fresh = [&] { return next++; };
+  const auto &hir = result.hir;
+  const lang::SemanticTypePrinter printer(semantics.model());
+  const auto report = [&](const std::string &name, const std::string &reason) {
+    ++failures;
+    std::cout << name << "\n  " << reason << '\n';
+  };
+  const auto check = [&](const std::string &name,
+                         const std::vector<lang::RegionType> &open,
+                         const std::vector<lang::SemanticType> &expected,
+                         const lang::RegionSubstitution &substitution) {
+    const lang::RegionTypes types =
+        semantics.substituteRegionTypes(open, substitution, {}, fresh);
+    if (types.incomplete)
+      return report(name, *types.incomplete);
+    if (types.types.size() != expected.size())
+      return report(name, "has " + std::to_string(types.types.size()) +
+                              " types, not " + std::to_string(expected.size()));
+    for (std::size_t index = 0; index < expected.size(); ++index)
+      if (types.types[index].erased != expected[index])
+        return report(name, "'" + printer.print(types.types[index].erased) +
+                                "' is not '" + printer.print(expected[index]) +
+                                "'");
+    if (types.types.size() == open.size())
+      for (std::size_t index = 0; index < open.size(); ++index)
+        for (const std::string &problem : gti_test::judgeSubstitution(
+                 open[index], substitution, types.types[index]))
+          report(name, problem);
+  };
+  // An exact definition such as `Box<int&>` can come without its arguments, and
+  // what a signature requires of its own regions is left in the remainder.
+  const std::function<bool(const lang::RegionType &, const lang::RegionType &)>
+      sameRegions = [&](const auto &left, const auto &right) {
+        return left.regions == right.regions &&
+               (left.arguments.empty() || right.arguments.empty() ||
+                std::ranges::equal(left.arguments, right.arguments,
+                                   sameRegions));
+      };
+  const auto bindOwner = [&](const std::string &name,
+                             std::optional<lang::HirClassInstanceId> owner,
+                             lang::RegionSubstitution &substitution) {
+    const auto instance = std::ranges::find(
+        hir.classInstances(), owner, [](const lang::HirClassInstance &value) {
+          return std::optional(value.id);
+        });
+    if (instance == hir.classInstances().end())
+      return true;
+    const lang::RegionScheme &open =
+        semantics.regionScheme({Kind::Class, instance->declaration});
+    const lang::RegionTypes self =
+        semantics.freshRegionType(instance->type, fresh);
+    if (self.incomplete || open.incomplete) {
+      report(name, self.incomplete ? *self.incomplete : *open.incomplete);
+      return false;
+    }
+    lang::RegionBindingRemainder remainder;
+    if (!lang::bindRegionType(*open.receiver, self.types.front(), substitution,
+                              remainder))
+      report(name, "the owner's type does not match its scheme");
+    else {
+      // The slots are fresh, so a definition that names one lifetime twice,
+      // such as `Callback<R&<a>(), a>`, still has to relate them. Otherwise
+      // the object's own type comes back.
+      if (remainder.differing.empty()) {
+        const lang::RegionTypes again = semantics.substituteRegionTypes(
+            {*open.receiver}, substitution, {}, fresh);
+        if (again.incomplete ||
+            !sameRegions(again.types.front(), self.types.front()))
+          report(name, "binding and applying the owner changed its lifetimes");
+      }
+      return true;
+    }
+    return false;
+  };
+  const auto bindArguments =
+      [&](const std::string &name,
+          const std::vector<lang::GenericParameterInfo> &parameters,
+          const std::vector<lang::SemanticType> &types,
+          const std::vector<lang::CompileTimeValue> &values,
+          lang::RegionSubstitution &substitution) {
+        std::size_t type = 0;
+        std::size_t value = 0;
+        for (const lang::GenericParameterInfo &parameter : parameters) {
+          if (parameter.value) {
+            if (value < values.size())
+              substitution.values.emplace(parameter.id, values[value++]);
+            continue;
+          }
+          lang::SemanticType actual = lang::SemanticType::Unknown;
+          if (parameter.pack)
+            actual = lang::SemanticType::concreteTypePack(
+                parameter.id,
+                {types.begin() + static_cast<std::ptrdiff_t>(type),
+                 types.end()});
+          else if (type < types.size())
+            actual = types[type++];
+          const lang::RegionTypes argument =
+              semantics.freshRegionType(actual, fresh);
+          if (argument.incomplete) {
+            report(name, *argument.incomplete);
+            return false;
+          }
+          substitution.types.emplace(parameter.id, argument.types.front());
+        }
+        return true;
+      };
+  for (const lang::HirFunctionInstance &instance : hir.functionInstances()) {
+    const lang::RegionScheme &scheme =
+        semantics.regionScheme({Kind::Function, instance.declaration});
+    const lang::FunctionInfo *info =
+        semantics.model().findFunction(instance.declaration);
+    if (info == nullptr || scheme.incomplete)
+      continue;
+    ++count;
+    const std::string name = "function " + info->qualifiedName;
+    lang::RegionSubstitution substitution;
+    if (!bindOwner(name, instance.owner, substitution) ||
+        !bindArguments(name, info->genericParameters, instance.typeArguments,
+                       instance.valueArguments, substitution))
+      continue;
+    std::vector<lang::RegionType> open = scheme.parameters;
+    std::vector<lang::SemanticType> expected = instance.parameterTypes;
+    open.push_back(*scheme.result);
+    expected.push_back(instance.returnType);
+    check(name, open, expected, substitution);
+  }
+  for (const lang::HirConstructorInstance &instance :
+       hir.constructorInstances()) {
+    if (instance.declaration == 0)
+      continue;
+    const lang::RegionScheme &scheme =
+        semantics.regionScheme({Kind::Constructor, instance.declaration});
+    if (scheme.incomplete)
+      continue;
+    ++count;
+    const std::string name =
+        "constructor " + printer.print(scheme.receiver->erased);
+    lang::RegionSubstitution substitution;
+    // Its own type parameters follow the class's.
+    std::vector<lang::GenericParameterInfo> parameters;
+    const lang::RegionScheme &owner =
+        semantics.regionScheme({Kind::Class, scheme.receiver->erased.classId});
+    for (std::size_t index = owner.typeParameters.size();
+         index < scheme.typeParameters.size(); ++index) {
+      const lang::GenericParameterId id = scheme.typeParameters[index].id;
+      const std::function<bool(const lang::RegionType &)> names =
+          [&](const lang::RegionType &type) {
+            return type.erased.genericParameterId == id ||
+                   std::ranges::any_of(type.arguments, names);
+          };
+      const bool pack = std::ranges::any_of(
+          scheme.parameters, [&](const lang::RegionType &type) {
+            return type.packExpansion && names(type);
+          });
+      parameters.push_back({.id = id, .pack = pack});
+    }
+    for (const lang::RegionType &type : scheme.parameters)
+      if (const auto length = type.erased.arrayLengthParameterId;
+          length != 0 && instance.valueArguments.size() == 1)
+        substitution.values.emplace(length, instance.valueArguments.front());
+    if (bindOwner(name, instance.owner, substitution) &&
+        bindArguments(name, parameters, instance.typeArguments, {},
+                      substitution))
+      check(name, scheme.parameters, instance.parameterTypes, substitution);
+  }
+  for (const lang::HirClassInstance &instance : hir.classInstances()) {
+    ++count;
+    const std::string name = "class " + printer.print(instance.type);
+    lang::RegionSubstitution substitution;
+    if (!bindOwner(name, instance.id, substitution))
+      continue;
+    std::vector<lang::RegionType> open;
+    std::vector<lang::SemanticType> expected;
+    const lang::RegionScheme &scheme =
+        semantics.regionScheme({Kind::Class, instance.declaration});
+    for (const lang::SchemeMember &member : scheme.members)
+      if (member.kind == lang::SchemeMember::Kind::Base)
+        open.push_back(member.type);
+    for (const lang::HirBaseInstance &base : instance.bases)
+      expected.push_back(base.type);
+    check(name, open, expected, substitution);
+    open.clear();
+    for (const lang::SchemeMember &member : scheme.members)
+      if (member.kind == lang::SchemeMember::Kind::Field)
+        open.push_back(member.type);
+    const lang::RegionTypes fields =
+        semantics.substituteRegionTypes(open, substitution, {}, fresh);
+    if (fields.incomplete)
+      report(name, *fields.incomplete);
+  }
+  for (const lang::HirLambda &instance : hir.lambdaInstances()) {
+    ++count;
+    const lang::RegionTypes type =
+        semantics.freshRegionType(instance.type, fresh);
+    if (type.incomplete)
+      report("lambda " + printer.print(instance.type), *type.incomplete);
+  }
+  // Every intrinsic call must be able to say where its borrows go.
+  const auto checkIntrinsics = [&](const std::string &name,
+                                   const lang::HirBody &body) {
+    for (const lang::HirValue &value : body.values) {
+      if (value.intrinsic == lang::IntrinsicKind::None || value.constant)
+        continue;
+      ++count;
+      lang::IntrinsicUse use{.kind = value.intrinsic};
+      std::vector<lang::SemanticType> types = value.parameterTypes;
+      // A move that the program does not write names no parameters.
+      if (types.empty() && value.intrinsic == lang::IntrinsicKind::Move)
+        for (const lang::HirValueId operand : value.operands)
+          if (const lang::HirValue *found = body.findValue(operand))
+            types.push_back(found->info.type);
+      // A value's type leaves out the reference a call returns.
+      types.push_back(
+          value.borrowOrigin != lang::BorrowOriginKind::None &&
+                  value.info.category == lang::ValueCategory::Place &&
+                  value.info.type.kind != lang::SemanticType::Reference
+              ? lang::SemanticType::referenceTo(value.info.type,
+                                                value.borrowAccess)
+              : value.info.type);
+      std::optional<std::string> problem;
+      for (const lang::SemanticType &type : types) {
+        lang::RegionTypes described = semantics.freshRegionType(type, fresh);
+        if (described.incomplete) {
+          problem = *described.incomplete;
+          break;
+        }
+        use.parameters.push_back(std::move(described.types.front()));
+      }
+      if (!problem) {
+        use.result = std::move(use.parameters.back());
+        use.parameters.pop_back();
+        const lang::IntrinsicFlow flow =
+            lang::describeIntrinsicFlow(semantics, use);
+        problem = flow.incomplete;
+        unverified += !flow.unverified.empty();
+      }
+      if (problem)
+        report("an intrinsic call in " + name,
+               std::to_string(static_cast<int>(value.intrinsic)) + ": " +
+                   *problem);
+    }
+  };
+  checkIntrinsics("the module", hir.module());
+  for (const lang::HirFunctionInstance &instance : hir.functionInstances())
+    if (const auto *info = semantics.model().findFunction(instance.declaration))
+      checkIntrinsics(info->qualifiedName, instance.body);
+  for (const lang::HirConstructorInstance &instance :
+       hir.constructorInstances())
+    checkIntrinsics("a constructor", instance.body);
+  for (const lang::HirDestructorInstance &instance : hir.destructorInstances())
+    checkIntrinsics("a destructor", instance.body);
+  for (const lang::HirLambda &instance : hir.lambdaInstances())
+    checkIntrinsics("a lambda", instance.body);
+  return count;
+}
+
+} // namespace
+
+int printRegionSchemes(const char *self,
+                       const std::vector<std::string> &arguments) {
+  bool library = false;
+  bool incompleteOnly = false;
+  bool instances = false;
+  std::vector<fs::path> sources;
+  for (const std::string &argument : arguments) {
+    if (argument == "--all")
+      library = true;
+    else if (argument == "--incomplete")
+      incompleteOnly = true;
+    else if (argument == "--instances")
+      incompleteOnly = instances = true;
+    else
+      sources.emplace_back(argument);
+  }
+  const auto layout = lang::driver::discoverToolchainLayout(self);
+  const fs::path directory =
+      fs::canonical(fs::temp_directory_path()) /
+      ("gti-region-schemes-" + std::to_string(::getpid())) / "case";
+  const auto parses = std::make_shared<lang::FrontendCache>();
+  const auto preambles = std::make_shared<lang::SemanticPreambleCache>();
+  std::size_t failures = 0;
+  std::size_t declarations = 0;
+  std::size_t incomplete = 0;
+  std::size_t unverified = 0;
+  // Analyzes one program with the schemes of its declarations reported.
+  // `everywhere` includes those of the units it imports.
+  const auto inspect = [&](const std::string &name,
+                           lang::FrontendOptions options, bool everywhere,
+                           const std::function<lang::FrontendResult(
+                               const lang::Frontend &)> &analyze) {
+    options.stopAfter =
+        instances ? lang::FrontendPhase::Hir : lang::FrontendPhase::Semantics;
+    options.toolingOccurrences = false;
+    options.cache = parses;
+    options.preambleCache = preambles;
+    bool inspected = false;
+    const std::size_t before = incomplete;
+    options.inspectSemantics = [&](lang::SemanticVisitor &semantics,
+                                   const lang::FrontendResult &program) {
+      inspected = true;
+      if (instances) {
+        declarations +=
+            checkSchemeInstances(semantics, program, incomplete, unverified);
+        return;
+      }
+      for (const lang::SchemeOwner &owner : semantics.regionSchemeOwners(
+               everywhere ? 0 : program.sourceGraph.entryUnit())) {
+        const lang::RegionScheme &scheme = semantics.regionScheme(owner);
+        ++declarations;
+        incomplete += scheme.incomplete.has_value();
+        const std::vector<std::string> problems =
+            gti_test::judgeRegionChoice(scheme, semantics, semantics.model());
+        incomplete += !problems.empty();
+        for (const std::string &problem : problems)
+          std::cout << "wrong region: " << problem << '\n';
+        if (!problems.empty() && incompleteOnly)
+          std::cout << lang::printRegionScheme(scheme, semantics.model());
+        if (!incompleteOnly || scheme.incomplete)
+          std::cout << lang::printRegionScheme(scheme, semantics.model());
+      }
+    };
+    const lang::FrontendResult result = analyze(lang::Frontend(options));
+    if (incomplete != before)
+      std::cout << "in " << name << '\n';
+    if (inspected)
+      return;
+    ++failures;
+    std::cerr << name << ": not analyzed\n";
+    for (const auto &diagnostic : result.diagnostics)
+      std::cerr << "  " << diagnostic.code << ": " << diagnostic.message
+                << '\n';
+  };
+  // Every target of a project, as `gti check` resolves it. What its build
+  // generates or compiles first must exist.
+  const auto inspectProject = [&](const fs::path &root) {
+    const auto facts = lang::driver::resolveProjectFacts(root);
+    if (!facts.succeeded())
+      throw std::runtime_error("the project does not resolve");
+    for (const auto &target : facts.facts->targets()) {
+      const std::string name = root.string() + ":" + target.name;
+      const lang::driver::ProjectBuildRequest selected(
+          root, target.name, facts.facts->defaultProfileName(),
+          lang::TargetInfo::host(), {}, std::nullopt, {},
+          lang::driver::RuntimeProfile::Hosted);
+      std::optional<lang::driver::ProjectBuildPlan> plan;
+      if (target.kind == lang::driver::ProjectTargetKind::Test) {
+        auto tests = lang::driver::resolveProjectTests(selected);
+        for (auto &candidate : tests.plans)
+          if (candidate.targetName() == target.name)
+            plan = std::move(candidate);
+      } else {
+        plan = lang::driver::resolveProjectBuild(selected).plan;
+      }
+      if (!plan) {
+        ++failures;
+        std::cerr << name << ": not analyzed\n  no build plan\n";
+        continue;
+      }
+      const auto request =
+          lang::driver::CompilationRequest(
+              plan->entry(), layout.standardLibrary, plan->target(),
+              plan->optimization(), plan->cppStandard(), plan->packageSources(),
+              plan->configurationFlags(), {}, plan->warnings(),
+              plan->debugInfo(), plan->packageWarnings(),
+              plan->rawPointerAudit(), plan->programRequest(),
+              plan->declaredConfigurationFlags(),
+              plan->rawPointerAuditLibraryFindings())
+              .withBackend(plan->backend())
+              .withCompileLimits(plan->compileLimits());
+      try {
+        lang::driver::CompilationInputs inputs =
+            plan->compiledImports().empty()
+                ? lang::driver::loadCompilationInputs(request)
+                : lang::driver::loadProjectLibraryInputs(
+                      request, plan->compiledImports(), layout.runtimeLibrary,
+                      nullptr)
+                      .compilation;
+        lang::FrontendOptions options{
+            .target = request.target(),
+            .configurationFlags = request.configurationFlags(),
+            .declaredConfigurationFlags = request.declaredConfigurationFlags()};
+        options.limits = request.compileLimits();
+        options.program = request.program();
+        inspect(name, options, true, [&](const lang::Frontend &frontend) {
+          return frontend.analyzeLoaded(
+              request.entry(), std::move(inputs.sourceGraph),
+              std::move(inputs.sources), std::move(inputs.diagnostics),
+              inputs.sourceValid);
+        });
+      } catch (const std::exception &error) {
+        ++failures;
+        std::cerr << name << ": not analyzed\n  " << error.what() << '\n';
+      }
+    }
+  };
+  for (const fs::path &source : sources) {
+    std::error_code error;
+    if (fs::is_directory(source, error)) {
+      inspectProject(source);
+      continue;
+    }
+    const TestFile test = parseTestFile(fs::absolute(source), source.string());
+    fs::create_directories(directory, error);
+    const Materialized files =
+        materialize(test, directory, layout.standardLibrary);
+    const lang::StandardLibraryLayout &standard =
+        files.standardLibrary ? *files.standardLibrary : layout.standardLibrary;
+    const auto profile = test.concurrent
+                             ? lang::ExecutionProfile::Concurrent
+                             : lang::ExecutionProfile::SingleThreaded;
+    const lang::TargetInfo host = lang::TargetInfo::host();
+    const std::optional<lang::TargetInfo> named =
+        test.target.empty() ? host : lang::parseTargetTriple(test.target);
+    const lang::driver::AnalysisConfiguration configuration(
+        named.value_or(host), profile, lang::driver::RuntimeProfile::Hosted,
+        test.defines);
+    lang::FrontendOptions options{.target = configuration.target(),
+                                  .configurationFlags =
+                                      configuration.configurationFlags()};
+    for (const auto &[name, value] : test.compileLimits)
+      if (const auto *limit = lang::findCompileLimit(name))
+        options.limits.*limit->field = value;
+    inspect(
+        source.string(), options, library, [&](const lang::Frontend &frontend) {
+          return frontend.analyze(files.entry, std::nullopt,
+                                  test.noPrelude
+                                      ? std::vector<fs::path>{}
+                                      : std::vector<fs::path>{standard.prelude},
+                                  {}, {standard.root});
+        });
+    fs::remove_all(directory.parent_path(), error);
+  }
+  if (incompleteOnly)
+    std::cout << "declarations " << declarations << ", incomplete "
+              << incomplete << ", from untyped addresses " << unverified
+              << ", judged written " << gti_test::regionChoiceCounts().written
+              << " unwritten " << gti_test::regionChoiceCounts().unwritten
+              << " results " << gti_test::regionChoiceCounts().results
+              << " text from the receiver "
+              << gti_test::regionChoiceCounts().textFromReceiver << " members "
+              << gti_test::regionChoiceCounts().members << " substituted "
+              << gti_test::regionChoiceCounts().substituted << '\n';
+  return failures == 0 ? 0 : 1;
+}
 
 // `//@ format-stable`: the formatter reaches a fixed point in one pass and
 // the formatted program checks like the original.

@@ -1,0 +1,5 @@
+import "library.gti";
+int main() {
+    int local = 8;
+    return pick!({7}) + pick!({8}) + raw! { local };
+}

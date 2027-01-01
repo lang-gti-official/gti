@@ -1,0 +1,727 @@
+{
+ "lc10_raw_store_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [9, 10], "origin": "source"},
+  "approximate": "Rust writes one lifetime on both parameters of `keep`, which relates them at the call. GTI infers that relation from the write"
+ },
+ "lc10_raw_store_ok": {
+  "rust": {
+   "verdict": "accept"
+  },
+  "approximate": "Rust writes one lifetime on both parameters of `keep`, which relates them at the call. GTI infers that relation from the write"
+ },
+ "lc11_one_body_for_all_callers": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "pick", "lines": [5], "origin": "source"}
+ },
+ "lc11_one_lifetime_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc1_enum_holder_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [14, 15], "origin": "source"}
+ },
+ "lc1_enum_holder_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc1_optional_holder_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [14, 15], "origin": "source"}
+ },
+ "lc1_optional_holder_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc1_raw_owner_holder_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [36, 37], "origin": "source"}
+ },
+ "lc1_raw_owner_holder_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc1_selfrec_deep_store": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "grow", "lines": [21, 22], "origin": "source"}
+ },
+ "lc1_selfrec_deep_store_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc1_unique_holder_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [12], "origin": "source"}
+ },
+ "lc1_unique_holder_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc2_base_caller": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [28, 29], "origin": "rewritten"},
+  "approximate": "the base class is a field"
+ },
+ "lc2_base_caller_ok": {
+  "rust": {
+   "verdict": "accept"
+  },
+  "approximate": "the base class is a field"
+ },
+ "lc2_cross_boxes": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "mix", "lines": [20], "origin": "rewritten"}
+ },
+ "lc2_cross_boxes_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc2_generic_move_caller": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [26, 27, 28, 29], "origin": "rewritten"}
+ },
+ "lc2_generic_move_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc2_payload_caller": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [26, 27], "origin": "rewritten"}
+ },
+ "lc2_payload_caller_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_array_local": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "bad", "lines": [12], "origin": "source"}
+ },
+ "lc3_array_param_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_async_frame_local_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_async_task_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_async_task_owner_changed": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0506"
+   ]
+  },
+  "place": {"in": "main", "lines": [13, 14], "origin": "source"}
+ },
+ "lc3_enum_local": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "bad", "lines": [7], "origin": "rewritten"}
+ },
+ "lc3_enum_param_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_join_local": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0515"
+   ]
+  },
+  "place": {"in": "pick", "lines": [23, 24, 25], "origin": "rewritten"}
+ },
+ "lc3_join_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_local_into_box": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "bad", "lines": [20], "origin": "rewritten"}
+ },
+ "lc3_other_lifetime_into_box": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "keep", "lines": [20], "origin": "rewritten"}
+ },
+ "lc3_param_into_box_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_param_into_user_box_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc3_ret_view_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc4_mut_ref_direct": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [21], "origin": "rewritten"}
+ },
+ "lc4_mut_ref_direct_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc4_mut_ref_invariant": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [21], "origin": "rewritten"}
+ },
+ "lc4_mut_ref_invariant_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc4_shorten_readonly_ref_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc4_shorten_value_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc5_loop_store_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc5_loop_store_write": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0502"
+   ]
+  },
+  "place": {"in": "f", "lines": [23, 24], "origin": "rewritten"}
+ },
+ "lc5_one_path_ok": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0502"
+   ]
+  },
+  "differs": "A deliberate relaxation of RFC 0021 (LC-5): a loan counts only on the paths that use it, so the write on the path without the returned borrow is safe. Rust rejects this, known there as problem case 3."
+ },
+ "lc5_store_other_path_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc5_store_then_write": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0502"
+   ]
+  },
+  "place": {"in": "f", "lines": [22], "origin": "rewritten"}
+ },
+ "lc6_async_local_return": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0515"
+   ]
+  },
+  "place": {"in": "leak", "lines": [12, 13], "origin": "source"}
+ },
+ "lc6_async_param_return_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc6_implied_bound_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc6_local_ref_return": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0515"
+   ]
+  },
+  "place": {"in": "f", "lines": [5], "origin": "source"}
+ },
+ "lc6_param_ref_return_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc6_related_return_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc6_unrelated_return": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "f", "lines": [5], "origin": "source"}
+ },
+ "lc7_async_add_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [12, 13], "origin": "source"}
+ },
+ "lc7_async_add_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_class_add_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [13], "origin": "rewritten"}
+ },
+ "lc7_class_add_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_class_local": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "bad", "lines": [12], "origin": "rewritten"}
+ },
+ "lc7_class_param_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_enum_add_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "source"}
+ },
+ "lc7_enum_add_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_recursive_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "rewritten"}
+ },
+ "lc7_recursive_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_ref_cell_add_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [12, 13], "origin": "source"}
+ },
+ "lc7_ref_cell_add_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_swap_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [7], "origin": "rewritten"}
+ },
+ "lc7_swap_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_through_function_value": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [12, 13], "origin": "rewritten"}
+ },
+ "lc7_through_function_value_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_transitive_caller_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [9], "origin": "rewritten"}
+ },
+ "lc7_transitive_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc7_view_add_caller_write": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0502"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "rewritten"}
+ },
+ "lc7_view_add_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc8_dropck_heap_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc8_dropck_heap_reject": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [16, 17, 18], "origin": "rewritten"}
+ },
+ "lc8_dropck_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc8_dropck_reject": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [12], "origin": "rewritten"}
+ },
+ "lc8_erased_collector_dropck": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [22, 23, 24], "origin": "source"}
+ },
+ "lc8_erased_collector_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc8_erased_looker_ok": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "differs": "RFC 0021 (LC-8): destroying an erased callable needs only its own slot, which covers everything its target holds. Rust's drop check requires every lifetime in the type, also one that is only in the parameter types."
+ },
+ "lc8_no_destructor_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_capture_copy_via_function_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_capture_store_direct": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [11, 12], "origin": "source"}
+ },
+ "lc9_capture_store_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_capture_store_via_function": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0521"
+   ]
+  },
+  "place": {"in": "main", "lines": [12, 13], "origin": "source"}
+ },
+ "lc9_generic_run_type_args": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [13, 14], "origin": "rewritten"}
+ },
+ "lc9_generic_run_type_args_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_generic_target_shared_t": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [25, 26], "origin": "rewritten"}
+ },
+ "lc9_generic_target_shared_t_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_override_demands_more": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0308"
+   ]
+  },
+  "place": {"in": "Keeper::put", "lines": [12], "origin": "source"}
+ },
+ "lc9_override_keeps_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_override_keeps_unwritten": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "Keeper::put", "lines": [12], "origin": "source"}
+ },
+ "lc9_override_result_from_param": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "lifetime"
+   ]
+  },
+  "place": {"in": "Echo::pick", "lines": [9], "origin": "source"}
+ },
+ "lc9_override_result_ok": {
+  "rust": {
+   "verdict": "accept"
+  }
+ },
+ "lc9_stored_callable_member": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [20, 21], "origin": "rewritten"}
+ },
+ "lc9_stored_callable_member_ok": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "differs": "RFC 0021 (LC-8): destroying an erased callable needs only its own slot, which covers everything its target holds. Rust's drop check requires every lifetime in the type, also one that is only in the parameter types."
+ },
+ "lc7_own_storage_unwritten_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "source"}
+ },
+ "lc7_own_storage_unwritten_ok": {
+  "rust": {
+   "verdict": "accept",
+   "codes": []
+  }
+ },
+ "lc7_own_storage_written_dead": {
+  "rust": {
+   "verdict": "reject",
+   "codes": [
+    "E0597"
+   ]
+  },
+  "place": {"in": "main", "lines": [8], "origin": "source"}
+ },
+ "lc7_own_storage_written_ok": {
+  "rust": {
+   "verdict": "accept",
+   "codes": []
+  }
+ },
+ "lc6_method_text_from_param": {
+  "rust": {"verdict": "reject", "codes": ["lifetime"]},
+  "place": {"in": "Book::pick", "lines": [10], "origin": "source"}
+ },
+ "lc6_method_text_from_param_written_ok": {
+  "rust": {"verdict": "accept", "codes": []}
+ },
+ "lc6_method_text_receiver_changed": {
+  "rust": {"verdict": "reject", "codes": ["E0502"]},
+  "place": {"in": "main", "lines": [13], "origin": "source"}
+ },
+ "lc6_method_text_receiver_ok": {
+  "rust": {"verdict": "accept", "codes": []}
+ }
+}

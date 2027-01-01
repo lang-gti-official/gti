@@ -6,7 +6,10 @@ export namespace gears {
     constexpr int SIZES[3] = {3, 5, 8};
     T pass<T>(T value) { return value; }
     // The address of immutable data is the same wherever it is taken.
-    const int* teeth() { return &TEETH; }
+    const int* teeth(int wheel) {
+        if (wheel != 1) std::panic("no such wheel");
+        return &TEETH;
+    }
     int size(uint64_t index) { return SIZES[index]; }
     // A caller must state that it checked the index.
     unsafe int size_unchecked(uint64_t index) { return SIZES[index]; }

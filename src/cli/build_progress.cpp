@@ -65,15 +65,20 @@ BuildProgress::BuildProgress(const TerminalStyle &style, ProgressMode mode,
                              std::string name, std::string configuration,
                              int optimization, bool verbose, bool enabled,
                              ProgressOperation operation)
-    : style_(style), name_(safeText(name)), operation_(operation),
+    : style_(style), name_(safeText(name)),
+      configuration_(safeText(configuration)), operation_(operation),
       optimization_(optimization), verbose_(verbose),
       enabled_(enabled && mode != ProgressMode::Never),
       interactive_(mode == ProgressMode::Auto && style.interactive(std::cerr) &&
                    style.columns(std::cerr) >= 32),
       start_(std::chrono::steady_clock::now()) {
   if (enabled_) {
-    row(operationVerb(), name_ + " (" + safeText(configuration) + ")",
-        Style::Note, false);
+    // Whether a package has to be built is known only after its inputs were
+    // compared, so a build's durable banner waits for its first work.
+    if (operation_ == ProgressOperation::Check)
+      announce();
+    else if (interactive_)
+      row(operationVerb(), name_, Style::Note, true);
     try {
       worker_ = std::thread([this] { heartbeat(); });
     } catch (const std::system_error &) {
@@ -90,6 +95,13 @@ BuildProgress::~BuildProgress() {
   }
 }
 
+void BuildProgress::announce() {
+  if (announced_)
+    return;
+  announced_ = true;
+  row(operationVerb(), name_ + " (" + configuration_ + ")", Style::Note, false);
+}
+
 ProgressObserver *BuildProgress::observer() {
   return enabled_ ? this : nullptr;
 }
@@ -99,6 +111,8 @@ void BuildProgress::writeMessage(std::string_view message) {
     return;
   }
   std::lock_guard lock(mutex_);
+  if (enabled_ && !stopped_)
+    announce();
   clearRow();
   std::cerr << message;
   if (message.back() != '\n') {
@@ -237,6 +251,7 @@ void BuildProgress::onProgress(const ProgressEvent &event) noexcept {
   if (stopped_ || !enabled_) {
     return;
   }
+  announce();
   if (event.kind == ProgressKind::Begin) {
     phase_ = event.phase;
     detail_ = safeText(event.detail);
@@ -305,11 +320,16 @@ void BuildProgress::suspend() {
     worker_.join();
 }
 
-void BuildProgress::finish(bool success) {
+void BuildProgress::finish(bool success, bool reused) {
   suspend();
   if (enabled_ && !finished_) {
-    row(success ? "Finished" : "Failed", name_,
-        success ? Style::Success : Style::Error, false,
+    const bool fresh = success && reused && !announced_;
+    if (success && !fresh)
+      announce();
+    row(fresh     ? "Fresh"
+        : success ? "Finished"
+                  : "Failed",
+        name_, success ? Style::Success : Style::Error, false,
         std::chrono::steady_clock::now() - start_);
   }
   finished_ = true;

@@ -1,0 +1,44 @@
+// A guard moved into the returned object is destroyed by the caller, so its
+// destructor does not run while the function returns.
+//@ run-pass
+
+import std.utility;
+import std.vector;
+
+class Guard<lifetime a> {
+public:
+  mut std::vector<int>&<a> owner;
+  Guard(mut std::vector<int>&<a> owner) : owner(owner) {}
+  ~Guard() {
+    this.owner.clear();
+    this.owner.shrink_to_fit();
+  }
+};
+
+class Holder<lifetime a> {
+public:
+  mut Guard<a> guard;
+  Holder(mut Guard<a> guard) : guard(std::move(guard)) {}
+};
+
+std::vector<Guard<a>> inList<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  mut std::vector<Guard<a>> w{};
+  w.push_back(std::move(v));
+  return w;
+}
+
+Holder<a> inObject<lifetime a>(mut std::vector<int>&<a> s) {
+  Guard<a> v = Guard<a>(s);
+  return Holder<a>(std::move(v));
+}
+
+int main() {
+  mut std::vector<int> x{};
+  x.push_back(7);
+  std::vector<Guard<_>> listed = inList(x);
+  mut std::vector<int> y{};
+  y.push_back(8);
+  Holder<_> held = inObject(y);
+  return listed[0u64].owner[0u64] + held.guard.owner[0u64] == 15 ? 0 : 1;
+}

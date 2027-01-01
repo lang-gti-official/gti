@@ -1,0 +1,17 @@
+// #1353: The same with an object that holds both the pointer and the text.
+import std.string;
+struct Slot { mut std::string_view label; Slot(std::string_view label) : label(label) {} };
+struct Surface {
+  mut Slot* slot = nullptr;
+  std::string_view label;
+  Surface(mut Slot* target, std::string_view text) : slot(target), label(text) {}
+};
+void keep(Surface surface) { unsafe { *surface.slot = Slot(surface.label); } }
+int main() {
+  mut Slot slot{"none"};
+  {
+    std::string owner{"text"};
+    keep(Surface(&slot, owner.view()));
+  }
+  return slot.label == "text" ? 0 : 1;
+}

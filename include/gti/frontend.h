@@ -34,7 +34,9 @@
 
 namespace lang {
 
+class RegionSchemeProvider;
 class SemanticVisitor;
+class VerifiedMacroUnit;
 
 enum class FrontendPhase {
   Parsing,
@@ -82,7 +84,37 @@ struct FrontendOptions {
   // A language query only consumes the captured member list and its checked
   // declarations. Its partial result cannot be used to generate code.
   bool memberCompletionQuery = false;
+  // Documentation only: analyse a function body only when a declaration needs
+  // it, such as a constexpr helper. Errors in other bodies are not found, so
+  // the result cannot be cached, checked or used to generate code.
+  bool declarationsOnly = false;
   FrontendPhase stopAfter = FrontendPhase::Mir;
+  // Developer inspection of a program that passed analysis, before its
+  // semantic state is released. No build, check or editor request sets it.
+  // Analysis keeps what lifetime schemes need from checked generic lambdas
+  // only when it is set.
+  std::function<void(SemanticVisitor &, const FrontendResult &)>
+      inspectSemantics;
+  // The same for MIR, with the program's lifetime schemes still available. It
+  // sees MIR that the borrow checker rejected too. A body that a package or an
+  // earlier build defines is lowered from source as well: the RFC 0021 check
+  // does not apply the relations that their records can hold yet.
+  std::function<void(RegionSchemeProvider &, const HirProgram &,
+                     const MirProgram &)>
+      inspectMir;
+  // Private comparison observations for freshly analyzed projected stores.
+  // Missing observations (including reused bodies) are not coverage.
+  bool recordProjectedStores = false;
+  // The analysis is made for `inspectMir` alone. Otherwise its result is also
+  // compiled, and must be what it is without the inspection: the bodies that
+  // only the inspection needs are lowered apart, and no key of a cache that
+  // outlives the process knows about it.
+  bool inspectionOnly = true;
+  // For the same inspection only: an error for which this is true does not end
+  // the analysis and is not in its result, which therefore says nothing about
+  // the program. The errors that the RFC 0021 check replaces hide what it says
+  // about the same program.
+  std::function<bool(const Diagnostic &)> overlook;
   bool toolingOccurrences = true;
   // Set only for an executable root, never inferred from a source filename.
   bool requireEntryPoint = false;
@@ -105,6 +137,9 @@ struct FrontendOptions {
   // Job budget for MIR lowering and verification. Embedders and editors
   // stay serial unless the caller has assigned this invocation a budget.
   unsigned mirLoweringJobs = 1;
+  // Synchronous on extraction only. A consumer can retain the verified
+  // producer independently of the frontend and the invocation's arena.
+  std::function<void(std::shared_ptr<const VerifiedMacroUnit>)> onMacroUnit;
   std::shared_ptr<MirVerificationCache> mirVerificationCache;
   std::shared_ptr<HirExpressionCache> hirExpressions;
   std::shared_ptr<ParsedBodyStore> bodyStore;
@@ -263,6 +298,9 @@ struct FrontendResult {
   bool hirValid = false;
   bool failureMetadataValid = false;
   bool mirValid = false;
+  // Without FrontendOptions::inspectionOnly: why `inspectMir` did not see the
+  // constructors that nothing calls. Empty when it saw them or there are none.
+  std::string inspectionGap;
   // The MIR borrow checker rejected the program. Its diagnostics are
   // source-language (Semantics-phase) errors, so semanticValid is false too;
   // this records that the rejection came from MIR rather than semantics.
@@ -287,6 +325,8 @@ struct FrontendResult {
   // Stable, pointer-free demand graph from the paired complete HIR snapshot.
   // It is evidence for later authentication, not permission to omit checks.
   std::optional<ApplicationDemandGraph> applicationDemands;
+  // The graph was requested but exceeds what a record may hold.
+  bool applicationDemandsTooLarge = false;
   // A partial edit admitted the producer's diagnostic implementations after
   // matching every rechecked body's stable demand closure.
   bool reusedDiagnosticInventory = false;
@@ -432,7 +472,7 @@ private:
            LoweringReuse *reuse) const;
   void
   verifyLowering(const std::filesystem::path &entryPath, FrontendResult &result,
-                 HirLoweringResult &hir, const SemanticModel &model,
+                 HirLoweringResult &hir, SemanticVisitor &semantics,
                  LoweringReuse *reuse,
                  std::unordered_set<const FunctionDecl *> &retrySources) const;
 

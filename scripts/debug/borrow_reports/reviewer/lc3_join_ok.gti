@@ -1,0 +1,24 @@
+// RULE: LC-3
+// EXPECT: accept
+// WHY: #the conditional reassignment that ICEs on main today
+import std.vector;
+import std.string;
+class View<lifetime a> {
+  int&<a> value;
+public:
+  View(int&<a> value) : value(value) {}
+  int get() { return this.value; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+View<a> pick<lifetime a>(int&<a> x, int&<a> y, bool k) {
+  mut View<_> v = View<_>(x);
+  if (k) { v = View<_>(y); }
+  return v;
+}
+int main() { int x = 0; int y = 0; return pick(x, y, true).get(); }

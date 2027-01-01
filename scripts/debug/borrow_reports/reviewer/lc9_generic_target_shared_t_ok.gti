@@ -1,0 +1,27 @@
+// RULE: LC-2/LC-9
+// EXPECT: accept
+// WHY: same with the owner alive
+import std.functional;
+class Ref {
+  int& r;
+public:
+  Ref(int& x) : r(x) {}
+  int get() { return this.r; }
+};
+class Box<T> {
+  mut T item;
+public:
+  Box(T item) : item(item) {}
+  void set(T v) mut { this.item = v; }
+  T get() { return this.item; }
+};
+void put<T>(mut Box<T>& l, T v) { l.set(v); }
+void put_ref(mut Box<Ref>& l, Ref v) { put(l, v); }
+int main() {
+  int o = 0;
+  int x = 7;
+  std::function<void(mut Box<Ref>&, Ref)> g{put_ref};
+  mut Box<Ref> l = Box<Ref>(Ref(o));
+  g(l, Ref(x));
+  return l.get().get() - 7;
+}

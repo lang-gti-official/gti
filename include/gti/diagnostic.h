@@ -94,6 +94,10 @@ struct Diagnostic {
   // The unresolved use and its suggested binding were checked in the same
   // lexical environment. This distinguishes a local edit from import advice.
   bool localNameRepair = false;
+  // A native macro refusal that an error in the same list already explains.
+  // It is a warning only while the analysis runs, so that it moves and leaves
+  // with the list; settleOmittedRefusals then drops it or makes it the error.
+  bool omittedRefusal = false;
 
   friend bool operator==(const Diagnostic &, const Diagnostic &) = default;
 };

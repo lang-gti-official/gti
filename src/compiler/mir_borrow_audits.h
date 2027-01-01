@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace lang {
@@ -98,9 +99,31 @@ auditMirPersistentStorageBorrows(const MirProgram &program);
 [[nodiscard]] std::vector<MirBorrowAuditFinding>
 auditMirTaskConsumption(const MirProgram &program);
 
+// Which types of one program may own a task, each answered once. Almost every
+// type owns none, and finding that out searches everything it is made of. The
+// program must not change while the table is used, and one verification or
+// audit holds a table on one thread. Under GTI_COMPILER_VALIDATION every
+// repeated answer is derived again and compared.
+class MirTaskOwners final {
+public:
+  explicit MirTaskOwners(const MirProgram &program) : program_(&program) {}
+  [[nodiscard]] bool operator()(const SemanticType &type);
+
+private:
+  struct TypeHash {
+    std::size_t operator()(const SemanticType &type) const;
+  };
+  const MirProgram *program_;
+  std::unordered_map<SemanticType, bool, TypeHash> answers_;
+};
+
 [[nodiscard]] std::optional<MirBorrowAuditFinding>
 firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,
                      MirBodyAddress address);
+// The same audit for one of many bodies of the program `owners` answers for.
+[[nodiscard]] std::optional<MirBorrowAuditFinding>
+firstMirLiveTaskDrop(const MirProgram &program, const MirBody &body,
+                     MirBodyAddress address, MirTaskOwners &owners);
 
 // Values held across a suspension (draft RFC 0015, question 17): at each
 // `Suspend` of frontend MIR, every value that may still be owned there and

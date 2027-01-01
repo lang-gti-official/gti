@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
+#include <mutex>
 
 namespace lang::driver::compiled_module {
 std::string hash(std::string_view bytes) {
@@ -223,6 +224,11 @@ std::string encodePackage(const PackageArchive &archive) {
     field(bytes, retention);
   }
   field(bytes, "");
+  for (const auto &[symbol, relations] : archive.relations) {
+    field(bytes, symbol);
+    field(bytes, encodeRegionRelations(relations));
+  }
+  field(bytes, "");
   for (const auto &[function, effects] : archive.storage) {
     field(bytes, function);
     for (const auto &[root, write] : effects) {
@@ -292,7 +298,11 @@ std::string encodePackage(const PackageArchive &archive) {
 PackageArchive readPackage(const LibraryBundle &bundle) {
   auto bytes = std::string_view(bundle.interfaceMetadata);
   constexpr std::string_view legacyMagic = "gti.package-code.2\n";
-  const bool retentions = bytes.starts_with(packageMagic);
+  const bool current = bytes.starts_with(packageMagic);
+  const bool relations = current || bytes.starts_with(relationPackageMagic);
+  const bool retentions = relations ||
+                          bytes.starts_with(namedStoresPackageMagic) ||
+                          bytes.starts_with(retentionPackageMagic);
   const bool effects = retentions || bytes.starts_with(effectPackageMagic);
   const bool records = effects || bytes.starts_with(entryPackageMagic);
   const bool indexed = records || bytes.starts_with(indexedPackageMagic);
@@ -412,6 +422,18 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
           !result.retentions.emplace(std::move(name), std::move(retention))
                .second)
         throw std::invalid_argument("invalid checked package retention");
+    }
+  }
+  if (relations) {
+    for (;;) {
+      std::string name(takeField(bytes, 128));
+      if (name.empty())
+        break;
+      auto row = decodeRegionRelations(takeField(bytes, 64U * 1024U));
+      if (result.nativeClosure.empty() ||
+          result.relations.size() >= packageSymbolLimit ||
+          !result.relations.emplace(std::move(name), std::move(row)).second)
+        throw std::invalid_argument("invalid checked package relations");
     }
   }
   if (effects) {
@@ -589,10 +611,16 @@ PackageArchive readPackage(const LibraryBundle &bundle) {
   for (const auto &[name, retention] : result.retentions)
     if (!result.symbols.contains(name))
       throw std::invalid_argument("unbound checked package retention");
-  // An older archive does not say what its functions keep.
-  if (!retentions) {
+  for (const auto &[name, row] : result.relations)
+    if (!result.symbols.contains(name))
+      throw std::invalid_argument("unbound checked package relations");
+  // An older archive does not say what its functions keep, whether they name
+  // every store, or what they require of their callers.
+  if (!current) {
     result.nativeClosure.clear();
     result.storage.clear();
+    result.retentions.clear();
+    result.relations.clear();
   }
   if (result.sources.empty())
     throw std::invalid_argument("empty compiled package source inventory");
@@ -716,6 +744,43 @@ const SourceOwnerDescriptor &packageOwner(const SourceGraph &graph,
     throw std::invalid_argument(
         "a package library requires a registered module root");
   return *owner;
+}
+
+// A package frontend can finish before an application frontend even
+// starts. Both belong to the same compiler command. Keep only the
+// source producer's sealed bytes here. This table is never serialized,
+// populated by a dependency archive or shared with the language server.
+void PackageStagedPrograms::bindProducers(MirVerificationCache &cache,
+                                          bool source) {
+  class Live final : public StagedMacroStore {
+    mutable std::mutex mutex;
+    mutable std::map<std::string, std::string, std::less<>> rows;
+    mutable std::size_t bytes = 0;
+
+  public:
+    std::optional<std::string> read(std::string_view key) const override {
+      const std::scoped_lock lock(mutex);
+      auto it = rows.find(key);
+      if (it == rows.end())
+        return {};
+      return it->second;
+    }
+    void write(std::string_view key, std::string_view value) const override {
+      constexpr std::size_t budget = 256U << 20;
+      const std::scoped_lock lock(mutex);
+      if (value.empty() || value.size() > budget - bytes)
+        return;
+      if (rows.try_emplace(std::string(key), value).second)
+        bytes += value.size();
+    }
+  };
+  static auto live = std::make_shared<Live>();
+  cache.commandProducers = live;
+  cache.sourcePackage = source;
+}
+void PackageStagedPrograms::unbindProducers(MirVerificationCache &cache) {
+  cache.commandProducers.reset();
+  cache.sourcePackage = false;
 }
 
 PackageStagedPrograms::PackageStagedPrograms(

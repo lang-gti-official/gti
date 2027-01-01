@@ -7,6 +7,24 @@ stderr: src/main.gti:6:
 stderr: GTI-S2017
 $ cp element.gti src/main.gti
 $ gti build
+$ gti run
+$ cp element_clear.gti src/main.gti
+$ gti build
 ? 65
-stderr: src/main.gti:7:
-stderr: GTI-S2045
+stderr: src/main.gti:8:
+stderr: GTI-S2017
+$ cp element_reallocate.gti src/main.gti
+$ gti build
+? 65
+stderr: src/main.gti:8:
+stderr: GTI-S2017
+$ cp element_move.gti src/main.gti
+$ gti build
+? 65
+stderr: src/main.gti:9:
+stderr: GTI-S2017
+$ cp element_escape.gti src/main.gti
+$ gti build
+? 65
+stderr: src/main.gti:6:
+stderr: GTI-S2017

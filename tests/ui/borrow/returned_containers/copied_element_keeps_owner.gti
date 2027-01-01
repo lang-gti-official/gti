@@ -1,0 +1,22 @@
+// An element copied out of a returned temporary vector keeps that vector's supplier borrowed.
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+std::vector<Plain> plains(int& x) {
+  mut std::vector<Plain> items{};
+  items.push_back(Plain(x));
+  return items;
+}
+
+int main() {
+  mut int n = 41;
+  Plain copied = plains(n)[0u64];
+  n = 1;  //~ ERROR GTI-S2017
+  return copied.get() - 41;
+}

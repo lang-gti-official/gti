@@ -1,0 +1,46 @@
+// The text read back may not outlive its owner, nor the object that holds it.
+import std.memory;
+import std.string;
+
+struct Slot {
+  mut std::string_view label = "none";
+  Slot(std::string_view text) : label(text) {}
+};
+
+class Buffer {
+  mut std::uninitialized<Slot> storage{};
+
+public:
+  Buffer() = default;
+  void put(std::string_view text) mut {
+    unsafe { std::construct_owned_at(this.storage.data(), this, text); }
+  }
+  std::string_view get() { unsafe { return this.storage.data()->label; } }
+};
+
+struct Writer {
+  mut int count = 0;
+  Writer(mut Buffer& buffer, std::string_view text) { buffer.put(text); }
+};
+
+int owner() {
+  mut Buffer buffer{};
+  {
+    std::string title{"text"};
+    Writer writer{buffer, title.view()};
+  }
+  return int(buffer.get().size());  //~ ERROR GTI-S2017
+}
+
+int view() {
+  mut std::string_view text = "none";
+  {
+    std::string title{"text"};
+    mut Buffer buffer{};
+    Writer writer{buffer, title.view()};
+    text = buffer.get();
+  }
+  return int(text.size());  //~ ERROR GTI-S2017
+}
+
+int main() { return owner() + view(); }

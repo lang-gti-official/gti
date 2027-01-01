@@ -9,7 +9,7 @@ export namespace meter {
     mut Counters state{};
 
     int bump_right() {
-        state.right = 2;
+        state.right += 1;
         return state.right;
     }
 }

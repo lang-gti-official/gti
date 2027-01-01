@@ -1,0 +1,59 @@
+// An edit keeps the previous build's static storage. A change of what the
+// storage holds, how large it is or how it is initialized needs a whole build.
+env GTI_EDIT_COMPARE=1
+$ gti run
+? 0
+stdout: counter 11 seeded 2 table 3 fixed 5
+stdout: grown 5 after 100200 label old local 71
+stdout: meter 41 node 8 plain 2
+// An edit that leaves every static alone stays small.
+$ python3 edit.py "return value + 1; }@@@@int main" "int more = 1; return value + 1 + more; }@@@@int main"
+$ gti run --verbose
+? 0
+stdout: counter 11 seeded 2 table 3 fixed 5
+stdout: meter 41 node 8 plain 3
+stderr: compiled only 1 edited function
+stderr: gti edit compare:
+// So does one of a function that has a static.
+$ python3 edit.py "count += 1;" "count += 2;"
+$ gti run --verbose
+? 0
+stdout: counter 12
+stderr: compiled only 2 edited functions
+stderr: gti edit compare:
+// An initial value.
+$ python3 edit.py "count = 10;" "count = 50;"
+$ gti run --verbose
+? 0
+stdout: counter 52
+stderr: compiled every function, because the type or contents of static storage changed
+// One that comes from a constexpr function.
+$ python3 edit.py "seed() { return 1; }" "seed() { return 7; }"
+$ gti run --verbose
+? 0
+stdout: seeded 8
+stderr: compiled every function, because the type or contents of static storage changed
+// A constant table.
+$ python3 edit.py "{1, 2, 3}" "{7, 8, 9}"
+$ gti run --verbose
+? 0
+stdout: table 9
+stderr: compiled every function, because the type or contents of static storage changed
+// A static that is not mutable.
+$ python3 edit.py "limit = 5;" "limit = 6;"
+$ gti run --verbose
+? 0
+stdout: fixed 6
+stderr: compiled every function, because the type or contents of static storage changed
+// Two values trade places.
+$ python3 edit.py "first = 100;@@  static mut int second = 200;" "first = 200;@@  static mut int second = 100;"
+$ gti run --verbose
+? 0
+stdout: after 200100
+stderr: compiled every function, because the type or contents of static storage changed
+// Text.
+$ python3 edit.py "old" "newer"
+$ gti run --verbose
+? 0
+stdout: label newer
+stderr: compiled every function, because the type or contents of static storage changed

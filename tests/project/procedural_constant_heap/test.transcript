@@ -1,0 +1,3 @@
+// A native macro's first use of a constant allocates it against the
+// evaluator's heap limit, as the interpreter's does.
+$ python3 run.py "$GTI"

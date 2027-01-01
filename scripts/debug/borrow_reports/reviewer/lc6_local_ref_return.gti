@@ -1,0 +1,6 @@
+// RULE: LC-6
+// EXPECT: reject
+// PAIR: lc6_param_ref_return_ok
+// WHY: 
+int& f(int& x) { int local = 1; return local; }
+int main() { return 0; }

@@ -2,6 +2,7 @@
 #include "gti/driver/manifest.h"
 #include "gti/driver/process.h"
 #include "gti/driver/registry.h"
+#include "gti/driver/registry_shelf.h"
 #include "gti/driver/workspace.h"
 #include "manifest_source.h"
 #include "package_license.h"
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <iterator>
 #include <sstream>
+#include <system_error>
 
 namespace lang::driver {
 namespace {
@@ -51,6 +53,11 @@ void fail(RegistryCommandResult &result, const std::filesystem::path &path,
                                    {path.string(), 0, 1, 1}, error.what());
   if (!error.hint.empty()) {
     diagnostic.hints.push_back(error.hint);
+  } else if (error.code == "GTI-B1713" &&
+             std::string_view(error.what()).find("Shelf") !=
+                 std::string_view::npos) {
+    diagnostic.hints.push_back("Use gti login or GTI_SHELF_TOKEN and check "
+                               "your Shelf publisher permissions.");
   } else if (error.code == "GTI-B1713") {
     diagnostic.hints.push_back(
         "Use `gti registry login <registry>` on macOS or set the configured "
@@ -200,6 +207,14 @@ void publishManifest(const std::filesystem::path &path, std::string_view text) {
                         "Cannot publish the build-script approval.");
 }
 
+struct PublicationIssue {
+  std::string field;
+  std::string message;
+  std::string hint{};
+  std::optional<SourceSpan> declaration{};
+  std::string code = "GTI-B1710";
+};
+
 std::vector<PackageArchiveEntry>
 trackedFiles(const std::filesystem::path &root) {
   const auto process = invokeProcess(
@@ -232,6 +247,13 @@ trackedFiles(const std::filesystem::path &root) {
     }
     const auto name = record.substr(tab + 1);
     const auto path = root / name;
+    if (portableProjectNameKey(name) == "gti.lock")
+      throw PublicationIssue{
+          "",
+          "The Git-tracked lockfile cannot be included in a package archive.",
+          "Publish from a clean staging copy with gti.lock excluded from the "
+          "Git index.",
+          SourceSpan{path.string(), 0, 1, 1}, "GTI-B1718"};
     // Reject symlink parents as well as symlink leaf files.
     auto parent = path;
     while (parent != root && parent != parent.parent_path()) {
@@ -262,7 +284,8 @@ RegistryCommandResult
 addRegistryDependency(const std::filesystem::path &start,
                       std::string_view package, std::string_view requirement,
                       std::string_view registry,
-                      const ReviewBuildScripts &reviewBuildScripts) {
+                      const ReviewBuildScripts &reviewBuildScripts,
+                      std::string_view requestedAlias) {
   RegistryCommandResult result;
   auto discovery = discoverProjectManifest(start);
   if (!discovery.succeeded()) {
@@ -271,7 +294,8 @@ addRegistryDependency(const std::filesystem::path &start,
   }
   const auto path = *discovery.path;
   try {
-    if (!validRegistryName(package) || !validRegistryName(registry) ||
+    if (!validRegistryPackage(registry, package) ||
+        !validRegistryName(registry) ||
         (!requirement.empty() &&
          !PackageVersionRequirement::parse(requirement) &&
          !validRegistryTag(requirement))) {
@@ -286,7 +310,11 @@ addRegistryDependency(const std::filesystem::path &start,
       result.diagnostics = std::move(loaded.diagnostics);
       return result;
     }
-    std::string alias(package);
+    std::string alias(requestedAlias.empty()
+                          ? package.substr(package.find('/') + 1)
+                          : requestedAlias);
+    if (!validRegistryName(alias))
+      throw RegistryError("GTI-B1710", "Invalid dependency alias.");
     std::replace(alias.begin(), alias.end(), '-', '_');
     if (alias == "std") {
       throw RegistryError("GTI-B1710",
@@ -300,7 +328,8 @@ addRegistryDependency(const std::filesystem::path &start,
     auto existing = std::find_if(
         dependencies.begin(), dependencies.end(),
         [&](const auto &dependency) { return dependency.alias == alias; });
-    if (reviewBuildScripts && existing == dependencies.end()) {
+    if (reviewBuildScripts && requestedAlias.empty() &&
+        existing == dependencies.end()) {
       existing =
           std::find_if(dependencies.begin(), dependencies.end(), matchesSource);
       if (existing != dependencies.end() &&
@@ -601,10 +630,158 @@ RegistryCommandResult registryTagCommand(std::string_view registry,
   return result;
 }
 
+namespace {
+void reportPublicationIssue(RegistryCommandResult &result,
+                            const std::filesystem::path &path,
+                            const PublicationIssue &issue) {
+  SourceSpan span{path.string(), 0, 1, 1};
+  if (issue.declaration)
+    span = *issue.declaration;
+  else if (const auto *source = result.sources.find(span.source)) {
+    // Use the already loaded snapshot. Missing keys belong to the package
+    // header, even when the manifest starts with an approval table.
+    auto parsed = toml::parse(*source);
+    if (parsed)
+      if (const auto *table = parsed.table()["package"].as_table()) {
+        const auto *field = table->get(issue.field);
+        auto region = field ? field->source() : table->source();
+        span.start = offset(*source, region.begin);
+        span.end = field ? offset(*source, region.end) : span.start + 1;
+        span.line = static_cast<int>(region.begin.line);
+      }
+  }
+  auto diagnostic =
+      makeDiagnostic(issue.code, DiagnosticPhase::Driver, span, issue.message);
+  if (!issue.hint.empty())
+    diagnostic.hints.push_back(issue.hint);
+  result.diagnostics.push_back(std::move(diagnostic));
+}
+
+void checkPackageName(std::string_view registry, const std::string &name) {
+  if (validRegistryName(name) && (registry != "shelf" || name.size() <= 63))
+    return;
+  auto lower = name;
+  for (char &c : lower)
+    if (c >= 'A' && c <= 'Z')
+      c = char(c - 'A' + 'a');
+  const auto limit = registry == "shelf" ? 63U : 64U;
+  throw PublicationIssue{
+      "name",
+      std::string(registry == "shelf" ? "Shelf" : "Registry") +
+          " package names must be lowercase and at most " +
+          std::to_string(limit) + " characters. Found '" + name + "'.",
+      lower.size() <= limit && validRegistryName(lower)
+          ? "Use '" + lower + "' as the [package] name."
+          : ""};
+}
+struct PreparedPackage {
+  RegistryPackageMetadata metadata;
+  std::string archive;
+  std::string metadataText;
+  std::size_t files;
+};
+PreparedPackage preparePackage(const ProjectManifest &manifest,
+                               std::string_view registry,
+                               std::string_view publicName) {
+  const auto name =
+      publicName.empty() ? manifest.package().name : std::string(publicName);
+  if (publicName.empty())
+    checkPackageName(registry, name);
+  if (!validRegistryPackage(registry, name) || !validRegistryName(registry) ||
+      !parsePackageVersion(manifest.package().version) ||
+      manifest.workspace()) {
+    throw RegistryError(
+        "GTI-B1710",
+        "Publish one package with a portable lowercase registry name and a "
+        "complete SemVer version (not a workspace root).");
+  }
+  const auto &package = manifest.package();
+  if (!package.description ||
+      !detail::nonblankPackageText(*package.description)) {
+    throw PublicationIssue{
+        "description",
+        "Publishing requires a non-empty [package] description."};
+  }
+  if (!package.license && !package.licenseFile) {
+    throw PublicationIssue{"license",
+                           "Publishing requires [package] license (an SPDX "
+                           "expression) or license-file."};
+  }
+  if (package.licenseFile &&
+      !detail::validPackageLicenseFile(*package.licenseFile)) {
+    throw PublicationIssue{
+        "license-file", "Package license-file must be a relative file path "
+                        "inside the package, without '.' or '..' components."};
+  }
+  if (package.license && !detail::PackageLicenseParser(
+                              *package.license, package.licenseFile.has_value())
+                              .valid()) {
+    throw PublicationIssue{"license",
+                           "Package license must be a valid SPDX expression "
+                           "using SPDX License List 3.29.0 identifiers; custom "
+                           "LicenseRef identifiers also require license-file."};
+  }
+  RegistryPackageMetadata metadata{.key = {std::string(registry), name},
+                                   .name = manifest.package().name,
+                                   .version = manifest.package().version,
+                                   .description = package.description,
+                                   .license = package.license,
+                                   .licenseFile = package.licenseFile};
+  if (!manifest.buildDependencies().empty() && package.buildScript &&
+      !package.buildScript->source)
+    throw PublicationIssue{"",
+                           "Only a GTI build program (source) can import "
+                           "[build-dependencies], not a command.",
+                           {},
+                           manifest.buildDependencies().front().declaration};
+  for (bool build : {false, true})
+    for (const auto &dep :
+         build ? manifest.buildDependencies() : manifest.dependencies()) {
+      if (!dep.registry)
+        throw PublicationIssue{
+            "",
+            "Published packages require registry-only dependencies; replace "
+            "path/Git sources with registry requirements first.",
+            {},
+            dep.declaration};
+      if (metadata.dependencies.size() >= 256)
+        throw PublicationIssue{"",
+                               "Published packages support at most 256 "
+                               "ordinary and build dependencies combined.",
+                               {},
+                               dep.declaration};
+      metadata.dependencies.push_back(
+          {dep.alias,
+           {dep.registry->registry, dep.registry->package},
+           dep.registry->requirement,
+           build});
+    }
+  auto entries = trackedFiles(manifest.packageRoot());
+  if (package.licenseFile &&
+      std::none_of(entries.begin(), entries.end(), [&](const auto &entry) {
+        return entry.path == *package.licenseFile &&
+               detail::nonblankPackageText(entry.contents);
+      })) {
+    throw PublicationIssue{"license-file",
+                           "Package license-file must name a non-empty "
+                           "Git-tracked regular file included in the archive."};
+  }
+  const auto count = entries.size();
+  auto archive = encodePackageArchive(std::move(entries));
+  detail::validateRegistryArchive(archive, metadata);
+  metadata.checksum = packageChecksum(archive);
+  const auto text = renderRegistryMetadata(metadata);
+  (void)parseRegistryMetadata(text, metadata.key, metadata.version);
+  return {std::move(metadata), std::move(archive), text, count};
+}
+} // namespace
+
 RegistryCommandResult
 publishRegistryPackage(const std::filesystem::path &start,
                        std::string_view registry, std::string_view publicName,
-                       bool dryRun, const std::vector<std::string> &tags) {
+                       bool dryRun, const std::vector<std::string> &tags,
+                       std::string_view publisher, bool publicVisibility,
+                       const std::function<bool(std::string_view)> &confirm) {
   RegistryCommandResult result;
   auto discovery = discoverProjectManifest(start);
   if (!discovery.succeeded()) {
@@ -625,93 +802,62 @@ publishRegistryPackage(const std::filesystem::path &start,
       result.diagnostics = std::move(loaded.diagnostics);
       return result;
     }
-    const auto &manifest = *loaded.manifest;
-    const auto name =
-        publicName.empty() ? manifest.package().name : std::string(publicName);
-    if (!validRegistryName(name) || !validRegistryName(registry) ||
-        !parsePackageVersion(manifest.package().version) ||
-        manifest.workspace()) {
-      throw RegistryError(
-          "GTI-B1710",
-          "Publish one package with a portable lowercase registry name and a "
-          "complete SemVer version (not a workspace root).");
-    }
-    const auto &package = manifest.package();
-    if (!package.description ||
-        !detail::nonblankPackageText(*package.description)) {
-      throw RegistryError(
-          "GTI-B1710",
-          "Publishing requires a non-empty [package] description.");
-    }
-    if (!package.license && !package.licenseFile) {
-      throw RegistryError("GTI-B1710",
-                          "Publishing requires [package] license (an SPDX "
-                          "expression) or license-file.");
-    }
-    if (package.licenseFile &&
-        !detail::validPackageLicenseFile(*package.licenseFile)) {
-      throw RegistryError(
-          "GTI-B1710", "Package license-file must be a relative file path "
-                       "inside the package, without '.' or '..' components.");
-    }
-    if (package.license &&
-        !detail::PackageLicenseParser(*package.license,
-                                      package.licenseFile.has_value())
-             .valid()) {
-      throw RegistryError("GTI-B1710",
-                          "Package license must be a valid SPDX expression "
-                          "using SPDX License List 3.29.0 identifiers; custom "
-                          "LicenseRef identifiers also require license-file.");
-    }
-    RegistryPackageMetadata metadata{.key = {std::string(registry), name},
-                                     .name = manifest.package().name,
-                                     .version = manifest.package().version,
-                                     .description = package.description,
-                                     .license = package.license,
-                                     .licenseFile = package.licenseFile};
-    if (!manifest.buildDependencies().empty()) {
-      // Registry metadata records only ordinary dependencies, so a consumer
-      // could not resolve the program's imports.
-      throw RegistryError(
-          "GTI-B1710",
-          "Published packages cannot declare [build-dependencies] yet; keep "
-          "build-time code generation in the consuming project.");
-    }
-    for (const auto &dep : manifest.dependencies()) {
-      if (!dep.registry) {
-        throw RegistryError(
-            "GTI-B1710",
-            "Published packages require registry-only dependencies; replace "
-            "path/Git sources with registry requirements first.");
+    std::string qualified(publicName);
+    if (registry == "shelf") {
+      if (!tags.empty())
+        throw RegistryError("GTI-B1710", "Shelf does not yet support tags.");
+      checkPackageName(registry, loaded.manifest->package().name);
+      if (!publisher.empty()) {
+        if (!qualified.empty() || !validRegistryName(publisher) ||
+            publisher.size() > 63)
+          throw RegistryError("GTI-B1710",
+                              "Use one lowercase publisher slug of at most 63 "
+                              "characters with --publisher, without --name.");
+        qualified =
+            std::string(publisher) + "/" + loaded.manifest->package().name;
       }
-      metadata.dependencies.push_back(
-          {dep.alias,
-           {dep.registry->registry, dep.registry->package},
-           dep.registry->requirement});
+      if (!validRegistryPackage(registry, qualified) ||
+          qualified.substr(qualified.find('/') + 1) !=
+              loaded.manifest->package().name)
+        throw RegistryError("GTI-B1710",
+                            "Specify --publisher <organization> or --name "
+                            "<organization>/<manifest-name> for Shelf.");
     }
-    const auto entries = trackedFiles(manifest.packageRoot());
-    if (package.licenseFile &&
-        std::none_of(entries.begin(), entries.end(), [&](const auto &entry) {
-          return entry.path == *package.licenseFile &&
-                 detail::nonblankPackageText(entry.contents);
-        })) {
-      throw RegistryError("GTI-B1710",
-                          "Package license-file must name a non-empty "
-                          "Git-tracked regular file included in the archive.");
+    auto prepared = preparePackage(*loaded.manifest, registry, qualified);
+    const auto &metadata = prepared.metadata;
+    const auto &archive = prepared.archive;
+    const auto &text = prepared.metadataText;
+    const auto &name = metadata.key.package;
+    const auto files = prepared.files;
+    std::string preview;
+    if (registry == "shelf") {
+      preview = "Shelf " + name + "@" + metadata.version +
+                (publicVisibility ? " (public)" : " (private)") + ", " +
+                std::to_string(archive.size()) + " bytes, " +
+                metadata.checksum + "\n";
+      for (const auto &entry : decodePackageArchive(archive)) {
+        preview += "  ";
+        for (unsigned char c : entry.path)
+          preview += c < 32 || c == 127 ? '?' : static_cast<char>(c);
+        preview += "\n";
+      }
+      if (!dryRun && (!confirm || !confirm(preview)))
+        throw RegistryError("GTI-B1710",
+                            "Publication cancelled. Nothing uploaded.");
     }
-    const auto archive = encodePackageArchive(entries);
-    detail::validateRegistryArchive(archive, metadata);
-    metadata.checksum = packageChecksum(archive);
-    const auto text = renderRegistryMetadata(metadata);
-    (void)parseRegistryMetadata(text, metadata.key, metadata.version);
     if (dryRun) {
-      result.summary = "Validated " + name + "@" + metadata.version + " (" +
-                       std::to_string(entries.size()) + " tracked files, " +
+      result.summary = preview + "Validated " + name + "@" + metadata.version +
+                       " (" + std::to_string(files) + " tracked files, " +
                        std::to_string(archive.size()) + " archive bytes, " +
                        metadata.checksum + "); nothing uploaded.";
     } else {
       auto registries = configuredRegistries();
-      registries->get(registry).publish(name, metadata.version, archive, text);
+      auto &backend = registries->get(registry);
+      if (registry == "shelf")
+        publishShelf(backend, name, metadata.version, archive, text,
+                     publicVisibility);
+      else
+        backend.publish(name, metadata.version, archive, text);
       result.summary = "Published " + name + "@" + metadata.version + " to " +
                        std::string(registry) + " (" + metadata.checksum + ").";
       for (const auto &tag : tags) {
@@ -729,12 +875,215 @@ publishRegistryPackage(const std::filesystem::path &start,
         }
       }
     }
+  } catch (const PublicationIssue &issue) {
+    reportPublicationIssue(result, path, issue);
   } catch (const RegistryError &error) {
     fail(result, path, error);
   } catch (const std::filesystem::filesystem_error &) {
     fail(result, path,
          RegistryError("GTI-B1722",
                        "Cannot safely read the package inventory."));
+  }
+  return result;
+}
+
+RegistryCommandResult packageLocal(const std::filesystem::path &start,
+                                   const std::filesystem::path &output) {
+  RegistryCommandResult result;
+  auto discovery = discoverProjectManifest(start);
+  if (!discovery.succeeded()) {
+    result.diagnostics = std::move(discovery.diagnostics);
+    return result;
+  }
+  const auto manifestPath = *discovery.path;
+  try {
+    auto loaded = loadProjectManifest(manifestPath);
+    result.sources = loaded.sources;
+    if (!loaded.succeeded()) {
+      result.diagnostics = std::move(loaded.diagnostics);
+      return result;
+    }
+    const auto &manifest = *loaded.manifest;
+    auto prepared = preparePackage(manifest, "official", {});
+    const auto &bytes = prepared.archive;
+    const auto &checksum = prepared.metadata.checksum;
+    const auto destination =
+        output.empty() ? manifest.packageRoot() / "build" /
+                             (manifest.package().name + "-" +
+                              manifest.package().version + ".gtipkg")
+                       : (output.is_absolute() ? output : start / output);
+    std::error_code error;
+    const auto status = std::filesystem::symlink_status(destination, error);
+    if (error && error != std::errc::no_such_file_or_directory)
+      throw RegistryError("GTI-B1722", "Cannot inspect package output path.");
+    if (std::filesystem::exists(status))
+      throw RegistryError("GTI-B1722",
+                          "Package output already exists; choose a new path.");
+    if (output.empty()) {
+      const auto build = destination.parent_path();
+      error.clear();
+      const auto buildStatus = std::filesystem::symlink_status(build, error);
+      if (error && error != std::errc::no_such_file_or_directory)
+        throw RegistryError("GTI-B1722",
+                            "Cannot inspect package build directory.");
+      if (std::filesystem::is_symlink(buildStatus) ||
+          (std::filesystem::exists(buildStatus) &&
+           !std::filesystem::is_directory(buildStatus)))
+        throw RegistryError(
+            "GTI-B1722",
+            "Package build directory is not an ordinary directory.");
+      error.clear();
+      if (!std::filesystem::exists(buildStatus) &&
+          !std::filesystem::create_directory(build, error))
+        throw RegistryError("GTI-B1722",
+                            "Cannot create package build directory.");
+      if (error)
+        throw RegistryError("GTI-B1722",
+                            "Cannot create package build directory.");
+    }
+    const auto staged = stagedArtifactPath(destination);
+    TemporaryArtifact cleanup(staged, true);
+    write(staged, bytes);
+    // A hard link publishes without replacing an output that appeared late.
+    error.clear();
+    std::filesystem::create_hard_link(staged, destination, error);
+    if (error)
+      throw RegistryError(
+          "GTI-B1722",
+          "Cannot publish package archive without replacing an existing path.");
+    result.summary = "Packaged " + manifest.package().name + "@" +
+                     manifest.package().version + " to " +
+                     destination.string() + " (" + checksum + ").";
+  } catch (const PublicationIssue &issue) {
+    reportPublicationIssue(result, manifestPath, issue);
+  } catch (const RegistryError &error) {
+    fail(result, manifestPath, error);
+  } catch (const std::filesystem::filesystem_error &) {
+    fail(result, manifestPath,
+         RegistryError("GTI-B1722", "Cannot safely write package archive."));
+  }
+  return result;
+}
+
+RegistryCommandResult inspectLocalPackage(const std::filesystem::path &archive,
+                                          bool verify) {
+  RegistryCommandResult result;
+  try {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(
+            std::filesystem::symlink_status(archive, error)) ||
+        error)
+      throw RegistryError("GTI-B1718",
+                          "Cannot read a regular package archive safely.");
+    const auto size = std::filesystem::file_size(archive, error);
+    if (error || size > 256U * 1024U * 1024U)
+      throw RegistryError("GTI-B1718", "Invalid package archive size.");
+    std::ifstream input(archive, std::ios::binary);
+    if (!input)
+      throw RegistryError("GTI-B1718", "Cannot open package archive.");
+    std::string bytes(size, '\0');
+    if (!input.read(bytes.data(), static_cast<std::streamsize>(size)) ||
+        input.peek() != std::char_traits<char>::eof() || input.bad())
+      throw RegistryError("GTI-B1718",
+                          "Cannot finish reading package archive.");
+    const auto entries = decodePackageArchive(bytes);
+    const auto manifest =
+        std::find_if(entries.begin(), entries.end(), [](const auto &entry) {
+          return entry.path == "gti.toml";
+        });
+    const auto checksum = packageChecksum(bytes);
+    if (!verify) {
+      std::string identity = "unknown";
+      auto parsed = toml::parse(manifest->contents);
+      if (parsed) {
+        if (const auto *package = parsed.table()["package"].as_table()) {
+          const auto name = (*package)["name"].value<std::string>();
+          const auto version = (*package)["version"].value<std::string>();
+          if (name && version && validRegistryName(*name) &&
+              parsePackageVersion(*version))
+            identity = *name + "@" + *version;
+        }
+      }
+      result.summary =
+          "Package archive: " + archive.string() + "\n" +
+          "Identity: " + identity + "\n" + "Format: " +
+          std::string(bytes.starts_with("GTIPKG2\n") ? "GTIPKG2" : "GTIPKG1") +
+          "\nFiles: " + std::to_string(entries.size()) +
+          "\nBytes: " + std::to_string(bytes.size()) +
+          "\nChecksum: " + checksum;
+      for (const auto &entry : entries)
+        result.summary +=
+            "\n" + entry.path + (entry.executable ? " (executable)" : "");
+      return result;
+    }
+    const auto root = temporaryArtifactPath("package-verify", ".dir");
+    if (!std::filesystem::create_directory(root, error) || error)
+      throw RegistryError("GTI-B1722",
+                          "Cannot create temporary verification directory.");
+    struct Cleanup {
+      std::filesystem::path path;
+      ~Cleanup() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+      }
+    } cleanup{root};
+    for (const auto &entry : entries) {
+      const auto target = root / entry.path;
+      std::filesystem::create_directories(target.parent_path(), error);
+      if (error)
+        throw RegistryError("GTI-B1722",
+                            "Cannot extract package for verification.");
+      write(target, entry.contents);
+    }
+    auto loaded = loadProjectManifest(root / manifest->path);
+    if (!loaded.succeeded())
+      throw RegistryError("GTI-B1714",
+                          "Archive manifest is invalid after relocation.");
+    const auto &project = *loaded.manifest;
+    const bool currentFormat = bytes.starts_with("GTIPKG2\n");
+    if (project.workspace() || !validRegistryName(project.package().name) ||
+        !parsePackageVersion(project.package().version) ||
+        (currentFormat &&
+         (!project.package().description ||
+          !detail::nonblankPackageText(*project.package().description) ||
+          (!project.package().license && !project.package().licenseFile))) ||
+        (project.package().licenseFile &&
+         !detail::validPackageLicenseFile(*project.package().licenseFile)) ||
+        (project.package().license &&
+         !detail::PackageLicenseParser(
+              *project.package().license,
+              project.package().licenseFile.has_value())
+              .valid()))
+      throw RegistryError("GTI-B1714",
+                          "Archive manifest is not a publishable package.");
+    RegistryPackageMetadata metadata{
+        .key = {"official", project.package().name},
+        .name = project.package().name,
+        .version = project.package().version,
+        .description = project.package().description,
+        .license = project.package().license,
+        .licenseFile = project.package().licenseFile};
+    for (bool build : {false, true})
+      for (const auto &dep :
+           build ? project.buildDependencies() : project.dependencies()) {
+        if (!dep.registry)
+          throw RegistryError("GTI-B1714",
+                              "Archive contains a non-registry dependency.");
+        metadata.dependencies.push_back(
+            {dep.alias,
+             {dep.registry->registry, dep.registry->package},
+             dep.registry->requirement,
+             build});
+      }
+    detail::validateRegistryManifest(root, metadata);
+    result.summary =
+        "Verified " + project.package().name + "@" + project.package().version +
+        " (" + std::to_string(entries.size()) + " files, " + checksum + ").";
+  } catch (const RegistryError &error) {
+    fail(result, archive, error);
+  } catch (const std::filesystem::filesystem_error &) {
+    fail(result, archive,
+         RegistryError("GTI-B1722", "Cannot safely inspect package archive."));
   }
   return result;
 }

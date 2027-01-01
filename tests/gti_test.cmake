@@ -7,7 +7,8 @@ add_executable(gti-test
   "${PROJECT_SOURCE_DIR}/tests/runner/snapshot.cpp"
   "${PROJECT_SOURCE_DIR}/tests/runner/lsp.cpp"
   "${PROJECT_SOURCE_DIR}/tests/runner/project.cpp"
-  "${PROJECT_SOURCE_DIR}/tests/runner/test_file.cpp")
+  "${PROJECT_SOURCE_DIR}/tests/runner/test_file.cpp"
+  "${PROJECT_SOURCE_DIR}/tests/unit/region_choice.cpp")
 target_link_libraries(gti-test PRIVATE gti_driver)
 # Workers end with _exit; under source coverage they write their profile
 # first, so in-process cases count (docs/architecture/verification.md).
@@ -201,7 +202,22 @@ target_link_libraries(gti_unit_tests PRIVATE
 set_source_files_properties(
   "${PROJECT_SOURCE_DIR}/tests/unit/runtime_embedding_tests.cpp"
   PROPERTIES COMPILE_OPTIONS "-UNDEBUG")
-add_test(NAME gti_unit_tests COMMAND gti_unit_tests)
+# This case runs the analyzer's own retry loops, whose header needs the
+# generated diagnostic registry.
+set_source_files_properties(
+  "${PROJECT_SOURCE_DIR}/tests/unit/procedural_omitted_refusal.cpp"
+  PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_BINARY_DIR}/generated")
+# Isolated unit cases share the existing worker budget. Keep the direct
+# invocation serial for debugging, mutation runs and the slow inventory.
+set(gti_unit_workers 2)
+if(DEFINED GTI_TEST_CASE_JOBS AND GTI_TEST_CASE_JOBS LESS gti_unit_workers)
+  set(gti_unit_workers ${GTI_TEST_CASE_JOBS})
+endif()
+if(gti_test_workers LESS gti_unit_workers)
+  set(gti_unit_workers ${gti_test_workers})
+endif()
+add_test(NAME gti_unit_tests COMMAND gti_unit_tests --jobs ${gti_unit_workers})
+set_tests_properties(gti_unit_tests PROPERTIES PROCESSORS ${gti_unit_workers})
 # The instrumented library job needs a larger aggregate limit. Individual
 # case limits still cover a stuck or excessively slow test.
 set(GTI_UNIT_TEST_TIMEOUT "300" CACHE STRING "Unscaled time limit for the unit test aggregate")

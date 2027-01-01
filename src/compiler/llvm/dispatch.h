@@ -73,6 +73,7 @@ class Dispatch final {
 public:
   Dispatch(Session &session, const LlvmAdmissionPlan &admission);
   Dispatch(Session &, const LlvmAdmissionPlan &&) = delete;
+  Dispatch(Session &session, const ProceduralLowering &plan);
   [[nodiscard]] bool boundTo(const Session &selected) const {
     return &session == &selected;
   }

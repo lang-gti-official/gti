@@ -381,10 +381,10 @@ if(GTI_BUNDLE_LLVM)
   set(LLVM_NATIVE_ARCH "${GTI_LLVM_NATIVE_TARGET}")
 endif()
 llvm_map_components_to_libnames(
-  GTI_LLVM_BACKEND_DIRECT_LIBRARIES core nativecodegen passes orcjit)
+  GTI_LLVM_BACKEND_DIRECT_LIBRARIES core nativecodegen passes)
 if(NOT GTI_LLVM_BACKEND_DIRECT_LIBRARIES)
   message(FATAL_ERROR
-          "LLVM ${GTI_LLVM_VERSION} did not resolve core/nativecodegen/passes/orcjit")
+          "LLVM ${GTI_LLVM_VERSION} did not resolve core/nativecodegen/passes")
 endif()
 
 function(gti_collect_llvm_library_closure output)
@@ -598,6 +598,11 @@ add_library(
   "src/compiler/semantic_protocol_concepts.cpp"
   "src/compiler/semantic_lifetime_contracts.cpp"
   "src/compiler/semantic_lifetime_names.cpp"
+  "src/compiler/semantic_region_schemes.cpp"
+  "src/compiler/region_intrinsic_flow.cpp"
+  "src/compiler/region_check_linked.cpp"
+  "src/compiler/region_relations.cpp"
+  "src/compiler/region_scheme_printer.cpp"
   "src/compiler/semantic_tryable_propagation.cpp"
   "src/compiler/semantic_async.cpp"
   "src/compiler/semantic_declaration_analysis.cpp"
@@ -635,6 +640,8 @@ add_library(
   "src/compiler/configuration_directive_processor.cpp"
   "src/compiler/constant_evaluator.cpp"
   "src/compiler/mir_constant_evaluator.cpp"
+  "src/compiler/verified_macro_unit.cpp"
+  "src/compiler/procedural_lowering.cpp"
   "src/compiler/build_inputs.cpp"
   "src/compiler/diagnostic.cpp"
   "src/compiler/documentation.cpp"
@@ -665,6 +672,14 @@ add_library(
   "src/compiler/mir_carrier_flow.cpp"
   "src/compiler/mir_function_summary.cpp"
   "src/compiler/mir_dominance.cpp"
+  "src/compiler/regions/body.cpp"
+  "src/compiler/regions/check.cpp"
+  "src/compiler/regions/override.cpp"
+  "src/compiler/regions/written.cpp"
+  "src/compiler/regions/solver.cpp"
+  "src/compiler/regions/suggestion.cpp"
+  "src/compiler/regions/solution_verifier.cpp"
+  "src/compiler/regions/types.cpp"
   "src/compiler/mir_verification_cache.cpp"
   "src/compiler/hir_mir_reuse.cpp"
   "src/compiler/mir_body_verification_key.cpp"
@@ -684,6 +699,7 @@ add_library(
   "src/compiler/mir_borrow_audit_diagnostics.cpp"
   "src/compiler/mir_text_contracts.cpp"
   "src/compiler/mir_declared_stores.cpp"
+  "src/compiler/mir_kept_inputs.cpp"
   "src/compiler/mir_verification_queries.cpp"
   "src/compiler/mir_backend.cpp"
   "src/compiler/mir_loan_normalization.cpp"
@@ -729,6 +745,7 @@ add_library(
   "src/compiler/support.cpp"
   "src/compiler/target.cpp"
   "src/compiler/token.cpp"
+  "src/compiler/token_classification.cpp"
 )
 target_include_directories("gti_compiler" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
 target_include_directories("gti_compiler" PRIVATE
@@ -789,7 +806,6 @@ add_library(
   "src/compiler/llvm/admission.cpp"
   "src/compiler/llvm/coverage.cpp"
   "src/compiler/llvm/session.cpp"
-  "src/compiler/llvm/native_macro.cpp"
   "src/compiler/llvm/optimized_units.cpp"
   "src/compiler/llvm/package_code.cpp"
   "src/compiler/llvm/loop_invariants.cpp"
@@ -818,12 +834,15 @@ add_library(
   "src/compiler/llvm/callables.cpp"
   "src/compiler/llvm/parameter_packs.cpp"
   "src/compiler/llvm/body.cpp"
+  "src/compiler/llvm/procedural.cpp"
+  "src/compiler/llvm/procedural_limits.cpp"
   "src/compiler/llvm/compiled_mir.cpp"
   "src/compiler/llvm/places.cpp"
   "src/compiler/llvm/placement.cpp"
   "src/compiler/llvm/lifetimes.cpp"
   "src/compiler/llvm/polymorphic_storage.cpp"
   "src/compiler/llvm/memory.cpp"
+  "src/compiler/llvm/storage_facts.cpp"
   "src/compiler/llvm/thread_locals.cpp"
   "src/compiler/llvm/thread_lifecycle.cpp"
   "src/compiler/llvm/threads.cpp"
@@ -890,6 +909,7 @@ add_library(
   "runtime/src/io.cpp"
   "runtime/src/math.cpp"
   "runtime/src/memory.cpp"
+  "runtime/src/package_archive.cpp"
   "runtime/src/c_string.cpp"
   "runtime/src/process.cpp"
   "runtime/src/random.cpp"
@@ -934,6 +954,7 @@ add_library(gti_project_services STATIC
   "src/driver/package_archive.cpp"
   "src/driver/registry_metadata.cpp"
   "src/driver/registry_gitea.cpp"
+  "src/driver/registry_shelf.cpp"
   "src/driver/registry_credentials.cpp"
   "src/driver/registry_cache.cpp"
   "src/driver/registry_resolver.cpp"
@@ -970,6 +991,27 @@ if(APPLE)
     "-framework Security" "-framework Foundation" "-framework LocalAuthentication")
 endif()
 
+# The native macro engine, shared by the CLI and the LSP: emission, linking,
+# the worker process and saved records. It needs the LLVM backend but neither
+# bindgen nor the build driver.
+add_library(gti_macro_host STATIC
+  "src/driver/procedural_library.cpp"
+  "src/driver/procedural_protocol.cpp"
+  "src/driver/procedural_worker.cpp"
+  "src/driver/procedural_image.cpp"
+  "src/driver/project_records.cpp"
+  "src/driver/build_memo.cpp"
+  "src/driver/file_digest.cpp"
+)
+target_include_directories(gti_macro_host PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+target_include_directories(gti_macro_host SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
+target_compile_features(gti_macro_host PUBLIC cxx_std_20)
+target_link_libraries(gti_macro_host
+  PUBLIC gti_project_services
+  PRIVATE gti_llvm_backend ${CMAKE_DL_LIBS})
+
 file(GLOB GTI_STDLIB_FACADES CONFIGURE_DEPENDS
      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/stdlib-bundles/facades/*.gti")
 set(GTI_STDLIB_REGISTRY "${CMAKE_CURRENT_BINARY_DIR}/generated/gti/installed_stdlib_modules.inc")
@@ -992,11 +1034,10 @@ add_library(
   "src/driver/build.cpp"
   "src/driver/application_records.cpp"
   "src/driver/edit_comparison.cpp"
+  "src/driver/program_data.cpp"
   "src/driver/checked_library.cpp"
   "src/driver/source_changes.cpp"
   "src/driver/verified_units.cpp"
-  "src/driver/build_memo.cpp"
-  "src/driver/file_digest.cpp"
   "src/driver/native_dependency_fingerprints.cpp"
   "src/driver/build_report.cpp"
   "src/driver/borrow_dependencies.cpp"
@@ -1004,6 +1045,12 @@ add_library(
   "src/driver/install.cpp"
   "src/driver/macos_bundle.cpp"
   "src/driver/registry_commands.cpp"
+  "src/driver/package_documentation.cpp"
+  "src/driver/documentation_html.cpp"
+  "src/driver/doc_site_assets.cpp"
+  "src/driver/doc_site_model.cpp"
+  "src/driver/doc_site_paths.cpp"
+  "src/driver/doc_markdown.cpp"
   "src/driver/test_runner.cpp"
   "src/driver/test_report.cpp"
   "src/driver/project.cpp"
@@ -1025,8 +1072,8 @@ target_include_directories("gti_driver" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/run
 target_compile_features("gti_driver" PUBLIC cxx_std_20)
 target_link_libraries(
   "gti_driver"
-  PUBLIC gti_project_services
-  PRIVATE gti_llvm_backend gti_bindgen gti_runtime
+  PUBLIC gti_project_services gti_macro_host
+  PRIVATE gti_llvm_backend gti_bindgen gti_runtime ${CMAKE_DL_LIBS}
 )
 if(GTI_ENABLE_CPP_BACKEND)
   target_link_libraries("gti_driver" PRIVATE gti_cpp_backend)
@@ -1126,7 +1173,7 @@ if(GTI_BUILD_LSP)
   add_executable("gti_lsp" "src/lsp/main.cpp")
   target_include_directories("gti_lsp" SYSTEM PRIVATE ${GTI_LLVM_INCLUDE_DIRS})
   target_link_libraries(
-    "gti_lsp" PRIVATE gti_project_services gti_lsp_state Threads::Threads gti_llvm_backend
+    "gti_lsp" PRIVATE gti_macro_host gti_project_services gti_lsp_state Threads::Threads gti_llvm_backend
   )
   target_compile_definitions(
     "gti_lsp"
@@ -1169,10 +1216,11 @@ set_target_properties(gti_compiler PROPERTIES EXPORT_NAME compiler)
 set_target_properties(gti_llvm_backend PROPERTIES EXPORT_NAME llvm_backend)
 set_target_properties(gti_driver PROPERTIES EXPORT_NAME driver)
 set_target_properties(gti_project_services PROPERTIES EXPORT_NAME project_services)
+set_target_properties(gti_macro_host PROPERTIES EXPORT_NAME macro_host)
 set_target_properties(gti_bindgen PROPERTIES EXPORT_NAME bindgen)
 set_target_properties(gti_runtime PROPERTIES EXPORT_NAME runtime)
 set(gti_installed_libraries
-  gti_compiler gti_llvm_backend gti_driver gti_project_services gti_bindgen gti_runtime)
+  gti_compiler gti_llvm_backend gti_driver gti_macro_host gti_project_services gti_bindgen gti_runtime)
 if(GTI_ENABLE_CPP_BACKEND)
   set_target_properties(gti_cpp_backend PROPERTIES EXPORT_NAME cpp_backend)
   list(APPEND gti_installed_libraries gti_cpp_backend)

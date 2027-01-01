@@ -1,0 +1,1 @@
+Report a lifetime name, `static` or `this` in places where it was ignored: on the class before `::` in a definition outside the class, on an exact specialization, on a macro, and wherever a concept is given more lifetimes than it declares, also in a concept test inside an expression. `_` stays allowed there.

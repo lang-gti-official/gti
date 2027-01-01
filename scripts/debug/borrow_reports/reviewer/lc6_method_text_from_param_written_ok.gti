@@ -1,0 +1,12 @@
+// RULE: LC-6
+// EXPECT: accept
+// WHY: the written lifetime says the result comes from the parameter; the receiver may change while it is used
+import std.string;
+class Book {
+  mut std::string title;
+public:
+  Book() : title("ab") {}
+  std::string_view<a> pick<lifetime a>(std::string&<a> other) { return other.view(); }
+  void rename() mut { this.title.append("x"); }
+};
+int main() { mut Book b{}; std::string s = "cd"; std::string_view v = b.pick(s); b.rename(); return int(v.size()) - 2; }

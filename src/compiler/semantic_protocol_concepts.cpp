@@ -374,6 +374,11 @@ auto SemanticVisitor::Impl::registerConformances(const StmtList &statements,
                                        (arity == 1 ? "" : "s") + ".");
       continue;
     }
+    if (const Token *lifetime = surplusConceptLifetime(target, conceptInfo)) {
+      reportConformanceError(
+          *lifetime, surplusConceptLifetimeMessage(*lifetime, conceptInfo));
+      continue;
+    }
 
     bool valid = parameters.size() == declaration->genericParameters().size();
     for (const GenericParameterInfo &parameter : parameters) {

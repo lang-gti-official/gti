@@ -1,0 +1,8 @@
+// RULE: LC-7/LC-3
+// EXPECT: reject
+// PAIR: lc7_own_storage_unwritten_ok
+// WHY: the object ends before the view is used; the borrowed x is still alive, so only the object's own storage dangles (unwritten lifetimes)
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+class Flat<lifetime a> { public: int&<a> held; mut int count = 1; Flat(int&<a> r) : held(r) {} int& own() { return this.count; } };
+void f(mut View& out, Flat& p) { out = View<_>(p.own()); }
+int main() { int x = 5; int y = 6; mut View<_> out{y}; { Flat<_> p{x}; f(out, p); } return out.value - 1; }

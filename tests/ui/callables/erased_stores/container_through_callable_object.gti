@@ -1,0 +1,32 @@
+// An erased callable object whose call operator moves a borrowing container into a reference lane is rejected.
+import std.functional;
+import std.vector;
+
+class Plain {
+  int& value;
+public:
+  Plain(int& value) : value(value) {}
+  int get() { return this.value; }
+};
+
+class Put {
+public:
+  Put() = default;
+  void operator()(mut std::vector<std::vector<Plain>>& out, std::vector<Plain> in) {
+    out.push_back(std::move(in));
+  }
+};
+
+int main() {
+  mut std::vector<int> owner{};
+  owner.push_back(41);
+  mut std::vector<Plain> inner{};
+  inner.push_back(Plain(owner[0]));
+  mut std::vector<std::vector<Plain>> outer{};
+  Put put{};
+  std::function_ref<void(mut std::vector<std::vector<Plain>>&, std::vector<Plain>)> call{put};  //~ ERROR GTI-S2017
+  call(outer, std::move(inner));
+  owner.clear();
+  owner.shrink_to_fit();
+  return outer[0u64][0u64].get() - 41;
+}

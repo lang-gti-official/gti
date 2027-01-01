@@ -1,0 +1,6 @@
+// RULE: LC-11/LC-6
+// EXPECT: reject
+// PAIR: lc11_one_lifetime_ok
+// WHY: a body is checked once for arbitrary lifetimes; that this caller passes one owner twice does not make it right
+int&<a> pick<lifetime a, lifetime b>(int&<a> x, int&<b> y, bool k) { if (k) { return x; } return y; }
+int main() { int only = 0; return pick(only, only, false); }

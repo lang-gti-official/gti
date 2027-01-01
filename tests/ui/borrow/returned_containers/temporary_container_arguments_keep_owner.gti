@@ -1,0 +1,79 @@
+// A returned container passed on as a temporary keeps its elements' owners until its cleanup.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+};
+class Owner {
+  mut std::vector<int> values;
+public:
+  Owner() : values(std::vector<int>()) { this.values.push_back(41); }
+  int& first() { return this.values[0u64]; }
+  int wipe() mut {
+    this.values.clear();
+    this.values.shrink_to_fit();
+    return 0;
+  }
+};
+std::vector<Guard> guards(int& x) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(x));
+  return items;
+}
+
+class Bag {
+  std::vector<Guard> items;
+public:
+  Bag(std::vector<Guard> items) : items(std::move(items)) {}
+  int count() { return int(this.items.size()); }
+};
+class Pair {
+  std::vector<Guard> first;
+  std::vector<Guard> second;
+public:
+  Pair(std::vector<Guard> first, std::vector<Guard> second)
+      : first(std::move(first)), second(std::move(second)) {}
+  int count() { return int(this.first.size() + this.second.size()); }
+};
+int size(std::vector<Guard>& items) { return int(items.size()); }
+
+int changed_by_a_later_operand() {
+  mut Owner owner{};
+  return size(guards(owner.first())) + owner.wipe();  //~ ERROR GTI-S2017
+}
+int changed_under_an_object() {
+  mut Owner owner{};
+  return Bag(guards(owner.first())).count() + owner.wipe();  //~ ERROR GTI-S2017
+}
+int first_of_two_changed() {
+  mut Owner first{};
+  Owner second{};
+  int count = Pair(guards(first.first()), guards(second.first())).count()
+              + first.wipe();  //~ ERROR GTI-S2017
+  return count;
+}
+int second_of_two_changed() {
+  Owner first{};
+  mut Owner second{};
+  int count = Pair(guards(first.first()), guards(second.first())).count()
+              + second.wipe();  //~ ERROR GTI-S2017
+  return count;
+}
+int changed_after_a_conditional_operand(bool taken) {
+  mut Owner owner{};
+  bool wiped = taken && Bag(guards(owner.first())).count() == 1
+               && owner.wipe() == 0;  //~ ERROR GTI-S2017
+  return wiped ? 0 : 1;
+}
+
+int main() {
+  return changed_by_a_later_operand() + changed_under_an_object() +
+         first_of_two_changed() + second_of_two_changed() +
+         changed_after_a_conditional_operand(true);
+}

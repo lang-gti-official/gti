@@ -1,0 +1,73 @@
+// Containers of views made in a loop keep their owner borrowed while the older local holding them lives.
+import std.utility;
+import std.vector;
+
+mut int observed = 0;
+
+class Guard {
+  int& value;
+public:
+  Guard(int& value) : value(value) {}
+  ~Guard() { observed += this.value; }
+  int get() { return this.value; }
+};
+
+std::vector<Guard> guards(int& value) {
+  mut std::vector<Guard> items{};
+  items.push_back(Guard(value));
+  return items;
+}
+
+class Owner {
+public:
+  mut std::vector<int> items;
+  Owner() : items(std::vector<int>()) { this.items.push_back(3); }
+};
+
+int written_after() {
+  mut int value = 2;
+  mut std::vector<std::vector<Guard>> outer{};
+  for (mut int i = 0; i < 2; i += 1) {
+    outer.push_back(guards(value));
+  }
+  value = 3;  //~ ERROR GTI-S2017
+  return int(outer.size());
+}
+int written_inside() {
+  mut int value = 2;
+  mut std::vector<std::vector<Guard>> outer{};
+  for (mut int i = 0; i < 2; i += 1) {
+    outer.push_back(guards(value));
+    value = 3;  //~ ERROR GTI-S2017
+  }
+  return int(outer.size());
+}
+int outlived() {  //~ ERROR GTI-S2017
+  mut std::vector<std::vector<Guard>> outer{};
+  int value = 2;
+  for (mut int i = 0; i < 2; i += 1) {
+    outer.push_back(guards(value));
+  }
+  return int(outer.size());
+}
+int owner_in_body() {
+  mut std::vector<std::vector<Guard>> outer{};
+  for (mut int i = 0; i < 2; i += 1) {
+    int value = i;
+    outer.push_back(guards(value));  //~ ERROR GTI-S2017
+  }
+  return int(outer.size());
+}
+int owned_part_outlived() {  //~ ERROR GTI-S2017
+  mut std::vector<std::vector<Guard>> outer{};
+  Owner owner{};
+  for (mut int i = 0; i < 2; i += 1) {
+    outer.push_back(guards(owner.items[0u64]));
+  }
+  return int(outer.size());
+}
+
+int main() {
+  return written_after() + written_inside() + outlived() + owner_in_body() +
+         owned_part_outlived();
+}

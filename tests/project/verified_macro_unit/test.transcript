@@ -1,0 +1,27 @@
+// The verified producer is shared across inputs, with separate execution, caller and runtime state.
+$ gti main.gti -o example
+$ ./example
+? 20
+$ gti caller.gti -o shared
+$ ./shared
+? 8
+$ python3 check.py "$GTI"
+// The in-process engine is gone; naming it is an error with either engine.
+env GTI_NATIVE_MACROS=force
+$ gti main.gti -o removed
+? 1
+stderr: gti: GTI_NATIVE_MACROS was removed; unset it and select the macro engine with GTI_MACRO_ENGINE
+env GTI_MACRO_ENGINE=aot
+$ gti main.gti -o removed
+? 1
+stderr: GTI_NATIVE_MACROS was removed
+unset GTI_NATIVE_MACROS
+env GTI_NATIVE_MACRO_TRACE=1
+$ gti main.gti -o removed
+? 1
+stderr: gti: GTI_NATIVE_MACRO_TRACE was removed; unset it and select the macro engine with GTI_MACRO_ENGINE
+unset GTI_NATIVE_MACRO_TRACE
+$ gti main.gti -o one
+$ ./one
+? 20
+unset GTI_MACRO_ENGINE

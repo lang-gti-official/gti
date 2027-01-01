@@ -27,6 +27,8 @@ public:
                                            llvm::Value *channel);
   void copyChannel(llvm::IRBuilder<> &ir, llvm::Value *destination,
                    llvm::Value *source);
+  static FailureSiteId originSite(const MirInstruction &,
+                                  DefinedFailureOutcome);
   void originate(llvm::IRBuilder<> &ir, llvm::Value *channel,
                  const MirInstruction &instruction,
                  DefinedFailureOutcome outcome,

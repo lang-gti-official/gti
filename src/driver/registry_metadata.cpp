@@ -41,6 +41,22 @@ bool validRegistryName(std::string_view name) {
                   c == '_' || c == '-';
          });
 }
+// Shelf identities qualify a package with exactly one publisher. Each component
+// retains the portable registry-name policy; separators and traversal cannot
+// enter a registry backend or cache path as unchecked data.
+bool validRegistryPackage(std::string_view package) {
+  const auto slash = package.find('/');
+  if (slash == std::string_view::npos)
+    return false;
+  return slash <= 63 && package.size() - slash - 1 <= 63 &&
+         validRegistryName(package.substr(0, slash)) &&
+         validRegistryName(package.substr(slash + 1));
+}
+bool validRegistryPackage(std::string_view registry, std::string_view package) {
+  return validRegistryName(registry) &&
+         (registry == "shelf" ? validRegistryPackage(package)
+                              : validRegistryName(package));
+}
 std::string packageChecksum(std::string_view bytes) {
   Sha256 hash;
   hash.update(bytes);
@@ -70,7 +86,8 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
   const auto &doc = parsed.table();
   for (const auto &[field, value] : doc) {
     if (field.str() != "registry-version" && field.str() != "package" &&
-        field.str() != "archive" && field.str() != "dependencies") {
+        field.str() != "archive" && field.str() != "dependencies" &&
+        field.str() != "build-dependencies") {
       fail();
     }
   }
@@ -117,16 +134,20 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
   }
   result.archive = string(*archive, "file");
   result.checksum = string(*archive, "checksum");
-  if (string(*package, "registry-name") != key.package ||
+  if (!validRegistryPackage(key.registry, key.package) ||
+      string(*package, "registry-name") != key.package ||
       result.version != version || !isPortableProjectName(result.name) ||
       !parsePackageVersion(result.version) ||
       result.archive != "source.gtipkg" ||
       !validPackageChecksum(result.checksum)) {
     fail();
   }
-  if (const auto *node = doc.get("dependencies")) {
+  for (bool build : {false, true}) {
+    const auto *node = doc.get(build ? "build-dependencies" : "dependencies");
+    if (!node)
+      continue;
     const auto *deps = node->as_table();
-    if (!deps || deps->size() > 256) {
+    if (!deps || result.dependencies.size() + deps->size() > 256) {
       fail();
     }
     for (const auto &[alias, value] : *deps) {
@@ -165,12 +186,12 @@ RegistryPackageMetadata parseRegistryMetadata(std::string_view text,
       } else {
         fail();
       }
-      if (!validRegistryName(dep.key.registry) ||
-          !validRegistryName(dep.key.package) ||
+      if (!validRegistryPackage(dep.key.registry, dep.key.package) ||
           (!PackageVersionRequirement::parse(dep.requirement) &&
            !validRegistryTag(dep.requirement))) {
         fail();
       }
+      dep.build = build;
       result.dependencies.push_back(std::move(dep));
     }
   }
@@ -195,13 +216,16 @@ std::string renderRegistryMetadata(const RegistryPackageMetadata &metadata) {
   }
   doc.insert("archive", toml::table{{"file", metadata.archive},
                                     {"checksum", metadata.checksum}});
-  toml::table deps;
+  toml::table deps, buildDeps;
   for (const auto &dep : metadata.dependencies) {
-    deps.insert(dep.alias, toml::table{{"version", dep.requirement},
+    (dep.build ? buildDeps : deps)
+        .insert(dep.alias, toml::table{{"version", dep.requirement},
                                        {"registry", dep.key.registry},
                                        {"package", dep.key.package}});
   }
   doc.insert("dependencies", std::move(deps));
+  if (!buildDeps.empty())
+    doc.insert("build-dependencies", std::move(buildDeps));
   std::ostringstream output;
   output << doc << '\n';
   return output.str();

@@ -1,0 +1,14 @@
+// Neither a surviving external supplier nor a complete contract rescues a local owner.
+enum Pair<lifetime a> { pair(int&<a> first, mut int&<a> second) };
+Pair<a> make<lifetime a>(int&<a> first, mut int&<a> second) {
+  return Pair<a>::pair(first, second);
+}
+Pair<a> bad_shared<lifetime a>(mut int&<a> second) {
+  int local = 17;
+  return make(local, second); //~ ERROR GTI-S2045
+}
+Pair<a> bad_mutable<lifetime a>(int&<a> first) {
+  mut int local = 25;
+  return make(first, local); //~ ERROR GTI-S2045
+}
+int main() { return 0; }

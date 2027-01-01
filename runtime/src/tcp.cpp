@@ -1,4 +1,5 @@
 #include "gti/tcp.h"
+#include "process_lifetime.h"
 
 #include <cstring>
 #include <string>
@@ -124,7 +125,8 @@ namespace {
 // Identities of the descriptors this runtime created. Readiness pollers
 // compare them so that a closed descriptor, or a number reused by another
 // socket, never reports readiness for an earlier registration.
-std::mutex identityMutex;
+gti::runtime::detail::ProcessLifetime<std::mutex> identityMutexStorage;
+std::mutex &identityMutex = identityMutexStorage.value;
 
 // Descriptors a reactor registered that have closed since it last looked.
 // identityMutex guards entries; any lets the reactor skip the lock.
@@ -141,8 +143,8 @@ struct DescriptorRecord {
 };
 
 std::unordered_map<int32_t, DescriptorRecord> &identities() {
-  static std::unordered_map<int32_t, DescriptorRecord> table;
-  return table;
+  static auto *table = new std::unordered_map<int32_t, DescriptorRecord>();
+  return *table;
 }
 uint64_t nextIdentity = 1;
 
@@ -1117,7 +1119,8 @@ struct Signal {
   std::shared_ptr<Mailbox> watcher;
   uint64_t token = 0;
 };
-std::mutex signalMutex;
+gti::runtime::detail::ProcessLifetime<std::mutex> signalMutexStorage;
+std::mutex &signalMutex = signalMutexStorage.value;
 std::unordered_map<uint64_t, Signal> &signals() {
   // Never destroyed: a thread may post while the process exits.
   static auto *table = new std::unordered_map<uint64_t, Signal>();

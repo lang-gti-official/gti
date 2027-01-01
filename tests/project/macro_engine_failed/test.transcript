@@ -1,0 +1,2 @@
+// A lost worker or a used-up limit is reported by every build that meets it, never kept as a result.
+$ python3 check.py "$GTI" failed

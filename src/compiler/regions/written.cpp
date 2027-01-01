@@ -1,0 +1,749 @@
+#include "written.h"
+
+#include "gti/ast_clone.h"
+
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <set>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace lang::regions {
+namespace {
+
+using NameSet = std::set<std::string, std::less<>>;
+
+// The names that a declaration binds for the types inside it.
+struct Scope {
+  // The class around it. Its aliases hide what else has their names.
+  const ClassDecl *owner = nullptr;
+  NameSet parameters;
+  // Those of a pattern. A name that something else declares is looked up
+  // first, because a pattern can name a type, too.
+  NameSet patterns;
+  NameSet lifetimes;
+
+  void add(const std::vector<GenericParameter> &written) {
+    for (const GenericParameter &parameter : written)
+      (parameter.lifetimeKeyword ? lifetimes : parameters)
+          .insert(parameter.name.lexeme);
+  }
+  // A definition for exact arguments, such as `Call<R(Args...)>`, binds names
+  // in its patterns.
+  void addPattern(const TypeRef &pattern) {
+    if (pattern.name.segments.size() == 1)
+      patterns.insert(pattern.name.last().lexeme);
+    for (const TypeRef &argument : pattern.arguments)
+      addPattern(argument);
+  }
+  void add(const ClassDecl &type) {
+    add(type.genericParameters());
+    for (const TypeRef &pattern : type.genericArgumentPatterns())
+      addPattern(pattern);
+    if (type.exactSpecialization())
+      addPattern(*type.exactSpecialization());
+  }
+};
+
+bool isBuiltIn(TokenKind kind) {
+  switch (kind) {
+  case TokenKind::INT:
+  case TokenKind::INT8:
+  case TokenKind::INT16:
+  case TokenKind::INT32:
+  case TokenKind::INT64:
+  case TokenKind::UINT:
+  case TokenKind::UINT8:
+  case TokenKind::UINT16:
+  case TokenKind::UINT32:
+  case TokenKind::UINT64:
+  case TokenKind::FLOAT:
+  case TokenKind::DOUBLE:
+  case TokenKind::BOOL:
+  case TokenKind::CHAR:
+  case TokenKind::NULLPTR_TYPE:
+  case TokenKind::VOID:
+  case TokenKind::AUTO:
+  // The bytes of a file, which are constants of the program.
+  case TokenKind::EMBED_BYTES:
+    return true;
+  default:
+    return false;
+  }
+}
+
+} // namespace
+
+namespace {
+
+// What a name brings into a body that mentions it.
+enum class Brings {
+  Unknown,
+  // An alias in a class can name the class's lifetimes. Behind the class's
+  // written arguments these stand for them; alone they are written ones.
+  OwnersLifetime,
+  Nothing,
+};
+
+} // namespace
+
+struct WrittenTypes::Names {
+  // The worst of the declarations with each name.
+  std::map<std::string, Brings, std::less<>> names;
+  // The same for the aliases of each class, by themselves.
+  std::unordered_map<const ClassDecl *,
+                     std::map<std::string, Brings, std::less<>>>
+      own;
+  // What declares lifetimes of its own and has members, each of which can need
+  // something of them. A case of an enum needs only what the enum's type says,
+  // and lifetimes written before its `::` are judged like any others.
+  NameSet withLifetimes;
+  const TargetInfo &target;
+  // Functions of a conformance use its parameters.
+  std::unordered_map<const FunctionDecl *, const ConformanceDecl *> blocks;
+
+  explicit Names(const TargetInfo &target) : target(target) {}
+
+  const Brings *find(const std::string &name, bool alone,
+                     const Scope &scope) const {
+    if (const auto type = own.find(scope.owner); alone && type != own.end())
+      if (const auto alias = type->second.find(name);
+          alias != type->second.end())
+        return &alias->second;
+    const auto known = names.find(name);
+    return known == names.end() ? nullptr : &known->second;
+  }
+
+  // The first part of `type` that is not known to be harmless.
+  std::optional<std::string> harm(const TypeRef &type, Scope scope) const {
+    if (type.lifetimeBinder)
+      for (const auto &parameter : type.lifetimeBinder->parameters)
+        scope.lifetimes.insert(parameter.name.lexeme);
+    const auto written =
+        [&](const std::string &name) -> std::optional<std::string> {
+      if (name == "_" || scope.lifetimes.contains(name))
+        return std::nullopt;
+      return "a lifetime written in the body";
+    };
+    if (type.genericArgumentSyntax == GenericArgumentSyntax::Lifetime)
+      return written(type.name.last().lexeme);
+    if (type.referenceLifetime)
+      if (auto found = written(type.referenceLifetime->name.lexeme))
+        return found;
+    for (const auto *arguments : {&type.lifetimeArguments, &type.arguments})
+      for (const TypeRef &argument : *arguments)
+        if (auto found = harm(argument, scope))
+          return found;
+    if (type.qualifiedOwner)
+      if (auto found = harm(*type.qualifiedOwner, scope))
+        return found;
+    // A signature has its result's name, and its result among its arguments.
+    if (type.genericArgumentSyntax == GenericArgumentSyntax::Value ||
+        type.isFunctionSignature() || type.isNativeFunction())
+      return std::nullopt;
+    return harm(type.name, scope, type.qualifiedOwner != nullptr);
+  }
+
+  std::optional<std::string> harm(const NamePath &name, const Scope &scope,
+                                  bool ownerWritten) const {
+    const auto harmful = [](const Token &segment) {
+      return "a name in the body that can bring a lifetime: " + segment.lexeme;
+    };
+    if (name.segments.empty())
+      return "a type without a name in the body";
+    // What the path goes through is a namespace, or is declared here.
+    for (std::size_t i = 0; i + 1 < name.segments.size(); ++i) {
+      const Token &segment = name.segments[i];
+      const Brings *known = find(segment.lexeme, i == 0, scope);
+      if (known && *known != Brings::Nothing &&
+          !(i == 0 && scope.parameters.contains(segment.lexeme)))
+        return harmful(segment);
+    }
+    const Token &last = name.last();
+    if (isBuiltIn(last.kind))
+      return std::nullopt;
+    const bool alone = name.segments.size() == 1;
+    if (alone && scope.parameters.contains(last.lexeme))
+      return std::nullopt;
+    const Brings *known = find(last.lexeme, alone, scope);
+    // What the parser writes for an element of a `constexpr for`. It makes a
+    // new value of the element's type, and the sequence's type is judged where
+    // it is written.
+    if (!known && alone && last.generated &&
+        last.lexeme == "__constexpr_for_element")
+      return std::nullopt;
+    if (!known ? alone && scope.patterns.contains(last.lexeme)
+               : *known == Brings::Nothing ||
+                     (*known == Brings::OwnersLifetime && ownerWritten))
+      return std::nullopt;
+    return harmful(last);
+  }
+};
+
+namespace {
+
+// Something that a body can mention.
+struct Entry {
+  std::string name;
+  // What it brings, as far as is known by now.
+  std::function<Brings()> find;
+  Brings brings = Brings::Unknown;
+  // The class that an alias belongs to.
+  const ClassDecl *owner = nullptr;
+};
+
+// What a class or a conformance declares, inside `mut` groups and in every
+// branch of an `#if`, too. An alias that this would not find is still known by
+// itself, but without the parameters around it, so it counts as harmful
+// wherever its target uses them.
+void forEachMember(const StmtList &members,
+                   const std::function<void(const Stmt &)> &visit) {
+  for (const StmtPtr &member : members) {
+    if (!member)
+      continue;
+    visit(*member);
+    if (const auto *group = stmtAs<MutableFieldGroupDecl>(member.get()))
+      forEachMember(group->members(), visit);
+    if (const auto *conditional = stmtAs<ConditionalStmt>(member.get()))
+      for (const ConditionalBranch &branch : conditional->branches())
+        forEachMember(branch.statements, visit);
+  }
+}
+
+} // namespace
+
+WrittenTypes::WrittenTypes(const std::vector<const Stmt *> &declarations,
+                           const HirBody &module, const TargetInfo &target) {
+  auto table = std::make_unique<Names>(target);
+  std::vector<Entry> entries;
+  const auto addValue = [&](const Token &name) {
+    entries.push_back({name.lexeme, [] { return Brings::Nothing; }});
+  };
+  // What a default type argument writes is not in the body that relies on it.
+  const auto defaults = [&table](const std::vector<GenericParameter> &written,
+                                 const Scope &scope) {
+    return std::ranges::all_of(written, [&](const GenericParameter &one) {
+      return !one.defaultType || !table->harm(*one.defaultType, scope);
+    });
+  };
+  const auto addLifetimes = [&](const Token &name, const auto &parameters) {
+    if (!parameters.empty())
+      table->withLifetimes.insert(name.lexeme);
+  };
+  // `owners` are the lifetimes of the class around it.
+  const auto addAlias = [&](const TypeAliasDecl &alias, Scope scope,
+                            const std::vector<GenericParameter> &owners = {}) {
+    scope.add(alias.sourceGenericParameters());
+    Scope inside = scope;
+    inside.add(owners);
+    addLifetimes(alias.name(), alias.lifetimeParameters());
+    entries.push_back(
+        {alias.name().lexeme, [&table, &alias, defaults, scope, inside] {
+           if (!defaults(alias.genericParameters(), scope) ||
+               table->harm(alias.target(), inside))
+             return Brings::Unknown;
+           return table->harm(alias.target(), scope) ? Brings::OwnersLifetime
+                                                     : Brings::Nothing;
+         }});
+  };
+  // Something with parameters that can have defaults, and nothing else that a
+  // body gets from it without writing it.
+  const auto addGeneric =
+      [&](const Token &name,
+          std::vector<const std::vector<GenericParameter> *> parameters,
+          Scope scope) {
+        for (const auto *written : parameters)
+          scope.add(*written);
+        entries.push_back({name.lexeme, [parameters, defaults, scope] {
+                             return std::ranges::all_of(
+                                        parameters,
+                                        [&](const auto *written) {
+                                          return defaults(*written, scope);
+                                        })
+                                        ? Brings::Nothing
+                                        : Brings::Unknown;
+                           }});
+      };
+  for (const Stmt *declaration : declarations) {
+    if (const auto *alias = stmtAs<TypeAliasDecl>(declaration)) {
+      addAlias(*alias, {});
+    } else if (const auto *type = stmtAs<ClassDecl>(declaration)) {
+      Scope scope;
+      scope.add(*type);
+      std::vector<const std::vector<GenericParameter> *> parameters{
+          &type->genericParameters()};
+      forEachMember(type->members(), [&](const Stmt &member) {
+        if (const auto *alias = stmtAs<TypeAliasDecl>(&member)) {
+          addAlias(*alias, scope, type->lifetimeParameters());
+          entries.back().owner = type;
+        }
+        if (const auto *made = stmtAs<ConstructorDecl>(&member))
+          parameters.push_back(&made->genericParameters());
+        if (const auto *field = stmtAs<VariableDecl>(&member))
+          if (field->isStatic())
+            addValue(field->name());
+      });
+      addLifetimes(type->name(), type->lifetimeParameters());
+      addGeneric(type->name(), std::move(parameters), scope);
+    } else if (const auto *type = stmtAs<EnumDecl>(declaration)) {
+      addGeneric(type->name(), {&type->genericParameters()}, {});
+      for (const EnumeratorDecl &one : type->enumerators())
+        addValue(one.name);
+    } else if (const auto *function = stmtAs<FunctionDecl>(declaration)) {
+      addGeneric(function->name(), {&function->genericParameters()}, {});
+    } else if (const auto *concepts = stmtAs<ConceptDecl>(declaration)) {
+      addLifetimes(concepts->name(), concepts->lifetimeParameters());
+      addGeneric(concepts->name(), {&concepts->genericParameters()}, {});
+      // What a conformance supplies for it decides, too.
+      if (concepts->protocolBody())
+        for (const auto &one : concepts->protocolBody()->associatedTypes)
+          addValue(one.name);
+    } else if (const auto *block = stmtAs<ConformanceDecl>(declaration)) {
+      Scope scope;
+      // Its lifetimes come from the arguments, which the body writes itself.
+      scope.add(block->sourceGenericParameters());
+      for (const TypeRef &pattern : block->target().arguments)
+        scope.addPattern(pattern);
+      forEachMember(block->members(), [&](const Stmt &member) {
+        if (const auto *alias = stmtAs<TypeAliasDecl>(&member))
+          addAlias(*alias, scope);
+        if (const auto *function = stmtAs<FunctionDecl>(&member)) {
+          table->blocks.emplace(function, block);
+          addGeneric(function->name(), {&function->genericParameters()}, scope);
+        }
+      });
+    }
+  }
+  for (const HirBinding &binding : module.bindings)
+    if (binding.variable)
+      addValue(binding.variable->name());
+
+  // What depends on itself stays unknown, except that a name says nothing
+  // about itself: `using size = internal::size` is about the others.
+  std::map<std::string, std::vector<std::size_t>, std::less<>> sharing;
+  for (std::size_t i = 0; i < entries.size(); ++i)
+    sharing[entries[i].name].push_back(i);
+  const auto worst = [&](const std::string &name, std::size_t except) {
+    Brings result = Brings::Nothing;
+    for (const std::size_t one : sharing.find(name)->second)
+      if (one != except)
+        result = std::min(result, entries[one].brings);
+    return result;
+  };
+  for (const auto &[name, unused] : sharing)
+    table->names.emplace(name, Brings::Unknown);
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      Entry &entry = entries[i];
+      if (entry.brings == Brings::Nothing)
+        continue;
+      Brings &known = table->names.find(entry.name)->second;
+      known = worst(entry.name, i);
+      const Brings found = entry.find();
+      grew = grew || found > entry.brings;
+      entry.brings = std::max(entry.brings, found);
+      known = worst(entry.name, entries.size());
+    }
+  }
+  for (const Entry &entry : entries)
+    if (entry.owner) {
+      Brings &brings = table->own[entry.owner]
+                           .emplace(entry.name, Brings::Nothing)
+                           .first->second;
+      brings = std::min(brings, entry.brings);
+    }
+  names = std::move(table);
+}
+
+WrittenTypes::~WrittenTypes() = default;
+
+class WrittenTypes::Search {
+public:
+  Search(const Names &names, const ClassDecl *owner, const HirBody &body,
+         const Judged &judged)
+      : names(names), judged(judged) {
+    if (owner)
+      scope.add(*owner);
+    scope.owner = owner;
+    options.target = &names.target;
+    const auto bind = [&](const Token &name) {
+      values.insert(name.lexeme);
+      variables.insert(&name);
+    };
+    for (const HirBinding &binding : body.bindings) {
+      if (binding.variable)
+        bind(binding.variable->name());
+      if (binding.parameter)
+        bind(binding.parameter->name);
+      if (binding.payloadPattern)
+        bind(*binding.payloadPattern);
+    }
+    // A name that lowering found to be a variable is no type of that name.
+    std::unordered_set<SymbolId> bound;
+    for (const HirBinding &binding : body.bindings)
+      if (binding.info.symbol != 0)
+        bound.insert(binding.info.symbol);
+    for (const HirValue &value : body.values)
+      if (value.source) {
+        if (const auto *name = exprAs<Variable>(value.source);
+            name && bound.contains(value.symbol))
+          variables.insert(&name->name());
+      }
+    options.type = [this](const TypeRef &type) {
+      if (!this->judged.contains(&type))
+        note(this->names.harm(type, scope));
+    };
+    options.token = [this](const Token &token) {
+      const Brings *known = this->names.find(token.lexeme, true, scope);
+      if (known && *known == Brings::Unknown &&
+          !this->judged.contains(&token) &&
+          !scope.parameters.contains(token.lexeme))
+        suspects.push_back(&token);
+      return token;
+    };
+    options.expression = [this](const Expr &expression) -> ExprPtr {
+      seen.insert(&expression);
+      // Only a variable can be assigned or have a field.
+      const auto used = [&](const ExprPtr &object) {
+        if (const auto *name = exprAs<Variable>(object.get()))
+          variables.insert(&name->name());
+      };
+      if (const auto *assigned = exprAs<Assign>(&expression))
+        variables.insert(&assigned->path().last());
+      if (const auto *field = exprAs<Get>(&expression))
+        used(field->object());
+      if (const auto *field = exprAs<Set>(&expression))
+        used(field->object());
+      const auto *name = exprAs<QualifiedName>(&expression);
+      if (name && !this->judged.contains(name)) {
+        note(this->names.harm(name->name(), scope,
+                              name->ownerType().has_value()));
+        const std::vector<Token> &path = name->name().segments;
+        for (std::size_t i = 0; i + 1 < path.size(); ++i)
+          if (this->names.withLifetimes.contains(path[i].lexeme))
+            note("a member of " + path[i].lexeme + ", which has lifetimes");
+      }
+      if (const auto *call = exprAs<Call>(&expression))
+        // As a token, a name is caught only when it is known to be harmful by
+        // itself. An alias that names a lifetime of its own class and a callee
+        // that nothing declares are caught only here.
+        if (const auto *name = exprAs<Variable>(call->callee().get());
+            name && !this->judged.contains(name) &&
+            !values.contains(name->name().lexeme))
+          note(this->names.harm(NamePath({name->name()}), scope, false));
+      return nullptr;
+    };
+  }
+  Search(const Search &) = delete;
+  Search &operator=(const Search &) = delete;
+
+  void add(const std::vector<GenericParameter> &parameters) {
+    scope.add(withoutLifetimeParameters(parameters));
+  }
+  void add(const FunctionDecl &function) {
+    add(function.genericParameters());
+    const auto block = names.blocks.find(&function);
+    if (block == names.blocks.end())
+      return;
+    add(block->second->genericParameters());
+    for (const TypeRef &pattern : block->second->target().arguments)
+      scope.addPattern(pattern);
+  }
+
+  // Copying visits every type and every name that the source has.
+  void visit(const Stmt &statement) {
+    const AstCloneResult copy = cloneStmt(statement, 0, options);
+    if (!copy.statement)
+      note("a body whose written lifetimes are not known");
+    for (const auto &[original, unused] : copy.statements) {
+      seenStatements.insert(original);
+      // The start repeats the first name of the expression, which is judged.
+      if (const auto *run = stmtAs<ExpressionStmt>(original))
+        variables.insert(&run->expressionStart());
+    }
+    noteSuspects();
+  }
+  void visit(const ExprPtr &expression) {
+    if (expression)
+      visit(*expression);
+  }
+  void visit(const Expr &expression) {
+    if (!cloneExpr(expression, 0, options))
+      note("a body whose written lifetimes are not known");
+    noteSuspects();
+  }
+  // What the body runs and its source does not show.
+  void visitRest(const HirBody &body, bool statements) {
+    if (statements)
+      for (const HirStatement &statement : body.statements)
+        if (statement.source && !seenStatements.contains(statement.source))
+          visit(*statement.source);
+    for (const HirValue &value : body.values)
+      if (value.source && !seen.contains(value.source))
+        visit(*value.source);
+  }
+
+  std::optional<std::string> result() const { return found; }
+
+private:
+  // Names that are types with a lifetime somewhere, and may be variables here.
+  std::vector<const Token *> suspects;
+  void noteSuspects() {
+    for (const Token *name : suspects)
+      if (!variables.contains(name))
+        note("a name in the body that can bring a lifetime: " + name->lexeme);
+    suspects.clear();
+  }
+
+  void note(std::optional<std::string> reason) {
+    if (reason && !found)
+      found = std::move(reason);
+  }
+
+  const Names &names;
+  const Judged &judged;
+  Scope scope;
+  NameSet values;
+  std::unordered_set<const Token *> variables;
+  AstCloneOptions options;
+  std::unordered_set<const Expr *> seen;
+  std::unordered_set<const Stmt *> seenStatements;
+  std::optional<std::string> found;
+};
+
+std::optional<std::string> WrittenTypes::reason(const FunctionDecl *source,
+                                                const ClassDecl *owner,
+                                                const HirBody &body,
+                                                const Judged &judged) const {
+  Search search(*names, owner, body, judged);
+  if (source) {
+    search.add(*source);
+    if (source->body())
+      search.visit(*source->body());
+  }
+  search.visitRest(body, true);
+  return search.result();
+}
+
+std::optional<std::string> WrittenTypes::reason(const ConstructorDecl *source,
+                                                const ClassDecl *owner,
+                                                const HirBody &body,
+                                                const Judged &judged) const {
+  Search search(*names, owner, body, judged);
+  if (source) {
+    search.add(source->genericParameters());
+    for (const ConstructorInitializer &initializer : source->initializers())
+      for (const ExprPtr &argument : initializer.arguments)
+        search.visit(argument);
+    if (source->body())
+      search.visit(*source->body());
+  }
+  search.visitRest(body, true);
+  return search.result();
+}
+
+std::optional<std::string> WrittenTypes::reason(const DestructorDecl *source,
+                                                const ClassDecl *owner,
+                                                const HirBody &body,
+                                                const Judged &judged) const {
+  Search search(*names, owner, body, judged);
+  if (source && source->body())
+    search.visit(*source->body());
+  search.visitRest(body, true);
+  return search.result();
+}
+
+std::optional<std::string>
+WrittenTypes::initializerReason(const ClassDecl *owner,
+                                const HirBody &body) const {
+  const Judged nothing;
+  Search search(*names, owner, body, nothing);
+  search.visitRest(body, false);
+  return search.result();
+}
+
+namespace {
+
+void addType(const TypeRef &type, std::unordered_set<const void *> &judged) {
+  judged.insert(&type);
+  for (const Token &segment : type.name.segments)
+    judged.insert(&segment);
+  for (const auto *arguments : {&type.arguments, &type.lifetimeArguments})
+    for (const TypeRef &argument : *arguments)
+      addType(argument, judged);
+  if (type.qualifiedOwner)
+    addType(*type.qualifiedOwner, judged);
+}
+
+// Whether a call decides every type parameter that has a default, by a written
+// argument or by an operand whose parameter is just that type.
+bool leavesDefaults(const FunctionDecl &callee, const Call &call) {
+  const auto parameters = withoutLifetimeParameters(callee.genericParameters());
+  const auto decided = [&](const Token &name) {
+    for (std::size_t i = 0;
+         i < std::min(callee.parameters().size(), call.arguments().size());
+         ++i) {
+      const Parameter &parameter = callee.parameters()[i];
+      const TypeRef &type = parameter.type;
+      if (!parameter.pack && type.name.segments.size() == 1 &&
+          type.name.last().lexeme == name.lexeme && !type.qualifiedOwner &&
+          type.arguments.empty() && type.pointers.empty() &&
+          type.arrayExtents.empty() && !type.isFunctionSignature())
+        return true;
+    }
+    return false;
+  };
+  bool defaults = false;
+  for (std::size_t i = 0; i < parameters.size(); ++i) {
+    if (parameters[i].pack)
+      return false;
+    if (!parameters[i].defaultType)
+      continue;
+    defaults = true;
+    if (i >= call.typeArguments().size() && !decided(parameters[i].name))
+      return false;
+  }
+  // Without one, this is not the declaration that has them.
+  return defaults;
+}
+
+bool ownsLifetimes(const RegionScheme &closure) {
+  const std::function<bool(const RegionType &)> own =
+      [&](const RegionType &type) {
+        return std::ranges::all_of(type.regions,
+                                   [&](SchemeRegion region) {
+                                     return region < closure.regions.size() &&
+                                            closure.regions[region].kind !=
+                                                SchemeRegionKind::Declared;
+                                   }) &&
+               std::ranges::all_of(type.arguments, own);
+      };
+  return !closure.incomplete && std::ranges::all_of(closure.parameters, own) &&
+         (!closure.result || own(*closure.result));
+}
+
+} // namespace
+
+BodyWrites findWrites(const HirBody &body, const SchemeOwner &owner,
+                      const HirProgram &hir, RegionSchemeProvider &schemes,
+                      const HirLambda *closure) {
+  BodyWrites found;
+  // What a closure's own signature writes is in its scheme. A lifetime of the
+  // function or class around it is not the closure's, and nothing says yet
+  // that each call means the same one.
+  if (closure && closure->source &&
+      ownsLifetimes(schemes.lambdaScheme(closure->type))) {
+    for (const Parameter &parameter : closure->source->parameters())
+      addType(parameter.type, found.judged);
+    addType(closure->source->returnType(), found.judged);
+  }
+  SchemeRegion next = SchemeRegion{1} << 28;
+  const RegionSource fresh = [&next] { return next++; };
+  for (const HirBinding &binding : body.bindings) {
+    if (!binding.variable)
+      continue;
+    RegionTypes type =
+        schemes.writtenLocalType(owner, *binding.variable, fresh);
+    if (type.incomplete)
+      continue;
+    if (!type.types.empty())
+      found.locals.emplace(binding.variable, std::move(type.types.front()));
+    addType(binding.variable->type(), found.judged);
+  }
+  // A `for` over a range states the type of its variable a second time.
+  for (const HirStatement &statement : body.statements)
+    if (const auto *loop = stmtAs<RangeForStmt>(statement.source))
+      if (const auto *element = stmtAs<VariableDecl>(loop->elementBinding());
+          element && found.judged.contains(&element->type()))
+        addType(loop->bindingType(), found.judged);
+  // A variable of this body is no type of its name.
+  std::unordered_set<SymbolId> bound;
+  for (const HirBinding &binding : body.bindings)
+    if (binding.info.symbol != 0)
+      bound.insert(binding.info.symbol);
+  for (const HirValue &value : body.values)
+    if (const auto *name = exprAs<Variable>(value.source);
+        name && bound.contains(value.symbol)) {
+      found.judged.insert(name);
+      found.judged.insert(&name->name());
+    }
+  // The name of a call's callee is a part of the call.
+  std::unordered_set<const Expr *> callees;
+  for (const HirValue &value : body.values)
+    if (const auto *call = exprAs<Call>(value.source))
+      callees.insert(call->callee().get());
+  std::unordered_set<const Expr *> asked;
+  for (const HirValue &value : body.values) {
+    const auto *call = exprAs<Call>(value.source);
+    const auto *cast = exprAs<Conversion>(value.source);
+    const auto *path = exprAs<QualifiedName>(value.source);
+    if ((!call && !cast && !path) || callees.contains(value.source) ||
+        !asked.insert(value.source).second)
+      continue;
+    WrittenRegions written =
+        schemes.writtenRegions(owner, *value.source, fresh);
+    if (written.incomplete) {
+      found.unknown.insert(value.source);
+      continue;
+    }
+    if (call && value.functionTarget && !written.forwarded.empty())
+      found.forwarded.emplace(value.source, std::move(written.forwarded));
+    if (written.type || !written.arguments.empty() ||
+        !written.lifetimes.empty())
+      found.expressions.emplace(value.source, std::move(written));
+    if (cast)
+      addType(cast->targetType(), found.judged);
+    const auto *name = call ? exprAs<Variable>(call->callee().get()) : nullptr;
+    if (call) {
+      for (const auto *arguments :
+           {&call->typeArguments(), &call->lifetimeArguments()})
+        for (const TypeRef &argument : *arguments)
+          addType(argument, found.judged);
+      path = exprAs<QualifiedName>(call->callee().get());
+    }
+    // Nobody describes what the default type arguments of a function write.
+    // Its own name stays in question for those that the call relies on.
+    const HirFunctionInstance *callee =
+        call && value.functionTarget
+            ? hir.findFunctionInstance(*value.functionTarget)
+            : nullptr;
+    const bool function =
+        call && !value.constructorTarget && !value.enumVariant &&
+        !(callee && callee->source && leavesDefaults(*callee->source, *call));
+    if (path) {
+      if (path->ownerType())
+        addType(*path->ownerType(), found.judged);
+      const std::vector<Token> &segments = path->name().segments;
+      for (std::size_t i = 0; i + (function ? 1 : 0) < segments.size(); ++i)
+        found.judged.insert(&segments[i]);
+      found.judged.insert(path);
+    }
+    if (name && !function) {
+      found.judged.insert(&name->name());
+      found.judged.insert(name);
+    }
+  }
+  // A statement keeps the first token of its expression a second time.
+  std::unordered_map<const Expr *, const Token *> starts;
+  for (const HirStatement &statement : body.statements)
+    if (const auto *whole = stmtAs<ExpressionStmt>(statement.source))
+      starts.emplace(whole->expression().get(), &whole->expressionStart());
+  for (const auto &[expression, start] : starts) {
+    const auto *call = exprAs<Call>(expression);
+    const auto *name = call ? exprAs<Variable>(call->callee().get()) : nullptr;
+    const auto *path =
+        call ? exprAs<QualifiedName>(call->callee().get()) : nullptr;
+    const Token *first = name ? &name->name()
+                         : path && !path->ownerType()
+                             ? &path->name().segments.front()
+                             : nullptr;
+    if (first && found.judged.contains(first) && first->lexeme == start->lexeme)
+      found.judged.insert(start);
+  }
+  return found;
+}
+
+} // namespace lang::regions

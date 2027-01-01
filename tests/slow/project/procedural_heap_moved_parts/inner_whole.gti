@@ -1,0 +1,2 @@
+import "library.gti";
+int main() { return m_inner_whole!({42}); }

@@ -30,10 +30,14 @@ public:
   // Join the heartbeat and clear any transient row before diagnostics or
   // program streams are rendered. finish() reports the actual final outcome.
   void suspend();
-  void finish(bool success);
+  // `reused` says that the build had nothing to do; a build that showed no work
+  // is then reported as fresh.
+  void finish(bool success, bool reused = false);
 
 private:
   void heartbeat();
+  // The banner of an operation, once it has something to report.
+  void announce();
   void row(std::string_view verb, std::string_view detail, Style style,
            bool transient, std::chrono::nanoseconds elapsed = {});
   [[nodiscard]] std::string phaseDetail(bool perUnit) const;
@@ -44,11 +48,13 @@ private:
 
   const TerminalStyle &style_;
   std::string name_;
+  std::string configuration_;
   const ProgressOperation operation_;
   int optimization_;
   bool verbose_;
   bool enabled_;
   bool interactive_;
+  bool announced_ = false;
   bool finished_ = false;
   bool stopped_ = false;
   bool active_ = false;
