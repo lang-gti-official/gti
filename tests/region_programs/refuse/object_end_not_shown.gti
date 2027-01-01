@@ -1,6 +1,6 @@
 // A destructor that ends what another class leads to. The type of the guard does
 // not show that object, so nobody proves for the destructor what its class says.
-//! This stores one borrow of 'this' in place of another
+//! Guard::destructor: a lifetime in the type of 'this' must outlive a lifetime in the type of 'this'
 import std.memory;
 import std.ref_cell;
 import std.string;
