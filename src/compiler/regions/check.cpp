@@ -396,7 +396,7 @@ private:
             if (found == conflicts.end())
               continue;
             error.kind = kindOf(trial->body, *found->second);
-            error.path = explain(trial->body, found->second->path);
+            error.path = explain(key, trial->body, found->second->path);
           }
         }
       }
