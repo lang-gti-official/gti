@@ -1,0 +1,10 @@
+manifest-version = 1
+
+[package]
+name = "sizes"
+version = "1.0.0"
+
+[targets.sizes]
+kind = "gti-library"
+root = "src/lib.gti"
+library-profile = "package"

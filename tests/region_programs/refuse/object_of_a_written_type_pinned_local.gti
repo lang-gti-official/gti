@@ -1,0 +1,12 @@
+// What is taken out of the object is asked for the whole program.
+//! This call can keep the borrow for the whole program
+//! native
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+class Keep<std::vector_element T> { mut std::vector<T> kept; public: Keep() : kept(std::vector<T>()) {} void put(T value) mut { this.kept.push_back(std::move(value)); } T& first() { return this.kept[0u64]; } };
+void pinned<T>(Ref<T, static> x) {}
+int go<lifetime a>(std::string_view<a>& t) { mut Keep<Ref<std::string_view<a>, static>> m{}; m.put(Ref<std::string_view<_>, _>(t)); pinned(m.first()); return 0; }
+int main() { { std::string s{"a text that is long enough for the heap"}; auto v = s.view(); [[discard]] go(v); } return 0; }

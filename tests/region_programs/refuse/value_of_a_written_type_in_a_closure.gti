@@ -1,0 +1,10 @@
+// The call in a closure ties its value to the written type argument.
+//! This call can keep the borrow for the whole program
+//! native
+import std.string;
+import std.string_view;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+int take<T>(T value) { return 1; }
+mut std::string_view<static> slot = "first";
+int go<lifetime a>(std::string_view<a>& t) { auto f = [](std::string_view<a>& x) -> int { return take<Ref<std::string_view<a>, static>>(Ref<std::string_view<_>, _>(x)); }; return f(t); }
+int main() { { std::string s{"a text that is long enough for the heap"}; auto v = s.view(); [[discard]] go(v); } std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH"}; return slot.size() > 0 ? 0 : 1; }

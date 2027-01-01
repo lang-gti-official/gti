@@ -1,0 +1,9 @@
+// A call ties its value to the written type argument.
+// Here it holds.
+//! native
+import std.string;
+import std.string_view;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+int take<T>(T value) { return 1; }
+int go<T, lifetime z>(T&<z> x) { return take<Ref<T, z>>(Ref<T, _>(x)); }
+int main() { std::string s{"x"}; auto v = s.view(); int n = go(v); return n > 0 ? 0 : 1; }

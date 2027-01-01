@@ -1,0 +1,17 @@
+export module sizes;
+
+// Two namespaces that use names of the prelude. Without the namespaces,
+// c_size_t and size_type lead back to each other.
+export namespace inner {
+  using size_type = c_size_t;
+  using text_view = std::string_view;
+}
+
+export namespace sizes {
+  using c_size_t = inner::size_type;
+  using size_t = inner::size_type;
+  using string_view = inner::text_view;
+
+  c_size_t twice(size_t count) { return count + count; }
+  c_size_t length(string_view text) { return text.size(); }
+}

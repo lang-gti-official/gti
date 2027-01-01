@@ -1,0 +1,14 @@
+// The construction does not tie the written lifetime. Whoever needs it from the
+// object is asked.
+//! This call can keep the borrow for the whole program
+//! native
+import std.string;
+import std.string_view;
+import std.utility;
+import std.vector;
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+int take<T>(T value) { return 1; }
+mut std::string_view<static> slot = "first";
+class Keep<std::vector_element T> { mut std::vector<T> kept; public: Keep() : kept(std::vector<T>()) {} void put(T value) mut { this.kept.push_back(std::move(value)); } T& first() { return this.kept[0u64]; } };
+int go<lifetime a>(std::string_view<a>& t) { mut auto m = Keep<Ref<std::string_view<a>, static>>(); m.put(Ref<std::string_view<_>, _>(t)); return take<Ref<std::string_view<a>, static>>(m.first()); }
+int main() { { std::string s{"a text that is long enough for the heap"}; auto v = s.view(); [[discard]] go(v); } std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH"}; return slot.size() > 0 ? 0 : 1; }

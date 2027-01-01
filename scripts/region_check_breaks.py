@@ -38,7 +38,8 @@ COVERAGE = {'an alias in an `#if` is overlooked',
             'the type of an object ties a result to the arguments',
             'a variable that a body reads is taken for a type',
             'a defaulted object is free of a callable',
-            'a C callback has to serve a result that borrows from nothing'}
+            'a C callback has to serve a result that borrows from nothing',
+            'a closure that another one captures keeps its pack together'}
 known = {}  # name -> why no test can catch it yet
 pairs = []  # (name, name, case), see region_scheme_breaks.py
 
@@ -333,7 +334,8 @@ brk('a closure is checked after its callers', CHECK, '          if (instruction.
 brk('a closure is judged apart from the body around it', CHECK, '    if (key.first == MirBodyKind::Lambda) {\n      auto made', '    if (key.first == MirBodyKind::Lambda && !BROKEN) {\n      auto made')
 brk('a lifetime written in a body is overlooked', CHECK, 'missing = written(key);', 'missing = BROKEN ? std::nullopt : written(key);')
 brk('an unknown spelling is harmless', WRITTEN, '    return harmful(last);', '    if (!BROKEN)\n      return harmful(last);\n    return std::nullopt;')
-brk('the best declaration of a name decides', WRITTEN, 'result = std::min(result, entries[one].brings);', 'result = BROKEN ? std::max(result, entries[one].brings) : std::min(result, entries[one].brings);')
+brk('the best declaration of a name decides', WRITTEN, 'known = std::min(known, found);', 'known = BROKEN ? std::max(known, found) : std::min(known, found);')
+brk('what a name leads to is looked up once', WRITTEN, '      changed = true;\n      entry.brings = found;', '      changed = !BROKEN;\n      entry.brings = found;')
 brk("an alias's own class is not asked about", WRITTEN, '(*known == Brings::OwnersLifetime && ownerWritten))', '(*known == Brings::OwnersLifetime && (ownerWritten || BROKEN)))')
 brk('a type called by its name is not looked at', WRITTEN, 'name && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values', 'name && !BROKEN && !this->judged.contains(name) && !numbers.contains(name) &&\n            !values')
 brk('a class does not hide other names behind its own', WRITTEN, 'if (const auto type = own.find(scope.owner); alone && type != own.end())', 'if (const auto type = own.find(scope.owner); alone && !BROKEN && type != own.end())')
@@ -1609,6 +1611,9 @@ brk('written: a value argument is read as a type', SCHEMES,
     'if (argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value &&', 'if ((BROKEN || argument.genericArgumentSyntax !=\n                      GenericArgumentSyntax::Value) &&')
 brk('written: a value parameter hides the default of a type', WRITTEN,
     'return bool(parameter.pack);', 'return bool(parameter.pack) || (BROKEN && parameter.valueType);')
+brk('a closure that another one captures keeps its pack together', SCHEMES,
+    '    spreadPacks(region.arguments[index], type.arguments[index]);\n',
+    '    if (!BROKEN)\n      spreadPacks(region.arguments[index], type.arguments[index]);\n')
 
 # The table of these names is kept from one constant to the next.
 brk('written: a kept table forgets which variables it has', WRITTEN,

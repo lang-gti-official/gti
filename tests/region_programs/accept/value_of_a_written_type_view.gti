@@ -1,0 +1,8 @@
+// A call ties its value to the written type argument.
+// Here it holds.
+//! native
+class Ref<T, lifetime z> { public: T&<z> target; Ref(T&<z> target) : target(target) {} };
+class View<lifetime a> { public: int&<a> value; View(int&<a> value) : value(value) {} };
+int take<T>(T value) { return 1; }
+int go<lifetime a>(View<a>& v) { return take<Ref<View<a>, _>>(Ref<View<_>, _>(v)); }
+int main() { int local = 7; View<_> v{local}; return go(v) - 1; }

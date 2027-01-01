@@ -1,0 +1,10 @@
+import sizes;
+import std.format;
+import std.string;
+
+int main() {
+  std::string name = std::format("{}-{}", "sizes", 42);
+  std::println("{} {} {}", name, uint64_t(sizes::length(name.view())),
+               uint64_t(sizes::twice(c_size_t(3))));
+  return 0;
+}

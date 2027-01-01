@@ -1,0 +1,17 @@
+// A callee can rely on what a parameter of class type says of
+// two lifetimes, so the caller has to prove it. Called through an object in an object.
+//! This use requires a borrow with static lifetime
+//! native
+import std.functional;
+import std.io;
+import std.string;
+import std.string_view;
+import std.utility;
+class Ref<T, lifetime z> { public: T&<z> r; Ref(T&<z> r) : r(r) {} };
+class View<lifetime a> { public: std::string_view<a> t; View(std::string_view<a> t) : t(t) {} };
+class Slot<lifetime z> { public: mut std::string_view<z> v; Slot(std::string_view<z> v) : v(v) {} };
+View<static> unit = View<static>("u");
+void conv<lifetime a, lifetime z>(Ref<View<a>, z> w, mut Slot<z>& out, View<a> t) requires outlives<a, z> { out.v = t.t; }
+class Box<F> { public: F f; Box(F f) : f(std::move(f)) {} };
+void go<lifetime a>(mut Slot<static>& out, View<a> t) { auto f = Box<Box<std::function_ptr<void(Ref<View<a>, static>, mut Slot<static>&, View<a>)>>>(Box<std::function_ptr<void(Ref<View<a>, static>, mut Slot<static>&, View<a>)>>(std::function_ptr<void(Ref<View<a>, static>, mut Slot<static>&, View<a>)>(conv))); f.f.f(Ref<View<_>, _>(unit), out, t); }
+int main() { mut Slot<static> kept{"first"}; { std::string own{"a text that is long enough for the heap"}; go(kept, View<_>(own.view())); } std::string other{"ANOTHER TEXT THAT IS LONG ENOUGH TO BE THERE"}; std::println(kept.v); return 0; }
