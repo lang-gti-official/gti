@@ -1,0 +1,65 @@
+==================
+Environment restrictions on modules and declarations
+==================
+
+[[environment("server", "worker")]] export module tools;
+export [[environment("server")]] namespace secure {
+  [[environment("server")]] int call(int value) { return value; }
+}
+[[environment("worker")]] struct Job {
+  [[environment("worker")]] int run() { return 1; }
+};
+
+---
+
+(source_file
+  (module_declaration
+    (environment_attribute
+      (string_literal)
+      (string_literal))
+    (module_name
+      (identifier)))
+  (export_declaration
+    (environment_declaration
+      (environment_attribute
+        (string_literal))
+      (namespace_declaration
+        (identifier)
+        (namespace_body
+          (environment_declaration
+            (environment_attribute
+              (string_literal))
+            (function_declaration
+              (type
+                (primitive_type))
+              (identifier)
+              (parameter_clause
+                (parameter
+                  (type
+                    (primitive_type))
+                  (identifier)))
+              (block
+                (return_statement
+                  (initializer_expression
+                    (primary_expression
+                      (identifier)))))))))))
+  (environment_declaration
+    (environment_attribute
+      (string_literal))
+    (class_declaration
+      (identifier)
+      (class_body
+        (environment_member
+          (environment_attribute
+            (string_literal))
+          (method_declaration
+            (type
+              (primitive_type))
+            (identifier)
+            (parameter_clause)
+            (block
+              (return_statement
+                (initializer_expression
+                  (primary_expression
+                    (literal
+                      (integer_literal))))))))))))
