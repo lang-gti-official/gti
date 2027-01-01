@@ -425,7 +425,7 @@ void settleRegionBodies(const HirProgram &hir, const MirProgram &mir,
   const Evaluated evaluated(hir, schemes.constantInstances());
   std::optional<regions::TypeTable> argumentTypes;
   if (collectGenericArguments)
-    argumentTypes.emplace(mir, schemes);
+    argumentTypes.emplace(hir, mir, schemes);
   if (!report.classQueries.empty()) {
     const ClassSnapshot snapshot(hir, mir, names.classes());
     for (auto &[key, observation] : report.classQueries) {
