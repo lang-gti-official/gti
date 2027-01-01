@@ -1,0 +1,1 @@
+Shelf publication checks archived modules and programs through MIR before upload. Anonymous Gitea installs can use complete declared versions when listing is restricted, and registry errors identify the dependency.

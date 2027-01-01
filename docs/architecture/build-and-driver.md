@@ -3419,6 +3419,22 @@ default. Use `--private` on every private release. Explicit `--public` remains
 supported. Check automated commands using `--yes` before upgrading. Visibility is fixed on first
 publication. An existing version cannot be replaced.
 
+Shelf publication (including `--dry-run`) analyzes the archive's modules and
+programs through MIR in a temporary tree. It uses the local dependency lock
+and cached sources for resolution. Run `gti fetch` first for dependencies.
+No build scripts or tests run, and this does not prove linking or execution.
+Include required generated imports in the tracked sources. The local lock
+is not shipped. The registry separately checks Shelf dependencies against
+the audience of the release.
+
+Anonymous Gitea catalogues may require login even for public files. On a
+first-page 401 or 403 without credentials, GTI tries concrete versions
+declared by the active requirements, retaining normal constraint, metadata
+and checksum verification. This can install an available declared version
+but cannot discover newer versions. Use a full version or sign in for
+short ranges and unversioned discovery. Rejected credentials, file access
+errors and partially listed catalogues never take this fallback.
+
 For automation, create a read or publish token in the dashboard, optionally
 limited to one package and an expiry date. Pass it via `GTI_SHELF_TOKEN` in
 a trusted job and use `--yes` to skip interactive confirmation. Keep tokens

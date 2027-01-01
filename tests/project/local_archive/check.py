@@ -48,6 +48,26 @@ with tempfile.TemporaryDirectory(prefix="gti-package-cli-") as directory:
         conflict=preview("--publisher","acme",*flags,"--dry-run")
         assert conflict.returncode and "cannot be combined" in conflict.stderr
     assert preview("--registry","official","--private","--dry-run").returncode
+    unit = package / "src" / "unit.gti"
+    original = unit.read_text()
+    unit.write_text("export module unit;\nexport int broken() { return missing_value; }\n")
+    manifest = package / "gti.toml"
+    saved = manifest.read_text()
+    manifest.write_text(saved + '[modules]\nunit = "src/unit.gti"\n')
+    for flags in [("--dry-run",), ("--yes",)]:
+        rejected = preview("--publisher", "acme", *flags)
+        assert rejected.returncode and "GTI-S2001" in rejected.stderr, rejected.stderr
+        assert "src/unit.gti:2:" in rejected.stderr and "publish-check.dir" not in rejected.stderr
+    (package / "src" / "local.gti").write_text("export module local;\n")
+    unit.write_text('export module unit;\nimport "local.gti";\n')
+    missing = preview("--publisher", "acme", "--dry-run")
+    assert missing.returncode and "GTI-I0012" in missing.stderr, missing.stderr
+    (package / "src" / "local.gti").unlink()
+    unit.write_text("export module unit;\nexport int fixed() { return 42; }\n")
+    valid = preview("--publisher", "acme", "--dry-run")
+    assert valid.returncode == 0, valid.stderr
+    unit.write_text(original)
+    manifest.write_text(saved)
     cancelled=preview("--publisher","acme")
     assert cancelled.returncode and "Nothing uploaded" in cancelled.stderr
     for args in [("--publisher","../other"),("--name","acme/wrong"),
